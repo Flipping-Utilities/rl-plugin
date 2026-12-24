@@ -92,6 +92,7 @@ final class EngineLoader
 		state.tying.clear();
 		state.choicesByItem.clear();
 		state.itemless.clear();
+		state.latestChoices.clear();
 		state.dropAnswers();
 		state.hotTx.clear();
 		state.hotSorted = null;
@@ -109,7 +110,7 @@ final class EngineLoader
 			if (s.getRecord() instanceof GroupRecord)
 			{
 				graph.noteGroup((GroupRecord) s.getRecord());
-				state.hot.restoreChoice(s.getRecord());
+				state.hot.restoreChoice(s.getRecord(), s.getArrivedAt());
 			}
 		});
 		state.accounts.addAll(state.store.accounts());
@@ -201,6 +202,7 @@ final class EngineLoader
 			state.hot.seedLots(d.getLots());
 			EngineStateCodec.Seeded seeded = EngineStateCodec.seed(state.hot, d.getEngineState());
 			waits[0] = seeded.waits == null ? null : SyncRoles.Waiting.of(seeded.waits);
+			state.notApplied.putAll(seeded.notApplied);
 			for (int[] t : seeded.ties)
 			{
 				graph.addTie(t);
@@ -224,11 +226,11 @@ final class EngineLoader
 			if (r instanceof DecisionRecord || r instanceof PolicyRecord || r instanceof AccountRecord)
 			{
 				graph.addChoice(new EngineState.Held(a, s));
-				state.hot.restoreChoice(r);
+				state.hot.restoreChoice(r, s.getArrivedAt());
 			}
 			else if (r instanceof TradeRecord || (r instanceof MovementRecord && ((MovementRecord) r).getOrigin() != Origin.ENGINE))
 			{
-				state.hot.restoreChoice(r);
+				state.hot.restoreChoice(r, s.getArrivedAt());
 			}
 			journal.noteJournaled(r, s.getItems());
 			if (isTail)
@@ -316,7 +318,7 @@ final class EngineLoader
 			}
 			DerivedState d = DerivedState.builder().engineVersion(LedgerEngine.ENGINE_VERSION)
 				.position(state.lastPosition.getOrDefault(a, 0L)).savedAt(state.now()).lots(lots).index(state.index.build(a))
-				.engineState(EngineStateCodec.encode(state.hot, keys, a, graph.ties, linkedWith(a), sync.saveWaiting(a))).build();
+				.engineState(EngineStateCodec.encode(state.hot, keys, a, graph.ties, linkedWith(a), notApplied(a), sync.saveWaiting(a))).build();
 			state.store.saveDerived(a, d);
 			state.dirty.remove(a);
 		}
@@ -361,14 +363,14 @@ final class EngineLoader
 				{
 					graph.addChoice(new EngineState.Held(a, s));
 				}
-				state.hot.restoreChoice(r);
+				state.hot.restoreChoice(r, s.getArrivedAt());
 				// account records (freeze cutover) and choices on no item concern the whole account
 				wide |= r instanceof AccountRecord || s.getItems().length == 0;
 			}
 			else if (r instanceof TradeRecord || (r instanceof MovementRecord && ((MovementRecord) r).getOrigin() != Origin.ENGINE))
 			{
 				// a line of an imported 1.x order doesn't repeat its account
-				state.hot.restoreChoice(LedgerEngine.withAccount(s, a).getRecord());
+				state.hot.restoreChoice(LedgerEngine.withAccount(s, a).getRecord(), s.getArrivedAt());
 			}
 			graph.noteTie(r, s.getItems());
 			journal.noteJournaled(r, s.getItems());
@@ -396,5 +398,13 @@ final class EngineLoader
 			builder.repair(c);
 			builder.reseed(c);
 		}
+	}
+
+	/** {@link EngineState#notApplied} of an account. */
+	private Map<String, EngineState.NotApplied> notApplied(String account)
+	{
+		Map<String, EngineState.NotApplied> out = new java.util.TreeMap<>(state.notApplied);
+		out.keySet().removeIf(id -> !state.latestChoices.containsKey(id) || !account.equals(state.latestChoices.get(id).account));
+		return out;
 	}
 }

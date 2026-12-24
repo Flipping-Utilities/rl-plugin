@@ -43,11 +43,7 @@ final class Choices
 
 	void onPolicy(PolicyRecord p)
 	{
-		PolicyRecord old = state.policies.remove(p.getId());
-		if (!p.isDeleted())
-		{
-			state.policies.put(p.getId(), p);
-		}
+		PolicyRecord old = state.putPolicy(p, arrival(p.getId()));
 		state.cmdWhy = "decision";
 		state.cmdBy = p.getId();
 		OKey from = OKey.MIN;
@@ -103,11 +99,16 @@ final class Choices
 		try
 		{
 			rematcher.rematch(c.bs, c.from);
+			state.unfunded.remove(d.getId());
 		}
 		catch (LedgerException e)
 		{
 			state.strictRecipes.clear();
-			restore(c.prev, d, c.bs, c.from);
+			restore(c, d);
+			if (d.getOp() == DecisionOp.RECIPE)
+			{
+				state.unfunded.put(d.getId(), new LedgerState.Unfunded(rematcher.decisionBooks(d), sources.src(d.getRef())));
+			}
 			throw e;
 		}
 		finally
@@ -129,14 +130,16 @@ final class Choices
 	static final class Change
 	{
 		final DecisionRecord prev;
+		final long prevArrived;
 		final DecisionRecord d;
 		final boolean revert;
 		final Set<Book> bs;
 		final OKey from;
 
-		Change(DecisionRecord prev, DecisionRecord d, boolean revert, Set<Book> bs, OKey from)
+		Change(DecisionRecord prev, long prevArrived, DecisionRecord d, boolean revert, Set<Book> bs, OKey from)
 		{
 			this.prev = prev;
+			this.prevArrived = prevArrived;
 			this.d = d;
 			this.revert = revert;
 			this.bs = bs;
@@ -156,6 +159,7 @@ final class Choices
 		{
 			return null;
 		}
+		long prevArrived = state.arrivalOf(d.getId());
 		if (d.getType() == DecisionType.DISMISS || d.getOp() == DecisionOp.NONE)
 		{
 			store(d);
@@ -180,7 +184,7 @@ final class Choices
 			// unpinned decisions in its scope are dropped and their suggestions re-evaluated
 			List<Integer> items = d.getItemId() == null ? null : Collections.singletonList(d.getItemId());
 			Set<String> mine = new HashSet<>();
-			for (DecisionRecord x : state.decisions.values())
+			for (DecisionRecord x : state.inOrder())
 			{
 				if (x != d && !x.isPinned() && x.isActive() && x.getRef() != null && x.getOp() != DecisionOp.REMATCH)
 				{
@@ -211,7 +215,7 @@ final class Choices
 				s.usable = policies.tradeUsable(d.getTradeId()) && !state.frozen(s);
 			}
 		}
-		return bs.isEmpty() || from[0] == null ? null : new Change(prev, d, revert, bs, from[0]);
+		return bs.isEmpty() || from[0] == null ? null : new Change(prev, prevArrived, d, revert, bs, from[0]);
 	}
 
 	/**
@@ -219,13 +223,13 @@ final class Choices
 	 * books are recalculated again, so "refused, then nothing changed" holds (review B3). Released transactions
 	 * re-made identically keep their ids.
 	 */
-	private void restore(DecisionRecord prev, DecisionRecord d, Set<Book> bs, OKey from)
+	private void restore(Change c, DecisionRecord d)
 	{
 		rematcher.clearReservations();
 		state.replaying = false;
 		state.lateLots.clear();
-		decisionIndex.decisionChanged(prev == null ? state.decisions.remove(d.getId()) : state.putDecision(prev), prev);
-		rematcher.rematch(bs, from);
+		putBack(c.prev, c.prevArrived, d);
+		rematcher.rematch(c.bs, c.from);
 		List<LedgerRecord> diverged = txs.commit();
 		if (!diverged.isEmpty())
 		{
@@ -247,8 +251,25 @@ final class Choices
 
 	void store(DecisionRecord d)
 	{
-		state.decisionOrder.putIfAbsent(d.getId(), state.decisionOrder.size());
-		decisionIndex.decisionChanged(state.putDecision(d), d);
+		store(d, arrival(d.getId()));
+	}
+
+	void store(DecisionRecord d, long arrivedAt)
+	{
+		decisionIndex.decisionChanged(state.putDecision(d, arrivedAt), d);
+	}
+
+	/** The arrival the line of a choice being applied carries: when it is applied, unless a replay said otherwise. */
+	private long arrival(String id)
+	{
+		Long at = state.arrivalOf.remove(id);
+		return at != null ? at : state.now;
+	}
+
+	/** The version of a decision before this one (null: none) is in force again. */
+	void putBack(DecisionRecord prev, long prevArrived, DecisionRecord d)
+	{
+		decisionIndex.decisionChanged(prev == null ? state.removeDecision(d.getId()) : state.putDecision(prev, prevArrived), prev);
 	}
 
 	/** The books a decision touches and the order key its effect starts at. */

@@ -17,8 +17,8 @@ import java.util.Set;
 import java.util.TreeMap;
 
 /**
- * The units each effective decision reserves in one recalculation (in journal order, so an earlier decision wins a
- * shared re-buy): the lowest units of its refs not used by a legacy transaction and not reserved by an earlier decision;
+ * The units each effective decision reserves in one recalculation (in the order of their last edit, so an
+ * earlier decision wins a shared re-buy): the lowest units of its refs not used by a legacy transaction and not reserved by an earlier decision;
  * write-off / transfer reserve their exact target units.
  *
  * <p>Worked out only for the decisions the recalculation reaches, and for the earlier ones that share a source with them
@@ -34,10 +34,10 @@ final class Reservations
 	private final DecisionIndex decisionIndex;
 	private final RecipeMatcher recipes;
 
-	/** What the decisions worked out so far reserve (without those that reserve nothing), by journal position. */
+	/** What the decisions worked out so far reserve (without those that reserve nothing), by place. */
 	private final TreeMap<Integer, List<Seg>> made = new TreeMap<>();
 	private final Map<Integer, DecisionRecord> done = new HashMap<>();
-	/** Units reserved so far by source: {from, to, journal position of the decision}. */
+	/** Units reserved so far by source: {from, to, place of the decision}. */
 	private final Map<Src, List<long[]>> taken = new IdentityHashMap<>();
 
 	Reservations(LedgerState state, Sources sources, DecisionIndex decisionIndex, RecipeMatcher recipes)
@@ -49,7 +49,7 @@ final class Reservations
 		if (sources.stubRows > 0)
 		{
 			// a book seeded in compact form lists its sources only once something asks for one of them
-			for (DecisionRecord d : state.decisions.values())
+			for (DecisionRecord d : state.inOrder())
 			{
 				if (reserves(d) && decisionIndex.effective(d))
 				{
@@ -75,7 +75,7 @@ final class Reservations
 		return state.placeOf(d);
 	}
 
-	/** The decisions reserving units that a replay of the books from a key on makes again, by journal position. */
+	/** The decisions reserving units that a replay of the books from a key on makes again, by place. */
 	NavigableMap<Integer, DecisionRecord> replayed(Set<Book> bs, OKey from)
 	{
 		NavigableMap<Integer, DecisionRecord> out = new TreeMap<>();
@@ -122,7 +122,7 @@ final class Reservations
 	/** Every decision in force. */
 	Map<String, List<Seg>> all()
 	{
-		for (DecisionRecord d : state.decisions.values())
+		for (DecisionRecord d : state.inOrder())
 		{
 			if (reserves(d) && decisionIndex.effective(d))
 			{
@@ -132,7 +132,7 @@ final class Reservations
 		return made();
 	}
 
-	/** Everything worked out so far, by decision id in journal order. */
+	/** Everything worked out so far, by decision id in order. */
 	Map<String, List<Seg>> made()
 	{
 		Map<String, List<Seg>> out = new LinkedHashMap<>();

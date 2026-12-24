@@ -76,6 +76,10 @@ final class Transactions
 		{
 			t.openedAt = opened;
 		}
+		if ((t.kind == TxKind.WRITEOFF || t.kind == TxKind.TRANSFER) && opened != null && t.closedAt < opened)
+		{
+			t.closedAt = opened; // chosen while the clock was behind: a result that ends before it begins can't be stored
+		}
 		t.tax = tax;
 		switch (t.kind)
 		{

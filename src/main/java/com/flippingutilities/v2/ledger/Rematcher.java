@@ -166,6 +166,7 @@ final class Rematcher
 			}
 		}
 		final OKey start = t0;
+		state.changed(bs, start);
 		if (state.undo != null)
 		{
 			state.undo.save(bs);

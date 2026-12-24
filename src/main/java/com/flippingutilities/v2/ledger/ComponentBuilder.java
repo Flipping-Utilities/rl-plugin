@@ -6,6 +6,7 @@ import com.flippingutilities.v2.ledger.ComponentBuilder.JournalLine;
 import com.flippingutilities.v2.ledger.ComponentBuilder.State;
 import com.flippingutilities.v2.model.AccountRecord;
 import com.flippingutilities.v2.model.DecisionRecord;
+import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.GroupRecord;
 import com.flippingutilities.v2.model.HeaderRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
@@ -72,16 +73,33 @@ final class ComponentBuilder
 		final Map<String, int[]> orphanItems;
 		/** Engine-made movements the journal lacks ({@link ComponentBuilder#lotsToWrite}). */
 		final List<MovementRecord> lots;
-		/** Id of each choice whose last version doesn't apply -> why. */
-		final Map<String, String> refused;
-		/** When the version that counts of each engine-made movement arrived ({@link ComponentBuilder#newerLot}). */
+		/**
+		 * The last version of every engine-made movement the journal has, {@link #lots} included. One that was taken back and is made
+		 * again has to say that it is newer, or the site keeps it deleted.
+		 */
+		final Map<String, MovementRecord> writtenLots;
+		/** When the version that counts of each of them arrived ({@link ComponentBuilder#newerLot}). */
 		private final Map<String, Long> lotArrivals;
 		final long loadMicros;
 		final long replayMicros;
+		/** When the last line of it is replayed. */
+		long lastAt = Long.MIN_VALUE;
+		/** The fact replayed last (null: none), and its arrival. */
+		LedgerRecord lastFact;
+		long lastFactArrived;
+		/** The choice edited last (null: none), and the arrival its line carries. */
+		LedgerRecord lastChoice;
+		long lastChoiceArrived;
+		/** Choices that can't apply now: they stay stored, and every replay tries them again. */
+		final Map<String, EngineState.NotApplied> waiting = new HashMap<>();
+		/** Why each of them can't, by id. */
+		final Map<String, String> refused = new LinkedHashMap<>();
+		/** Every choice it was replayed with. */
+		Set<String> choices = Collections.emptySet();
 
 		Comp(Ledger l, Set<String> accounts, Set<Integer> items, Reconciler.Reconcile rec, Map<String, TransactionRecord> stored,
-			Map<String, int[]> orphanItems, List<MovementRecord> lots, Map<String, Long> lotArrivals, Map<String, String> refused, long loadMicros,
-			long replayMicros)
+			Map<String, int[]> orphanItems, List<MovementRecord> lots, Map<String, MovementRecord> writtenLots, Map<String, Long> lotArrivals,
+			long loadMicros, long replayMicros)
 		{
 			this.l = l;
 			this.accounts = accounts;
@@ -90,8 +108,16 @@ final class ComponentBuilder
 			this.stored = stored;
 			this.orphanItems = orphanItems;
 			this.lots = lots;
-			this.refused = refused;
+			this.writtenLots = writtenLots;
 			this.lotArrivals = lotArrivals;
+			lots.forEach(m -> writtenLots.put(m.getId(), m));
+			writtenLots.forEach((id, m) ->
+			{
+				if (m.isDeleted())
+				{
+					l.state.retractedLots.add(id);
+				}
+			});
 			this.loadMicros = loadMicros;
 			this.replayMicros = replayMicros;
 		}
@@ -104,6 +130,17 @@ final class ComponentBuilder
 		long lotArrives(String id, long at)
 		{
 			return lotArrivals.merge(id, at, (was, now) -> Math.max(was + 1, now));
+		}
+
+		/** A choice it has now. */
+		void noteChoice(LedgerRecord r, long arrivedAt)
+		{
+			if ((r instanceof DecisionRecord || r instanceof PolicyRecord) && !Edits.neutral(r)
+				&& (lastChoice == null || Edits.compare(lastChoice, lastChoiceArrived, Edits.idOf(lastChoice), r, arrivedAt, Edits.idOf(r)) < 0))
+			{
+				lastChoice = r;
+				lastChoiceArrived = arrivedAt;
+			}
 		}
 	}
 
@@ -189,8 +226,13 @@ final class ComponentBuilder
 	/** @param preloaded the component's journal lines already read ({@code {account, account index, line}}), or null */
 	Comp buildComponent(Set<String> accts, Set<Integer> items, List<JournalLine> preloaded) throws IOException
 	{
+		return replay(gather(accts, items, preloaded));
+	}
+
+	Comp replay(Gathered g)
+	{
 		long[] skipped = {0};
-		Comp c = replay(gather(accts, items, preloaded), state.opt, skipped);
+		Comp c = replay(g, state.opt, skipped);
 		state.stats.skippedChoices += skipped[0];
 		return c;
 	}
@@ -260,10 +302,268 @@ final class ComponentBuilder
 				});
 			}
 		}
-		lines.sort(Comparator.<JournalLine>comparingLong(o -> o.line.getArrivedAt())
-			.thenComparingInt(o -> o.order).thenComparingLong(o -> o.line.getPosition()));
+		// the last version of a choice, also when it isn't filed under these items any more
+		for (JournalLine o : new ArrayList<>(lines))
+		{
+			LedgerRecord r = o.line.getRecord();
+			EngineState.Held h = r instanceof DecisionRecord || r instanceof PolicyRecord ? state.latestChoices.get(Edits.idOf(r)) : null;
+			if (h != null && seen.add(h.account + "|" + h.line.getPosition()))
+			{
+				int idx = order.indexOf(h.account);
+				lines.add(new JournalLine(h.account, idx < 0 ? order.size() : idx, h.line));
+			}
+		}
+		lines.sort(BY_ARRIVAL);
 		state.stats.componentLines += lines.size();
 		return new Gathered(accts, items, lines, new ArrayList<>(state.hot.groups().values()), (System.nanoTime() - t0) / 1000);
+	}
+
+	private static final Comparator<JournalLine> BY_ARRIVAL = Comparator.<JournalLine>comparingLong(o -> o.line.getArrivedAt())
+		.thenComparingInt(o -> o.order).thenComparingLong(o -> o.line.getPosition());
+
+	/**
+	 * The order of facts that arrived in the same millisecond (an import, a sync): by their own time. Their place in the journal differs
+	 * from PC to PC.
+	 */
+	private static int compareFacts(LedgerRecord a, long aArrived, LedgerRecord b, long bArrived)
+	{
+		int c = Long.compare(aArrived, bArrived);
+		if (c == 0)
+		{
+			// (a result is made from units that are here)
+			c = Boolean.compare(a instanceof TransactionRecord, b instanceof TransactionRecord);
+		}
+		return c != 0 ? c : ownKey(a).compareTo(ownKey(b));
+	}
+
+	private static int compareFacts(JournalLine a, JournalLine b)
+	{
+		return compareFacts(a.line.getRecord(), a.line.getArrivedAt(), b.line.getRecord(), b.line.getArrivedAt());
+	}
+
+	private static OKey ownKey(LedgerRecord r)
+	{
+		if (r instanceof FillRecord)
+		{
+			FillRecord f = (FillRecord) r;
+			return new OKey(f.orderTime(), f.isBuy() ? OKey.INFLOW : OKey.OUTFLOW, 0, f.getTradeId(), f.getSeq());
+		}
+		if (r instanceof MovementRecord)
+		{
+			MovementRecord m = (MovementRecord) r;
+			return new OKey(m.getAt(), OKey.DECISION, 0, m.getId(), 0);
+		}
+		if (r instanceof TransactionRecord)
+		{
+			return new OKey(((TransactionRecord) r).getClosedAt(), OKey.DECISION, 0, ((TransactionRecord) r).getId(), 0);
+		}
+		return OKey.MIN;
+	}
+
+	/** A choice of a replay, and when it is applied. */
+	private static final class ChoiceLine
+	{
+		final JournalLine line;
+		final long at;
+		/** Of the facts that arrive at that very moment, those of before then go first: what was sold later wasn't there yet. */
+		final long factsOfThen;
+
+		ChoiceLine(JournalLine line, long at, long factsOfThen)
+		{
+			this.line = line;
+			this.at = at;
+			this.factsOfThen = factsOfThen;
+		}
+
+		boolean after(JournalLine fact)
+		{
+			long arrived = fact.line.getArrivedAt();
+			return arrived < at || (arrived == at && ownKey(fact.line.getRecord()).time <= factsOfThen);
+		}
+	}
+
+	/**
+	 * What a replay applies: the last version of everything the player can edit. The PC where it was edited has every version, the
+	 * others only the last one, and all of them get the same results.
+	 */
+	private static final class LastVersions
+	{
+		/** The trades with their last marks. They go first: what is excluded never counted, whenever it was excluded. */
+		final Map<String, JournalLine> trades = new LinkedHashMap<>();
+		/** Fills, movements, account records and results of 1.x by arrival. */
+		final List<JournalLine> facts = new ArrayList<>();
+		/**
+		 * Choices when they were last edited ({@link Edits#appliedAt}), but not before the fills and movements they name: another PC's
+		 * clock can be behind.
+		 */
+		final List<ChoiceLine> choices = new ArrayList<>();
+		/** The lines of the choices, by id. */
+		final Map<String, JournalLine> choiceLines = new HashMap<>();
+
+		LastVersions(List<JournalLine> lines)
+		{
+			Map<String, JournalLine> movements = new HashMap<>();
+			Map<String, JournalLine> named = new HashMap<>();
+			for (JournalLine o : lines)
+			{
+				LedgerRecord r = o.line.getRecord();
+				if (r instanceof TradeRecord)
+				{
+					TradeRecord t = (TradeRecord) r;
+					JournalLine was = trades.get(t.getId());
+					TradeRecord both = was == null ? t : Edits.latest((TradeRecord) was.line.getRecord(), t);
+					trades.put(t.getId(), both == t ? o : new JournalLine(o.account, o.order,
+						new StoredRecord(o.line.getPosition(), o.line.getArrivedAt(), o.line.getItems(), both)));
+				}
+				else if (r instanceof DecisionRecord || r instanceof PolicyRecord)
+				{
+					choiceLines.merge(Edits.idOf(r), o, LastVersions::later);
+				}
+				else if (Edits.idOf(r) != null)
+				{
+					movements.merge(Edits.idOf(r), o, LastVersions::later);
+				}
+			}
+			for (JournalLine o : choiceLines.values())
+			{
+				if (o.line.getRecord() instanceof DecisionRecord)
+				{
+					DecisionRecord d = (DecisionRecord) o.line.getRecord();
+					if (d.getRef() != null)
+					{
+						named.put(d.getRef(), null);
+					}
+					d.getRefs().forEach(x -> named.put(x, null));
+				}
+			}
+			for (JournalLine o : lines)
+			{
+				LedgerRecord r = o.line.getRecord();
+				if (Edits.idOf(r) != null ? movements.get(Edits.idOf(r)) != o : !(applies(r) && !(r instanceof TradeRecord)))
+				{
+					continue;
+				}
+				facts.add(o);
+				String ref = named.isEmpty() ? null : r instanceof FillRecord ? ((FillRecord) r).ref()
+					: r instanceof MovementRecord ? ((MovementRecord) r).ref() : null;
+				if (ref != null && named.containsKey(ref))
+				{
+					named.put(ref, o);
+				}
+			}
+			resultsAfterTheirUnits();
+			facts.sort(ComponentBuilder::compareFacts);
+			for (JournalLine o : choiceLines.values())
+			{
+				LedgerRecord r = o.line.getRecord();
+				long at = Edits.appliedAt(r, o.line.getArrivedAt()), own = Edits.changedAt(r), then = own > 0 ? Math.min(own, at) : at;
+				if (r instanceof DecisionRecord)
+				{
+					List<String> refs = new ArrayList<>(((DecisionRecord) r).getRefs());
+					refs.add(((DecisionRecord) r).getRef());
+					for (String x : refs)
+					{
+						JournalLine f = named.get(x);
+						if (f != null)
+						{
+							at = Math.max(at, f.line.getArrivedAt());
+							then = Math.max(then, ownKey(f.line.getRecord()).time);
+						}
+					}
+				}
+				choices.add(new ChoiceLine(o, at, then));
+			}
+			choices.sort(Comparator.<ChoiceLine>comparingLong(x -> x.at).thenComparing((x, y) -> compare(x.line, y.line)));
+		}
+
+		/** A result of 1.x can come before a fill it names: another PC's upgrade had that one later. It waits for the last of them. */
+		private void resultsAfterTheirUnits()
+		{
+			Map<String, Long> arrived = new HashMap<>();
+			for (JournalLine o : facts)
+			{
+				if (o.line.getRecord() instanceof TransactionRecord)
+				{
+					TransactionRecord x = (TransactionRecord) o.line.getRecord();
+					x.getInputs().forEach(l -> arrived.put(l.getRef(), Long.MIN_VALUE));
+					x.getOutputs().forEach(l -> arrived.put(l.getRef(), Long.MIN_VALUE));
+				}
+			}
+			if (arrived.isEmpty())
+			{
+				return;
+			}
+			for (JournalLine o : facts)
+			{
+				LedgerRecord r = o.line.getRecord();
+				String ref = r instanceof FillRecord ? ((FillRecord) r).ref() : r instanceof MovementRecord ? ((MovementRecord) r).ref() : null;
+				if (ref != null)
+				{
+					arrived.computeIfPresent(ref, (k, at) -> Math.max(at, o.line.getArrivedAt()));
+				}
+			}
+			facts.replaceAll(o ->
+			{
+				if (!(o.line.getRecord() instanceof TransactionRecord))
+				{
+					return o;
+				}
+				TransactionRecord x = (TransactionRecord) o.line.getRecord();
+				long at = java.util.stream.Stream.concat(x.getInputs().stream(), x.getOutputs().stream()).mapToLong(l -> arrived.get(l.getRef()))
+					.max().orElse(Long.MIN_VALUE);
+				return at <= o.line.getArrivedAt() ? o : new JournalLine(o.account, o.order, new StoredRecord(o.line.getPosition(), at, o.line.getItems(), x));
+			});
+		}
+
+		/** The upgrade's answers that the player's own choices replace ({@link Edits#yields}). */
+		Set<LedgerRecord> yielding()
+		{
+			Map<String, List<LedgerRecord>> own = new HashMap<>();
+			boolean any = false;
+			for (ChoiceLine c : choices)
+			{
+				LedgerRecord r = c.line.line.getRecord();
+				if (r instanceof DecisionRecord && ((DecisionRecord) r).getRef() != null)
+				{
+					any |= ((DecisionRecord) r).getOrigin() == Origin.MIGRATION;
+					own.computeIfAbsent(((DecisionRecord) r).getRef(), k -> new ArrayList<>()).add(r);
+				}
+			}
+			Set<LedgerRecord> out = Collections.newSetFromMap(new IdentityHashMap<>());
+			for (List<LedgerRecord> of : any ? own.values() : Collections.<List<LedgerRecord>>emptyList())
+			{
+				for (LedgerRecord r : of)
+				{
+					if (of.stream().anyMatch(x -> Edits.yields(r, x)))
+					{
+						out.add(r);
+					}
+				}
+			}
+			return out;
+		}
+
+		/** Which of two versions counts ({@code b} is the later line). Of the same one, the line that was there first. */
+		private static JournalLine later(JournalLine a, JournalLine b)
+		{
+			int c = Long.compare(Edits.changedAt(a.line.getRecord()), Edits.changedAt(b.line.getRecord()));
+			return c > 0 || (c == 0 && a.line.getRecord().equals(b.line.getRecord())) ? a : b;
+		}
+
+		private static int compare(JournalLine a, JournalLine b)
+		{
+			return Edits.compare(a.line.getRecord(), a.line.getArrivedAt(), Edits.idOf(a.line.getRecord()), b.line.getRecord(), b.line.getArrivedAt(),
+				Edits.idOf(b.line.getRecord()));
+		}
+	}
+
+	/** What a component has before a command: its results, and the lots they made. */
+	private static final class Had
+	{
+		final Map<String, TransactionRecord> results = new LinkedHashMap<>();
+		final Map<String, MovementRecord> lots = new HashMap<>();
+		/** {@link Comp#lotArrives} goes on from there. */
+		Map<String, Long> lotArrivals;
 	}
 
 	/**
@@ -273,6 +573,12 @@ final class ComponentBuilder
 	 */
 	static Comp replay(Gathered g, LedgerEngine.Options opt, long[] skipped)
 	{
+		return replay(g, null, opt, skipped);
+	}
+
+	/** @param had what the results are compared with, or null: with those of the lines */
+	private static Comp replay(Gathered g, Had had, LedgerEngine.Options opt, long[] skipped)
+	{
 		long t1 = System.nanoTime();
 		Set<String> accts = g.accounts;
 		Set<Integer> items = g.items;
@@ -280,7 +586,7 @@ final class ComponentBuilder
 		Ledger l = EngineState.newLedger(opt);
 		for (GroupRecord gr : g.groups)
 		{
-			l.restoreChoice(gr);
+			l.restoreChoice(gr, 0);
 		}
 		// account records (their freeze cutover) before anything: a hybrid upgrade journals its own at the start of the
 		// history, but a PC that pulled the account has the site's copy only, which arrived at the cutover. The 1.x sales
@@ -291,23 +597,24 @@ final class ComponentBuilder
 			LedgerRecord r = o.line.getRecord();
 			if (r instanceof AccountRecord)
 			{
-				l.restoreChoice(r);
+				l.restoreChoice(r, o.line.getArrivedAt());
 			}
 		}
-		Map<String, TransactionRecord> stored = new LinkedHashMap<>();
-		Map<String, StoredRecord> storedLots = new java.util.HashMap<>();
+		Map<String, TransactionRecord> stored = had != null ? had.results : new LinkedHashMap<>();
+		Map<String, StoredRecord> lotLines = new HashMap<>();
 		// legacy results claim their units before anything is replayed: a group member's sale replayed earlier in
 		// arrival order must not take units v1 already used (review L1)
-		List<TransactionRecord> legacy = new ArrayList<>();
+		List<JournalLine> legacy = new ArrayList<>();
 		for (JournalLine o : lines)
 		{
 			LedgerRecord r = o.line.getRecord();
 			if (ItemTags.isLegacy(r) && !ItemTags.legless((TransactionRecord) r))
 			{
-				legacy.add(LedgerEngine.withAccount((TransactionRecord) r, o.account));
+				legacy.add(o);
 			}
 		}
-		l.claimLegacy(legacy);
+		legacy.sort(ComponentBuilder::compareFacts);
+		l.claimLegacy(legacy.stream().map(o -> LedgerEngine.withAccount((TransactionRecord) o.line.getRecord(), o.account)).collect(java.util.stream.Collectors.toList()));
 		// a void ends its transaction whatever the order: the replay goes by arrival time, and a void journaled after its
 		// transaction can carry an earlier arrival (the late fact that caused it), or sit in another account's journal
 		Set<String> voided = new HashSet<>();
@@ -319,69 +626,79 @@ final class ComponentBuilder
 				voided.add(((VoidRecord) r).getTransactionId());
 			}
 		}
-		Map<String, String> refused = new LinkedHashMap<>();
-		// consecutive choices of one account and arrival (one command's batch) are applied together, as the command did
+		for (JournalLine o : lines)
+		{
+			LedgerRecord r = o.line.getRecord();
+			if (had != null)
+			{
+				break;
+			}
+			if (r instanceof TransactionRecord && !voided.contains(((TransactionRecord) r).getId()))
+			{
+				stored.put(((TransactionRecord) r).getId(), (TransactionRecord) r);
+			}
+			else if (r instanceof MovementRecord && ((MovementRecord) r).getOrigin() == Origin.ENGINE)
+			{
+				lotLines.merge(((MovementRecord) r).getId(), o.line, (x, y) -> newerLot(x, y) ? y : x);
+			}
+		}
+		LastVersions v = new LastVersions(lines);
+		for (JournalLine o : v.trades.values())
+		{
+			applyFact(l, o, skipped);
+		}
+		// consecutive choices of one account are applied together: they share recalculations, as the command that made them did
 		List<LedgerRecord> run = new ArrayList<>();
 		String runAccount = null;
 		long runAt = 0;
-		for (JournalLine o : lines)
+		Map<LedgerRecord, Refused> waiting = new LinkedHashMap<>();
+		Set<LedgerRecord> yielding = v.yielding();
+		long lastAt = Long.MIN_VALUE;
+		int next = 0;
+		for (ChoiceLine c : v.choices)
 		{
-			String a = o.account;
-			StoredRecord s = o.line;
-			LedgerRecord r = s.getRecord();
-			if (!run.isEmpty() && (!(r instanceof DecisionRecord) || !a.equals(runAccount) || s.getArrivedAt() != runAt)
-				&& applies(r))
-			{
-				applyRun(l, runAccount, run, runAt, skipped, refused);
-			}
-			if (r instanceof TransactionRecord)
-			{
-				if (!voided.contains(((TransactionRecord) r).getId()))
-				{
-					stored.put(((TransactionRecord) r).getId(), (TransactionRecord) r);
-				}
-				if (!ItemTags.isLegacy(r))
-				{
-					continue;
-				}
-			}
-			if (r instanceof VoidRecord)
+			LedgerRecord r = c.line.line.getRecord();
+			if (yielding.contains(r))
 			{
 				continue;
 			}
-			if (r instanceof MovementRecord && ((MovementRecord) r).getOrigin() == Origin.ENGINE)
+			boolean facts = next < v.facts.size() && c.after(v.facts.get(next));
+			if (!run.isEmpty() && (facts || !(r instanceof DecisionRecord) || !c.line.account.equals(runAccount)))
 			{
-				storedLots.merge(((MovementRecord) r).getId(), s, (x, y) -> newerLot(x, y) ? y : x);
-				continue;
+				applyRun(l, v, runAccount, run, runAt, waiting);
 			}
-			if (r instanceof SuggestionRecord || r instanceof UnknownRecord || r instanceof HeaderRecord || r instanceof GroupRecord)
+			for (; next < v.facts.size() && c.after(v.facts.get(next)); next++)
 			{
-				continue;
+				applyFact(l, v, v.facts.get(next), waiting, skipped);
 			}
+			l.arrives(Edits.idOf(r), c.line.line.getArrivedAt());
 			if (r instanceof DecisionRecord)
 			{
 				run.add(r);
-				refused.remove(((DecisionRecord) r).getId());
-				runAccount = a;
-				runAt = s.getArrivedAt();
-				continue;
+				runAccount = c.line.account;
+				runAt = c.at;
 			}
-			try
+			else
 			{
-				l.apply(a, r, s.getArrivedAt());
-			}
-			catch (LedgerException e)
-			{
-				// refused before it changed anything (Ledger.apply guarantees it): the line is skipped
-				skipped[0]++;
-				if (r instanceof PolicyRecord)
+				try
 				{
-					refused.put(((PolicyRecord) r).getId(), e.getMessage());
+					l.apply(c.line.account, r, c.at);
 				}
-				log.debug("choice {} no longer applies: {}", r, e.getMessage());
+				catch (LedgerException e)
+				{
+					waiting.put(r, new Refused(c.line.account, c.at, e));
+				}
+				tryAgain(l, v, waiting, c.at);
 			}
+			lastAt = c.at;
 		}
-		applyRun(l, runAccount, run, runAt, skipped, refused);
+		applyRun(l, v, runAccount, run, runAt, waiting);
+		for (; next < v.facts.size(); next++)
+		{
+			applyFact(l, v, v.facts.get(next), waiting, skipped);
+			lastAt = Math.max(lastAt, v.facts.get(next).line.getArrivedAt());
+		}
+		skipped[0] += waiting.size();
 		l.releaseClaims();
 		Reconciler.Reconcile rec = l.adoptStoredIds(stored.values());
 		Map<String, int[]> orphanItems = new HashMap<>();
@@ -396,10 +713,266 @@ final class ComponentBuilder
 				}
 			}
 		}
-		Map<String, Long> lotArrivals = new HashMap<>();
-		storedLots.forEach((id, s) -> lotArrivals.put(id, s.getArrivedAt()));
-		return new Comp(l, accts, items, rec, stored, orphanItems, lotsToWrite(l, storedLots), lotArrivals, refused, g.loadMicros,
+		Map<String, MovementRecord> storedLots = had != null ? had.lots : new HashMap<>();
+		Map<String, Long> lotArrivals = had != null ? had.lotArrivals : new HashMap<>();
+		lotLines.forEach((id, s) ->
+		{
+			storedLots.put(id, (MovementRecord) s.getRecord());
+			lotArrivals.put(id, s.getArrivedAt());
+		});
+		Comp c = new Comp(l, accts, items, rec, stored, orphanItems, lotsToWrite(l, new HashMap<>(storedLots)), storedLots, lotArrivals, g.loadMicros,
 			(System.nanoTime() - t1) / 1000);
+		c.lastAt = lastAt;
+		if (!v.facts.isEmpty())
+		{
+			c.lastFact = v.facts.get(v.facts.size() - 1).line.getRecord();
+			c.lastFactArrived = v.facts.get(v.facts.size() - 1).line.getArrivedAt();
+		}
+		waiting.forEach((r, why) ->
+		{
+			int[] its = v.choiceLines.get(Edits.idOf(r)).line.getItems();
+			c.waiting.put(Edits.idOf(r), new EngineState.NotApplied(item(r).orElse(its.length > 0 ? its[0] : 0), why.at));
+			c.refused.put(Edits.idOf(r), why.message);
+		});
+		c.choices = v.choiceLines.keySet();
+		for (JournalLine o : v.choiceLines.values())
+		{
+			c.noteChoice(o.line.getRecord(), o.line.getArrivedAt());
+		}
+		return c;
+	}
+
+	/** One of {@link LastVersions#facts}. What came late can make a choice possible. */
+	private static void applyFact(Ledger l, LastVersions v, JournalLine o, Map<LedgerRecord, Refused> waiting, long[] skipped)
+	{
+		LedgerRecord r = o.line.getRecord();
+		boolean late = !waiting.isEmpty() && (r instanceof FillRecord || r instanceof MovementRecord)
+			&& (l.needsRecalculation(o.account, r) || waiting.values().stream().anyMatch(w -> comesLate(r, w.at)));
+		applyFact(l, o, skipped);
+		if (late)
+		{
+			tryAgain(l, v, waiting, o.line.getArrivedAt());
+		}
+	}
+
+	/** Whether what comes in now is from before a choice was made: the choice may be able to apply with it. */
+	static boolean comesLate(LedgerRecord fact, long choiceAt)
+	{
+		return ownKey(fact).time <= choiceAt;
+	}
+
+	/**
+	 * A choice that couldn't apply when it was made may be able to now: what was in its way is gone, or what it names is made again. It
+	 * applies right there, and not after everything: a sale that comes later would take its units then, but only in a recalculation.
+	 */
+	private static void tryAgain(Ledger l, LastVersions v, Map<LedgerRecord, Refused> waiting, long at)
+	{
+		for (boolean any = !waiting.isEmpty(); any; )
+		{
+			any = false;
+			for (Map.Entry<LedgerRecord, Refused> w : new ArrayList<>(waiting.entrySet()))
+			{
+				if (!l.worthTrying(Edits.idOf(w.getKey())))
+				{
+					continue;
+				}
+				try
+				{
+					l.arrives(Edits.idOf(w.getKey()), v.choiceLines.get(Edits.idOf(w.getKey())).line.getArrivedAt());
+					l.apply(w.getValue().account, w.getKey(), at);
+					waiting.remove(w.getKey());
+					any = !waiting.isEmpty();
+				}
+				catch (LedgerException e)
+				{
+					waiting.put(w.getKey(), new Refused(w.getValue().account, w.getValue().at, e));
+				}
+			}
+		}
+	}
+
+	/** A result of 1.x can be refused, when another PC's upgrade had one for the same units: it is left out, and the rest goes on. */
+	private static void applyFact(Ledger l, JournalLine o, long[] skipped)
+	{
+		try
+		{
+			l.apply(o.account, o.line.getRecord(), o.line.getArrivedAt());
+		}
+		catch (LedgerException e)
+		{
+			// refused before it changed anything (Ledger.apply guarantees it)
+			skipped[0]++;
+			log.debug("line of {} left out: {}", o.line.getArrivedAt(), e.getMessage());
+		}
+	}
+
+	/** A choice that can't apply yet: whose it is, when it was made, and why. */
+	private static final class Refused
+	{
+		final String account;
+		final long at;
+		final String message;
+
+		Refused(String account, long at, LedgerException e)
+		{
+			this.account = account;
+			this.at = at;
+			this.message = e.getMessage();
+		}
+	}
+
+	/** The item a choice is about, when it says so. A recipe is about what was sold, not about its parts. */
+	private static java.util.OptionalInt item(LedgerRecord r)
+	{
+		Integer own = r instanceof PolicyRecord ? ((PolicyRecord) r).getItemId() : ((DecisionRecord) r).getItemId();
+		if (own == null && r instanceof DecisionRecord && ((DecisionRecord) r).getTree() != null)
+		{
+			own = ((DecisionRecord) r).getTree().getItemId();
+		}
+		return own == null ? java.util.OptionalInt.empty() : java.util.OptionalInt.of(own);
+	}
+
+	/** What a command did to a component: the ledger that has it, what it derived, and the items of what it voided. */
+	static final class Applied
+	{
+		final Comp c;
+		final List<LedgerRecord> out;
+		final Map<String, int[]> voided;
+		final State after;
+
+		private Applied(Comp c, List<LedgerRecord> out, Map<String, int[]> voided)
+		{
+			this.c = c;
+			this.out = out;
+			this.voided = voided;
+			this.after = State.of(c.l);
+		}
+	}
+
+	/**
+	 * Whether these records come last in a replay of the component with them: then applying them to it is that replay. An undo, a choice
+	 * made again or one edited before another PC's (its clock is ahead) isn't, nor is anything while a choice waits to apply.
+	 */
+	static boolean next(Comp c, List<JournalLine> lines, List<? extends LedgerRecord> rs, long at)
+	{
+		if (!c.waiting.isEmpty() || at < c.lastAt)
+		{
+			return false;
+		}
+		if (c.lastChoice != null && Edits.appliedAt(c.lastChoice, c.lastChoiceArrived) >= at && rs.stream().anyMatch(r -> !(r instanceof DecisionRecord)))
+		{
+			return false; // what arrives at the moment of a choice can go before it
+		}
+		Set<String> ids = new HashSet<>();
+		LedgerRecord last = c.lastChoice;
+		long lastArrived = c.lastChoiceArrived;
+		for (LedgerRecord r : rs)
+		{
+			if ((r instanceof DecisionRecord || r instanceof PolicyRecord) && !Edits.neutral(r))
+			{
+				if (Edits.appliedAt(r, at) < c.lastAt || (last != null && Edits.compare(last, lastArrived, Edits.idOf(last), r, at, Edits.idOf(r)) >= 0))
+				{
+					return false;
+				}
+				last = r;
+				lastArrived = at;
+			}
+			ids.add(r instanceof TradeRecord ? ((TradeRecord) r).getId()
+				: r instanceof FillRecord ? ((FillRecord) r).ref() : Edits.idOf(r));
+			if ((r instanceof FillRecord || r instanceof MovementRecord) && c.lastFact != null && compareFacts(c.lastFact, c.lastFactArrived, r, at) > 0)
+			{
+				return false;
+			}
+			if (r instanceof MovementRecord)
+			{
+				ids.add(((MovementRecord) r).ref());
+			}
+		}
+		for (JournalLine o : lines)
+		{
+			LedgerRecord r = o.line.getRecord();
+			if (r instanceof TradeRecord ? ids.contains(((TradeRecord) r).getId()) : ids.contains(Edits.idOf(r)))
+			{
+				return false;
+			}
+			if (r instanceof DecisionRecord && (ids.contains(((DecisionRecord) r).getRef()) || !Collections.disjoint(((DecisionRecord) r).getRefs(), ids)))
+			{
+				return false; // made for a trade that wasn't here yet
+			}
+			if (r instanceof DecisionRecord && rs.stream().anyMatch(x -> Edits.yields(r, x) || Edits.yields(x, r)))
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Applies a command's records to a component. When they aren't simply {@link #next}, the component is replayed with them, so that it
+	 * gets what every other PC and every later recalculation get. Refused ones throw {@link LedgerException} either way.
+	 *
+	 * @param lines the component's lines, with those of a command before this one that aren't journaled yet
+	 */
+	static Applied apply(Comp c, List<JournalLine> lines, String account, List<? extends LedgerRecord> rs, long at,
+		LedgerEngine.Options opt)
+	{
+		boolean next = next(c, lines, rs, at);
+		Had had = new Had();
+		if (!next)
+		{
+			c.l.activeTxs().forEach(t -> had.results.put(t.id, t.toRecord()));
+			had.lots.putAll(c.writtenLots);
+			had.lotArrivals = c.lotArrivals;
+		}
+		List<LedgerRecord> out = c.l.applyAll(account, rs, at, null);
+		if (next)
+		{
+			c.lastAt = at;
+			for (LedgerRecord r : out)
+			{
+				if (r instanceof MovementRecord)
+				{
+					c.writtenLots.put(((MovementRecord) r).getId(), (MovementRecord) r);
+				}
+			}
+			for (LedgerRecord r : rs)
+			{
+				c.noteChoice(r, at);
+				if (r instanceof FillRecord || r instanceof MovementRecord)
+				{
+					c.lastFact = r;
+					c.lastFactArrived = at;
+				}
+			}
+			return new Applied(c, out, ItemTags.voidedItems(c.l));
+		}
+		List<JournalLine> all = new ArrayList<>(lines);
+		all.addAll(linesOf(account, new ArrayList<>(new TreeSet<>(c.accounts)).indexOf(account), rs, at));
+		all.sort(BY_ARRIVAL);
+		Comp with = replay(new Gathered(c.accounts, c.items, all, new ArrayList<>(c.l.groups().values()), c.loadMicros), had, opt, new long[1]);
+		String why = c.l.state.cmdWhy, by = c.l.state.cmdBy;
+		List<LedgerRecord> made = new ArrayList<>();
+		for (String id : with.rec.orphanIds)
+		{
+			if (!ItemTags.isLegacy(had.results.get(id)))
+			{
+				made.add(VoidRecord.builder().transactionId(id).at(at).reason(why).by(by).build());
+			}
+		}
+		with.lots.forEach(m -> made.add(CHANGED.equals(m.getModifiedAt()) ? m.toBuilder().modifiedAt(at).build() : m));
+		made.addAll(with.rec.missing);
+		return new Applied(with, made, new HashMap<>());
+	}
+
+	/** A command's records as lines after all others of their arrival. */
+	static List<JournalLine> linesOf(String account, int order, List<? extends LedgerRecord> rs, long at)
+	{
+		List<JournalLine> out = new ArrayList<>();
+		for (LedgerRecord r : rs)
+		{
+			out.add(new JournalLine(account, order, new StoredRecord(Long.MAX_VALUE - rs.size() + out.size(), at, new int[0], r)));
+		}
+		return out;
 	}
 
 	/**
@@ -407,13 +980,12 @@ final class ComponentBuilder
 	 * a result refers to them, so whoever gets it needs them too. One written before has to say when it changed, or the site keeps
 	 * the version it has.
 	 */
-	private static List<MovementRecord> lotsToWrite(Ledger l, Map<String, StoredRecord> storedLots)
+	private static List<MovementRecord> lotsToWrite(Ledger l, Map<String, MovementRecord> storedLots)
 	{
 		List<MovementRecord> out = new ArrayList<>();
 		for (MovementRecord m : l.engineMovements())
 		{
-			StoredRecord line = storedLots.remove(m.getId());
-			MovementRecord was = line == null ? null : (MovementRecord) line.getRecord();
+			MovementRecord was = storedLots.remove(m.getId());
 			if (was == null)
 			{
 				out.add(m);
@@ -423,9 +995,8 @@ final class ComponentBuilder
 				out.add(m.toBuilder().modifiedAt(CHANGED).build());
 			}
 		}
-		for (StoredRecord line : storedLots.values())
+		for (MovementRecord was : storedLots.values())
 		{
-			MovementRecord was = (MovementRecord) line.getRecord();
 			if (!was.isDeleted())
 			{
 				out.add(was.toBuilder().deleted(true).modifiedAt(CHANGED).build()); // nothing makes it any more
@@ -461,33 +1032,54 @@ final class ComponentBuilder
 			|| (r instanceof MovementRecord && ((MovementRecord) r).getOrigin() == Origin.ENGINE));
 	}
 
-	/** A run of choices replayed together; a choice that no longer applies is skipped, as on its own. */
-	private static void applyRun(Ledger l, String account, List<LedgerRecord> run, long at, long[] skipped, Map<String, String> refused)
+	/**
+	 * A run of choices replayed together. One that can't apply changes nothing, as on its own, and waits. While one waits the others go one
+	 * by one: each of them can make it possible, and it mustn't matter then which ones come after.
+	 */
+	private static void applyRun(Ledger l, LastVersions v, String account, List<LedgerRecord> run, long at, Map<LedgerRecord, Refused> waiting)
 	{
-		if (run.isEmpty())
+		for (int i = 0; i < run.size(); )
 		{
-			return;
-		}
-		// (two versions of a choice can have the same arrival: the last one tells)
-		Map<String, LedgerRecord> last = new java.util.HashMap<>();
-		run.forEach(r -> last.put(((DecisionRecord) r).getId(), anyAccount(r)));
-		l.applyAll(account, run, at, (r, e) -> {
-			// refused before it changed anything: the line is skipped
-			skipped[0]++;
-			String id = ((DecisionRecord) r).getId();
-			if (anyAccount(r).equals(last.get(id)))
+			if (waiting.isEmpty())
 			{
-				refused.put(id, e.getMessage());
+				LedgerRecord[] stopped = {null};
+				try
+				{
+					l.applyAll(account, run.subList(i, run.size()), at, (r, e) ->
+					{
+						stopped[0] = r;
+						throw e;
+					});
+					break;
+				}
+				catch (LedgerException e)
+				{
+					if (stopped[0] == null)
+					{
+						throw e;
+					}
+					// (the ledger's copy of it can differ: it fills in the account)
+					while (!Edits.idOf(run.get(i)).equals(Edits.idOf(stopped[0])))
+					{
+						i++;
+					}
+					waiting.put(run.get(i++), new Refused(account, at, e));
+					log.debug("choice doesn't apply yet: {}", e.getMessage());
+				}
+				continue;
 			}
-			log.debug("choice no longer applies: {}", e.getMessage());
-		});
+			LedgerRecord r = run.get(i++);
+			try
+			{
+				l.apply(account, r, at);
+				tryAgain(l, v, waiting, at);
+			}
+			catch (LedgerException e)
+			{
+				waiting.put(r, new Refused(account, at, e));
+			}
+		}
 		run.clear();
-	}
-
-	/** (the ledger fills in the account a line lacks) */
-	private static DecisionRecord anyAccount(LedgerRecord r)
-	{
-		return ((DecisionRecord) r).toBuilder().account(null).build();
 	}
 
 	private static boolean relevant(EngineState.Held h, Set<String> accts, Set<Integer> items)
@@ -676,7 +1268,7 @@ final class ComponentBuilder
 		{
 			if (t.getState() == com.flippingutilities.v2.model.TradeState.ACTIVE)
 			{
-				state.hot.restoreChoice(t);
+				state.hot.restoreChoice(t, 0);
 			}
 		}
 		state.index.dropItems(c.accounts, c.items);
@@ -720,6 +1312,8 @@ final class ComponentBuilder
 			}
 		}
 		state.dirty.addAll(c.accounts);
+		state.notApplied.keySet().removeAll(c.choices);
+		state.notApplied.putAll(c.waiting);
 	}
 
 	/** Takes a journaled component run in: its books, then the merchant progress it changed. */
@@ -738,14 +1332,14 @@ final class ComponentBuilder
 	}
 
 	/** A command's choices, once journaled, in the hot ledger's record of choices. */
-	void restoreChoices(List<? extends LedgerRecord> rs)
+	void restoreChoices(List<? extends LedgerRecord> rs, long at)
 	{
 		for (LedgerRecord x : rs)
 		{
 			if (x instanceof DecisionRecord || x instanceof PolicyRecord || x instanceof TradeRecord
 				|| (x instanceof MovementRecord && ((MovementRecord) x).getOrigin() != Origin.ENGINE))
 			{
-				state.hot.restoreChoice(x);
+				state.hot.restoreChoice(x, at);
 			}
 		}
 	}
@@ -824,7 +1418,6 @@ final class ComponentBuilder
 		}
 		for (LedgerRecord o : out)
 		{
-			// (of what a run derives, only lots are written again under their id)
 			lines.add(StoredRecord.of(o instanceof MovementRecord ? c.lotArrives(((MovementRecord) o).getId(), at) : at, ItemTags.itemsOf(o, c.l, voided), o));
 		}
 		return lines;

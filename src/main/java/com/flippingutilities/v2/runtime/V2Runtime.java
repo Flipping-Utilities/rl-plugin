@@ -13,6 +13,7 @@ import com.flippingutilities.v2.migration.MigrationStatus;
 import com.flippingutilities.v2.migration.Migrator;
 import com.flippingutilities.v2.migration.OldStock;
 import com.flippingutilities.v2.model.AccountRecord;
+import com.flippingutilities.v2.model.DecisionOp;
 import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.GroupRecord;

@@ -89,13 +89,13 @@ public class RecalculationTest
 
 	// ------------------------------------------------------------------ the reference: every decision, one after the other
 
-	/** What each decision in force reserves, worked out for all of them in journal order. */
+	/** What each decision in force reserves, worked out for all of them in the order of their last edit. */
 	private static Map<String, List<Seg>> reference(Ledger l)
 	{
 		LedgerState state = l.state;
 		Map<String, List<Seg>> out = new LinkedHashMap<>();
 		Map<Src, List<long[]>> taken = new IdentityHashMap<>();
-		for (DecisionRecord d : state.decisions.values())
+		for (DecisionRecord d : state.inOrder())
 		{
 			Src target = l.decisionIndex.effective(d) ? l.sources.src(d.getRef()) : null;
 			List<Seg> res = new ArrayList<>();

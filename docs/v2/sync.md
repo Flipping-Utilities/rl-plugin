@@ -168,10 +168,11 @@ changing those. Rules (`LatestEdits`, `LedgerSync.keepLatestEdits`, before the p
   one's was set back: else the result would go up without its lot, and the site refuses it.
 - **Made and voided before it went up.** Such a result isn't sent. Its void is, in case an answer was lost and the site has it. The site
   answers `UNKNOWN_TRANSACTION` when it never had the result, and the void is dropped: the plugin relies on that code.
-- **Which results stand.** Only the account's writer replaces results, and what it calculates follows from the trades, fills and choices
-  alone. PCs with the same `ENGINE_VERSION` agree after one recalculation, whoever writes next. Until then a sale that found its
-  purchases in two steps can be two results where that happened and one where the account was calculated in one go: one flip more or
-  fewer, with the same units and profit. A PC whose plugin has an older engine version can bring its own results back when it writes.
+- **Which results stand.** Only the account's writer replaces results, and what it calculates follows from the last versions of the
+  trades, fills and choices alone (records.md §7, "Replay"), whoever writes next. A PC whose plugin has an older engine version can
+  bring its own results back when it writes.
+- **A kill in between.** What is still to do about pulled lines is in the folder before they are (`look`): the marks to look over, and
+  the check after voids or after a refused result was dropped. The next start goes on with it.
 
 **Recipes with several products** (a set taken apart: `co`, records.md 6.3) need record format 2 on the site (`schema` of its hello). An
 older site cuts them out of the choice and refuses the result. Until the hello says 2, the choice, its result, the lots it makes and
@@ -497,7 +498,7 @@ Checked against prices.osrs.cloud `origin/main` (2026-12-22): v2-only clients ne
   `SyncV2EngineTest` covers M1 and M3 over the stub, and no writer before a merge is reconciled (N2), no hourly flip of
   a foreign account, a stop after an incompatible round, and an offline stop's single release.
   An account with a new folder: `restored*`, `deleted*`, `rebuiltWithSyncOn`, `choicesStayAfterARebuild`, `anOrderInPartsStaysAfterARebuild`,
-  `anOrder1xFilledFurtherCountsOnce`,
+  `anOrder1xFilledFurtherCountsOnce`, `onlyOnePcMakesTheHistoryAgain`,
   `aRecipeOf1xTakenApartStaysApart`, `deletedOnTwoPcsAndRebuilt`, `crashBetweenTheRestoreAndThePull`,
   `aSwapTriedAgainOrUndoneIsPulledAgain`,
   `aDeletedAccountStaysDeleted`, `aDeletedAccountFrom1xStaysDeleted`, `deletedWhileItsLinesArrive`,
@@ -531,8 +532,6 @@ Checked against prices.osrs.cloud `origin/main` (2026-12-22): v2-only clients ne
 - Device identity: a cloned VM or disk image with the same host name and user keeps the same device id.
 - A site restore (`resync`) doesn't push again lines this PC holds as pulled (`@s`): a result another PC wrote goes up
   again only when that PC writes the account again.
-- Ties in arrival time replay in the site's kind order on a puller (m3): not fixed, it needs a per-batch sequence on the
-  wire.
 - Profile groups (`GroupRecord`) aren't synced (`GROUPS_READY` is false).
 - Signing in as another site user on the same PC: the pull cursor and the pushed offsets aren't per site user. The new
   user's accounts are refused as `ACCOUNT_OWNED_BY_OTHER_USER` until the first user releases them on the site, and lines

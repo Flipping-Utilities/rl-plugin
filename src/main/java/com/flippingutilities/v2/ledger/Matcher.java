@@ -30,12 +30,14 @@ final class Matcher
 	private final DecisionIndex decisionIndex;
 	private final Policies policies;
 	private final Transactions txs;
+	private final LegacyFreeze legacy;
 	/** Recipe decisions match through this matcher (their nodes take lots by causal FIFO). */
 	final RecipeMatcher recipes;
 
 	Matcher(LedgerState state, LotIndex lots, Sources sources, DecisionIndex decisionIndex, Policies policies,
-		Transactions txs)
+		Transactions txs, LegacyFreeze legacy)
 	{
+		this.legacy = legacy;
 		this.state = state;
 		this.lots = lots;
 		this.sources = sources;
@@ -265,7 +267,7 @@ final class Matcher
 				}
 			}
 		}
-		return out;
+		return legacy.unclaimed(s, out);
 	}
 
 	/** Regular matching of units [a, b) of an outflow: merch_next, then the sell pools by causal FIFO; then produced. */

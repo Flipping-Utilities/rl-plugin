@@ -1,9 +1,11 @@
 package com.flippingutilities.v2.runtime;
 
+import com.flippingutilities.v2.ledger.Edits;
 import com.flippingutilities.v2.ledger.LedgerEngine;
 import com.flippingutilities.v2.ledger.LiveTransactions;
 import com.flippingutilities.v2.ledger.StoredRecord;
 import com.flippingutilities.v2.model.AccountRecord;
+import com.flippingutilities.v2.model.DecisionOp;
 import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.Leg;
@@ -130,6 +132,12 @@ public final class LedgerSync implements SyncLedger
 	static final String SCHEMA = "schema";
 	/** The journal was looked over for marks and choices an older line of the site had replaced ({@link #keepLatestEdits}). */
 	static final String EDITS = "edits";
+	/** What is still to do about pulled lines in the journal: {@link #KEEP_EDITS}, {@link #CHECK}. */
+	static final String LOOK = "look";
+	/** {@link #keepLatestEdits}. */
+	private static final int KEEP_EDITS = 1;
+	/** {@link #verify}: there were voids, or a refused result was dropped. */
+	private static final int CHECK = 2;
 	/** The results were compared with what they are made from, once ({@link #verify}). */
 	static final String VERIFIED = "verified";
 	/** The format that knows recipes with several products. */
@@ -1093,12 +1101,24 @@ public final class LedgerSync implements SyncLedger
 					refusedLine(g.getAccount(), a, s, g, r, now, reload);
 				}
 			}
+			for (String hash : reload.keySet())
+			{
+				// saved with the line that is dropped: a client killed before the items are calculated again compares after its next pull
+				JsonObject section = touched.get(hash).store.state().section(SECTION);
+				section.addProperty(LOOK, look(section) | CHECK);
+				acct(hash, touched.get(hash)).dirty = true;
+			}
 			for (Map.Entry<String, AccountRuntime> e : touched.entrySet())
 			{
 				save(e.getValue(), acct(e.getKey(), e.getValue()));
 			}
 			return null;
 		})).join();
+		Runnable hook = reload.isEmpty() ? null : beforeReloadForTest;
+		if (hook != null)
+		{
+			hook.run();
+		}
 		for (Map.Entry<String, Set<Integer>> e : reload.entrySet())
 		{
 			reload(e.getKey(), e.getValue() == null ? Collections.emptySet() : e.getValue());
@@ -1555,6 +1575,8 @@ public final class LedgerSync implements SyncLedger
 
 	/** Test hook: runs on the sync thread between the look at pulled lines and their journaling. */
 	volatile Runnable beforeJournalForTest;
+	/** Test hook: runs after a refused result was dropped, before anything is calculated again. */
+	volatile Runnable beforeReloadForTest;
 
 	/**
 	 * Journals an account's pulled lines, in one ledger task with the look whether it is open here. Since the lines were read it can
@@ -1755,7 +1777,17 @@ public final class LedgerSync implements SyncLedger
 				AccountRuntime a = writable(hash);
 				if (a != null)
 				{
-					save(a, acct(hash, a));
+					Acct s = acct(hash, a);
+					// (on disk before the lines: a client killed in between looks at nothing new, one killed after them at all of them)
+					JsonObject section = a.store.state().section(SECTION);
+					int look = look(section) | (out.get(hash).isEmpty() ? 0 : KEEP_EDITS)
+						| (out.get(hash).stream().anyMatch(x -> x.getRecord() instanceof VoidRecord) ? CHECK : 0);
+					if (look != look(section))
+					{
+						section.addProperty(LOOK, look);
+						s.dirty = true;
+					}
+					save(a, s);
 				}
 			}
 			return out;
@@ -2106,12 +2138,34 @@ public final class LedgerSync implements SyncLedger
 	{
 		Set<String> look = new TreeSet<>(pulledInto);
 		pulledInto.removeAll(look);
-		look.addAll(runtime.read(() -> withoutFlag(EDITS)).join());
+		look.addAll(runtime.read(() ->
+		{
+			Set<String> out = withoutFlag(EDITS);
+			for (String hash : runtime.upgradedAccounts())
+			{
+				AccountRuntime a = runtime.accountRuntime(hash);
+				JsonObject section = a == null || !a.store.holdsLease() || a.store.isReadOnly() ? null : a.store.state().section(SECTION);
+				int left = section == null ? 0 : look(section);
+				if ((left & KEEP_EDITS) != 0)
+				{
+					out.add(hash);
+				}
+				if ((left & CHECK) != 0)
+				{
+					toVerify.add(hash);
+				}
+			}
+			return out;
+		}).join());
 		for (String hash : look)
 		{
 			keepLatestEdits(hash);
 		}
 		runtime.engine().settleRemote().join();
+		for (String hash : look)
+		{
+			looked(hash, KEEP_EDITS);
+		}
 		for (String hash : new ArrayList<>(toVerify))
 		{
 			if (isWriter(hash))
@@ -2134,6 +2188,27 @@ public final class LedgerSync implements SyncLedger
 			}
 		}
 		return out;
+	}
+
+	private static int look(JsonObject section)
+	{
+		return section.has(LOOK) ? section.get(LOOK).getAsInt() : 0;
+	}
+
+	/** This was done about the pulled lines ({@link #LOOK}). */
+	private void looked(String hash, int what)
+	{
+		runtime.read(() ->
+		{
+			AccountRuntime a = writable(hash);
+			JsonObject section = a == null ? null : a.store.state().section(SECTION);
+			if (section != null && (look(section) & what) != 0)
+			{
+				section.addProperty(LOOK, look(section) & ~what);
+				a.store.saveState();
+			}
+			return null;
+		}).join();
 	}
 
 	private void setFlag(String hash, String flag, int value)
@@ -2168,6 +2243,7 @@ public final class LedgerSync implements SyncLedger
 			return;
 		}
 		List<StoredRecord> voids = new ArrayList<>();
+		List<StoredRecord> looked = new ArrayList<>();
 		List<StoredRecord> again = runtime.read(() ->
 		{
 			AccountRuntime a = writable(hash);
@@ -2179,7 +2255,8 @@ public final class LedgerSync implements SyncLedger
 			if (!a.store.state().section(SECTION).has(EDITS) && cursors(a.store.state().section(SECTION), PUSHED).size() > 0)
 			{
 				// synced by a plugin that journaled them as they came
-				for (StoredRecord v : h.siteVoids)
+				looked.addAll(h.siteVoids);
+				for (StoredRecord v : looked)
 				{
 					int[] items = h.itemsOf(v.getRecord());
 					if (items.length > 0)
@@ -2188,11 +2265,23 @@ public final class LedgerSync implements SyncLedger
 					}
 				}
 			}
-			h.siteVoids.clear();
-			List<LatestEdits.Again> over = h.edits.overruled();
-			if (a.store.state().section(SECTION).has(SCHEMA) && over.stream().anyMatch(x -> needsProducts(x.record)))
+			else
 			{
-				oldSiteAnswered(a, "a recipe came back cut");
+				h.siteVoids.clear();
+			}
+			List<LatestEdits.Again> over = h.edits.overruled();
+			if (a.store.state().section(SECTION).has(SCHEMA) && over.stream().anyMatch(x -> x.cut && needsProducts(x.record)))
+			{
+				if (cursors(a.store.state().section(SECTION), PUSHED).size() > 0)
+				{
+					oldSiteAnswered(a, "a recipe came back cut");
+				}
+				else
+				{
+					// nothing went up from here yet: an older plugin left them so. As edited now, or the site keeps the one it has, and
+					// refuses the results that sell what they make
+					over.replaceAll(x -> x.cut && needsProducts(x.record) ? editedNow(x) : x);
+				}
 			}
 			return lines(over);
 		}).join();
@@ -2217,7 +2306,27 @@ public final class LedgerSync implements SyncLedger
 			log.info("sync v2: {}: the site had {} marks or choices older than the player's, or cut short; they stay as they were", hash,
 				again.size());
 		}
+		if (!looked.isEmpty())
+		{
+			// (once they are written: after a failure the next round finds them again)
+			runtime.read(() ->
+			{
+				AccountRuntime a = writable(hash);
+				if (a != null)
+				{
+					hashesOf(hash, a, Long.MAX_VALUE).siteVoids.removeAll(looked);
+				}
+				return null;
+			}).join();
+		}
 		setFlag(hash, EDITS, 1);
+	}
+
+	/** The choice, newer than every copy of this version of it. */
+	private static LatestEdits.Again editedNow(LatestEdits.Again x)
+	{
+		return new LatestEdits.Again(((DecisionRecord) x.record).toBuilder()
+			.modifiedAt(com.flippingutilities.v2.ledger.Edits.changedAt(x.record) + 1).build(), x.items, true);
 	}
 
 	private List<StoredRecord> lines(List<LatestEdits.Again> again)
@@ -2271,8 +2380,7 @@ public final class LedgerSync implements SyncLedger
 				Hashes h = hashesOf(hash, a, Long.MAX_VALUE);
 				for (LatestEdits.Again x : h.edits.choices(LedgerSync::needsProducts))
 				{
-					out.add(new LatestEdits.Again(((DecisionRecord) x.record).toBuilder()
-						.modifiedAt(LatestEdits.changedAt(x.record) + 1).build(), x.items));
+					out.add(editedNow(x));
 				}
 				Set<Long> results = new HashSet<>(s.refused);
 				results.addAll(s.later);
@@ -2322,7 +2430,9 @@ public final class LedgerSync implements SyncLedger
 		boolean again = toVerify.remove(hash);
 		LiveTransactions<long[]> live = new LiveTransactions<>();
 		Map<String, Long> sold = new HashMap<>();
-		Map<String, Boolean> unusable = new HashMap<>();
+		// the last word on each sale: when it was marked, and 1 when it doesn't count; by choice, the sale it deletes
+		Map<String, long[]> marks = new HashMap<>();
+		Map<String, DecisionRecord> deletions = new HashMap<>();
 		List<String> journals = new ArrayList<>();
 		int[] journal = {0};
 		int[] month = {0};
@@ -2397,10 +2507,15 @@ public final class LedgerSync implements SyncLedger
 					else if (r instanceof TradeRecord && !((TradeRecord) r).isBuy())
 					{
 						TradeRecord t = (TradeRecord) r;
-						if (t.isExcluded() || t.isDeleted())
+						long at = Edits.markedAt(t);
+						if (at > 0 && at >= marks.getOrDefault(t.getId(), new long[2])[0])
 						{
-							unusable.put(t.getId(), true);
+							marks.put(t.getId(), new long[]{at, t.isExcluded() || t.isDeleted() ? 1 : 0});
 						}
+					}
+					else if (r instanceof DecisionRecord && ((DecisionRecord) r).getOp() == DecisionOp.DELETE_TRADE)
+					{
+						deletions.merge(((DecisionRecord) r).getId(), (DecisionRecord) r, (x, y) -> Edits.changedAt(x) > Edits.changedAt(y) ? x : y);
 					}
 				});
 				if (stoppedAt[0] >= 0)
@@ -2423,9 +2538,10 @@ public final class LedgerSync implements SyncLedger
 			profit += x[0];
 			covered += x[1];
 		}
+		deletions.values().stream().filter(DecisionRecord::isActive).forEach(d -> sold.remove(d.getTradeId()));
 		for (Map.Entry<String, Long> e : sold.entrySet())
 		{
-			units += unusable.containsKey(e.getKey()) ? 0 : e.getValue();
+			units += marks.containsKey(e.getKey()) && marks.get(e.getKey())[1] == 1 ? 0 : e.getValue();
 		}
 		long shown = runtime.engine().totals(0, Long.MAX_VALUE, Collections.singleton(hash)).join().getTotal().getProfit();
 		long[] missing = runtime.engine().snapshot().getUnresolved().get(hash);
@@ -2439,6 +2555,7 @@ public final class LedgerSync implements SyncLedger
 			runtime.engine().settleRemote().join();
 		}
 		setFlag(hash, VERIFIED, same ? 1 : 2);
+		looked(hash, CHECK);
 		verifyAfter.put(hash, System.nanoTime() + 20 * (System.nanoTime() - t0));
 	}
 
@@ -2575,7 +2692,7 @@ public final class LedgerSync implements SyncLedger
 	{
 		JsonObject out = section.deepCopy();
 		for (String key : new String[]{PULL, OVERTAKEN, PUSHED, PUSHED_DERIVED, ACKED, RETRY, REFUSED, KEEP, KEEP_SET, KEEP_NOT, PLAYED_SCAN,
-			REPAIRS, LATER, SCHEMA, EDITS, VERIFIED,
+			REPAIRS, LATER, SCHEMA, EDITS, LOOK, VERIFIED,
 			JournalLedgerStore.DEAD})
 		{
 			out.remove(key);

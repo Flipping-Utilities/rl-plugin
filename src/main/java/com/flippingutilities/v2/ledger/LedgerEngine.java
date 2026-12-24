@@ -82,8 +82,9 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 public final class LedgerEngine implements AutoCloseable
 {
-	/** Bump when derived state written by an older engine must be rebuilt. 2: repairs write the lots recipes make. 4: the months count each sale once. */
-	public static final int ENGINE_VERSION = 4;
+	/** Bump when derived state written by an older engine must be rebuilt. 2: repairs write the lots recipes make. 4: the months count each sale once.
+	 * 5: results depend on the last version of every record. */
+	public static final int ENGINE_VERSION = 5;
 
 	static final String STUB_RECALC = "recalculation on a book seeded";
 
@@ -490,7 +491,7 @@ public final class LedgerEngine implements AutoCloseable
 					affected.addAll(g.getMembers());
 					affected.addAll(graph.cluster(g.getMembers()));
 					graph.noteGroup(g);
-					state.hot.restoreChoice(g);
+					state.hot.restoreChoice(g, s.getArrivedAt());
 					affected.addAll(graph.cluster(affected));
 				}
 			}
@@ -643,7 +644,7 @@ public final class LedgerEngine implements AutoCloseable
 				LedgerRecord r = s.getRecord();
 				if (r instanceof DecisionRecord || r instanceof PolicyRecord || r instanceof AccountRecord)
 				{
-					state.hot.restoreChoice(r);
+					state.hot.restoreChoice(r, s.getArrivedAt());
 					// account records (freeze cutover) and choices on no item concern the whole account
 					if (r instanceof AccountRecord || s.getItems().length == 0)
 					{
@@ -652,7 +653,7 @@ public final class LedgerEngine implements AutoCloseable
 				}
 				else if (r instanceof TradeRecord || (r instanceof MovementRecord && ((MovementRecord) r).getOrigin() != Origin.ENGINE))
 				{
-					state.hot.restoreChoice(r);
+					state.hot.restoreChoice(r, s.getArrivedAt());
 				}
 				else if (ItemTags.isLegacy(r) && ItemTags.legless((TransactionRecord) r))
 				{
@@ -1325,7 +1326,7 @@ public final class LedgerEngine implements AutoCloseable
 		@lombok.Getter
 		final String account;
 		@lombok.Getter
-		final List<LedgerRecord> records;
+		List<LedgerRecord> records;
 		final int[] hint;
 		/** What the group does (null until prepared, or when the ledger refused it). */
 		@lombok.Getter
@@ -1345,6 +1346,8 @@ public final class LedgerEngine implements AutoCloseable
 		Set<Integer> comp;
 		int[] tag;
 		boolean wide;
+		/** The component before the group's choices, and with them. */
+		Comp was;
 		Comp c;
 		State before;
 		State after;

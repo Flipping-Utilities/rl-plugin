@@ -225,6 +225,26 @@ public final class FakeSyncServer
 		store(d, "t:" + tradeId, bare);
 	}
 
+	/** So many of the next results are refused, as if others held their units. */
+	public volatile int refuseResults;
+
+	/** The site voids about one in {@code n} of the account's results, as it did when it replaced the fills they were on. */
+	public synchronized List<VoidRecord> voidSome(String user, String account, java.util.Random rnd, int n)
+	{
+		UserData d = data(user);
+		List<VoidRecord> out = new ArrayList<>();
+		for (TransactionRecord x : new ArrayList<>(d.txns.values()))
+		{
+			if (!d.voided.contains(x.getId()) && account.equals(x.getAccount()) && x.getMethod() == Method.V2 && rnd.nextInt(n) == 0)
+			{
+				VoidRecord v = VoidRecord.builder().transactionId(x.getId()).at(clock.getAsLong()).reason("sync").build();
+				end(d, x.getId(), v, null, new ArrayList<>());
+				out.add(v);
+			}
+		}
+		return out;
+	}
+
 	private void refuseOld() throws SyncException
 	{
 		if (needsProtocol != 0 && !SyncWire.PROTOCOLS.contains(needsProtocol))
@@ -314,6 +334,8 @@ public final class FakeSyncServer
 		/** What the site stores and returns: the pushed JSON, unknown keys (the journal's @a, @i) included. */
 		com.google.gson.JsonObject json;
 		long rev;
+		/** When it was written here: its edit counts as at most an hour later, also once the clock has passed that. */
+		long at;
 	}
 
 	private static final class Lease
@@ -362,6 +384,7 @@ public final class FakeSyncServer
 		s.record = r;
 		s.json = json;
 		s.rev = ++d.rev;
+		s.at = clock.getAsLong();
 	}
 
 	/** The JSON of the record being applied (push), stored with it. */
@@ -658,7 +681,7 @@ public final class FakeSyncServer
 			pushing = cutCopy(pushing);
 			r = HttpSyncTransport.decode(pushing.deepCopy()).getRecord();
 		}
-		else if (r instanceof DecisionRecord && old != null && !old.json.equals(pushing) && editedAt(old.json) == editedAt(pushing))
+		else if (r instanceof DecisionRecord && old != null && !old.json.equals(pushing) && editedAt(old.json, false, old.at) == editedAt(pushing))
 		{
 			if (cutCopy(old.json).equals(pushing))
 			{
@@ -685,7 +708,7 @@ public final class FakeSyncServer
 				return SyncResult.rejected(r.kind(), id, problem, null); // not "merged": the lot goes again when this PC writes
 			}
 		}
-		if (old != null && !lot && editedAt(pushing, movement) <= editedAt(old.json, movement))
+		if (old != null && !lot && editedAt(pushing, movement, clock.getAsLong()) <= editedAt(old.json, movement, old.at))
 		{
 			return new SyncResult(r.kind(), id, SyncResult.MERGED, null, null, Collections.emptyList());
 		}
@@ -710,13 +733,14 @@ public final class FakeSyncServer
 
 	private long editedAt(com.google.gson.JsonObject o)
 	{
-		return editedAt(o, false);
+		return editedAt(o, false, clock.getAsLong());
 	}
 
-	private long editedAt(com.google.gson.JsonObject o, boolean mtOnly)
+	/** (merge.ts clampMt) */
+	private static long editedAt(com.google.gson.JsonObject o, boolean mtOnly, long writtenAt)
 	{
 		long at = o.has("mt") ? o.get("mt").getAsLong() : !mtOnly && o.has("a") ? o.get("a").getAsLong() : 0;
-		return Math.min(at, clock.getAsLong() + 3_600_000L);
+		return Math.min(at, writtenAt + 3_600_000L);
 	}
 
 	/** merge.ts mergeTradeRecord: the fuller offer's facts, the later edit's user fields, everything else kept. */
@@ -744,7 +768,7 @@ public final class FakeSyncServer
 		boolean facts = t.getFilledQty() != old.getFilledQty() ? t.getFilledQty() > old.getFilledQty()
 			: ended != had ? ended : t.getUpdatedAt() > old.getUpdatedAt();
 		pick(out, facts ? b : a, facts ? a : b, true, "f", "sp", "st", "u", "q", "p", "tk", "sl");
-		boolean user = (b.has("mt") ? editedAt(b) : 0) > (a.has("mt") ? editedAt(a) : 0);
+		boolean user = (b.has("mt") ? editedAt(b) : 0) > (a.has("mt") ? editedAt(a, false, prev.at) : 0);
 		pick(out, user ? b : a, null, false, "n", "x", "del", "pl", "mt");
 		pick(out, a, b, true, "src");
 		out.addProperty("c", Math.min(old.getCreatedAt(), t.getCreatedAt()));
@@ -865,6 +889,11 @@ public final class FakeSyncServer
 			if (problem != null)
 			{
 				return SyncResult.rejected("x", id, problem, null);
+			}
+			if (refuseResults > 0)
+			{
+				refuseResults--;
+				return SyncResult.rejected("x", id, SyncResult.OVER_ALLOCATED, null);
 			}
 		}
 		String lots = x.getMethod() == Method.LEGACY ? null : lotProblem(d, x);

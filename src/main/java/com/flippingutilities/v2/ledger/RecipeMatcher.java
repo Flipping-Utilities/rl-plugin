@@ -83,6 +83,10 @@ final class RecipeMatcher
 	{
 		RecipeBatch batch = RecipeBatch.of(d);
 		boolean made = batch != null ? batches(d, batch, sale, a, b) : tree(d, sale, a, b);
+		if (made)
+		{
+			state.recipeMade(sale);
+		}
 		if (!made && state.strictRecipes.contains(d.getId()) && sale.ref.equals(d.getRef()) && !sameAnswerMade(d, sale))
 		{
 			// the decision being made now: refused (decision-time validation)
@@ -663,6 +667,7 @@ final class RecipeMatcher
 		Book b = sources.book(state.scopeOf(craft.account), craft.item);
 		craft.book = b;
 		b.srcs.add(craft);
+		state.newLot(craft);
 		craft.basePool = policies.resolvePool(craft);
 		Seg seg = new Seg(craft, 0, craft.qty, craft.inflow ? craft.basePool : null, craft.orderTime);
 		craft.segs.add(seg);
