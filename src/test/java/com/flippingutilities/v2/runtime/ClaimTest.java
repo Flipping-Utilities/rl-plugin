@@ -462,6 +462,7 @@ public class ClaimTest extends MultiClientFixture
 			assertEquals("stopped before rename " + i, null, wrong);
 		}
 		v1Seen.clear();
+		v1MayChange(f); // written again from its copy
 	}
 
 	/** A restore changes the history, not whose file it is. */
