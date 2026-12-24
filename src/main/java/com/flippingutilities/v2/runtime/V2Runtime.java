@@ -6765,8 +6765,7 @@ public final class V2Runtime implements AutoCloseable
 			}
 		});
 		Map<String, TradeRecord> lastCarried = new LinkedHashMap<>();
-		Map<String, com.flippingutilities.v2.model.FillRecord> lastFill = new HashMap<>();
-		Map<String, long[]> range = new HashMap<>();
+		Map<String, List<StoredRecord>> parts = new HashMap<>();
 		Map<String, int[]> items = new HashMap<>();
 		List<StoredRecord> out = new ArrayList<>();
 		for (StoredRecord s : facts)
@@ -6794,10 +6793,7 @@ public final class V2Runtime implements AutoCloseable
 				}
 				else
 				{
-					long[] rg = range.computeIfAbsent(f.getTradeId(), k -> new long[]{Long.MAX_VALUE, Long.MIN_VALUE});
-					rg[0] = Math.min(rg[0], f.getAtMin());
-					rg[1] = Math.max(rg[1], f.getAtMax());
-					lastFill.put(f.getTradeId(), f);
+					parts.computeIfAbsent(f.getTradeId(), k -> new ArrayList<>()).add(s);
 				}
 			}
 			else if (have.add(LedgerSync.hash(r)))
@@ -6818,20 +6814,8 @@ public final class V2Runtime implements AutoCloseable
 			long qty = c.getFilledQty() - b.getFilledQty();
 			if (qty > 0)
 			{
-				long[] rg = range.get(c.getId());
-				com.flippingutilities.v2.model.FillRecord lf = lastFill.get(c.getId());
-				out.add(StoredRecord.of(now, it, com.flippingutilities.v2.model.FillRecord.builder()
-					.tradeId(c.getId())
-					.seq(nextSeq.getOrDefault(c.getId(), 0))
-					.account(c.getAccount())
-					.itemId(c.getItemId())
-					.buy(c.isBuy())
-					.qty(qty)
-					.spent(Math.max(0, c.getSpent() - b.getSpent()))
-					.atMin(rg == null ? c.getUpdatedAt() : rg[0])
-					.atMax(rg == null ? c.getUpdatedAt() : rg[1])
-					.quality(lf == null ? Quality.LIVE : lf.getQuality())
-					.build()));
+				out.addAll(missingParts(c, qty, Math.max(0, c.getSpent() - b.getSpent()), parts.getOrDefault(c.getId(), Collections.emptyList()),
+					nextSeq.getOrDefault(c.getId(), 0), StoredRecord.of(now, it, c)));
 			}
 		}
 		if (!out.isEmpty())
@@ -6840,6 +6824,44 @@ public final class V2Runtime implements AutoCloseable
 			engine.settleRemote().join();
 		}
 		return out.size();
+	}
+
+	/**
+	 * The units the 1.x file lacks of an order that went on in 2.0: its last fills, each with its own time, arrival and number, so
+	 * that a sale of several days stays on its days, and osrs.cloud has the same lines. The first of them is cut when the file has
+	 * some of its units. One fill for all when they don't add up.
+	 *
+	 * @param at when and with which items a new line is written
+	 */
+	static List<StoredRecord> missingParts(TradeRecord c, long qty, long spent, List<StoredRecord> parts, int seq, StoredRecord at)
+	{
+		List<StoredRecord> byNumber = new ArrayList<>(parts);
+		byNumber.sort(java.util.Comparator.comparingInt(s -> ((FillRecord) s.getRecord()).getSeq()));
+		java.util.LinkedList<StoredRecord> last = new java.util.LinkedList<>();
+		long units = qty;
+		long paid = spent;
+		for (int i = byNumber.size() - 1; i >= 0 && units > 0 && paid >= 0; i--)
+		{
+			FillRecord f = (FillRecord) byNumber.get(i).getRecord();
+			last.addFirst(byNumber.get(i));
+			if (f.getQty() >= units)
+			{
+				List<StoredRecord> out = new ArrayList<>();
+				for (StoredRecord s : last)
+				{
+					FillRecord.FillRecordBuilder x = ((FillRecord) s.getRecord()).toBuilder().seq(seq + out.size());
+					out.add(StoredRecord.of(s.getArrivedAt(), s.getItems(), (out.isEmpty() ? x.qty(units).spent(paid) : x).build()));
+				}
+				return out;
+			}
+			units -= f.getQty();
+			paid -= f.getSpent();
+		}
+		long from = byNumber.stream().mapToLong(s -> ((FillRecord) s.getRecord()).getAtMin()).min().orElse(c.getUpdatedAt());
+		long to = byNumber.stream().mapToLong(s -> ((FillRecord) s.getRecord()).getAtMax()).max().orElse(c.getUpdatedAt());
+		Quality q = byNumber.isEmpty() ? Quality.LIVE : ((FillRecord) byNumber.get(byNumber.size() - 1).getRecord()).getQuality();
+		return Collections.singletonList(StoredRecord.of(at.getArrivedAt(), at.getItems(), FillRecord.builder().tradeId(c.getId()).seq(seq)
+			.account(c.getAccount()).itemId(c.getItemId()).buy(c.isBuy()).qty(qty).spent(spent).atMin(from).atMax(to).quality(q).build()));
 	}
 
 	// ------------------------------------------------------------------ escape hatch

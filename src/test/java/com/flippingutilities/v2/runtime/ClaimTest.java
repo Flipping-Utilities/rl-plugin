@@ -400,6 +400,70 @@ public class ClaimTest extends MultiClientFixture
 			.atMin(t.getUpdatedAt()).atMax(t.getUpdatedAt()).quality(Quality.LIVE).build();
 	}
 
+	/**
+	 * An order whose first units are recorded already, in two parts, and some not yet: the claim, the undo and a restart in between
+	 * keep each part once, and the next ones follow them.
+	 */
+	@Test
+	public void anOrderRecordedInPartsRunsMeanwhile() throws Exception
+	{
+		file(9005);
+		expected();
+		Client w = waiting();
+		w.rt.onLogin(A, NEW, now.addAndGet(60_000));
+		await("open", () -> w.rt.upgraded(A));
+		long placed = now.get();
+		w.rt.observe(A, running(10, TradeState.ACTIVE, placed), now.get(), now.get(), Quality.LIVE).join();
+		soon();
+		w.rt.observe(A, running(25, TradeState.ACTIVE, placed), now.get(), now.get(), Quality.LIVE).join();
+		soon();
+		assertEquals("two parts", Arrays.asList(10L, 15L), parts(w, "running"));
+		w.rt.observe(A, running(40, TradeState.ACTIVE, placed), now.get(), now.get(), Quality.LIVE).join();
+		w.rt.claim(old + ".json", A).join();
+		assertEquals("claimed", Arrays.asList(10L, 15L, 15L), parts(w, "running"));
+		w.rt.observe(A, running(60, TradeState.ACTIVE, placed), now.addAndGet(60_000), now.get(), Quality.LIVE).join();
+		now.addAndGet(20 * 60_000);
+		settle();
+		assertEquals("goes on", Arrays.asList(10L, 15L, 15L, 20L), parts(w, "running"));
+		w.rt.observe(A, running(65, TradeState.ACTIVE, placed), now.addAndGet(60_000), now.get(), Quality.LIVE).join();
+		close(w);
+		Client again = client();
+		await("opened again", () -> again.rt.upgraded(A));
+		again.rt.unclaim(A).join();
+		assertEquals("undone", Long.valueOf(65), filled(again.rt, A).get("running"));
+		again.rt.onLogin(A, NEW, now.addAndGet(60_000));
+		again.rt.observe(A, running(100, TradeState.COMPLETE, placed), now.get(), now.get(), Quality.LIVE).join();
+		again.rt.onLogout(A);
+		settle();
+		assertEquals(Collections.singletonMap("running", 100L), filled(again.rt, A));
+		assertEquals(Arrays.asList(10L, 15L, 15L, 20L, 5L, 35L), parts(again, "running"));
+	}
+
+	private void soon() throws Exception
+	{
+		now.addAndGet(90_000);
+		settle(); // what every two seconds does
+	}
+
+	/** An order's fill records, in the order they were made. */
+	private static List<Long> parts(Client w, String order)
+	{
+		Map<Integer, Long> bySeq = new java.util.TreeMap<>();
+		w.rt.read(() ->
+		{
+			w.rt.profile().account(A).loadAll(e ->
+			{
+				if (e.getRecord() instanceof FillRecord && ((FillRecord) e.getRecord()).getTradeId().equals(order))
+				{
+					FillRecord f = (FillRecord) e.getRecord();
+					assertEquals("written once", null, bySeq.put(f.getSeq(), f.getQty()));
+				}
+			});
+			return null;
+		}).join();
+		return new ArrayList<>(bySeq.values());
+	}
+
 	/** An order that ran in 2.0 when the file was claimed goes on, and is whole after the claim was undone too. */
 	@Test
 	public void anOrderThatRunsMeanwhile() throws Exception
