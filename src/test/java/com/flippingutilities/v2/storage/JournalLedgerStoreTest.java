@@ -126,6 +126,15 @@ public class JournalLedgerStoreTest
 			assertEquals("a line of it is gone", Optional.empty(), s.loadDerived(ACC));
 			s.saveDerived(ACC, full(pos));
 		}
+		clock.addAndGet(2 * month);
+		try (ProfileStore p = new ProfileStore(root, options(clock)))
+		{
+			JournalLedgerStore s = new JournalLedgerStore(p);
+			assertTrue("nothing was added since", s.loadDerived(ACC).isPresent());
+			s.append(ACC, Collections.singletonList(StoredRecord.of(T0, null, trade("c", 4151, true, 1, 10, T0))));
+			assertEquals("past the position, in a month the engine reads choices of only", Optional.empty(), s.loadDerived(ACC));
+			clock.addAndGet(-2 * month);
+		}
 		try (ProfileStore p = new ProfileStore(root, options(clock)))
 		{
 			assertTrue(new JournalLedgerStore(p).loadDerived(ACC).isPresent());
