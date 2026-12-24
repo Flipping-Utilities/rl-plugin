@@ -4,6 +4,7 @@ import com.flippingutilities.v2.model.Leg;
 import com.flippingutilities.v2.model.Pool;
 import com.flippingutilities.v2.model.Tax;
 import com.flippingutilities.v2.model.TradeRecord;
+import com.flippingutilities.v2.model.TradeState;
 import com.flippingutilities.v2.model.TransactionRecord;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -197,8 +198,8 @@ final class SnapshotPublisher
 		}
 		Map<String, long[]> unresolved = new TreeMap<>();
 		Map<String, Map<Integer, long[]>> activity = new TreeMap<>();
-		Map<String, Long> oldVersions = new TreeMap<>();
 		int hotMonth = IndexMath.epochMonth(state.hotStart);
+		Map<String, Long> oldVersions = new TreeMap<>(state.index.acrossVersions(hotMonth));
 		for (Map.Entry<Long, long[]> e : state.index.rows.entrySet())
 		{
 			long[] v = e.getValue();
@@ -233,7 +234,8 @@ final class SnapshotPublisher
 			Collections.unmodifiableMap(holdingsView), Collections.unmodifiableList(session), CopyOnReadMap.of(sessionTotals),
 			CopyOnReadMap.of(unresolved), Collections.unmodifiableList(state.hot.suggestions()),
 			Collections.unmodifiableList(recent), Collections.unmodifiableMap(activityView), state.answers(),
-			lastPrices(priceItems, lastByItem, lastFlipByItem), state.hotStart, Collections.unmodifiableMap(oldVersions));
+			lastPrices(priceItems, lastByItem, lastFlipByItem), state.hotStart, Collections.unmodifiableMap(oldVersions),
+			selling());
 		state.snapshot = s;
 		for (Consumer<LedgerSnapshot> l : state.listeners)
 		{
@@ -248,6 +250,20 @@ final class SnapshotPublisher
 			}
 		}
 		return s;
+	}
+
+	/** One that hasn't sold since before the hot window isn't waited for: its account may never be seen again, nor its end. */
+	private Set<String> selling()
+	{
+		Set<String> out = new HashSet<>();
+		for (TradeRecord t : state.hot.trades().values())
+		{
+			if (!t.isBuy() && t.getState() == TradeState.ACTIVE && !t.isDeleted() && t.getUpdatedAt() >= state.hotStart)
+			{
+				out.add(t.getId());
+			}
+		}
+		return Collections.unmodifiableSet(out);
 	}
 
 	/**

@@ -5896,4 +5896,151 @@ public class MultiPcSyncTest
 			}
 		}
 	}
+
+	private static final int THREE = 6687, FOUR = 6685;
+
+	/** One more part of the running sale {@code id}. */
+	private void soldPart(Pc p, String hash, String id, int seq, long qty, long filled, long placed, boolean last)
+	{
+		long at = site.now();
+		p.rt.engine().append(hash, Arrays.asList(TradeRecord.builder().id(id).account(hash).itemId(FOUR).buy(false).slot(1).totalQty(last ? filled : 9_999)
+				.filledQty(filled).spent(filled * 9_000).state(last ? TradeState.COMPLETE : TradeState.ACTIVE).createdAt(placed).updatedAt(at).source("plugin").build(),
+			FillRecord.builder().tradeId(id).seq(seq).account(hash).itemId(FOUR).buy(false).qty(qty).spent(qty * 9_000).atMin(at).atMax(at)
+				.quality(Quality.LIVE).build())).join();
+		site.advanceQuietly(1_000);
+	}
+
+	/** A decant sold in parts, answered on either PC while it sells, the player changing PCs, with rounds and losses in between. */
+	@Test
+	public void recipesOfASaleInParts() throws Exception
+	{
+		String suffix = folderSuffix;
+		for (int seed = 1; seed <= Integer.getInteger("v2.recipes.runs", 25); seed++)
+		{
+			Random rnd = new Random(seed);
+			folderSuffix = String.valueOf(folderRun++);
+			onePlaysTwoHaveIt(2_000 + folderRun);
+			String hash = h(NEW_FOLDER);
+			StringBuilder story = new StringBuilder("seed " + seed);
+			try
+			{
+				boolean co = rnd.nextInt(3) == 0;
+				com.flippingutilities.v2.ledger.RecipeCatalog.Template t = co
+					? new com.flippingutilities.v2.ledger.RecipeCatalog.Template("r", FOUR, 3, Collections.singletonList(
+						new com.flippingutilities.v2.ledger.RecipeCatalog.Component(THREE, 4)), 7, Collections.singletonList(
+						new com.flippingutilities.v2.ledger.RecipeCatalog.CoProduct(229, 1, 5)), 1_000)
+					: new com.flippingutilities.v2.ledger.RecipeCatalog.Template("r", FOUR, 3, Collections.singletonList(
+						new com.flippingutilities.v2.ledger.RecipeCatalog.Component(THREE, 4)), 0);
+				trades(one, hash, THREE, true, 30 + rnd.nextInt(80), 6_000 + rnd.nextInt(99), site.now());
+				trades(one, hash, THREE, true, 30 + rnd.nextInt(80), 6_000 + rnd.nextInt(99), site.now());
+				String sale = UUID.randomUUID().toString();
+				long placed = site.now();
+				int parts = 3 + rnd.nextInt(4), answered = rnd.nextInt(parts);
+				List<Long> sold = new ArrayList<>();
+				List<DecisionRecord> ds = new ArrayList<>();
+				long filled = 0;
+				Pc p = one;
+				for (int i = 0; i < parts; i++)
+				{
+					long q = 1 + rnd.nextInt(30);
+					sold.add(q);
+					filled += q;
+					soldPart(p, hash, sale, i, q, filled, placed, i == parts - 1);
+					story.append(" part").append(q);
+					if (i == answered)
+					{
+						if (rnd.nextBoolean())
+						{
+							settle();
+							story.append(" settled");
+						}
+						Pc by = rnd.nextBoolean() || co ? p : other(p);
+						for (int k = 0; k <= i; k++)
+						{
+							if (by.rt.snapshot() != null && (by == p || units(by, hash) > 0))
+							{
+								ds.add(com.flippingutilities.v2.ledger.RecipeCatalog.decision(UUID.randomUUID().toString(), hash, t, "f:" + sale + ":" + k, 0,
+									sold.get(k), site.now()).toBuilder().modifiedAt(site.now()).build());
+							}
+						}
+						try
+						{
+							by.rt.engine().applyAll(hash, ds, FOUR).join();
+							story.append(" answered-").append(by.name);
+						}
+						catch (java.util.concurrent.CompletionException e)
+						{
+							ds.clear();
+							story.append(" not-answered");
+						}
+						site.advanceQuietly(1_000);
+					}
+					int op = rnd.nextInt(6);
+					if (op == 0)
+					{
+						p.tick();
+						other(p).tick();
+						story.append(" tick");
+					}
+					else if (op == 1)
+					{
+						settle();
+						story.append(" settle");
+					}
+					else if (op == 2)
+					{
+						p.net.loseDerivedAnswer = true;
+						p.tick();
+						story.append(" lost");
+					}
+					else if (op == 3)
+					{
+						p.net.offline = false;
+						p.logout(hash);
+						settle();
+						site.advance(1_000);
+						p = other(p);
+						p.login(hash, player);
+						settle();
+						story.append(" pc-").append(p.name);
+					}
+					site.advanceQuietly(60_000 * rnd.nextInt(20));
+				}
+				for (Pc q : Arrays.asList(one, other))
+				{
+					q.net.offline = false;
+					q.net.loseDerivedAnswer = false;
+				}
+				settle();
+				site.advance(3_700_000);
+				settle();
+				check("in the end");
+				if (!ds.isEmpty() && rnd.nextInt(3) == 0)
+				{
+					List<DecisionRecord> back = new ArrayList<>();
+					ds.forEach(d -> back.add(d.toBuilder().revertedAt(site.now()).modifiedAt(site.now()).build()));
+					p.rt.engine().applyAll(hash, back, FOUR).join();
+					settle();
+					check("undone");
+					story.append(" undone");
+				}
+				// the leftover units sell
+				trades(p, hash, FOUR, false, 2, 8_000, site.now());
+				settle();
+				check("the rest sold");
+				for (Pc q : Arrays.asList(one, other))
+				{
+					assertEquals(q + " as calculated fresh", calculatedFresh(q, hash), calculated(q, hash));
+				}
+				assertEquals(lots(one, hash), lots(other, hash));
+				assertNull("no repair", one.rt.read(() -> one.rt.profile().account(hash).state().section("sync").get("repairs")).join());
+			}
+			catch (Exception | AssertionError e)
+			{
+				throw new AssertionError(story + ": " + e.getMessage(), e);
+			}
+			startOver();
+		}
+		folderSuffix = suffix;
+	}
 }

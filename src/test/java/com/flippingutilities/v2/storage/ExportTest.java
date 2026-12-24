@@ -205,7 +205,8 @@ public class ExportTest
 			String withVoided = csv(s, CsvExporter.Kind.TRANSACTIONS, null, null, true);
 			assertEquals(7, withVoided.split("\r\n").length);
 			assertTrue(withVoided.contains(",f5-x,flip,v2,105,2,2,200,300,0,0,100,"));
-			assertTrue(withVoided.trim().endsWith(",1"));
+			assertTrue(withVoided.trim().endsWith(",1,f5-s"));
+			assertTrue("the sell order: " + tx, tx.split("\r\n")[1].endsWith(",f0-s"));
 
 			// the sidebar's spreadsheet: names at the end, and a second account goes under the first without a header
 			for (CsvExporter.Kind kind : CsvExporter.Kind.values())

@@ -1,6 +1,7 @@
 package com.flippingutilities.v2.ledger;
 
 import com.flippingutilities.v2.model.Pool;
+import com.flippingutilities.v2.model.TransactionRecord;
 import com.flippingutilities.v2.model.TxKind;
 import java.time.Instant;
 import java.time.YearMonth;
@@ -56,7 +57,7 @@ final class IndexMath
 
 	// value columns
 	static final int COUNT = 0, QTY = 1, PROCEEDS = 2, TAX = 3, COST = 4, PROFIT = 5, UNKNOWN = 6, MISSING_QTY = 7,
-		MISSING_PROCEEDS = 8, WIDTH = 9;
+		MISSING_PROCEEDS = 8, PARTS = 9, WIDTH = 10;
 
 	/**
 	 * Mutable accumulator of rows. Keys are packed longs (month 20 bits | account index 12 | item 24 | kind 4 | pool 4)
@@ -67,6 +68,8 @@ final class IndexMath
 		final Map<Long, long[]> rows = new HashMap<>();
 		private final List<String> accounts = new ArrayList<>();
 		private final Map<String, Integer> accountIndex = new HashMap<>();
+		/** Sales with a known profit in more than one month: the row that counts it, for each month. */
+		private final Map<String, List<Long>> across = new HashMap<>();
 
 		Acc()
 		{
@@ -94,6 +97,11 @@ final class IndexMath
 				v[UNKNOWN] += r.getUnknownCount();
 				v[MISSING_QTY] += r.getMissingQty();
 				v[MISSING_PROCEEDS] += r.getMissingProceeds();
+				v[PARTS] += r.getParts();
+				for (String sale : r.getAcross())
+				{
+					across.computeIfAbsent(sale, x -> new ArrayList<>()).add(k);
+				}
 			}
 		}
 
@@ -166,7 +174,7 @@ final class IndexMath
 		}
 
 		/** A transaction known only as a record (numbers-only legacy result): counted under {@code item}. */
-		void add(com.flippingutilities.v2.model.TransactionRecord x, int item, int sign)
+		void add(TransactionRecord x, int item, int sign)
 		{
 			long[] r = rows.computeIfAbsent(key(epochMonth(x.getClosedAt()), x.getAccount(), item, x.getType(),
 				x.getPool() == null ? Pool.FLIP : x.getPool()), k -> new long[WIDTH]);
@@ -188,6 +196,70 @@ final class IndexMath
 				r[COST] += sign * (x.getCost() == null ? 0 : x.getCost());
 				r[PROFIT] += sign * x.getProfit();
 			}
+		}
+
+		/** The sales with a known profit in more than one month, and the row that counts each in every one of them. */
+		Map<String, List<Long>> across()
+		{
+			return across;
+		}
+
+		private long key(TransactionRecord x, int item)
+		{
+			return key(epochMonth(x.getClosedAt()), x.getAccount(), item, x.getType(), x.getPool());
+		}
+
+		/**
+		 * The results with a known profit of one sale, first to last: an order that sells for hours has one for each part it was
+		 * recorded in. A month counts the sale once, in the row of the first ({@link #PARTS} are the others).
+		 */
+		void addParts(String sale, List<Tx> parts)
+		{
+			List<Long> months = new ArrayList<>(1);
+			for (Tx t : parts)
+			{
+				long k = key(epochMonth(t.closedAt), t.account, IndexMath.itemOf(t), t.kind, t.pool);
+				if (months.isEmpty() || monthOf(months.get(months.size() - 1)) != monthOf(k))
+				{
+					months.add(k);
+				}
+				else
+				{
+					rows.computeIfAbsent(k, x -> new long[WIDTH])[PARTS]++;
+				}
+			}
+			if (months.size() > 1)
+			{
+				across.put(sale, months);
+			}
+		}
+
+		/** One more result of a sale (with a known profit) that has these already. */
+		void addPart(String sale, Tx t, List<TransactionRecord> known)
+		{
+			if (known.isEmpty())
+			{
+				return;
+			}
+			int item = IndexMath.itemOf(t);
+			long k = key(epochMonth(t.closedAt), t.account, item, t.kind, t.pool);
+			for (TransactionRecord x : known)
+			{
+				if (epochMonth(x.getClosedAt()) == monthOf(k))
+				{
+					rows.computeIfAbsent(k, y -> new long[WIDTH])[PARTS]++;
+					return;
+				}
+			}
+			List<Long> months = across.computeIfAbsent(sale, y -> new ArrayList<>());
+			for (TransactionRecord x : known)
+			{
+				if (months.stream().noneMatch(m -> monthOf(m) == epochMonth(x.getClosedAt())))
+				{
+					months.add(key(x, item));
+				}
+			}
+			months.add(k);
 		}
 
 		/** A row's part of its account's version ({@link LedgerSnapshot#getOldVersions}): 0 when it holds nothing. */
@@ -215,6 +287,26 @@ final class IndexMath
 					out += version(e.getKey(), e.getValue());
 				}
 			}
+			return out + acrossVersions(beforeMonth).getOrDefault(account, 0L);
+		}
+
+		/**
+		 * By account, what the sales that go on after a month add to its version: a total kept from before the sale did
+		 * would count it again.
+		 */
+		Map<String, Long> acrossVersions(int beforeMonth)
+		{
+			Map<String, Long> out = new HashMap<>();
+			across.forEach((sale, months) ->
+			{
+				for (long k : months)
+				{
+					if (monthOf(k) < beforeMonth)
+					{
+						out.merge(accountOf(k), (sale.hashCode() * 0x9E3779B97F4A7C15L) ^ k, Long::sum);
+					}
+				}
+			});
 			return out;
 		}
 
@@ -229,11 +321,13 @@ final class IndexMath
 		void dropItems(Set<String> accts, Set<Integer> items)
 		{
 			rows.keySet().removeIf(k -> items.contains(itemOf(k)) && accts.contains(accountOf(k)));
+			across.values().removeIf(m -> items.contains(itemOf(m.get(0))) && accts.contains(accountOf(m.get(0))));
 		}
 
 		void dropAccounts(Set<String> accts)
 		{
 			rows.keySet().removeIf(k -> accts.contains(accountOf(k)));
+			across.values().removeIf(m -> accts.contains(accountOf(m.get(0))));
 		}
 
 		/** Rows of one account (all when null), empty rows skipped, sorted by key. */
@@ -241,6 +335,9 @@ final class IndexMath
 		{
 			List<Long> keys = new ArrayList<>(rows.keySet());
 			Collections.sort(keys);
+			Map<Long, List<String>> sales = new HashMap<>();
+			new java.util.TreeMap<>(across).forEach((sale, months) -> months.forEach(k ->
+				sales.computeIfAbsent(k, x -> new ArrayList<>()).add(sale)));
 			List<DerivedState.MonthItemTotals> out = new ArrayList<>(keys.size());
 			for (Long k : keys)
 			{
@@ -254,7 +351,8 @@ final class IndexMath
 				out.add(DerivedState.MonthItemTotals.builder().month(yearMonth(monthOf(k)).toString()).account(accountOf(k))
 					.itemId(itemOf(k)).kind(kind == null ? null : kind.wire()).pool(pool == null ? null : pool.wire())
 					.count((int) v[COUNT]).qty(v[QTY]).proceeds(v[PROCEEDS]).tax(v[TAX]).cost(v[COST]).profit(v[PROFIT])
-					.unknownCount((int) v[UNKNOWN]).missingQty(v[MISSING_QTY]).missingProceeds(v[MISSING_PROCEEDS]).build());
+					.unknownCount((int) v[UNKNOWN]).missingQty(v[MISSING_QTY]).missingProceeds(v[MISSING_PROCEEDS])
+					.parts((int) v[PARTS]).across(sales.getOrDefault(k, Collections.emptyList())).build());
 			}
 			return out;
 		}
@@ -275,12 +373,35 @@ final class IndexMath
 	/** Adds a whole ledger's rows for the given items/accounts (null = all): active transactions and missing buys. */
 	static void addLedger(Acc acc, Ledger l, Set<Integer> items, Set<String> accounts)
 	{
+		Map<String, List<Tx>> inParts = new HashMap<>();
 		for (Tx t : l.activeTxs())
 		{
 			if ((items == null || items.contains(itemOf(t))) && (accounts == null || accounts.contains(t.account)))
 			{
 				acc.add(t, +1);
+				if (furtherPart(t))
+				{
+					inParts.put(saleOf(t), new ArrayList<>());
+				}
 			}
+		}
+		if (!inParts.isEmpty())
+		{
+			for (Tx t : l.activeTxs())
+			{
+				String sale = saleOf(t);
+				List<Tx> parts = sale == null ? null : inParts.get(sale);
+				if (parts != null)
+				{
+					parts.add(t);
+				}
+			}
+			inParts.forEach((sale, parts) ->
+			{
+				parts.sort(java.util.Comparator.comparingLong((Tx t) -> t.closedAt).thenComparing(t -> t.out.get(0).src.key.seq)
+					.thenComparing(t -> t.out.get(0).from));
+				acc.addParts(sale, parts);
+			});
 		}
 		for (Src s : l.sources())
 		{
@@ -291,6 +412,29 @@ final class IndexMath
 			}
 			addUncovered(acc, s, +1);
 		}
+	}
+
+	/** The sell order a transaction with a known profit is a part of, or null ({@link PeriodTotals#saleOf}). */
+	static String saleOf(Tx t)
+	{
+		if (t.profit == null || !PeriodTotals.isSale(t.kind))
+		{
+			return null;
+		}
+		for (Tx.L o : t.out)
+		{
+			if (o.src.fill)
+			{
+				return o.src.id;
+			}
+		}
+		return null;
+	}
+
+	/** Whether the sale of a transaction has an earlier part, which may be another transaction. */
+	static boolean furtherPart(Tx t)
+	{
+		return saleOf(t) != null && (t.out.get(0).src.key.seq > 0 || t.out.get(0).from > 0);
 	}
 
 	private static void addUncovered(Acc acc, Src s, int sign)

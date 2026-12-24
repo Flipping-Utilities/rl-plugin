@@ -493,6 +493,29 @@ public class FirstStartTest
 		has(open(), "osrs.cloud is on: it gets your GE offers");
 	}
 
+	/** A large history takes seconds to open: its player isn't somebody new meanwhile, nor logged out. */
+	@Test
+	public void whileTheHistoryOpensItSaysSo() throws Exception
+	{
+		String[] opening = new String[1];
+		scenes.start(() ->
+		{
+			try
+			{
+				opening[0] = open();
+			}
+			catch (Exception e)
+			{
+				throw new AssertionError(e);
+			}
+		});
+		has(opening[0], "Your history is loading.");
+		hasNot(opening[0], "Your first flip", "Log in", "Watchlist");
+		String t = open();
+		has(t, "Your first flip");
+		hasNot(t, "loading");
+	}
+
 	@Test
 	public void nothingIsSaidBeforeAnythingIsKnown() throws Exception
 	{

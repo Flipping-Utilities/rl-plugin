@@ -47,6 +47,7 @@ final class ItemFacts
 	/** Active transactions covering units of a source of this item: ref -> [from, to, tx index]. */
 	private final Map<String, List<Cover>> covers = new HashMap<>();
 	final List<TransactionRecord> transactions;
+	private List<BuyOrder> buyOrders;
 	private long[] buyTimes = new long[0];
 	private long[] buyQtyPrefix = new long[]{0};
 	private long[] buySpentPrefix = new long[]{0};
@@ -88,6 +89,37 @@ final class ItemFacts
 		long placedAt()
 		{
 			return trade != null && trade.getCreatedAt() > 0 ? trade.getCreatedAt() : f.getAtMin();
+		}
+	}
+
+	/** A buy order, with every part it was recorded in, oldest first. */
+	static final class BuyOrder
+	{
+		final List<Fill> parts = new ArrayList<>(1);
+		long qty;
+		long spent;
+
+		TradeRecord trade()
+		{
+			return parts.get(0).trade;
+		}
+
+		/** When it had bought everything it has. */
+		long orderTime()
+		{
+			return parts.get(parts.size() - 1).orderTime;
+		}
+
+		long unit()
+		{
+			return qty == 0 ? 0 : spent / qty;
+		}
+
+		List<String> refs()
+		{
+			List<String> out = new ArrayList<>(parts.size());
+			parts.forEach(p -> out.add(p.ref()));
+			return out;
 		}
 	}
 
@@ -246,6 +278,25 @@ final class ItemFacts
 			buyQtyPrefix[i + 1] = buyQtyPrefix[i] + b.f.getQty();
 			buySpentPrefix[i + 1] = buySpentPrefix[i] + b.f.getSpent();
 		}
+	}
+
+	/** The buys by order, in the order they ended (or got to where they are). */
+	List<BuyOrder> buyOrders()
+	{
+		if (buyOrders == null)
+		{
+			Map<String, BuyOrder> out = new LinkedHashMap<>();
+			for (Fill b : buys)
+			{
+				BuyOrder o = out.computeIfAbsent(b.f.getTradeId(), k -> new BuyOrder());
+				o.parts.add(b);
+				o.qty += b.f.getQty();
+				o.spent += b.f.getSpent();
+			}
+			buyOrders = new ArrayList<>(out.values());
+			buyOrders.sort(Comparator.comparingLong(BuyOrder::orderTime));
+		}
+		return buyOrders;
 	}
 
 	/** Units bought (by the cluster's accounts) with order time in [from, to]. */
