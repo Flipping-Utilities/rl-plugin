@@ -62,6 +62,8 @@ public class FirstRunState
 		long v2AllTime;
 		/** The past counts as 1.x showed it (the 2.0 rules made too big a difference). */
 		boolean kept;
+		/** The 1.x file is damaged and 1.x's backup of it was read: when that was saved ("12 Mar 2026"), or null. */
+		String backupOf;
 		/** The user saw the figures ("Got it"). */
 		boolean confirmed;
 		/** Loading: 0..1, or -1 when unknown. */

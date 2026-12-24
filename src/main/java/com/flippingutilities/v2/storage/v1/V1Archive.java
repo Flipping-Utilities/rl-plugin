@@ -188,7 +188,7 @@ public final class V1Archive
 		StoreOptions options = profile.options();
 		Filepath root = profile.gameRoot();
 		Filepath file = root.joinSegment(name);
-		if (!file.exists() || root.joinSegment(name.substring(0, name.length() - ".json".length()) + ".backup.json").exists())
+		if (!file.exists() || root.joinSegment(V1BackupFile.nameOf(name)).exists())
 		{
 			return null; // with 1.x's backup there, a 1.x client would start from that one
 		}

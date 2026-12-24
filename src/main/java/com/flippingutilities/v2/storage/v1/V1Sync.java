@@ -1183,7 +1183,21 @@ public final class V1Sync
 		// the re-import records this hash rather than hashing the file a second time; taken before the import reads
 		// the file, it can only be older than what was imported, and an older one only makes the next check import again
 		// a file 1.x started after this one was compressed never held the older trades: they aren't deletions
-		return reimport(file, archived() ? null : cursor(), true, new Seen(size, mtime, sha));
+		try
+		{
+			return reimport(file, archived() ? null : cursor(), true, new Seen(size, mtime, sha));
+		}
+		catch (IOException | RuntimeException e)
+		{
+			if (!archived() || !V1BackupFile.isDamaged(file))
+			{
+				throw e;
+			}
+			// its history came from the copy that stands in; the file is looked at again once 1.x has saved it
+			log.info("{} is damaged: nothing is imported from it", fileName());
+			markSeen();
+			return null;
+		}
 	}
 
 	private static long num(JsonObject o, String key)

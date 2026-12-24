@@ -4446,7 +4446,7 @@ public final class V2Runtime implements AutoCloseable
 			publish(file, s.withIds(hash, name).running(0, 0, 0));
 			Migrator.Baseline base = baselines.computeIfAbsent(file, f -> load(f));
 			int orders = base.getResult().getOrders();
-			publish(file, statuses.get(file).running(0, 0, orders)
+			publish(file, statuses.get(file).running(0, 0, orders).withBackupAt(backupAt(file))
 				.withFound(new MigrationStatus.Found(orders, base.getSince(), base.getResult().getAllTime())));
 			MigrationPreview preview = MigrationPolicy.small(orders) ? null : preview(file, base);
 			MigrationMode mode = MigrationPolicy.defaultMode(orders, preview);
@@ -4473,9 +4473,49 @@ public final class V2Runtime implements AutoCloseable
 		publish(file, statuses.get(file).waiting());
 	}
 
+	/** Files that are damaged, and 1.x's backup that is read instead ({@link V1BackupFile#insteadOf}). Migration thread. */
+	private final Map<String, V1Source> readInstead = new ConcurrentHashMap<>();
+
+	private V1Source sourceOf(String file)
+	{
+		V1Source backup = readInstead.get(file);
+		return backup != null ? backup : V1Source.file(profile, file);
+	}
+
 	private Migrator.Baseline load(String file)
 	{
-		return load(V1Source.file(profile, file));
+		readInstead.remove(file);
+		try
+		{
+			return load(V1Source.file(profile, file));
+		}
+		catch (RuntimeException e)
+		{
+			try
+			{
+				V1Source backup = V1BackupFile.insteadOf(profile, file);
+				if (backup == null)
+				{
+					throw e;
+				}
+				Migrator.Baseline b = load(backup);
+				readInstead.put(file, backup);
+				log.warn("{} is damaged: {} is read instead", file, backup.getFile().getFileName(), e);
+				return b;
+			}
+			catch (IOException x)
+			{
+				e.addSuppressed(x);
+				throw e;
+			}
+		}
+	}
+
+	/** When the backup was saved that a damaged file's history is read from, 0: the file is fine. */
+	private long backupAt(String file) throws IOException
+	{
+		V1Source backup = readInstead.get(file);
+		return backup == null ? 0 : backup.getFile().getLastModifiedTime().toMillis();
 	}
 
 	private Migrator.Baseline load(V1Source source)
@@ -4496,7 +4536,7 @@ public final class V2Runtime implements AutoCloseable
 	/** Recalculates a copy of the file in a throwaway folder (migration thread): the wizard's numbers. */
 	private MigrationPreview preview(String file, Migrator.Baseline base) throws IOException
 	{
-		return preview(V1Source.file(profile, file), base);
+		return preview(sourceOf(file), base);
 	}
 
 	/** Progress of a preview, unless it isn't waited for any more (its review was closed: the status is as before it). */
@@ -4577,8 +4617,10 @@ public final class V2Runtime implements AutoCloseable
 		{
 			log.warn("couldn't back {} up before the upgrade", file, e);
 		}
-		Migrator.Baseline b = Migrator.baseline(profile, file, host.gson());
+		Migrator.Baseline b = load(file);
 		baselines.put(file, b);
+		long backupAt = backupAt(file);
+		V1Source source = readBackup(file, hash);
 		Filepath dir = profile.accountsDir().joinSegment(MERGE_DIR);
 		if (dir.exists())
 		{
@@ -4588,7 +4630,7 @@ public final class V2Runtime implements AutoCloseable
 		long t0 = System.nanoTime();
 		try (ProfileStore p = new ProfileStore(profile.gameRoot(), dir, options.toBuilder().fsync(false).build()))
 		{
-			Migrator.migrate(p, file, hash, name, host.game(), mode, carry, options.now(), host.gson(), b, auto,
+			Migrator.migrate(p, source, hash, name, host.game(), mode, carry, options.now(), host.gson(), b, auto,
 				n -> publish(file, statuses.get(file).running(Math.min(0.9, 0.9 * n / Math.max(1, orders)), n, orders)), true,
 				oldStock);
 			AccountStore s = p.account(hash);
@@ -4672,6 +4714,10 @@ public final class V2Runtime implements AutoCloseable
 			m.addProperty(Migrator.AUTO, auto);
 			m.addProperty(Migrator.CUTOVER, options.now());
 			m.addProperty("merged", options.now());
+			if (backupAt > 0)
+			{
+				m.addProperty(Migrator.FROM_BACKUP, backupAt);
+			}
 			m.addProperty("state", com.flippingutilities.v2.storage.AccountState.MIGRATION_CONFIRMED);
 			m.addProperty(V1Sync.FROZEN_AT, options.now());
 			m.addProperty(V1Sync.CONFIRMED_AT, options.now());
@@ -4757,9 +4803,11 @@ public final class V2Runtime implements AutoCloseable
 			// a 1.x client may have saved it since the numbers were computed: they must be computed on exactly that file
 			if (!V1Converter.sha256(profile.gameRoot().joinSegment(file)).equals(base.getSha()))
 			{
-				base = Migrator.baseline(profile, file, host.gson());
+				base = load(file);
 				baselines.put(file, base);
 			}
+			long backupAt = backupAt(file);
+			V1Source source = readBackup(file, hash);
 			Migrator.Baseline b = base;
 			long cutover = options.now();
 			// nothing of this client may hold a file in the account's folder when the conversion swaps it in
@@ -4768,7 +4816,7 @@ public final class V2Runtime implements AutoCloseable
 				profile.closeAccount(hash);
 				return null;
 			});
-			Migrator.Outcome o = Migrator.migrate(profile, file, hash, name, host.game(), mode, carry, cutover,
+			Migrator.Outcome o = Migrator.migrate(profile, source, hash, name, host.game(), mode, carry, cutover,
 				host.gson(), b, auto, n -> publish(file, statuses.get(file).running(Math.min(0.9, 0.9 * n / Math.max(1, orders)),
 					n, orders)), true, oldStock);
 			publish(file, statuses.get(file).running(0.95, orders, orders));
@@ -4787,6 +4835,10 @@ public final class V2Runtime implements AutoCloseable
 				if (claim != null)
 				{
 					a.store.state().section("migration").add(Claims.CLAIM, claimed(claim));
+				}
+				if (backupAt > 0)
+				{
+					a.store.state().section("migration").addProperty(Migrator.FROM_BACKUP, backupAt);
 				}
 				a.store.state().section("migration").remove(Migrator.PENDING); // the upgrade is complete
 				a.store.state().section("migration").addProperty(Migrator.LARGE, !MigrationPolicy.small((int) orders));
@@ -4824,6 +4876,31 @@ public final class V2Runtime implements AutoCloseable
 			converting.remove(hash); // else its offers would wait for good
 			throw e;
 		}
+	}
+
+	/**
+	 * Where the upgrade reads the file. A damaged one is as if 1.x had started it after the real one was compressed: its backup stands
+	 * in for good ({@link V1Archive#standFor}), so nothing the file lacks was deleted, it is imported once 1.x saved it again, and a
+	 * rebuild reads the backup. Both files stay. Migration thread.
+	 */
+	private V1Source readBackup(String file, String hash) throws IOException
+	{
+		Filepath root = profile.gameRoot();
+		Filepath backup = root.joinSegment(V1BackupFile.nameOf(file));
+		boolean copied = V1Archive.isCopied(root, hash, backup);
+		if (!readInstead.containsKey(file))
+		{
+			if (copied)
+			{
+				V1Archive.standNoMore(root, hash, backup, options); // an upgrade that was cut off, and the file is fine again
+			}
+			return V1Source.file(profile, file);
+		}
+		if (!copied)
+		{
+			V1Archive.standFor(root, hash, backup, options);
+		}
+		return V1Archive.source(root, hash, file);
 	}
 
 	/**
@@ -5192,6 +5269,8 @@ public final class V2Runtime implements AutoCloseable
 		JsonObject claimed;
 		/** It stands in as a compressed copy: the account has a file of its own. */
 		boolean claimsCopy;
+		/** {@link Migrator#FROM_BACKUP}, or 0. */
+		long backupAt;
 		/** With sync on, the account had trades of the file already ({@link Claims#THERE}). */
 		boolean claimIsThere;
 	}
@@ -5275,6 +5354,7 @@ public final class V2Runtime implements AutoCloseable
 		JsonObject m = a.store.state().section("migration");
 		r.cutover = m.has(Migrator.CUTOVER) ? m.get(Migrator.CUTOVER).getAsLong()
 			: m.has("convertedAt") ? m.get("convertedAt").getAsLong() : options.now();
+		r.backupAt = m.has(Migrator.FROM_BACKUP) ? m.get(Migrator.FROM_BACKUP).getAsLong() : 0;
 		r.wasConfirmed = a.confirmed();
 		r.confirmedByUserAt = a.v1.confirmedByUserAt();
 		r.preview = reviews.remove(hash);
@@ -5611,6 +5691,10 @@ public final class V2Runtime implements AutoCloseable
 		if (hook != null)
 		{
 			hook.accept(r.hash);
+		}
+		if (r.backupAt > 0)
+		{
+			a.store.state().section("migration").addProperty(Migrator.FROM_BACKUP, r.backupAt);
 		}
 		JsonObject claim = r.claims != null ? claimed(r) : r.claimed;
 		if (claim != null)
@@ -6155,6 +6239,11 @@ public final class V2Runtime implements AutoCloseable
 		if (s == null || !profile.gameRoot().joinSegment(file).exists())
 		{
 			throw new IllegalStateException("There is no history of " + name + " here that waits for its account");
+		}
+		if (s.getBackupAt() > 0)
+		{
+			throw new IllegalStateException(file + " is damaged. 1.x's backup of it can be read: rename " + V1BackupFile.nameOf(file) + " to " + file
+				+ " first");
 		}
 		if (heldAside.containsKey(hash))
 		{
@@ -6906,6 +6995,7 @@ public final class V2Runtime implements AutoCloseable
 		{
 			s = s.withFound(was.getFound());
 		}
+		s = s.withBackupAt(m.has(Migrator.FROM_BACKUP) ? m.get(Migrator.FROM_BACKUP).getAsLong() : 0);
 		statuses.entrySet().removeIf(e -> !e.getKey().equals(key) && a.hash.equals(e.getValue().getAccountHash())
 			&& e.getValue().isOpen());
 		statuses.put(key, s);
