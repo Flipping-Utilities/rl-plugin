@@ -74,8 +74,12 @@ are. Whoever reads an account's transactions from journals has to:
 The item page, the detectors, period totals, the spreadsheet, the question about trades removed from the 1.x file and sync's check
 of the saved results all do (`AcrossAccountsTest`: after random answers, undos, transfers, rebuilds, restores and deletions, they
 agree on units and profit). An account whose folder goes or comes back (delete, bring back, restore, "Calculate again") takes some
-of the others' lines with it: those accounts are recalculated (`V2Runtime.calculateLinked`). An account whose folder is moved aside
-for a moment, or that has none, isn't read, and nothing is written for it (`LedgerStore.isAway`, `isHere`).
+of the others' lines with it: those accounts are recalculated. Each saved state says which linked accounts were here (`with` in the
+engine state), and opening recalculates an account when that changed: after a delete and a bring back, when RuneLite died before that
+calculation, and in a second client. A restore and "Calculate again" don't open everything: `V2Runtime.calculateLinked` does it there.
+An account whose folder is moved aside for a moment, or that has none, isn't read, and nothing is written for it
+(`LedgerStore.isAway`, `isHere`): a choice of it is refused (an answer taken back after the delete), and units that were moved to it
+are in nobody's stock until it is here (`LinkedAccountGoneTest`).
 
 ### Guarantees tested
 

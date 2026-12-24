@@ -94,6 +94,10 @@ final class SnapshotPublisher
 		for (Map.Entry<String, Map<Integer, OpenAgg>> ae : openByPosition().entrySet())
 		{
 			String account = ae.getKey();
+			if (!state.accounts.contains(account) && !state.store.isHere(account) && !state.store.isAway(account))
+			{
+				continue; // units moved to an account that was deleted, or isn't here yet: nothing of it is shown
+			}
 			for (Map.Entry<Integer, OpenAgg> ie : ae.getValue().entrySet())
 			{
 				int itemId = ie.getKey();

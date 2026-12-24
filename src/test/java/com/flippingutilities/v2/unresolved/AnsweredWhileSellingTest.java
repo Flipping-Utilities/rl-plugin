@@ -176,6 +176,35 @@ public class AnsweredWhileSellingTest
 		}
 	}
 
+	/** Seen, and then not asked for a moment because another buy of the item is on its way: it isn't new again. */
+	@Test
+	public void aQuestionThatWasSeenIsNotNewAfterAMoment()
+	{
+		UnresolvedKit k = new UnresolvedKit();
+		boolean[] coming = {false};
+		UnresolvedService service = new UnresolvedService(k.engine, k.options().buyMayCome((a, i, at) -> coming[0]).build());
+		k.buy(A, 4151, 1, 1_500_000L, T);
+		k.sell(A, 4151, 5, 1_800_000L, T + H);
+		service.fullPass();
+		assertEquals(1, service.newCount(AccountScope.ALL));
+		k.clock.set(T + 2 * H);
+		service.markSeen();
+		for (int look = 0; look < 2; look++)
+		{
+			coming[0] = true;
+			service.fullPass();
+			assertEquals("not asked now", 0, service.suggestions(AccountScope.ALL, true).size());
+			if (look == 1)
+			{
+				service.markSeen(); // (looked while it was hidden: still the one that was seen)
+			}
+			coming[0] = false;
+			service.fullPass();
+			assertEquals("asked again", 1, service.suggestions(AccountScope.ALL, true).size());
+			assertEquals("the player saw it", 0, service.newCount(AccountScope.ALL));
+		}
+	}
+
 	/** The question is there with the order's end, before the detectors have looked again. */
 	@Test
 	public void theEndNeedsNoPass()

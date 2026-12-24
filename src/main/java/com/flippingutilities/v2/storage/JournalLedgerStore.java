@@ -68,6 +68,20 @@ public final class JournalLedgerStore implements LedgerStore
 		return !away.test(account) && profile.has(account);
 	}
 
+	private volatile boolean foldersMade;
+
+	/** Whoever owns the profile makes each account's folder before anything of the account is written: a choice never does. */
+	public void setFoldersMade()
+	{
+		foldersMade = true;
+	}
+
+	@Override
+	public boolean takesChoices(String account)
+	{
+		return !foldersMade || isHere(account);
+	}
+
 	public JournalLedgerStore(ProfileStore profile)
 	{
 		this.profile = profile;

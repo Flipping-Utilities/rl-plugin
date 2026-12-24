@@ -42,6 +42,8 @@ final class SuggestionStore
 	private final AtomicLong lastSeenLocal = new AtomicLong();
 	/** What wasn't asked about yet (it waited for its order to end, or for its buy) when the player last looked, or since. */
 	private final Set<String> notShown = java.util.concurrent.ConcurrentHashMap.newKeySet();
+	/** What the player has seen since this client started: hidden for a moment (another buy is on its way) it isn't new again. */
+	private final Set<String> seen = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
 	SuggestionStore(Options opt, Supplier<LedgerSnapshot> ledger)
 	{
@@ -289,17 +291,20 @@ final class SuggestionStore
 		{
 			opt.getSaveLastSeen().accept(now);
 		}
+		suggestions(AccountScope.ALL, true).forEach(s -> seen.add(about(s)));
 		notShown.clear();
 		noteNotShown();
 	}
 
 	private void noteNotShown()
 	{
+		Set<String> selling = ledger.get().getSelling();
 		Set<String> shown = new HashSet<>();
 		suggestions(AccountScope.ALL, true).forEach(s -> shown.add(s.getKey()));
 		for (Suggestion s : view.getSuggestions())
 		{
-			if (s.isLive() && !shown.contains(s.getKey()))
+			// (one that waits for its order to end is about units sold since it was answered)
+			if (s.isLive() && !shown.contains(s.getKey()) && (waits(s, selling) || !seen.contains(about(s))))
 			{
 				notShown.add(about(s));
 			}

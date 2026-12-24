@@ -62,6 +62,10 @@ final class EngineCommands
 	{
 		assert state.onLedgerThread() : EngineState.LEDGER_THREAD_ONLY;
 		settler.settled(account);
+		if (records.stream().anyMatch(r -> r instanceof DecisionRecord || r instanceof PolicyRecord))
+		{
+			state.requireHere(account);
+		}
 		if (!state.accounts.contains(account))
 		{
 			state.accounts.add(account);
@@ -313,6 +317,7 @@ final class EngineCommands
 		throws IOException
 	{
 		assert state.onLedgerThread() : EngineState.LEDGER_THREAD_ONLY;
+		state.requireHere(account);
 		rs = afterWhatTheySaw(rs);
 		Set<String> accts = graph.cluster(Collections.singleton(account));
 		Set<Integer> items = new TreeSet<>();

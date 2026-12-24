@@ -299,6 +299,37 @@ public class OrdersInPartsTest
 		assertTrue("some with too few: " + partly, partly > 20);
 	}
 
+	/** Nothing was bought before the first part: the question is about the parts after it, and its answer isn't refused. */
+	@Test
+	public void aDecantWhoseIngredientsCameAfterTheFirstPart()
+	{
+		int answered = 0;
+		for (long bought = 38; bought <= 130; bought += 4)
+		{
+			UnresolvedKit k = new UnresolvedKit();
+			long end = T + 5 * H;
+			k.buy(A, 6687, bought, 6_300L, end - 3_000_000);
+			order(k, "sale", 6685, false, 9_000L, end, 40, 35);
+			k.scan();
+			List<Suggestion> asked = k.service.view().getSuggestions();
+			if (asked.isEmpty() || !asked.get(0).getDetector().equals(Det.DECANT))
+			{
+				continue;
+			}
+			Suggestion s = asked.get(0);
+			long before = k.engine.totals(0, Long.MAX_VALUE, null).join().getTotal().getProfit();
+			k.service.accept(s.getKey(), s.getGuessChoice(), null, false, false);
+			long booked = k.engine.totals(0, Long.MAX_VALUE, null).join().getTotal().getProfit() - before;
+			assertTrue(bought + " bought: the second part has a profit", booked > 0);
+			assertTrue(bought + " bought: says " + s.guessDelta() + ", books " + booked, s.guessDelta() == null || s.guessDelta() == booked);
+			k.scan();
+			assertTrue(bought + " bought: the first part is still asked about, and not as a decant", k.service.view().getSuggestions().stream()
+				.anyMatch(x -> x.getItemId() == 6685 && x.getUncovered() >= 40 && !x.getDetector().equals(Det.DECANT)));
+			answered++;
+		}
+		assertTrue("answered " + answered, answered > 15);
+	}
+
 	/** Answered while it sells: what sells after the answer is asked about too, whatever the answer was. */
 	@Test
 	public void whatSellsAfterTheAnswerIsAskedAbout()

@@ -286,9 +286,21 @@ public final class Detectors
 		String det = hit.isDecant() ? Det.DECANT : Det.RECIPE;
 		Template t = RecipeIndex.template(hit.getRecipe(), item, i -> splitPrices.unitValue(i, now));
 		List<LedgerRecord> recs = new ArrayList<>();
+		// the first parts can have sold before any ingredient was bought: the engine refuses an answer about those, and with it the
+		// whole answer. They stay without a buy, and are asked about on their own
+		boolean any = false;
 		for (ItemFacts.Run r : runs)
 		{
-			recs.add(Guesses.recipe(account, t, r.sale.ref(), r.from, r.to));
+			any |= t.getComponents().stream().anyMatch(c -> inputs.computeIfAbsent(c.getItemId(), i -> items.load(account, i))
+				.fifoAt(account, r.sale.orderTime, 1)[0] > 0);
+			if (any)
+			{
+				recs.add(Guesses.recipe(account, t, r.sale.ref(), r.from, r.to));
+			}
+		}
+		if (recs.isEmpty())
+		{
+			runs.forEach(r -> recs.add(Guesses.recipe(account, t, r.sale.ref(), r.from, r.to)));
 		}
 		long batches = (qty + t.getMakes() - 1) / t.getMakes();
 		long cost = Math.multiplyExact(t.getOtherCost(), batches);

@@ -353,6 +353,7 @@ public final class V2Runtime implements AutoCloseable
 			.thenApply(h -> com.flippingutilities.v2.ledger.LastPrices.of(account, item, h)));
 		this.store.onJournaled(this::noteBuys);
 		this.store.setAway(this::folderAway);
+		this.store.setFoldersMade();
 		this.buyWaits = new BuyWaits(scheduler, this::changed);
 		this.migrationThread = Executors.newSingleThreadExecutor(r ->
 		{
@@ -2047,6 +2048,10 @@ public final class V2Runtime implements AutoCloseable
 		}
 		for (String hash : suspended.keySet())
 		{
+			if (deletedMeanwhile(hash, onDisk))
+			{
+				continue; // it doesn't come back by itself: the others are read again without it
+			}
 			if (!accounts.containsKey(hash) && (!onDisk.contains(hash) || Migrator.unfinishedOrAway(profile, hash)))
 			{
 				// a rebuild converts the account's folder again: everything waits until the writer is done with it (the
@@ -2057,7 +2062,7 @@ public final class V2Runtime implements AutoCloseable
 		}
 		for (String hash : suspended.keySet())
 		{
-			if (accounts.containsKey(hash))
+			if (accounts.containsKey(hash) || deletedMeanwhile(hash, onDisk))
 			{
 				continue;
 			}
@@ -2109,6 +2114,19 @@ public final class V2Runtime implements AutoCloseable
 		changed();
 	}
 
+	/** The folder operation another client did was a delete. */
+	private boolean deletedMeanwhile(String hash, List<String> onDisk)
+	{
+		try
+		{
+			return !onDisk.contains(hash) && DeletedAccounts.isDeleted(profile, hash);
+		}
+		catch (IOException e)
+		{
+			return false; // looked at again
+		}
+	}
+
 	/**
 	 * The folder operations are over (or this client became the writer). An account whose folder didn't come back (a
 	 * rebuild moved it aside) stays closed here: its offers wait in .pending, and it is followed as a new account once
@@ -2118,7 +2136,7 @@ public final class V2Runtime implements AutoCloseable
 	{
 		for (String hash : suspended.keySet())
 		{
-			if (!onDisk.contains(hash))
+			if (!onDisk.contains(hash) && !deletedMeanwhile(hash, onDisk))
 			{
 				log.info("account {} is being rebuilt by another RuneLite client; its offers wait until it is back", hash);
 			}
@@ -6873,7 +6891,6 @@ public final class V2Runtime implements AutoCloseable
 			stopPlaying(a, options.now());
 			backup(a, "before-delete");
 			engine.flush().join();
-			Set<String> linked = engine.journalsOf(id);
 			Filepath dir = profile.accountsDir().joinSegment(id);
 			Filepath to = deleted.joinSegment(id + "-" + stamp);
 			boolean hasV1 = v1File != null && !anothers && profile.gameRoot().joinSegment(v1File).exists();
@@ -6914,8 +6931,7 @@ public final class V2Runtime implements AutoCloseable
 			}
 			accounts.remove(id);
 			forgetCrashedLogins(id);
-			engine.open().join();
-			calculateLinked(id, linked);
+			engine.open().join(); // (calculates those that were linked with it, too)
 			// the account is deleted from here on: what can't go along with it stays, and is never upgraded again
 			if (hasV1 && alsoV1File)
 			{
@@ -7044,9 +7060,8 @@ public final class V2Runtime implements AutoCloseable
 		freeze(a);
 		catchUpBeforeOpen(a);
 		a.store.poll();
-		// the whole ledger: groups and transfers name the other accounts too
+		// the whole ledger: groups and transfers name the other accounts too, and those are calculated again with it
 		engine.open().join();
-		calculateLinked(hash, Collections.emptySet());
 		a.attach(engine);
 		publishUpgraded(a);
 		pullAgain(a); // what the site got since it was set aside

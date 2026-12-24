@@ -51,6 +51,12 @@ public interface LedgerStore
 		return true;
 	}
 
+	/** Whether a choice can be the account's first line here. Not where a folder it would make stands in a deleted account's place. */
+	default boolean takesChoices(String account)
+	{
+		return true;
+	}
+
 	/**
 	 * Hot window: every line of the arrival months {@code >= fromMonth}, plus every {@code acct}/{@code pol}/{@code d}
 	 * line of older months, in position order.

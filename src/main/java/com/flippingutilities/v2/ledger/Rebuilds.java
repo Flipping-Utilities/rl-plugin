@@ -323,6 +323,10 @@ final class Rebuilds
 	void finishScan(ScanState st)
 	{
 		String a = st.a;
+		if (!state.store.isHere(a))
+		{
+			return; // another account's choice names it (EngineLoader.openAccount)
+		}
 		state.lastPosition.put(a, st.maxPos);
 		state.dirty.add(a);
 		if (!state.accounts.contains(a))
