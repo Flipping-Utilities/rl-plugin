@@ -555,6 +555,51 @@ public class SameOrderTest extends RecordingFixture
 		assertEquals("the first one ended unseen", TradeState.CANCELLED, trades(c, ITEM).get(0).getState());
 	}
 
+	/**
+	 * The order known here at 5 ended on another PC, which recorded only the one placed after it, just like it, to its end. A login
+	 * here finds that one, and that the first is gone. Then a 1.x client shows it: that is the second one's end again, not more of the
+	 * first (seed 97046).
+	 */
+	@Test
+	public void theEndOfASecondOrderFromAnotherPcIsShownIn1x() throws Exception
+	{
+		begin(59);
+		V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+		x.login(name);
+		x.changed(0, new Order(556, true, 3, 5), now.addAndGet(600), false); // (it records what a login shows only in a slot it knows)
+		x.logout();
+		c.rt.checkV1Soon();
+		settle();
+		login();
+		game.place(5, 555, true, 10, 50);
+		game.fill(5, 1);
+		game.place(0, ITEM, true, 10, 50);
+		game.fill(0, 5);
+		rest();
+		logout();
+		long at = now.addAndGet(600_000);
+		c.rt.engine().append(A, Arrays.asList(
+			TradeRecord.builder().id("other-pc-2").account(A).itemId(ITEM).buy(true).slot(0).offerPrice(50L).totalQty(10).filledQty(10)
+				.spent(500).state(TradeState.COMPLETE).createdAt(at - 1000).updatedAt(at).source("plugin").build(),
+			FillRecord.builder().tradeId("other-pc-2").seq(0).account(A).itemId(ITEM).buy(true).qty(10).spent(500).atMin(at)
+				.atMax(at).quality(Quality.LIVE).build())).join();
+		runsNow(0);
+		game.fill(0, 10);
+		login();
+		logout();
+		assertEquals("ended unseen", TradeState.CANCELLED, trades(c, ITEM).get(0).getState());
+		assertUnits("5 of the first, 10 of the second", 15, ITEM);
+		now.addAndGet(600_000);
+		x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+		x.login(name);
+		assertTrue(x.shows(game.slots, now.addAndGet(600)).contains(0));
+		x.logout();
+		c.rt.checkV1Soon();
+		settle();
+		assertUnits("known already", 15, ITEM);
+		assertEquals(2, trades(c, ITEM).size());
+	}
+
 	/** A 1.x client of this profile instead of another PC. */
 	@Test
 	public void completedIn1xAndPlacedAgainThere() throws Exception
