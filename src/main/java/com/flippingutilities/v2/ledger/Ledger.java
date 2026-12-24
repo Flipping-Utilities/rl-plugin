@@ -116,7 +116,7 @@ public final class Ledger
 		rematcher = new Rematcher(state, lots, sources, decisionIndex, policies, txs, matcher, recipes, legacy);
 		choices = new Choices(state, sources, decisionIndex, policies, txs, rematcher);
 		batches = new LedgerBatch(this, state, decisionIndex, txs, rematcher, choices);
-		facts = new Facts(state, lots, sources, policies, legacy, matcher, rematcher);
+		facts = new Facts(state, lots, sources, decisionIndex, policies, legacy, matcher, rematcher);
 	}
 
 	// ================================================================== commands
@@ -607,6 +607,10 @@ public final class Ledger
 			if (t != null && (t.isExcluded() || t.isDeleted()))
 			{
 				return false;
+			}
+			if (!f.isBuy() && f.getSeq() > 0 && decisionIndex.followed(f.getTradeId(), f.getSeq()) != null)
+			{
+				return true;
 			}
 			long created = t != null ? t.getCreatedAt() : f.getAtMin();
 			OKey key = new OKey(f.orderTime(), f.isBuy() ? OKey.INFLOW : OKey.OUTFLOW, created, f.getTradeId(), f.getSeq());

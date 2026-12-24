@@ -44,7 +44,7 @@ public class ProfitBarsTest
 	private static List<ProfitBar> shown(ProfitBars b)
 	{
 		PeriodTotals none = new PeriodTotals(0, 0, PeriodTotals.Row.NONE, Collections.emptyMap(), Collections.emptyMap(), Collections.emptyMap(),
-			Collections.emptyMap(), false, Collections.emptyMap(), Collections.emptyMap(), Collections.emptyMap(), PeriodTotals.Row.NONE, 0);
+			Collections.emptyMap(), false, Collections.emptyMap(), Collections.emptyMap(), Collections.emptyMap(), PeriodTotals.Row.NONE, 0, Collections.emptyMap());
 		return b.with(Collections.nCopies(b.spans().size(), none));
 	}
 

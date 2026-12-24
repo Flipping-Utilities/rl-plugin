@@ -570,7 +570,7 @@ public final class LedgerLiveProvider implements LiveSnapshotProvider
 			flips = (int) before.getFlips();
 			missing = (int) before.getUnknownCount();
 			Map<String, List<TransactionRecord>> session = new LinkedHashMap<>();
-			Set<String> counted = new HashSet<>();
+			Set<String> counted = new HashSet<>(before.getGoingOn());
 			for (TransactionRecord x : l.getRecent())
 			{
 				if (accountId.equals(x.getAccount()) && x.getClosedAt() >= sessionStartMs)

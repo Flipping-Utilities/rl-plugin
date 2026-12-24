@@ -107,6 +107,8 @@ final class AccountRuntime
 	 * its end, or the order that followed it in the slot.
 	 */
 	java.util.function.Supplier<List<TradeRecord>> slotTrades = Collections::emptyList;
+	/** The items an item is made from. */
+	java.util.function.IntFunction<List<Integer>> partsOf = item -> Collections.emptyList();
 	/** Offers other clients, or an earlier session, left waiting may be recorded now ({@link Player#foldEarlier} later, else). */
 	java.util.function.BooleanSupplier mayFold = () -> true;
 	/** Offers seen while the account wasn't open in some client ({@code accounts/.pending}): folded by the player. */
@@ -528,6 +530,7 @@ final class AccountRuntime
 			leased = true;
 			inbox.forgetWriteSegment();
 			coalescer = new FillCoalescer(new InboxFactLog(store, inbox, afterAppend, direct));
+			coalescer.setPartsOf(partsOf);
 			coalescer.setListener(new FillCoalescer.FillListener()
 			{
 				@Override

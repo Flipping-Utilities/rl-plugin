@@ -500,6 +500,12 @@ public class ProfitTabTest
 				.unresolvedNotCounted(12_100_000).build());
 			assertEquals("Holding 52.1M, +836K if sold", tab.stillOut().holding().accessibleText());
 			assertEquals("2 to review, sold for 12.1M in all", tab.stillOut().review().accessibleText());
+			// an answered sale that goes on: not to review yet, and not counted either
+			tab.bind(week().showUnresolved(true).unresolvedWaiting(1).unresolvedNotCounted(3_600_000).build());
+			assertEquals("0 to review, 3.60M not counted yet", tab.stillOut().review().accessibleText());
+			tab.bind(week().showHolding(true).holdingAtCost(52_100_000).holdingIfSold(836_000L).showUnresolved(true).unresolvedCount(2)
+				.unresolvedWaiting(1).unresolvedNotCounted(15_700_000).build());
+			assertEquals("2 to review, 15.7M not counted yet", tab.stillOut().review().accessibleText());
 			// a toast takes its place, as on the Trade tab
 			panel.say("Done");
 			assertFalse(tab.stillOut().isVisible());

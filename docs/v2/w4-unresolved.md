@@ -68,6 +68,8 @@ Each sale is claimed by the first detector that explains it, so later detectors 
    least 0.5, closest to 1, ties go to more inputs; a recipe whose integer batch fits in the sale wins first). Guess: a
    `recipe` decision from the catalog template: sure, or likely when the engine's FIFO would use stock older than the
    7-day window (see below).
+   Where Flip stock has enough for only some of the batches, the guess is likely, says for how many units, and its figure is
+   the profit of those (`Detectors.costOf`): what the ledger books, the rest being without a cost.
    A multi-output recipe (a set break, a dismantle) makes the sold item and the other outputs as co-products (records.md
    §6.3), splitting the batch cost by the outputs' latest wiki prices, rounded to 8 steps per doubling (`PriceBuckets`,
    within ±4.5%), or by units when one has no price; coins are `otherCost`. The rounding keeps a guess's estimate (and
@@ -119,13 +121,21 @@ Every suggestion has:
 | Choice | Writes |
 |---|---|
 | guess / any choice | its records, pinned, origin `SUGGESTION`, key set; event decisions backdated to sale−1 |
-| I know what it cost | `OPENING` movement (qty × gp at sale−1) + `ANSWER/NONE` marker with key and `m:<id>` ref |
+| I know what it cost | `OPENING` movement (qty × gp at sale−1) + `ANSWER/NONE` marker with key and `m:<id>` ref. It is for the units sold so far: what the order sells after it is asked about, as after any other answer |
 | Bought on X | transfers of that account's lots, oldest first, as many units as the sale needs |
 | Not a flip, or not sure / It was a regular flip / Both orders are real / Still flipping it | `DISMISS/NONE` with the key |
 | Always do this | also a `RULE` (pinned, origin `USER`); `applyTo` = `FUTURE` unless "also change the earlier ones" is ticked |
 | Accept N sure guesses / Older bulk | unpinned, origin `BULK`, grouped by engine component (`LedgerEngine.components`: items tied by FIFO or choices) |
 
 An answer that has a buy for only a part of a sale (3 of 5) books that part; the rest stays a question of its own.
+
+A sale can be answered while its order is still in a slot. What it sells after that isn't asked about at every part: it waits
+(`SuggestionStore.waiting`) and is one question when the order ends, whoever saw it end (its trade is no longer in
+`LedgerSnapshot.selling`). An order that sold nothing since last month began isn't waited for, so one whose end nobody sees is
+asked about too. Recipes and decants follow to the later parts by themselves; the other answers name lots or a cost, and don't.
+The waiting units are in no profit: `UnresolvedSnapshot.notCounted` and `ProfitSnapshot.unresolvedNotCounted` include them, the
+page says that they are asked about later, and it doesn't say "Nothing to review". Nothing about this is stored: it follows from the
+answers and the orders' states, after a restart and on every PC. An answer that is undone makes it a question again at once.
 
 Every bulk answer is check-then-apply (review B5, N5):
 

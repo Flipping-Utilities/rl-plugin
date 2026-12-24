@@ -3,6 +3,7 @@ package com.flippingutilities.v2.ledger;
 import com.flippingutilities.v2.model.DecisionOp;
 import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.DecisionType;
+import com.flippingutilities.v2.model.Refs;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -36,6 +37,8 @@ final class DecisionIndex
 	static final class Entries
 	{
 		final Map<String, List<DecisionRecord>> byTarget = new HashMap<>();
+		/** Trade id → decisions on units its fills sold. */
+		final Map<String, List<DecisionRecord>> sales = new HashMap<>();
 		/** Source ref → decisions naming it as a ref (re-buys, recipe lots). */
 		final Map<String, List<DecisionRecord>> byRef = new HashMap<>();
 		/** Standing rules with a policy template (not dismiss rules). */
@@ -99,6 +102,10 @@ final class DecisionIndex
 		if (d.getRef() != null && d.getFrom() != null && d.getTo() != null)
 		{
 			place(x.byTarget.computeIfAbsent(d.getRef(), k -> new ArrayList<>()), d, ord, add);
+			if (isOutflowOp(d.getOp()) && Refs.isFill(d.getRef()))
+			{
+				place(x.sales.computeIfAbsent(Refs.id(d.getRef()), k -> new ArrayList<>()), d, ord, add);
+			}
 		}
 		for (String r : new LinkedHashSet<>(d.getRefs()))
 		{
@@ -223,6 +230,37 @@ final class DecisionIndex
 			}
 		}
 		return best;
+	}
+
+	/** The decisions on units an order sold, in journal order. */
+	List<DecisionRecord> sales(String tradeId)
+	{
+		return entries().sales.getOrDefault(tradeId, Collections.emptyList());
+	}
+
+	/**
+	 * The recipe an order's earlier parts were made with, when the player's last word on the latest of them is one: an order that
+	 * sells for hours is recorded in parts, and the answer given meanwhile is about the order. Null for a part no answer covers.
+	 */
+	DecisionRecord followed(String tradeId, int seq)
+	{
+		DecisionRecord last = null;
+		int at = -1;
+		for (DecisionRecord d : sales(tradeId))
+		{
+			int x = Refs.seq(d.getRef());
+			if (x >= at)
+			{
+				at = x;
+				last = d; // in journal order: the latest wins
+			}
+		}
+		return last != null && at < seq && RecipeBatch.of(last) != null ? last : null;
+	}
+
+	DecisionRecord followed(Src s)
+	{
+		return s.fill && !s.inflow && s.key.seq > 0 ? followed(s.id, s.key.seq) : null;
 	}
 
 	/** Next unit after {@code u} where the set of decisions targeting the source may change. */

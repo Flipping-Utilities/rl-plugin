@@ -50,7 +50,8 @@ final class BuyWaits
 	{
 		/** Item → when its line was handed on. */
 		Map<Integer, Long> handedOn;
-		Set<Integer> running;
+		/** Item → units of a running buy not handed on yet. */
+		Map<Integer, Long> running;
 	}
 
 	BuyWaits(ScheduledExecutorService scheduler, Runnable changed)
@@ -79,7 +80,7 @@ final class BuyWaits
 	 *
 	 * @return whether that is news
 	 */
-	boolean recorded(String hash, Map<Integer, Long> handedOn, Set<Integer> running)
+	boolean recorded(String hash, Map<Integer, Long> handedOn, Map<Integer, Long> running)
 	{
 		Recorded now = handedOn.isEmpty() && running.isEmpty() ? null : new Recorded(handedOn, running);
 		return !Objects.equals(now, now == null ? recorded.remove(hash) : recorded.put(hash, now));
@@ -147,7 +148,7 @@ final class BuyWaits
 		}
 		boolean any = all || pulls.containsKey(hash);
 		return !any && items.isEmpty() && r == null ? BuysOnTheWay.NONE
-			: new BuysOnTheWay(any, items, r == null ? Collections.<Integer>emptySet() : r.running);
+			: new BuysOnTheWay(any, items, r == null ? Collections.<Integer, Long>emptyMap() : r.running);
 	}
 
 	/** Sales from before the login had their time: they don't change with every login. */

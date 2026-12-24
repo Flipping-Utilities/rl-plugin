@@ -82,8 +82,8 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 public final class LedgerEngine implements AutoCloseable
 {
-	/** Bump when derived state written by an older engine must be rebuilt. 2: repairs write the lots recipes make. */
-	public static final int ENGINE_VERSION = 2;
+	/** Bump when derived state written by an older engine must be rebuilt. 2: repairs write the lots recipes make. 4: the months count each sale once. */
+	public static final int ENGINE_VERSION = 4;
 
 	static final String STUB_RECALC = "recalculation on a book seeded";
 
@@ -930,11 +930,12 @@ public final class LedgerEngine implements AutoCloseable
 			long from = Math.max(0, fromMs);
 			if (from >= state.hotStart)
 			{
-				return new OldSales(0, 0, 0, version);
+				return new OldSales(0, 0, 0, version, Collections.emptySet());
 			}
-			PeriodTotals.Row t = reports.totals(Collections.singletonList(new TimeSpan(from, state.hotStart)),
-				Collections.singleton(account)).get(0).getTotal();
-			return new OldSales(t.flips(), t.getProfit(), t.getUnknownCount(), version);
+			PeriodTotals old = reports.totals(Collections.singletonList(new TimeSpan(from, state.hotStart)),
+				Collections.singleton(account)).get(0);
+			PeriodTotals.Row t = old.getTotal();
+			return new OldSales(t.flips(), t.getProfit(), t.getUnknownCount(), version, old.getAcross().keySet());
 		});
 	}
 
@@ -968,6 +969,12 @@ public final class LedgerEngine implements AutoCloseable
 
 	/** Those from {@code fromMs} up to {@code toMs}. */
 	public CompletableFuture<Integer> salesMissingBuys(String account, long fromMs, long toMs)
+	{
+		return salesMissingBuys(account, fromMs, toMs, (item, at) -> false);
+	}
+
+	/** @param except by item and time: sales that aren't counted */
+	public CompletableFuture<Integer> salesMissingBuys(String account, long fromMs, long toMs, java.util.function.BiPredicate<Integer, Long> except)
 	{
 		return run(() -> {
 			int first = IndexMath.epochMonth(Math.max(0, fromMs));
@@ -1014,7 +1021,7 @@ public final class LedgerEngine implements AutoCloseable
 				}
 				long paid = matched.getOrDefault(t.getId(), 0L);
 				// an offer that was open when the hot window began has its first part's transactions on disk
-				if (t.getCreatedAt() < state.hotStart ? paid == 0 : paid < t.getFilledQty())
+				if ((t.getCreatedAt() < state.hotStart ? paid == 0 : paid < t.getFilledQty()) && !except.test(t.getItemId(), t.getUpdatedAt()))
 				{
 					n++;
 				}

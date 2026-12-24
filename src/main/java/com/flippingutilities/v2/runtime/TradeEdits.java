@@ -304,10 +304,14 @@ final class TradeEdits
 			}
 			else if (historyKey.startsWith(account + ":h:"))
 			{
-				addTrade(trades, historyKey.substring(account.length() + 3, historyKey.lastIndexOf(':')));
+				String of = historyKey.substring(account.length() + 3, historyKey.lastIndexOf(':'));
+				if (!Refs.isMovement(of))
+				{
+					trades.add(of);
+				}
 			}
 			Set<String> recipes = new HashSet<>();
-			for (TransactionRecord x : ItemPages.sale(item.transactions, account, historyKey, zone.get()))
+			for (TransactionRecord x : ItemPages.sale(item.transactions, account, itemId, historyKey, zone.get()))
 			{
 				if (x.getMethod() == Method.LEGACY)
 				{

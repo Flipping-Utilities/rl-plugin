@@ -47,7 +47,10 @@ public class ProfitSnapshot
 	boolean showUnresolved;
 	/** Of any time, not only this period's. */
 	int unresolvedCount;
+	/** What the sales to review sold for, and the {@link #unresolvedWaiting} ones. */
 	long unresolvedNotCounted;
+	/** Answered sales that sold more: asked about again when their order ends. Not in {@link #unresolvedCount}. */
+	int unresolvedWaiting;
 	/** Something new needs the user: the tab label gets a dot. */
 	boolean unresolvedNew;
 

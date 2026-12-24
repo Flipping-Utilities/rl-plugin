@@ -92,7 +92,7 @@ final class SaleEdits
 			}
 			else
 			{
-				s.parts = ItemPages.sale(item.transactions(), account, key, zone.get());
+				s.parts = ItemPages.sale(item.transactions(), account, itemId, key, zone.get());
 				boolean fits = !s.parts.isEmpty() && s.parts.stream().allMatch(x -> x.getMethod() != Method.LEGACY
 					&& (x.getType() == TxKind.FLIP || x.getType() == TxKind.REVERSE));
 				s.parts.forEach(x -> s.units.addAll(fits ? x.getOutputs() : Collections.<Leg>emptyList()));
@@ -351,10 +351,11 @@ final class SaleEdits
 			m.recipe.getComponents().stream().mapToInt(RecipeCatalog.Component::getItemId)).distinct().toArray();
 		JsonObject extra = new JsonObject();
 		extra.addProperty("rid", id);
+		long now = runtimes.get().options().now();
 		for (Leg l : m.sale.units)
 		{
 			m.decisions.add(RecipeCatalog.decision(UUID.randomUUID().toString(), m.sale.account, m.recipe, l.getRef(), l.getFrom(), l.getTo(),
-				runtimes.get().options().now()).toBuilder().extra(extra.toString()).build());
+				now).toBuilder().extra(extra.toString()).build());
 		}
 		return m;
 	}

@@ -42,7 +42,7 @@ final class Matcher
 		this.decisionIndex = decisionIndex;
 		this.policies = policies;
 		this.txs = txs;
-		this.recipes = new RecipeMatcher(state, lots, sources, policies, txs, this);
+		this.recipes = new RecipeMatcher(state, lots, sources, decisionIndex, policies, txs, this);
 	}
 
 	void onInflow(Src s)
@@ -193,7 +193,12 @@ final class Matcher
 					e = decisionIndex.nextBoundary(s, e, b);
 				}
 				b = Math.min(b, e);
-				if (d == null)
+				DecisionRecord order = d == null ? decisionIndex.followed(s) : null;
+				if (order != null)
+				{
+					follow(order, s, a, b);
+				}
+				else if (d == null)
 				{
 					regular(s, a, b, Method.V2, null);
 				}
@@ -204,6 +209,43 @@ final class Matcher
 				a = b;
 			}
 		}
+	}
+
+	/**
+	 * Units of a part that was recorded after the player said what the order was made from. One that sold after the answer is made
+	 * the same way. One from before it wasn't in the question (it was kept back a while): what it could be paired with stays.
+	 */
+	private void follow(DecisionRecord d, Src s, long a, long b)
+	{
+		boolean after = s.orderTime > d.getMadeAt();
+		if (after)
+		{
+			recipes.recipe(d, s, a, b);
+		}
+		for (long[] r : uncoveredRanges(s, a, b))
+		{
+			regular(s, r[0], r[1], Method.V2, null);
+		}
+		if (!after)
+		{
+			for (long[] r : uncoveredRanges(s, a, b))
+			{
+				recipes.recipe(d, s, r[0], r[1]);
+			}
+		}
+	}
+
+	private List<long[]> uncoveredRanges(Src s, long a, long b)
+	{
+		List<long[]> out = new ArrayList<>();
+		for (long[] r : uncoveredRanges(s))
+		{
+			if (r[0] < b && r[1] > a)
+			{
+				out.add(new long[]{Math.max(a, r[0]), Math.min(b, r[1])});
+			}
+		}
+		return out;
 	}
 
 	List<long[]> uncoveredRanges(Src s)

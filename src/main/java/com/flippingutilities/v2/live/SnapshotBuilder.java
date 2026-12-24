@@ -127,7 +127,7 @@ public final class SnapshotBuilder
 			}
 			return b.build();
 		}
-		// a sale the history doesn't have (yet), or its latest units (recorded once an hour): valued like the remaining part
+		// a sale the history doesn't have (yet), or its latest units (recorded some seconds to an hour after they sell): valued like the remaining part
 		long open = soFar == null ? total : Math.max(0, total - soFar.totalQty());
 		String unknown = soFar == null ? null : soFar.unknownReason();
 		Long openCost = open == 0 ? Long.valueOf(0) : lots == null ? null : costOfFirst(lots, open);

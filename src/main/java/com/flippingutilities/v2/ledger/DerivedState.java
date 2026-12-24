@@ -82,5 +82,10 @@ public class DerivedState
 		 * this month, and their proceeds before tax. */
 		long missingQty;
 		long missingProceeds;
+		/** How many of {@link #count} are further parts of a sale the month already counts (an order recorded in parts). */
+		int parts;
+		/** The sales this row counts that other months count too. */
+		@Singular("across")
+		List<String> across;
 	}
 }

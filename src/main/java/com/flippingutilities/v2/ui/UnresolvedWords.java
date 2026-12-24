@@ -26,6 +26,13 @@ final class UnresolvedWords
 	{
 	}
 
+	/** Answered sales that go on selling, or null without any. */
+	static String waiting(int n)
+	{
+		return n == 0 ? null : n == 1 ? "A sale you answered has sold more. You're asked about the rest when its order ends."
+			: UiFormat.exact(n) + " sales you answered have sold more. You're asked about the rest when their orders end.";
+	}
+
 	// ---- a row of the list -------------------------------------------------------------------------------------
 
 	/** @param canAnswer whether a guess can be taken here */

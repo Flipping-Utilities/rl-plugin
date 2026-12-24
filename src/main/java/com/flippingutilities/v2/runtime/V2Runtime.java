@@ -2332,7 +2332,7 @@ public final class V2Runtime implements AutoCloseable
 				.forEach(t -> onTheWay.merge(t.getItemId(), t.getUpdatedAt(), Math::max));
 		}
 		return buyWaits.recorded(a.hash, onTheWay, a.player != null && a.player.leased ? a.player.coalescer.bufferedBuys()
-			: Collections.<Integer>emptySet());
+			: Collections.<Integer, Long>emptyMap());
 	}
 
 	/**
@@ -2348,6 +2348,12 @@ public final class V2Runtime implements AutoCloseable
 	public boolean buyMayCome(String hash, int itemId, long saleAt)
 	{
 		return hash != null && buyWaits.sinceLogin(hash, saleAt) && buysOnTheWay(hash).ofSale(itemId);
+	}
+
+	/** {@link LedgerEngine#salesMissingBuys}, without those whose buy can still come: every place says that of them ({@link #buyMayCome}). */
+	CompletableFuture<Integer> salesMissingBuys(String hash, long fromMs, long toMs)
+	{
+		return engine.salesMissingBuys(hash, fromMs, toMs, (item, at) -> buyMayCome(hash, item, at));
 	}
 
 	/** The account's offers wait and will be recorded, all of them: nothing it trades is in the ledger until then. */
@@ -2530,6 +2536,17 @@ public final class V2Runtime implements AutoCloseable
 				writeFailed(a, "recording", e, true);
 			}
 		}
+		if (a.player != null)
+		{
+			try
+			{
+				a.player.flushDue(options.now());
+			}
+			catch (IOException | RuntimeException e)
+			{
+				writeFailed(a, "fills of a running order", e, true);
+			}
+		}
 		if (publishWaits())
 		{
 			changed();
@@ -2613,9 +2630,11 @@ public final class V2Runtime implements AutoCloseable
 		notice(a);
 	}
 
+	/** Something of the account was saved. What couldn't be is still said while it waits: that was another file, or another order. */
 	private void writeOk(AccountRuntime a)
 	{
-		if (a.writeFailures > 0 || a.lastWriteError != null)
+		boolean waits = a.inboxFailing || a.player != null && a.player.leased && a.player.coalescer.failing();
+		if (!waits && (a.writeFailures > 0 || a.lastWriteError != null))
 		{
 			a.writeOk();
 			notice(a);
@@ -2964,6 +2983,7 @@ public final class V2Runtime implements AutoCloseable
 		AccountRuntime a = new AccountRuntime(hash, profile.account(hash), profile.gameRoot(), host.gson());
 		a.preAccount = pre;
 		a.slotTrades = () -> engine.slotTrades(hash);
+		a.partsOf = new com.flippingutilities.v2.unresolved.RecipeIndex(host::recipeCatalog)::inputsOf;
 		a.mayFold = () -> mayFold(hash);
 		a.v1.setNames(new V1Sync.Names()
 		{
@@ -3122,7 +3142,6 @@ public final class V2Runtime implements AutoCloseable
 			{
 				try
 				{
-					played.player.flushDue(now);
 					// a hard exit (crash, killed) leaves no logout time: offline fills are bounded by this instead
 					played.player.heartbeat(now);
 					writeOk(played);

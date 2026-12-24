@@ -99,20 +99,29 @@ final class Choices
 		{
 			return;
 		}
-		state.strictRecipe = d.isActive() && !c.revert && d.getOp() == DecisionOp.RECIPE ? d.getId() : null;
+		strict(c);
 		try
 		{
 			rematcher.rematch(c.bs, c.from);
 		}
 		catch (LedgerException e)
 		{
-			state.strictRecipe = null;
+			state.strictRecipes.clear();
 			restore(c.prev, d, c.bs, c.from);
 			throw e;
 		}
 		finally
 		{
-			state.strictRecipe = null;
+			state.strictRecipes.clear();
+		}
+	}
+
+	/** A recipe chosen now is refused when nothing can fund it. The caller clears this after the recalculation. */
+	void strict(Change c)
+	{
+		if (c.d.isActive() && !c.revert && c.d.getOp() == DecisionOp.RECIPE)
+		{
+			state.strictRecipes.add(c.d.getId());
 		}
 	}
 

@@ -32,15 +32,19 @@ import java.util.function.Supplier;
 final class SuggestionStore
 {
 	private final Options opt;
+	private final Supplier<LedgerSnapshot> ledger;
 	private volatile View view = View.EMPTY;
+	/** Sales with an answer ({@link Det#saleOfKey}), as of the last publish. */
+	private volatile Set<String> answered = Collections.emptySet();
 	/** The snapshot of the last publish (a background check republishes with it). */
 	volatile LedgerSnapshot lastSnap;
 	private final List<Runnable> viewListeners = new java.util.concurrent.CopyOnWriteArrayList<>();
 	private final AtomicLong lastSeenLocal = new AtomicLong();
 
-	SuggestionStore(Options opt)
+	SuggestionStore(Options opt, Supplier<LedgerSnapshot> ledger)
 	{
 		this.opt = opt;
+		this.ledger = ledger;
 	}
 
 	View view()
@@ -65,6 +69,7 @@ final class SuggestionStore
 	{
 		lastSnap = snap;
 		Filter f = new Filter(snap.getAnswers());
+		answered = f.explained;
 		List<Suggestion> all = rows.get();
 		for (SuggestionRecord r : snap.getSuggestions())
 		{
@@ -150,8 +155,9 @@ final class SuggestionStore
 						sales.add(d.getAccount() + "|" + sale);
 					}
 				}
-				else if (d.getType() == DecisionType.ANSWER && d.getKey() != null && d.getOp() == DecisionOp.NONE)
+				else if (d.getType() == DecisionType.ANSWER && d.getKey() != null && d.getOp() == DecisionOp.NONE && of == null)
 				{
+					// (a cost entered for a sale is for the units sold so far: those that sell after it are asked about, as after any answer)
 					hidden.add(d.getKey());
 				}
 				else if (d.getType() == DecisionType.RULE && d.getRule() != null && d.getRule().isDismiss())
@@ -204,20 +210,57 @@ final class SuggestionStore
 
 	/**
 	 * Open suggestions in scope; {@code live}: 2.0-era only (inbox), {@code false}: pre-2.0 only (backlog). A sale whose buy can
-	 * still come isn't among them: every list and count reads this.
+	 * still come isn't among them, nor one that waits for its order to end ({@link #waiting}): every list and count reads this.
 	 */
 	public List<Suggestion> suggestions(AccountScope scope, Boolean live)
 	{
+		Set<String> selling = ledger.get().getSelling();
 		List<Suggestion> out = new ArrayList<>();
 		for (Suggestion s : view.getSuggestions())
 		{
-			if (scope.covers(s.getAccount()) && (live == null || s.isLive() == live)
+			if (scope.covers(s.getAccount()) && (live == null || s.isLive() == live) && !waits(s, selling)
 				&& !(s.isLive() && s.getUncovered() > 0 && opt.getBuyMayCome().test(s.getAccount(), s.getItemId(), s.getAtMs())))
 			{
 				out.add(s);
 			}
 		}
 		return out;
+	}
+
+	/**
+	 * Sales that were answered while their order was in a slot and have units without a buy again. They are asked about once,
+	 * when the order ends, for all of the rest, and not at every part. Until then no profit has these units: whatever says how
+	 * much isn't counted has to include them.
+	 */
+	public List<Suggestion> waiting(AccountScope scope)
+	{
+		Set<String> selling = ledger.get().getSelling();
+		List<Suggestion> out = new ArrayList<>();
+		for (Suggestion s : view.getSuggestions())
+		{
+			if (scope.covers(s.getAccount()) && waits(s, selling))
+			{
+				out.add(s);
+			}
+		}
+		return out;
+	}
+
+	private boolean waits(Suggestion s, Set<String> selling)
+	{
+		return s.getUncovered() > 0 && isSelling(s, selling) && answered.contains(Det.saleOfKey(s.getKey()));
+	}
+
+	/** Whether the order of the sale a question is about is still in a slot. */
+	boolean isSelling(Suggestion s)
+	{
+		return isSelling(s, ledger.get().getSelling());
+	}
+
+	private static boolean isSelling(Suggestion s, Set<String> selling)
+	{
+		String sale = selling.isEmpty() ? null : Det.saleOfKey(s.getKey());
+		return sale != null && selling.contains(sale.substring(sale.indexOf(':') + 1));
 	}
 
 	/** Live suggestions newer than the last time the Unresolved view was opened. */

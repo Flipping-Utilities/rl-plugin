@@ -9,6 +9,7 @@ import org.junit.Test;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
 /**
  * GE buy limits of an upgraded account come from what 2.0 recorded: its 1.x file is frozen at the upgrade, so after a
@@ -98,7 +99,7 @@ public class LimitsAfterRestartTest extends MultiClientFixture
 			assertUsed(filled, bought + 4 * HOUR, limit(first, name, NEW_ITEM));
 			now.addAndGet(5 * MINUTE);
 		}
-		assertNull("still buffered", filled(first.rt, HASH).get("run-1"));
+		assertTrue("the last ones are still buffered", filled(first.rt, HASH).getOrDefault("run-1", 0L) < 30);
 		crash(first);
 
 		Client again = start(name);
@@ -125,7 +126,7 @@ public class LimitsAfterRestartTest extends MultiClientFixture
 		now.set(bought + 4 * HOUR + 3 * MINUTE);
 		fills(c, "over-1", NEW_ITEM, 75);
 		assertUsed(5, now.get() + 4 * HOUR, limit(c, name, NEW_ITEM));
-		// journaled as one fill record of 15 units over the reset: the times seen here stay
+		// one fill record can cover units from both sides of the reset: the times seen here stay
 		c.rt.onLogout(HASH);
 		assertUsed(5, now.get() + 4 * HOUR, limit(c, name, NEW_ITEM));
 	}

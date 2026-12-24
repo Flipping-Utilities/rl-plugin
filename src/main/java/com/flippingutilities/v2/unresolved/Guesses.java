@@ -52,14 +52,12 @@ public final class Guesses
 			.ref(lotRef).from(from).to(to).toAccount(toAccount).itemId(item).madeAt(at).build();
 	}
 
-	public static DecisionRecord swapReverse(String account, int item, String saleRef, long from, long to, String rebuyRef, boolean cascade)
+	public static DecisionRecord swapReverse(String account, int item, String saleRef, long from, long to, List<String> rebuyRefs,
+		boolean cascade)
 	{
 		DecisionRecord.DecisionRecordBuilder b = DecisionRecord.builder().id(PLACEHOLDER).account(account).type(DecisionType.ANSWER)
 			.op(DecisionOp.SWAP_REVERSE).ref(saleRef).from(from).to(to).itemId(item).cascade(cascade);
-		if (rebuyRef != null)
-		{
-			b.addRef(rebuyRef);
-		}
+		rebuyRefs.forEach(b::addRef);
 		return b.build();
 	}
 

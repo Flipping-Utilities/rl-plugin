@@ -11,7 +11,6 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.EnumMap;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -51,6 +50,7 @@ final class PeriodReports
 			cold.addAll(r.cold);
 		}
 		addWholeMonths(reports, accts);
+		countOnce(reports, accts);
 		Collection<Closed> loaded = cold.isEmpty() ? Collections.emptyList() : load(TimeSpan.union(cold), accts);
 		List<PeriodTotals> out = new ArrayList<>(reports.size());
 		for (Report r : reports)
@@ -80,6 +80,31 @@ final class PeriodReports
 			out.add(r.build());
 		}
 		return out;
+	}
+
+	/** The sales that several months count: once in a report over them, in the first it has. The months in memory go by their sales. */
+	private void countOnce(List<Report> reports, Set<String> accts)
+	{
+		int hot = IndexMath.epochMonth(state.hotStart);
+		state.index.across().forEach((sale, months) ->
+		{
+			for (long k : months)
+			{
+				int month = IndexMath.Acc.monthOf(k);
+				String account = state.index.accountOf(k);
+				if (month >= hot || accts != null && !accts.contains(account))
+				{
+					continue;
+				}
+				for (Report r : reports)
+				{
+					if (r.wholeFrom <= month && month <= r.wholeTo)
+					{
+						r.count(sale, IndexMath.Acc.itemOf(k), IndexMath.Acc.kindOf(k), IndexMath.Acc.poolOf(k), account);
+					}
+				}
+			}
+		});
 	}
 
 	private void addWholeMonths(List<Report> reports, Set<String> accts)
@@ -182,8 +207,8 @@ final class PeriodReports
 		private final Map<Integer, Long> lastByItem = new TreeMap<>();
 		private final long[] investments = new long[WIDTH];
 		private int firstMonth = Integer.MAX_VALUE;
-		/** Sales with a part counted already. */
-		private final Set<String> sales = new HashSet<>();
+		/** Sales with a part counted already: those of the months in memory, of cut months, and those that several months count. */
+		private final Map<String, PeriodTotals.Counted> sales = new HashMap<>();
 		/** Transactions of the cut months, in rows like the index's. */
 		private final IndexMath.Acc cut = new IndexMath.Acc();
 
@@ -238,11 +263,22 @@ final class PeriodReports
 				lastByItem.merge(item, x.getClosedAt(), Math::max);
 			}
 			String sale = x.getProfit() == null ? null : PeriodTotals.saleOf(x);
-			if (sale != null && PeriodTotals.isSale(x.getType()) && !sales.add(sale))
+			boolean here = x.getClosedAt() >= state.hotStart || IndexMath.epochMonth(x.getClosedAt()) < wholeFrom
+				|| IndexMath.epochMonth(x.getClosedAt()) > wholeTo;
+			if (here && sale != null && PeriodTotals.isSale(x.getType()))
+			{
+				count(sale, item, x.getType(), x.getPool() == null ? Pool.FLIP : x.getPool(), x.getAccount());
+			}
+		}
+
+		/** A result of a sale: another flip only when it is the first. */
+		void count(String sale, int item, TxKind kind, Pool pool, String account)
+		{
+			if (sales.putIfAbsent(sale, new PeriodTotals.Counted(item, kind, pool == null ? Pool.FLIP : pool, account)) != null)
 			{
 				long[] v = new long[WIDTH];
 				v[NOT_FLIPS] = 1;
-				add(item, x.getType(), x.getPool() == null ? Pool.FLIP : x.getPool(), x.getAccount(), v);
+				add(item, kind, pool == null ? Pool.FLIP : pool, account, v);
 			}
 		}
 
@@ -255,7 +291,8 @@ final class PeriodReports
 			TxKind kind = IndexMath.Acc.kindOf(key);
 			int month = IndexMath.Acc.monthOf(key);
 			int item = IndexMath.Acc.itemOf(key);
-			long[] v = row;
+			long[] v = row.length == WIDTH ? row : java.util.Arrays.copyOf(row, WIDTH);
+			v[NOT_FLIPS] = month < IndexMath.epochMonth(state.hotStart) ? row[IndexMath.PARTS] : 0;
 			if (row[IndexMath.COUNT] != 0)
 			{
 				firstMonth = Math.min(firstMonth, month);
@@ -266,7 +303,6 @@ final class PeriodReports
 				}
 				if (!PeriodTotals.isSale(kind))
 				{
-					v = java.util.Arrays.copyOf(row, WIDTH);
 					v[NOT_FLIPS] = row[IndexMath.COUNT] - row[IndexMath.UNKNOWN];
 				}
 			}
@@ -301,7 +337,14 @@ final class PeriodReports
 			}
 			return new PeriodTotals(span.getFromMs(), span.getToMs(), PeriodTotals.Row.of(total), rowsOf(byItem), rowsOf(byKind),
 				rowsOf(byPool), rowsOf(byAccount), !cold.isEmpty(), kinds(), accountsByItem, lastByItem, PeriodTotals.Row.of(investments),
-				firstMonth == Integer.MAX_VALUE ? 0 : Math.max(span.getFromMs(), monthStart(firstMonth)));
+				firstMonth == Integer.MAX_VALUE ? 0 : Math.max(span.getFromMs(), monthStart(firstMonth)), across());
+		}
+
+		private Map<String, PeriodTotals.Counted> across()
+		{
+			Map<String, PeriodTotals.Counted> out = new TreeMap<>(sales);
+			out.keySet().retainAll(state.index.across().keySet());
+			return Collections.unmodifiableMap(out);
 		}
 
 		private Map<Integer, Map<TxKind, PeriodTotals.Row>> kinds()

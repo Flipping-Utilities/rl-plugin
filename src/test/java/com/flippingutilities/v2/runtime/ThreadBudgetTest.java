@@ -46,6 +46,7 @@ public class ThreadBudgetTest
 	static final String HASH = "31337";
 	private ScheduledExecutorService scheduler;
 	private V2Runtime rt;
+	private final long started = System.currentTimeMillis() - 1000;
 	private final Map<String, Long> worst = new LinkedHashMap<>();
 	private final Map<String, Integer> calls = new LinkedHashMap<>();
 	/** Sidebar worker calls: not on a frame budget, held to {@link #WORKER_NS}. */
@@ -75,15 +76,17 @@ public class ThreadBudgetTest
 		return v;
 	}
 
+	/** Eight orders, each seen eleven times: a new one every time leaves the ledger thread thousands to end, on a busy PC for hours. */
 	private void clientThreadCalls(int round) throws Exception
 	{
 		time("client: observe", () ->
 		{
 			long at = System.currentTimeMillis();
-			long filled = round % 11;
-			rt.observe(HASH, TradeRecord.builder().id("w3-budget-" + round).account(HASH).itemId(1333).buy(round % 2 == 0)
+			int order = round / 88;
+			long filled = round / 8 % 11;
+			rt.observe(HASH, TradeRecord.builder().id("w3-budget-" + order + "-" + round % 8).account(HASH).itemId(1333).buy(order % 2 == 0)
 				.slot(round % 8).offerPrice(15_000L).totalQty(10).filledQty(filled).spent(filled * 15_000L)
-				.state(TradeState.ACTIVE).createdAt(at - 1000).updatedAt(at).source("plugin").build(), at, at, Quality.LIVE);
+				.state(TradeState.ACTIVE).createdAt(started + order).updatedAt(at).source("plugin").build(), at, at, Quality.LIVE);
 			return null;
 		});
 		time("client: upgraded + statusOf + version", () -> rt.upgraded(HASH) && rt.statusOf("Novitas") != null && rt.version() >= 0);
