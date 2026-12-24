@@ -92,7 +92,8 @@ here until that PC's lines come, and then count twice. So:
 
 **What remains**, where an order placed on another PC and recorded here before its lines come counts twice:
 
-- the other PC was offline, crashed or was signed out before it pushed;
+- the other PC was offline, crashed or was signed out before it pushed, or the site refused its version as too old (so the
+  osrs.cloud page asks to restart RuneLite on every PC before signing in);
 - this PC is signed out, has sync off, or waits to retry after a failure (5 s to 5 minutes);
 - the site takes longer than the 15 s;
 - a rebuild, putting the 1.x file back or "Write my 2.0 trades" is asked for within the few seconds in which what a closed client

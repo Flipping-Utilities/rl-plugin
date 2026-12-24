@@ -62,6 +62,9 @@ Traded on mobile? Open the GE history in the game and add the missing trades fro
 All your accounts are in one sidebar, one at a time or together. Sign in to osrs.cloud (optional) to keep your history in sync
 between computers.
 
+Playing on several computers? Restart RuneLite on each of them before you sign in, so that they all have the new version. An
+order that one computer records while it is offline or signed out, and that another one sees too, can count twice.
+
 ### Your data
 Under Settings, Backup and data: back up and restore, a spreadsheet of your flips, delete an account (and bring it back), and going
 back to an older version of the plugin.
