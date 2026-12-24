@@ -133,6 +133,17 @@ public final class UpgradeScenes extends MultiClientFixture implements LedgerSid
 		return show(client);
 	}
 
+	/** @param opening looks at the sidebar while the runtime hasn't opened the histories yet */
+	public UpgradeScenes start(Runnable opening)
+	{
+		client = clientWith(rt ->
+		{
+			show(clients.get(clients.size() - 1));
+			opening.run();
+		});
+		return show(client);
+	}
+
 	/** A second client on the folder (it doesn't write the history), which the sidebar shows from now on. */
 	public UpgradeScenes second()
 	{

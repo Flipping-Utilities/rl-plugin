@@ -226,6 +226,13 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 		return runtime;
 	}
 
+	/** 2.0 starts: which histories there are isn't known yet. */
+	private boolean opening()
+	{
+		V2Runtime runtime = runtimes.get();
+		return runtime != null && !runtime.ready().isDone();
+	}
+
 	private boolean onLedger(AccountScope scope)
 	{
 		return ready() != null;
@@ -348,7 +355,7 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 			? new SessionStrip(snap.getSession().getProfit(), snap.getSession().gpPerHour(), today, snap.getSession().getStartMs(),
 				snap.getSession().getFlips(), notCounted(r, snap), snap.getSession().getLoggedInMs())
 			: new SessionStrip(0, null, today, sessionStartMs(scope));
-		return new TradeSnapshot(strip, slots, watchlist(r, accts, snap, nowMs), isLive);
+		return new TradeSnapshot(strip, slots, watchlist(r, accts, snap, nowMs), isLive, opening());
 	}
 
 	/** The session's sales its profit leaves out: those without a buy, and those with one at an unknown price. */
@@ -796,7 +803,7 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 			.thenComparing(FirstRunState.Upgrade::getDisplayName, String.CASE_INSENSITIVE_ORDER);
 		mine.sort(biggest);
 		waiting.sort(biggest);
-		return new FirstRunState(true, !host.whatsNewSeen(), mine, waiting, host.sends(), notices(scope));
+		return new FirstRunState(!opening() || !all.isEmpty(), !host.whatsNewSeen(), mine, waiting, host.sends(), notices(scope));
 	}
 
 	/** One file's upgrade as the player sees it; null while its account's figures are compared or rebuilt. */
