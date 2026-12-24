@@ -224,6 +224,7 @@ public class RandomPlayTest extends RecordingFixture
 		oldFile = null;
 		claimed = false;
 		ofOldFile = null;
+		removedMeanwhile.clear();
 		claims = new Random(seed * 31);
 		if (seed % 4 == 2 || seed % 4 == 1)
 		{
@@ -612,6 +613,11 @@ public class RandomPlayTest extends RecordingFixture
 	private boolean claimed;
 	/** What the account has from it, by trade, once it had it. */
 	private Map<String, Long> ofOldFile;
+	private byte[] oldBytes;
+	private com.flippingutilities.v2.storage.v1.V1BackupFile.Content inOldFile;
+	/** Recorded when the account got it, and what of that was removed in 1.x since: asked about once the claim is undone. */
+	private java.util.Set<String> hadAtClaim = new java.util.HashSet<>();
+	private final java.util.Set<String> removedMeanwhile = new java.util.TreeSet<>();
 
 	private void oldFile() throws Exception
 	{
@@ -620,9 +626,12 @@ public class RandomPlayTest extends RecordingFixture
 		com.google.gson.JsonObject o = new com.google.gson.JsonParser()
 			.parse(new String(Files.readAllBytes(f), java.nio.charset.StandardCharsets.UTF_8)).getAsJsonObject();
 		o.remove("accountId");
-		Files.write(f, o.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+		oldBytes = o.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+		Files.write(f, oldBytes);
 		v1MayChange(f);
 		oldFile = old + ".json";
+		inOldFile = new com.flippingutilities.v2.storage.v1.V1BackupFile.Content(
+			new com.flippingutilities.v2.storage.v1.V1Source(oldFile, net.runelite.client.util.Filepath.Unchecked.getRooted(f)));
 	}
 
 	/** The account gets the history under the old name, or it is taken from it again: what was played stays either way. */
@@ -635,10 +644,18 @@ public class RandomPlayTest extends RecordingFixture
 		pause();
 		V2Runtime rt = writer().rt;
 		rt.folderOpWaitMs = live().size() > 1 ? V2Runtime.FOLDER_OP_WAIT_MS : 0;
+		Path linked = root.resolve(rt.read(() -> rt.accountRuntime(A) == null ? "" : String.valueOf(rt.accountRuntime(A).v1.fileName())).join());
+		if (claimed && !standsIn() && !java.util.Arrays.equals(oldBytes, Files.readAllBytes(linked)))
+		{
+			return; // 1.x played on in that file: those trades would go away with it
+		}
 		log.append(claimed ? " (claim undone)" : " (claimed)");
 		if (claimed)
 		{
 			rt.unclaim(A).join();
+			removedMeanwhile.retainAll(hadAtClaim);
+			removed.addAll(removedMeanwhile);
+			removedMeanwhile.clear();
 		}
 		else
 		{
@@ -648,14 +665,23 @@ public class RandomPlayTest extends RecordingFixture
 			rt.claim(oldFile, A).join();
 			settle();
 			Map<String, Long> now = filled(rt, A);
-			assertTrue(log.toString(), now.entrySet().containsAll(had.entrySet()));
-			now.keySet().removeAll(had.keySet());
-			assertTrue(log.toString(), now.size() > 20);
-			assertTrue(log.toString(), ofOldFile == null || ofOldFile.equals(now));
+			Map<String, Long> kept = new java.util.TreeMap<>(now);
+			kept.keySet().retainAll(had.keySet());
+			assertEquals("claimed, had, " + log, new java.util.TreeMap<>(had), kept);
+			now.keySet().removeIf(id -> !inOldFile.has(id));
+			hadAtClaim = new java.util.HashSet<>(had.keySet());
+			assertTrue("claimed, " + now.size() + " trades, " + log, now.size() > 15);
+			assertTrue("claimed again, " + ofOldFile + " now " + now + ", " + log, ofOldFile == null || ofOldFile.equals(now));
 			ofOldFile = now;
 		}
 		claimed = !claimed;
 		settle();
+	}
+
+	/** The account has a 1.x file of its own, and the claimed one stands in as a copy: what its own lacks was never deleted. */
+	private boolean standsIn()
+	{
+		return com.flippingutilities.v2.storage.v1.V1Archive.standsIn(net.runelite.client.util.Filepath.Unchecked.getRooted(root), A);
 	}
 
 	private void rebuild() throws Exception
@@ -869,7 +895,7 @@ public class RandomPlayTest extends RecordingFixture
 		{
 			String uuid = new ArrayList<>(there.keySet()).get(rnd.nextInt(there.size()));
 			x.delete(uuid);
-			removed.add(there.get(uuid));
+			(claimed && standsIn() ? removedMeanwhile : removed).add(there.get(uuid));
 			log.append(", removed ").append(there.get(uuid));
 		}
 	}
