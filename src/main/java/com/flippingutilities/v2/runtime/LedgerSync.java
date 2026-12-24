@@ -190,6 +190,8 @@ public final class LedgerSync implements SyncLedger
 	private final Set<String> overtaken = ConcurrentHashMap.newKeySet();
 	/** Accounts whose journals got pulled lines since the last {@link #pullDone}. */
 	private final Set<String> pulledInto = ConcurrentHashMap.newKeySet();
+	/** Trades of 1.x files this pull brought for an account (the value) though another one here has them: see {@link #leaveMoved}. */
+	private final Map<String, String> moved = new ConcurrentHashMap<>();
 	/** Accounts that got a void since their results were last checked ({@link #verify}), and when each may be checked again. */
 	private final Set<String> toVerify = ConcurrentHashMap.newKeySet();
 	private final Map<String, Long> verifyAfter = new ConcurrentHashMap<>();
@@ -1770,7 +1772,7 @@ public final class LedgerSync implements SyncLedger
 		List<SyncWire.Remote> voids = byAccount.remove("");
 		// the content hashes of the journals involved, built in slices (a large journal takes seconds to read once)
 		Set<String> involved = new TreeSet<>(byAccount.keySet());
-		if (voids != null)
+		if (voids != null || records.stream().anyMatch(r -> isOf1x(r.getRecord())))
 		{
 			involved.addAll(runtime.read(runtime::upgradedAccounts).join());
 		}
@@ -1823,6 +1825,14 @@ public final class LedgerSync implements SyncLedger
 					if (!known(a, known, s, r.getRecord(), dead, gone))
 					{
 						lines.add(stored(r, known));
+						if (isOf1x(r.getRecord()))
+						{
+							String trade = ((FillRecord) r.getRecord()).getTradeId();
+							if (hashes.entrySet().stream().anyMatch(h -> !h.getKey().equals(e.getKey()) && h.getValue().items.knowsTrade(trade)))
+							{
+								moved.put(trade, e.getKey());
+							}
+						}
 						if (r.getRecord() instanceof FillRecord && open.contains(((FillRecord) r.getRecord()).getTradeId()))
 						{
 							openOrders.add(e.getKey());
@@ -2201,6 +2211,7 @@ public final class LedgerSync implements SyncLedger
 	@Override
 	public void pullDone()
 	{
+		leaveMoved();
 		Set<String> look = new TreeSet<>(pulledInto);
 		pulledInto.removeAll(look);
 		look.addAll(runtime.read(() -> withoutFlag(EDITS)).join());
@@ -2214,6 +2225,92 @@ public final class LedgerSync implements SyncLedger
 			if (isWriter(hash))
 			{
 				verify(hash);
+			}
+		}
+	}
+
+	private static boolean isOf1x(LedgerRecord r)
+	{
+		return r instanceof FillRecord && ((FillRecord) r).getQuality() == com.flippingutilities.v2.model.Quality.LEGACY;
+	}
+
+	/** What an account's journal says of a trade. */
+	private static final class Copy
+	{
+		TradeRecord latest;
+		long arrivedAt;
+		int[] items;
+		boolean onSite;
+	}
+
+	/**
+	 * An account gave a 1.x file back on another PC and another one took it, before this PC heard of either: the site has each trade once,
+	 * so it says only whose they are now. The account they left gives them back here too. Not one whose trades never got to the site: it
+	 * was given the file here, and keeps trying. Sync thread.
+	 */
+	private void leaveMoved()
+	{
+		if (moved.isEmpty())
+		{
+			return;
+		}
+		Map<String, String> to = new HashMap<>(moved);
+		moved.clear();
+		Map<String, Map<String, Copy>> copies = new TreeMap<>();
+		for (String hash : runtime.read(runtime::upgradedAccounts).join())
+		{
+			Map<String, Copy> of = new HashMap<>();
+			copies.put(hash, of);
+			int[] month = {0};
+			sliced(() ->
+			{
+				AccountRuntime a = writable(hash);
+				List<YearMonth> months = a == null ? Collections.emptyList() : a.store.months();
+				if (month[0] >= months.size())
+				{
+					return false;
+				}
+				YearMonth m = months.get(month[0]++);
+				Acct s = acct(hash, a);
+				long cursor = cursorOf(cursors(a.store.state().section(SECTION), PUSHED), m);
+				a.store.scanMonth(m, e ->
+				{
+					TradeRecord t = e.getRecord() instanceof TradeRecord ? (TradeRecord) e.getRecord() : null;
+					if (t == null || !to.containsKey(t.getId()))
+					{
+						return;
+					}
+					Copy c = of.computeIfAbsent(t.getId(), k -> new Copy());
+					long p = e.getPosition();
+					c.onSite |= e.isRemote() || JournalLines.offsetOf(p) < cursor && !s.retry.containsKey(p) && !s.refused.contains(p);
+					if (c.latest == null || LatestEdits.markedAt(t) >= LatestEdits.markedAt(c.latest))
+					{
+						c.latest = t;
+						c.arrivedAt = e.getArrivedAt();
+						c.items = e.getItems();
+					}
+				});
+				return true;
+			});
+		}
+		long now = runtime.options().now();
+		for (Map.Entry<String, Map<String, Copy>> e : copies.entrySet())
+		{
+			List<StoredRecord> lines = new ArrayList<>();
+			e.getValue().forEach((trade, c) ->
+			{
+				Copy other = copies.getOrDefault(to.get(trade), Collections.emptyMap()).get(trade);
+				if (c != other && other != null && !other.latest.isDeleted() && !c.latest.isDeleted() && c.onSite)
+				{
+					// (as if it had been pulled: it isn't the account's to say any more)
+					lines.add(StoredRecord.of(c.arrivedAt + 1, c.items, c.latest.givenBack(Math.max(now, LatestEdits.markedAt(c.latest) + 1))));
+				}
+			});
+			if (!lines.isEmpty())
+			{
+				runtime.engine().appendRemote(e.getKey(), lines).join();
+				pulledInto.add(e.getKey());
+				log.info("sync v2: {}: {} trades of a 1.x file went to another account on another PC", e.getKey(), lines.size());
 			}
 		}
 	}

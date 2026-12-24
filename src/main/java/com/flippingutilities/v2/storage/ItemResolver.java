@@ -65,6 +65,11 @@ public final class ItemResolver
 		}
 	}
 
+	public boolean knowsTrade(String id)
+	{
+		return trades.get(id, UNKNOWN) != UNKNOWN;
+	}
+
 	/** Learns from a record and returns its item (or {@link #UNKNOWN}). */
 	public int resolve(LedgerRecord r)
 	{
