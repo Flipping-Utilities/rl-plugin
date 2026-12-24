@@ -193,6 +193,7 @@ public class LinkedAccountsWriterTest
 			}
 			t.trades();
 			t.e.apply(B, t.bought(null), WHIP).join();
+			t.clock.addAndGet(1000); // (the sale was recorded after the answer)
 			t.e.append(B, trade(B, "sale2", WHIP, false, 3, 3_300_000, T + 4 * H)).join();
 			if (how == 2)
 			{
