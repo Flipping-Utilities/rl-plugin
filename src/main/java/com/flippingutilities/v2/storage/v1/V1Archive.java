@@ -78,7 +78,7 @@ public final class V1Archive
 	}
 
 	/** The account has a copy of its v1 file, standing in for it or not. */
-	static boolean hasCopies(Filepath gameRoot, String hash) throws IOException
+	public static boolean hasCopies(Filepath gameRoot, String hash) throws IOException
 	{
 		return standsIn(gameRoot, hash) || !others(gameRoot, hash).isEmpty();
 	}
@@ -499,16 +499,50 @@ public final class V1Archive
 	 */
 	public static void standFor(Filepath gameRoot, String hash, Filepath file, StoreOptions options) throws IOException
 	{
+		standFor(gameRoot, hash, copyToStand(gameRoot, hash, file, options));
+	}
+
+	/**
+	 * The part of {@link #standFor} that takes time and room on the disk: the copy, compared with the file. It stands in for nothing
+	 * under this name, and a stop leaves it to {@link #removeStaleTmp}.
+	 */
+	public static Filepath copyToStand(Filepath gameRoot, String hash, Filepath file, StoreOptions options) throws IOException
+	{
 		if (hasCopies(gameRoot, hash))
 		{
 			throw new IOException("account " + hash + " has a copy of its own 1.x file");
 		}
-		Filepath copy = RollingBackups.compress(file, dir(gameRoot), hash + GZ, options.isFsync());
+		Filepath copy = RollingBackups.compress(file, dir(gameRoot), hash + ".claims" + AtomicFiles.TMP_SUFFIX, options.isFsync());
 		if (!same(file, copy))
 		{
 			copy.deleteIfExists();
 			throw new IOException(file.getFileName() + " changed while it was copied");
 		}
+		return copy;
+	}
+
+	/** Its other part: one rename. */
+	public static void standFor(Filepath gameRoot, String hash, Filepath copyToStand) throws IOException
+	{
+		Dirs.move(copyToStand, copy(gameRoot, hash));
+	}
+
+	/** The copy of {@link #standFor} stands in again after {@link #standNoMore}, also when the file changed since. */
+	public static void standForAgain(Filepath gameRoot, String hash, Filepath file, StoreOptions options) throws IOException
+	{
+		if (standsIn(gameRoot, hash))
+		{
+			return;
+		}
+		List<Filepath> retired = others(gameRoot, hash);
+		if (retired.isEmpty())
+		{
+			standFor(gameRoot, hash, file, options);
+			return;
+		}
+		// an account with copies of its own takes over no file: what is there was made of this one
+		retired.sort(Comparator.comparing((Filepath f) -> f.getFileName().length()).thenComparing(Filepath::getFileName).reversed());
+		Dirs.move(retired.get(0), copy(gameRoot, hash));
 	}
 
 	/** The 1.x file the copy that stands in was made of, or null: gone, or changed since. */

@@ -160,7 +160,8 @@ public final class V1BackupFile
 					for (V1Offer o : offers)
 					{
 						file.rename(o);
-						known.put(LongIntMap.hash(V1Mapping.tradeId(o, itemId)), 1);
+						String id = V1Mapping.tradeId(o, itemId);
+						known.put(id, (int) Math.max(known.get(id, 0), 1 + Math.min(o.filled, Integer.MAX_VALUE - 1)));
 						known.put(content(itemId, o.buy, o.time, o.filled, o.price), 1);
 					}
 				});
@@ -172,7 +173,14 @@ public final class V1BackupFile
 			return known.get(LongIntMap.hash(tradeId), 0) != 0;
 		}
 
-		boolean has(String tradeId, int itemId, boolean buy, Long time, long filled, long price)
+		/** Units 1.x saw of an order the file has. */
+		public long filled(String tradeId)
+		{
+			return known.get(tradeId, 1) - 1;
+		}
+
+		/** The order, or the same one under another id. */
+		public boolean has(String tradeId, int itemId, boolean buy, Long time, long filled, long price)
 		{
 			return known.get(LongIntMap.hash(tradeId), 0) != 0 || known.get(content(itemId, buy, time, filled, price), 0) != 0;
 		}

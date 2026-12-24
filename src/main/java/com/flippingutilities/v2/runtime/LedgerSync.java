@@ -3326,19 +3326,16 @@ public final class LedgerSync implements SyncLedger
 	 */
 	static long hash(LedgerRecord r)
 	{
-		String key;
-		if (r instanceof FillRecord)
-		{
-			key = "f|" + ((FillRecord) r).getTradeId() + "|" + ((FillRecord) r).getSeq();
-		}
-		else
-		{
-			// a journal implies its account, the wire carries it: the same line either way
-			JsonObject o = RecordCodec.toJson(r);
-			o.remove("ac");
-			key = o.toString();
-		}
-		return fnv(key);
+		return r instanceof FillRecord ? fnv("f|" + ((FillRecord) r).getTradeId() + "|" + ((FillRecord) r).getSeq()) : lineHash(r);
+	}
+
+	/** Of the whole line. */
+	static long lineHash(LedgerRecord r)
+	{
+		// a journal implies its account, the wire carries it: the same line either way
+		JsonObject o = RecordCodec.toJson(r);
+		o.remove("ac");
+		return fnv(o.toString());
 	}
 
 	private static long fnv(String key)
