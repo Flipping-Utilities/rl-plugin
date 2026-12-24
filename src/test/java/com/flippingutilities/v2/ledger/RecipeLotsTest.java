@@ -18,7 +18,9 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 
 import static org.junit.Assert.*;
 
@@ -29,8 +31,10 @@ public class RecipeLotsTest
 	private static final long T0 = 1_797_000_000_000L;
 	private static final int SET = 1, PIECE = 2, OTHER = 3, PART = 4, ORE = 5;
 
+	@Rule
+	public TemporaryFolder folder = new TemporaryFolder();
 	private final AtomicLong clock = new AtomicLong(T0);
-	private final InMemoryLedgerStore store = new InMemoryLedgerStore();
+	private InMemoryLedgerStore store = new InMemoryLedgerStore();
 
 	private static List<LedgerRecord> offer(String id, int item, boolean buy, long qty, long each, long at)
 	{
@@ -163,5 +167,160 @@ public class RecipeLotsTest
 		assertEquals(2, x.getTree().getChildren().size());
 		assertEquals(1, lots().size());
 		valid(EngineKit.journaled(store).values());
+	}
+
+	/** The versions of the lot in the journal, and the one that counts by the rule the sync sends by. */
+	private MovementRecord counts(int versions)
+	{
+		StoredRecord[] best = {null};
+		int[] n = {0};
+		store.loadAll(A, s ->
+		{
+			if (s.getRecord() instanceof MovementRecord)
+			{
+				n[0]++;
+				StoredRecord b = best[0];
+				best[0] = b == null || LedgerEngine.newerLot(b.getArrivedAt(), b.getPosition(), s.getArrivedAt(), s.getPosition()) ? s : b;
+			}
+		});
+		assertEquals("versions", versions, n[0]);
+		return (MovementRecord) best[0].getRecord();
+	}
+
+	/**
+	 * Another PC's version of a lot comes with a pull after this PC calculated the lot: made earlier, it doesn't count and nothing is
+	 * written. Made later (its clock is ahead), this PC writes its own again, and that one counts from then on.
+	 */
+	@Test
+	public void theVersionThatCountsIsTheOneTheEngineMakes() throws Exception
+	{
+		for (long ahead : new long[]{-50, 3_600_000L})
+		{
+			String what = ahead < 0 ? "made earlier" : "its clock is ahead";
+			store = new InMemoryLedgerStore();
+			List<LedgerRecord> all = new ArrayList<>(offer("b", SET, true, 1, 1000, T0));
+			all.addAll(offer("s", PIECE, false, 1, 900, T0 + 10));
+			all.add(recipe("d1", "s", takenApart(), T0 + 20));
+			journal(all);
+			clock.set(T0 + 100);
+			LedgerEngine e = EngineKit.engine(store, clock, Ledger.DAY_MS);
+			e.open().join();
+			MovementRecord own = counts(1);
+			assertEquals(what, Long.valueOf(250), own.getValue());
+			e.appendRemote(A, Collections.singletonList(StoredRecord.of(clock.get() + ahead, new int[]{SET, PIECE, OTHER},
+				own.toBuilder().account(A).value(300L).build()))).join();
+			e.settleRemote().join();
+			int versions = ahead < 0 ? 2 : 3;
+			assertEquals(what, Long.valueOf(250), counts(versions).getValue());
+			for (int i = 0; i < 2; i++)
+			{
+				clock.addAndGet(1000);
+				e.reloadItems(A, Collections.singleton(OTHER), false).join();
+				assertEquals(what + ", calculated again", Long.valueOf(250), counts(versions).getValue());
+			}
+			e.close();
+		}
+	}
+
+	private static final String OTHER_ACCOUNT = "78";
+	private static final long HOUR = 3_600_000L;
+
+	/** The line of a lot that counts by the rule the sync sends by. */
+	private static StoredRecord counting(LedgerStore store, String lot, int versions) throws Exception
+	{
+		StoredRecord[] best = {null};
+		int[] n = {0};
+		for (String account : Arrays.asList(A, OTHER_ACCOUNT))
+		{
+			store.loadAll(account, s ->
+			{
+				if (s.getRecord() instanceof MovementRecord && lot.equals(((MovementRecord) s.getRecord()).getId()))
+				{
+					n[0]++;
+					best[0] = best[0] == null || ComponentBuilder.newerLot(best[0], s) ? s : best[0];
+				}
+			});
+		}
+		assertEquals("versions of " + lot, versions, n[0]);
+		return best[0];
+	}
+
+	/**
+	 * The version of a lot that counts came from a PC whose clock is an hour ahead, and this PC goes on at once: purchases that turn up
+	 * late, one deleted, the choice taken back and made again. Every version written here counts at once (nothing is left to write for a
+	 * calculation from the journal alone), its time isn't further ahead than it has to be, and it is the clock's again once that got there.
+	 */
+	@Test
+	public void ownWorkWhileAnotherClockIsAhead() throws Exception
+	{
+		long endOfMonth = java.time.Instant.parse("2026-12-31T23:30:00Z").toEpochMilli();
+		RecipeNode part = RecipeNode.builder().itemId(PART).qty(1).produced(3).leftover("m:d1.l").child(RecipeNode.builder().itemId(ORE).qty(2).build())
+			.build();
+		RecipeNode leavesRest = RecipeNode.builder().itemId(PIECE).qty(1).child(part).build();
+		int run = 0;
+		for (long t : new long[]{T0, endOfMonth})
+		{
+			for (String lot : new String[]{"d1.co0", "d1.l", "d1.in", "d1.out"})
+			{
+				String what = lot + (t == T0 ? "" : ", at the end of a month");
+				clock.set(t);
+				try (com.flippingutilities.v2.storage.ProfileStore files = new com.flippingutilities.v2.storage.ProfileStore(
+					net.runelite.client.util.Filepath.Unchecked.getRooted(folder.newFolder("p" + run++).toPath()),
+					com.flippingutilities.v2.storage.StoreOptions.builder().fsync(false).clock(clock::get).build()))
+				{
+					LedgerStore store = new com.flippingutilities.v2.storage.JournalLedgerStore(files);
+					LedgerEngine e = EngineKit.engine(store, clock, Ledger.DAY_MS);
+					e.open().join();
+					boolean transfer = lot.equals("d1.in") || lot.equals("d1.out");
+					int item = lot.equals("d1.l") ? ORE : SET;
+					e.append(A, offer("b", item, true, 2, 1000, t)).join();
+					e.append(A, offer("s", PIECE, false, 1, 900, t)).join();
+					DecisionRecord d = transfer ? DecisionRecord.builder().id("d1").account(A).type(DecisionType.EDIT).op(DecisionOp.TRANSFER).ref("f:b:0")
+						.from(0L).to(1L).toAccount(OTHER_ACCOUNT).madeAt(t).origin(Origin.USER).build()
+						: recipe("d1", "s", lot.equals("d1.l") ? leavesRest : takenApart(), t);
+					e.apply(A, d).join();
+					StoredRecord own = counting(store, lot, 1);
+					String account = lot.equals("d1.in") ? OTHER_ACCOUNT : A;
+					long ahead = t + HOUR;
+					e.appendRemote(account, Collections.singletonList(StoredRecord.of(ahead, own.getItems(), ((MovementRecord) own.getRecord()).toBuilder()
+						.account(account).modifiedAt(ahead).build()))).join();
+					e.settleRemote().join();
+					int versions = 2;
+					assertEquals(what, ahead, counting(store, lot, versions).getArrivedAt());
+					List<String> steps = new ArrayList<>(Arrays.asList("taken back", "made again", "taken back", "made again", "clock"));
+					steps.addAll(0, transfer ? Collections.<String>emptyList() : Arrays.asList("cheaper 1", "cheaper 2", "deleted"));
+					for (String step : steps)
+					{
+						String now = what + ", " + step;
+						clock.addAndGet(1_000);
+						if (step.startsWith("cheaper"))
+						{
+							int n = Integer.parseInt(step.substring(8));
+							e.append(A, offer("c" + n, item, true, 2, 900 - n * 100, t - 50 - n)).join();
+						}
+						else if (step.equals("deleted"))
+						{
+							e.append(A, Collections.singletonList(((TradeRecord) offer("c2", item, true, 2, 700, t - 52).get(0)).toBuilder().deleted(true)
+								.modifiedAt(clock.get()).build())).join();
+						}
+						else
+						{
+							clock.addAndGet(step.equals("clock") ? 2 * HOUR : 0);
+							boolean back = !step.equals("made again");
+							e.apply(A, d.toBuilder().revertedAt(back ? (Long) clock.get() : null).modifiedAt(clock.get()).build()).join();
+						}
+						StoredRecord line = counting(store, lot, ++versions);
+						assertEquals(now, step.equals("taken back") || step.equals("clock"), ((MovementRecord) line.getRecord()).isDeleted());
+						assertEquals(now, step.equals("clock") ? clock.get() : ahead + versions - 2, line.getArrivedAt());
+						e.flush().join();
+						LedgerEngine fresh = EngineKit.engine(EngineKit.withoutDerived(store), clock, Ledger.DAY_MS);
+						fresh.open().join();
+						counting(store, lot, versions);
+						fresh.close();
+					}
+					e.close();
+				}
+			}
+		}
 	}
 }
