@@ -35,7 +35,8 @@ import net.runelite.client.util.Filepath;
  * </ul>
  * Copies that no longer stand in are {@code <hash>-<ms>.json.gz} (it was put back) and {@code <hash>-<ms>-since.json.gz} (a file
  * 1.x started since, whose place the first one took). Nothing deletes them. {@code kept-<hash>-<ms>.json.gz} was never the account's: a
- * file it couldn't take over after all ({@link #standNoMore}).
+ * file it couldn't take over after all ({@link #standNoMore}). {@code claimed-<hash>-<ms>.json.gz} is a file the account took over, as it
+ * was then ({@link #original}): a copy that stands in can be put back, and 1.x saves over a file that is used itself.
  * <p>
  * <b>A file that lacks trades of a copy that was put back never counts for it</b> ({@link #fuller}): a 1.x client that was open
  * then saved its own short copy over the file. The copy stands in again, as if 1.x had started another file.
@@ -51,6 +52,7 @@ public final class V1Archive
 	private static final String GZ = ".json.gz";
 	private static final String SINCE = "-since";
 	private static final String KEPT = "kept-";
+	private static final String CLAIMED = "claimed-";
 	/** The v1 file, taken out of 1.x's reach to be deleted / while the copy takes its name again. A stop leaves it: {@link #settle}. */
 	private static final String LEAVING = ".leaving", REPLACED = ".replaced";
 	/** What a stop left of a copy being written. */
@@ -511,6 +513,51 @@ public final class V1Archive
 	}
 
 	/**
+	 * A file an account takes over is kept byte for byte, for a way back (docs/v2/w3-migration.md, "A file under an old name"). This writes
+	 * the compressed copy and compares it. It gets its name with {@link #originalStays}; without that it goes by itself.
+	 *
+	 * @return its name, which nothing here reads
+	 */
+	public static String original(Filepath gameRoot, String hash, Filepath file, StoreOptions options) throws IOException
+	{
+		long n = options.now();
+		while (dir(gameRoot).joinSegment(CLAIMED + hash + "-" + n + GZ).exists())
+		{
+			n++;
+		}
+		String name = CLAIMED + hash + "-" + n + GZ;
+		Filepath copy = RollingBackups.compress(file, dir(gameRoot), name + AtomicFiles.TMP_SUFFIX, options.isFsync());
+		if (!same(file, copy))
+		{
+			copy.deleteIfExists();
+			throw new IOException(file.getFileName() + " changed while it was copied");
+		}
+		return name;
+	}
+
+	/** Right before the claim is saved. */
+	public static void originalStays(Filepath gameRoot, String original) throws IOException
+	{
+		Dirs.move(dir(gameRoot).joinSegment(original + AtomicFiles.TMP_SUFFIX), dir(gameRoot).joinSegment(original));
+	}
+
+	/** The claim failed. */
+	public static void originalGoes(Filepath gameRoot, String original)
+	{
+		for (String name : new String[]{original + AtomicFiles.TMP_SUFFIX, original})
+		{
+			try
+			{
+				dir(gameRoot).joinSegment(name).deleteIfExists();
+			}
+			catch (IOException e)
+			{
+				log.debug("{} stays; nothing reads it", name, e);
+			}
+		}
+	}
+
+	/**
 	 * The first part of it, which takes time and room on the disk: the copy, compared with the file. Under this name it stands in for
 	 * nothing, and a stop leaves it to {@link #removeStaleTmp}.
 	 */
@@ -594,7 +641,8 @@ public final class V1Archive
 		{
 			try (Stream<Filepath> s = Dirs.listing(dir(gameRoot)))
 			{
-				s.filter(f -> f.getFileName().startsWith(hash + "-") || f.getFileName().startsWith(hash + ".")).forEach(all::add);
+				s.filter(f -> f.getFileName().startsWith(hash + "-") || f.getFileName().startsWith(hash + ".")
+					|| f.getFileName().startsWith(CLAIMED + hash + "-")).forEach(all::add);
 			}
 		}
 		for (Filepath f : all)

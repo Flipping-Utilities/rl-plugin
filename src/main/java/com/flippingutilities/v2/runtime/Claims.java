@@ -64,17 +64,19 @@ public final class Claims
 	}
 
 	/**
-	 * What an account keeps of a claim ({@code AccountState.claim}), and with it everything a later version needs to take it back: the
-	 * file, when, its folder from before.
+	 * What an account keeps of a claim ({@code AccountState.claim}), and with it everything it takes to undo it: the file and its
+	 * bytes, when, the account's folder from before.
 	 *
-	 * @param before the folder, or null: the account had nothing here
-	 * @param copy   the file stays under its name, and a compressed copy of it is the account's ({@code V1Archive.standFor})
+	 * @param original the compressed copy of the file as it was ({@code V1Archive.original})
+	 * @param before   the folder, or null: the account had nothing here
+	 * @param copy     the file stays under its name, and a compressed copy of it is the account's ({@code V1Archive.standFor})
 	 */
-	static JsonObject claim(Filepath file, long now, Filepath before, boolean copy) throws IOException
+	static JsonObject claim(Filepath file, long now, String original, Filepath before, boolean copy) throws IOException
 	{
 		JsonObject c = new JsonObject();
 		c.addProperty("file", file.getFileName());
 		c.addProperty("at", now);
+		c.addProperty("original", original);
 		if (before != null)
 		{
 			c.addProperty("was", before.getFileName());

@@ -4943,6 +4943,10 @@ public final class V2Runtime implements AutoCloseable
 				}
 				a.store.state().section("migration").remove(Migrator.PENDING); // the upgrade is complete
 				a.store.state().section("migration").addProperty(Migrator.LARGE, !MigrationPolicy.small((int) orders));
+				if (claim != null)
+				{
+					V1Archive.originalStays(profile.gameRoot(), claim.get("original").getAsString());
+				}
 				a.store.saveState();
 				onceItIsDone(hash, file, () ->
 				{
@@ -5378,6 +5382,8 @@ public final class V2Runtime implements AutoCloseable
 		JsonObject claimed;
 		/** It stands in as a compressed copy: the account has a file of its own. */
 		boolean claimsCopy;
+		/** The claimed file as it was, for a way back ({@link V1Archive#original}). */
+		String original;
 		/** That copy, until it stands in. */
 		Filepath copy;
 		/** {@link Migrator#FROM_BACKUP}, or 0. */
@@ -5505,14 +5511,14 @@ public final class V2Runtime implements AutoCloseable
 		r.aside = Asides.next(profile.accountsDir(), hash, claims != null ? Asides.CLAIM : Asides.REBUILD, options.now());
 		if (claims != null)
 		{
-			r.claimed = Claims.claim(profile.gameRoot().joinSegment(claims), options.now(), r.aside, r.claimsCopy);
+			r.claimed = null; // copyClaimed, once there is a copy
 		}
 		converting.add(hash);
 		try
 		{
 			stopPlaying(a, options.now());
 			catchUp(a); // a 1.x save not imported yet: the rebuild reads the file, the facts must match it
-			if (r.claimsCopy)
+			if (claims != null)
 			{
 				copyClaimed(r);
 			}
@@ -5601,13 +5607,24 @@ public final class V2Runtime implements AutoCloseable
 	{
 		try
 		{
-			r.copy = V1Archive.copyToStand(profile.gameRoot(), r.hash, profile.gameRoot().joinSegment(r.claims), options);
+			Filepath file = profile.gameRoot().joinSegment(r.claims);
+			r.original = V1Archive.original(profile.gameRoot(), r.hash, file, options);
+			r.claimed = Claims.claim(file, options.now(), r.original, r.aside, r.claimsCopy);
+			if (r.claimsCopy)
+			{
+				r.copy = V1Archive.copyToStand(profile.gameRoot(), r.hash, file, options);
+			}
 		}
 		catch (IOException e)
 		{
-			throw new IllegalStateException(r.claims + " couldn't be copied, so nothing changed. Is the disk full, or does another program"
-				+ " have the file open?", e);
+			throw notCopied(r.claims, e);
 		}
+	}
+
+	private static IllegalStateException notCopied(String file, IOException e)
+	{
+		return new IllegalStateException(file + " couldn't be copied, so nothing changed. Is the disk full, or does another program"
+			+ " have the file open?", e);
 	}
 
 	/** A claim can't be taken back yet, so it is only made once there is a backup of what the account had. */
@@ -5622,6 +5639,10 @@ public final class V2Runtime implements AutoCloseable
 	/** A rebuild that couldn't start, whichever step failed: the account has its folder again, now or as soon as it can be moved. */
 	private void rebuildStopped(Rebuild r)
 	{
+		if (r.original != null)
+		{
+			V1Archive.originalGoes(profile.gameRoot(), r.original);
+		}
 		if (r.copy != null)
 		{
 			try
@@ -5919,6 +5940,10 @@ public final class V2Runtime implements AutoCloseable
 		}
 		engine.flush().join();
 		a.store.state().section("migration").remove(Migrator.PENDING);
+		if (r.original != null)
+		{
+			V1Archive.originalStays(profile.gameRoot(), r.original);
+		}
 		a.store.saveState();
 		r.committed = true;
 		onceItIsDone(r.hash, r.file, () ->
@@ -6090,6 +6115,10 @@ public final class V2Runtime implements AutoCloseable
 	/** Ledger thread: a failed rebuild puts the account's folder back and reopens it. */
 	private void rebuildUndo(Rebuild r) throws IOException
 	{
+		if (r.original != null)
+		{
+			V1Archive.originalGoes(profile.gameRoot(), r.original);
+		}
 		try
 		{
 			putBackAside(r);
@@ -6547,10 +6576,20 @@ public final class V2Runtime implements AutoCloseable
 	private void claimNew(String file, String hash, String name) throws Exception
 	{
 		String as = name != null ? name : withoutJson(file);
+		String original = null;
 		try
 		{
 			publish(file, MigrationStatus.queued(hash, as, file).running(0, 0, 0));
-			JsonObject claim = Claims.claim(profile.gameRoot().joinSegment(file), options.now(), null, false);
+			JsonObject claim;
+			try
+			{
+				original = V1Archive.original(profile.gameRoot(), hash, profile.gameRoot().joinSegment(file), options);
+				claim = Claims.claim(profile.gameRoot().joinSegment(file), options.now(), original, null, false);
+			}
+			catch (IOException e)
+			{
+				throw notCopied(file, e);
+			}
 			Migrator.Baseline base = baselines.computeIfAbsent(file, f -> load(f));
 			int orders = base.getResult().getOrders();
 			MigrationMode mode = MigrationPolicy.defaultMode(orders, MigrationPolicy.small(orders) ? null : preview(file, base));
@@ -6568,6 +6607,10 @@ public final class V2Runtime implements AutoCloseable
 				}
 				return null;
 			});
+			if (original != null && !profile.accountsDir().joinSegment(hash).exists())
+			{
+				V1Archive.originalGoes(profile.gameRoot(), original);
+			}
 			throw e;
 		}
 	}

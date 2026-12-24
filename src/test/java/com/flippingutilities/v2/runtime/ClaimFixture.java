@@ -130,6 +130,19 @@ abstract class ClaimFixture extends MultiClientFixture
 		}
 	}
 
+	/** What a way back needs of the file: its bytes from before the claim, by the name the claim has. */
+	void assertOriginalKept(byte[] was) throws Exception
+	{
+		Path account = root.resolve("accounts").resolve(A);
+		String name = new JsonParser().parse(new String(Files.readAllBytes(account.resolve("account.json")), StandardCharsets.UTF_8))
+			.getAsJsonObject().getAsJsonObject("migration").getAsJsonObject("claim").get("original").getAsString();
+		assertEquals(java.util.Collections.singletonList(name), copies().stream().filter(c -> c.startsWith("claimed-")).collect(Collectors.toList()));
+		try (java.io.InputStream in = new java.util.zip.GZIPInputStream(Files.newInputStream(root.resolve("accounts").resolve(".1x").resolve(name))))
+		{
+			org.junit.Assert.assertArrayEquals(was, in.readAllBytes());
+		}
+	}
+
 	List<String> copies() throws Exception
 	{
 		Path dir = root.resolve("accounts").resolve(".1x");

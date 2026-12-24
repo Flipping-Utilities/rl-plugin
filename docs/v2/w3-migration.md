@@ -313,11 +313,13 @@ read). Files that belong to another account, `accountwide.json`, backups and "(e
   and stops at every step.
 - **Nobody else is offered the file** while the account has it: not after 1.x saved it again without changes, nor while the claim runs
   (`V1Files.Candidate.takenBy`; the claim has the file's size and time). A file somebody else starts under that name later is theirs.
-- **Nothing takes a claim back yet.** The page has to say so before it. What that needs stays as long as the claim stands: the claim
-  in `state.json` (`claim`: `file`, `at`, `was`, `copy`), the folder from before, the backup, and the file byte for byte.
+- **Taking a claim back** comes in a change of its own. Everything it needs is kept from the first claim on, and goes along when the
+  account is deleted: the claim in `account.json` (`claim`: `file`, `at`, `original`, `was`, `copy`), the folder from before (`was`), the
+  backup `before-claim`, and the file byte for byte as it was (`original`: `.1x/claimed-<hash>-<ms>.json.gz`). That copy gets its name
+  right before the claim is saved. A crash in between leaves one nothing names, which does no harm.
 - **By hand**, for support, with RuneLite closed on every PC (`ClaimTest.putBackByHand`): move `accounts/<hash>` out of the way, rename
   `accounts/<hash>.before-claim-<ms>` to `<hash>`, delete `accounts/.1x/<hash>.json.gz`, and give the 1.x file its old name back if it
-  got the account's. The file waits again then. Trades recorded since the claim are in the folder that was moved away. What
+  got the account's, or unpack `original` under it when 1.x saved over the file. The file waits again then. Trades recorded since the claim are in the folder that was moved away. What
   osrs.cloud has of the file stays there under the account, and comes back with the next pull: with sync on this helps only before
   the first upload.
 - **A restore** changes the history, not whose file it is: a backup made since the claim can be restored, and the claim stays. One

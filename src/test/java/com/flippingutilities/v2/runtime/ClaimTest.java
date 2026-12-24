@@ -56,6 +56,7 @@ public class ClaimTest extends ClaimFixture
 		// a login goes on with it
 		trade2(w, "since", NEW);
 		assertEquals(plus(fromFile, "since"), filled(w.rt, A));
+		assertOriginalKept(was);
 	}
 
 	/** The account traded in 2.0 under its new name. */
@@ -64,6 +65,7 @@ public class ClaimTest extends ClaimFixture
 	{
 		Path f = file(9002);
 		expected();
+		byte[] was = Files.readAllBytes(f);
 		Client w = waiting();
 		trade2(w, "before", NEW);
 		w.rt.claim(old + ".json", A).join();
@@ -79,6 +81,15 @@ public class ClaimTest extends ClaimFixture
 		settle();
 		Map<String, Long> all = filled(w.rt, A);
 		assertEquals(fromFile.size() + 3, all.size());
+		assertOriginalKept(was); // 1.x saved over the file itself
+		// it goes with the account, and comes back with it
+		w.rt.confirm(A).join();
+		String key = w.rt.deleteAccount(A, true).join();
+		assertEquals(Collections.emptyList(), copies());
+		w.rt.bringBack(key).join();
+		settle();
+		assertOriginalKept(was);
+		assertEquals(all, filled(w.rt, A));
 	}
 
 	/** After the rename 1.x started a file of its own, nearly empty. */
@@ -120,6 +131,7 @@ public class ClaimTest extends ClaimFixture
 		assertTrue(own.containsKey(in1x));
 		assertArrayEquals(was, Files.readAllBytes(f));
 		assertStays("after a restart", next, all);
+		assertOriginalKept(was);
 	}
 
 	/** Sync pulled the account's history here first: another PC upgraded the same 1.x file, and traded since. */
@@ -517,6 +529,7 @@ public class ClaimTest extends ClaimFixture
 				w.rt.cleanUpNow().join();
 			}
 			assertTrue(w.rt.automaticBackups(A).stream().anyMatch(x -> x.getReason().equals("before-claim")));
+			assertOriginalKept(was);
 			List<String> before = folders().stream().filter(x -> x.contains(".before-claim-")).collect(Collectors.toList());
 			assertEquals(1, before.size());
 			close(w);

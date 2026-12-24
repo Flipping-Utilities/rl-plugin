@@ -203,6 +203,8 @@ public class ClaimStepsTest extends ClaimFixture
 					w.rt.tickNow().join();
 					settle();
 					check(found, "a minute later", wrong(w, claimed));
+					check(found, "a minute later", copies().stream().filter(c -> c.startsWith("claimed-")).count() == (claimed ? 1 : 0) ? null
+						: "the file's bytes: " + copies());
 					goesOn(found, w, claimed, how.endsWith("logged in"), n % 2 == 0);
 					note(how + ", step " + n + " (" + s.failed + ") " + (forGood ? "for good" : "once") + ", said " + said, found);
 					again();

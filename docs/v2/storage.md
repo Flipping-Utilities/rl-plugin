@@ -33,6 +33,7 @@ every file access, Gson tree API only (no `new Gson()`).
     .1x/<hash>.json.gz             the account's 1.x file, compressed once nothing uses it (V1Archive, below)
     .1x/<hash>-<ms>.json.gz        a copy whose file was put back; <hash>-<ms>-since.json.gz: a file 1.x started meanwhile
     .1x/kept-<hash>-<ms>.json.gz   a copy of a file the account couldn't take over after all, when that file is gone; never read
+    .1x/claimed-<hash>-<ms>.json.gz  a file under an old name as it was when the account took it over; never read, never deleted
 ```
 
 `<ms>` is the clock's time, or the last such folder's of the account with one more `-n` when the clock was set back since: the names
