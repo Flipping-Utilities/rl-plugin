@@ -73,6 +73,8 @@ import lombok.extern.slf4j.Slf4j;
  * or is written before ({@link #PULL}).</li>
  * <li><b>A fill the site has otherwise</b> ({@link #overtaken}): this PC recorded units of an order without knowing what another
  * PC, or itself before a restore, had sent of it. The site's fills stand, and what this PC saw beyond them is one more fill.</li>
+ * <li><b>The player's word</b> ({@link LatestEdits}): marks and choices of the site that are older than this PC's, or cut short,
+ * don't replace them ({@link #keepLatestEdits}).</li>
  * <li><b>Writer flag</b> goes to the engine ({@link LedgerEngine#setSyncWriter}).</li>
  * <li><b>Dropped derived lines</b> ({@link #dropDerived}): marked dead in the store, then their items are rebuilt.</li>
  * </ul>
@@ -115,6 +117,8 @@ public final class LedgerSync implements SyncLedger
 	private static final String WHOLE = "whole";
 	/** {@code {<trade id>: what this PC had seen of the order}} until the pull is complete ({@link #settleOvertaken}). */
 	static final String OVERTAKEN = "overtaken";
+	/** The journal was looked over for marks and choices an older line of the site had replaced ({@link #keepLatestEdits}). */
+	static final String EDITS = "edits";
 	/** Counts of what reconcile and refusals dropped (status, support). */
 	static final String MERGE = "merge";
 	/** Retries of a rejected line: after 30 s, then doubling up to an hour. */
@@ -163,6 +167,8 @@ public final class LedgerSync implements SyncLedger
 	private final Set<String> openOrders = ConcurrentHashMap.newKeySet();
 	/** Accounts with {@link #OVERTAKEN} orders. */
 	private final Set<String> overtaken = ConcurrentHashMap.newKeySet();
+	/** Accounts whose journals got pulled lines since the last {@link #pullDone}. */
+	private final Set<String> pulledInto = ConcurrentHashMap.newKeySet();
 	private volatile long adopted;
 	private volatile long skipped;
 	private volatile long dropped;
@@ -815,7 +821,7 @@ public final class LedgerSync implements SyncLedger
 
 	private static Outgoing outgoing(String hash, JournalEntry en)
 	{
-		return new Outgoing(hash, en.getRecord(), en.getPosition(), en.getArrivedAt(), en.getItems());
+		return new Outgoing(hash, LatestEdits.dated(en.getRecord()), en.getPosition(), en.getArrivedAt(), en.getItems());
 	}
 
 	/** An account this client may sync now (open, written by this client, not read-only), or null. Ledger thread. */
@@ -1358,6 +1364,7 @@ public final class LedgerSync implements SyncLedger
 				}
 			}
 			runtime.engine().appendRemote(e.getKey(), e.getValue()).join();
+			pulledInto.add(e.getKey());
 		}
 		return held;
 	}
@@ -1631,7 +1638,100 @@ public final class LedgerSync implements SyncLedger
 	@Override
 	public void pullDone()
 	{
+		Set<String> look = new TreeSet<>(pulledInto);
+		pulledInto.removeAll(look);
+		look.addAll(runtime.read(() -> withoutFlag(EDITS)).join());
+		for (String hash : look)
+		{
+			keepLatestEdits(hash);
+		}
 		runtime.engine().settleRemote().join();
+	}
+
+	/** The accounts synced here whose folder doesn't have this flag yet. Ledger thread. */
+	private Set<String> withoutFlag(String flag)
+	{
+		Set<String> out = new TreeSet<>();
+		for (String hash : runtime.upgradedAccounts())
+		{
+			AccountRuntime a = runtime.accountRuntime(hash);
+			if (a != null && a.store.holdsLease() && !a.store.isReadOnly() && !a.store.state().section(SECTION).has(flag))
+			{
+				out.add(hash);
+			}
+		}
+		return out;
+	}
+
+	private void setFlag(String hash, String flag, int value)
+	{
+		runtime.read(() ->
+		{
+			AccountRuntime a = writable(hash);
+			if (a != null)
+			{
+				a.store.state().section(SECTION).addProperty(flag, value);
+				a.store.saveState();
+			}
+			return null;
+		}).join();
+	}
+
+	/**
+	 * What the player set stands until a later edit, whatever the pull brought: an older or poorer line of the site is followed
+	 * by ours again ({@link LatestEdits}), which also goes up. Before the pulled lines are counted. Sync thread.
+	 */
+	private void keepLatestEdits(String hash)
+	{
+		boolean[] here = {false};
+		sliced(() ->
+		{
+			AccountRuntime a = writable(hash);
+			here[0] = a != null;
+			return a != null && !hashesOf(hash, a, deadline()).complete;
+		});
+		if (!here[0])
+		{
+			return;
+		}
+		List<StoredRecord> again = runtime.read(() ->
+		{
+			AccountRuntime a = writable(hash);
+			if (a == null)
+			{
+				return Collections.<StoredRecord>emptyList();
+			}
+			Hashes h = hashesOf(hash, a, Long.MAX_VALUE);
+			return lines(h.edits.overruled());
+		}).join();
+		if (!again.isEmpty())
+		{
+			runtime.engine().appendImported(hash, again).join();
+			runtime.read(() ->
+			{
+				AccountRuntime a = writable(hash);
+				if (a != null)
+				{
+					mergeCount(a, "editsKept", again.size());
+					a.store.saveState();
+				}
+				return null;
+			}).join();
+			log.info("sync v2: {}: the site had {} marks or choices older than the player's, or cut short; they stay as they were", hash,
+				again.size());
+		}
+		setFlag(hash, EDITS, 1);
+	}
+
+	private List<StoredRecord> lines(List<LatestEdits.Again> again)
+	{
+		List<StoredRecord> out = new ArrayList<>();
+		long now = runtime.options().now();
+		for (LatestEdits.Again x : again)
+		{
+			out.add(StoredRecord.of(now, x.items, x.record));
+		}
+		return out;
 	}
 
 	@Override
@@ -1767,7 +1867,8 @@ public final class LedgerSync implements SyncLedger
 	{
 		JsonObject out = section.deepCopy();
 		for (String key : new String[]{PULL, OVERTAKEN, PUSHED, PUSHED_DERIVED, ACKED, RETRY, REFUSED, KEEP, KEEP_SET, KEEP_NOT, PLAYED_SCAN,
-			REPAIRS, JournalLedgerStore.DEAD})
+			REPAIRS, EDITS,
+			JournalLedgerStore.DEAD})
 		{
 			out.remove(key);
 		}
@@ -2232,6 +2333,15 @@ public final class LedgerSync implements SyncLedger
 				LedgerRecord r = en.getRecord();
 				long hash = hash(r);
 				hh.add(hash);
+				hh.edits.line(r, !en.isRemote(), en.getArrivedAt(), p, en.getItems());
+				if (!en.isRemote())
+				{
+					LedgerRecord sent = LatestEdits.dated(r);
+					if (sent != r)
+					{
+						hh.add(hash(sent)); // it comes back as it was sent
+					}
+				}
 				if (r instanceof FillRecord && !en.isRemote() && ((FillRecord) r).getQuality() != com.flippingutilities.v2.model.Quality.LEGACY
 					&& (JournalLines.offsetOf(p) >= factCursor || s.retry.containsKey(p) || s.refused.contains(p)))
 				{
@@ -2283,6 +2393,7 @@ public final class LedgerSync implements SyncLedger
 		 */
 		final LongLongMap ownFills = new LongLongMap();
 		final LongSet ownUnits = new LongSet();
+		final LatestEdits edits = new LatestEdits();
 		boolean complete;
 
 		Hashes(AccountStore store)
