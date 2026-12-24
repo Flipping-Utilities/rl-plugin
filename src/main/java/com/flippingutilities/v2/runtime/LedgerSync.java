@@ -419,6 +419,9 @@ public final class LedgerSync implements SyncLedger
 		boolean full;
 		/** The current account has lines of this phase not done. */
 		boolean accountBlocked;
+		/** The current account has a result to send: which ones this PC voided itself has to be known ({@link #scanMonths}). */
+		boolean needsVoids;
+
 		Scan(boolean derivedPhase, Set<String> only)
 		{
 			this.derivedPhase = derivedPhase;
@@ -436,6 +439,7 @@ public final class LedgerSync implements SyncLedger
 		{
 			account++;
 			accountBlocked = false;
+			needsVoids = false;
 			month = 0;
 			resume = -1;
 			blocked = -1;
@@ -514,6 +518,10 @@ public final class LedgerSync implements SyncLedger
 				scan.nextAccount();
 				continue;
 			}
+			if (scan.needsVoids && !hashesOf(hash, a, deadline).complete)
+			{
+				return true; // read on in the next slice
+			}
 			if (scan.month == 0 && scan.resume < 0)
 			{
 				// the start of this account: what goes before its lines
@@ -525,16 +533,22 @@ public final class LedgerSync implements SyncLedger
 					scan.nextAccount();
 					continue;
 				}
-				if (!scan.derivedPhase)
+				if (!registered(section))
 				{
-					if (!registered(section))
+					if (scan.derivedPhase)
+					{
+						// its trades and fills go first. An account 1.x synced has made-up fills on the site under the same names: it
+						// would take the results on those, and void every one of them once the real fills come
+						s.derivedWaiting = true;
+					}
+					else
 					{
 						// the acct record registers the account: alone, until the site has it (another user's account
 						// would refuse every line)
 						registerFirst(hash, a, s, fly, now, max, out);
-						scan.nextAccount();
-						continue;
 					}
+					scan.nextAccount();
+					continue;
 				}
 				dueRetries(hash, a, s, scan.derivedPhase, fly, now, max, out);
 			}
@@ -568,6 +582,8 @@ public final class LedgerSync implements SyncLedger
 		JsonObject derivedCursors = cursors(section, PUSHED_DERIVED);
 		Set<Long> dead = runtime.ledgerStore().dead(hash);
 		Set<Long> done = scan.derivedPhase ? s.acked : s.answered;
+		Hashes h = scan.needsVoids ? hashes.get(hash) : null;
+		List<Long> gone = new ArrayList<>();
 		List<YearMonth> months = a.store.months();
 		for (; scan.month < months.size(); scan.nextMonth())
 		{
@@ -616,6 +632,20 @@ public final class LedgerSync implements SyncLedger
 				{
 					return;
 				}
+				boolean result = r instanceof TransactionRecord && !fly.contains(p);
+				if (result && h == null)
+				{
+					scan.needsVoids = true;
+					stoppedAt[0] = off;
+					throw AccountStore.StopScan.INSTANCE;
+				}
+				if (result && h.voidPos.get(voidHash(((TransactionRecord) r).getId())) != LongLongMap.MISSING)
+				{
+					// made and voided before it went up: it would only be in the way of what came after it. The void goes, in case an
+					// answer was lost and the site has it
+					gone.add(p);
+					return;
+				}
 				if (scan.blocked < 0)
 				{
 					scan.blocked = off;
@@ -632,6 +662,11 @@ public final class LedgerSync implements SyncLedger
 				}
 				out.add(outgoing(hash, en));
 			});
+			if (!gone.isEmpty())
+			{
+				runtime.ledgerStore().markDead(hash, gone);
+				gone.clear();
+			}
 			if (stoppedAt[0] >= 0)
 			{
 				// everything before the stop is done, unless something was blocked
@@ -688,6 +723,8 @@ public final class LedgerSync implements SyncLedger
 		{
 			return;
 		}
+		Hashes h = derivedPhase ? hashesOf(hash, a, Long.MAX_VALUE) : null;
+		List<Long> gone = new ArrayList<>();
 		Map<YearMonth, Set<Long>> due = new TreeMap<>();
 		for (Map.Entry<Long, long[]> e : s.retry.entrySet())
 		{
@@ -705,7 +742,12 @@ public final class LedgerSync implements SyncLedger
 			{
 				if (want.contains(en.getPosition()))
 				{
-					if (out.size() < max && derivedPhase == derived(en.getRecord()))
+					if (derivedPhase && en.getRecord() instanceof TransactionRecord
+						&& h.voidPos.get(voidHash(((TransactionRecord) en.getRecord()).getId())) != LongLongMap.MISSING)
+					{
+						gone.add(en.getPosition()); // the site refused it, and it was voided here since: only the void still matters
+					}
+					else if (out.size() < max && derivedPhase == derived(en.getRecord()))
 					{
 						out.add(outgoing(hash, en));
 					}
@@ -715,6 +757,12 @@ public final class LedgerSync implements SyncLedger
 					}
 				}
 			});
+		}
+		if (!gone.isEmpty())
+		{
+			runtime.ledgerStore().markDead(hash, gone);
+			gone.forEach(s.retry::remove);
+			s.dirty = true;
 		}
 	}
 
@@ -991,9 +1039,17 @@ public final class LedgerSync implements SyncLedger
 		if (rec instanceof VoidRecord && "UNKNOWN_TRANSACTION".equals(code) && !txMayReachSite(hash, a, s,
 			((VoidRecord) rec).getTransactionId()))
 		{
-			// the site never had the transaction: nothing to void there, the void only matters here
+			// the site never had the transaction: nothing to void there. Nor here, when the result itself is dead
 			s.retry.remove(p);
-			s.acked.add(p);
+			long of = hashesNow(hash, a).txPos.get(idHash(((VoidRecord) rec).getTransactionId()));
+			if (of == LongLongMap.MISSING || runtime.ledgerStore().dead(hash).contains(of))
+			{
+				runtime.ledgerStore().markDead(hash, Collections.singleton(p));
+			}
+			else
+			{
+				s.acked.add(p);
+			}
 			s.dirty = true;
 			settledVoids++;
 			return;
@@ -1377,6 +1433,12 @@ public final class LedgerSync implements SyncLedger
 	{
 		long hash = hash(r);
 		long mine = r instanceof FillRecord ? h.ownFills.get(hash) : LongLongMap.MISSING;
+		if (mine != LongLongMap.MISSING && ((FillRecord) r).getQuality() == com.flippingutilities.v2.model.Quality.LEGACY)
+		{
+			// the site made this one up of what 1.x had told it of the order; this PC saw the order fill, and sends that
+			skipped++;
+			return true;
+		}
 		if (mine != LongLongMap.MISSING)
 		{
 			h.ownFills.put(hash, LongLongMap.MISSING); // once
@@ -1410,7 +1472,8 @@ public final class LedgerSync implements SyncLedger
 			return false;
 		}
 		skipped++;
-		if (s.onSite != null)
+		// (a fill the site has otherwise, one it made up for a 1.x trade: ours goes up and replaces it)
+		if (s.onSite != null && (!(r instanceof FillRecord) || h.ownUnits.contains(units((FillRecord) r))))
 		{
 			s.onSite.add(hash);
 		}
@@ -2350,6 +2413,10 @@ public final class LedgerSync implements SyncLedger
 						hh.ownFills.put(hash, p);
 						hh.ownUnits.add(units((FillRecord) r));
 					}
+				}
+				else if (r instanceof FillRecord && !en.isRemote() && s.onSite != null)
+				{
+					hh.ownUnits.add(units((FillRecord) r));
 				}
 				if (r instanceof TransactionRecord)
 				{
