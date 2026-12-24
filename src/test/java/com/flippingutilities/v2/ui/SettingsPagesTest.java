@@ -291,32 +291,25 @@ public class SettingsPagesTest
 				assertTrue(fact + " in the question that stayed open:\n" + text(s.oldNameCard()), text(s.oldNameCard()).contains(fact));
 			}
 			assertTrue(button(s.oldNameCard(), "Yes, add it").isEnabled());
-			assertTrue(text(s.oldNameCard()), text(s.oldNameCard()).contains("You can take it out again here, until it is on osrs.cloud."));
+			assertTrue(text(s.oldNameCard()), text(s.oldNameCard()).contains("Be sure: it can't be taken out again."));
 			button(s.oldNameCard(), "No").doClick();
-			r.cloud.signedIn(CloudSnapshot.Sync.SYNCED);
 			button(s.oldNameCard(), "Old name").doClick();
-			assertTrue(text(s.oldNameCard()), text(s.oldNameCard()).contains("it then goes to osrs.cloud, and can't be taken out again."));
 			s.oldNameRow().press();
 			s.oldNameRow().press();
 			assertTrue("closed and opened: the list again", text(s.oldNameCard()).contains("Which of these"));
-			r.cloud.signedIn(CloudSnapshot.Sync.OFF);
-			r.data.oldNameUndo = false;
-			s.refresh();
 			button(s.oldNameCard(), "Old name").doClick();
-			assertTrue(text(s.oldNameCard()), text(s.oldNameCard()).contains("Be sure: it can't be taken out again."));
 			assertTrue("nothing yet", r.data.calls.isEmpty());
 			button(s.oldNameCard(), "Yes, add it").doClick();
 			assertEquals("takeOver " + SampleSidebarData.NOVITAS + " Old name.json", r.data.calls.get(0));
 
+			assertFalse("for good", r.panel.toastView().undoButton().isVisible());
 			s.refresh();
-			assertEquals("From Old name", s.oldNameRow().state());
+			assertFalse("one each", s.oldNameRow().getParent().isVisible());
+
+			r.data.oldNames = Collections.singletonList(SampleData.oldName("Old name", 1_234, 2021, 2025, 0));
 			r.panel.openOldName(SampleSidebarData.PAK_HEM);
 			assertEquals("the page goes to that account", SampleSidebarData.PAK_HEM, r.state.getAccountId());
-			assertNotNull(button(s.oldNameCard(), "Take it out"));
-			r.data.oldNameStays = "It is on osrs.cloud already.";
-			s.refresh();
-			assertTrue(text(s.oldNameCard()), text(s.oldNameCard()).contains("It is on osrs.cloud already."));
-			assertNull(button(s.oldNameCard(), "Take it out"));
+			assertTrue(text(s.oldNameCard()), text(s.oldNameCard()).contains("Which of these was Pak hem before?"));
 		});
 	}
 

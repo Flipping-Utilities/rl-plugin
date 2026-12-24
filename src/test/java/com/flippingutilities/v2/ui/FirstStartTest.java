@@ -295,7 +295,7 @@ public class FirstStartTest
 		return scenes.runtime().takenOver(HASH).join();
 	}
 
-	/** The player's name changed: the card leads to the question, and the history is there after two answers; undone, it waits again. */
+	/** The player's name changed: the card leads to the question, and the history is there after two answers. */
 	@Test
 	public void aRenamedAccountGetsItsHistory() throws Exception
 	{
@@ -305,7 +305,7 @@ public class FirstStartTest
 		String t = shown();
 		has(t, "Which of these was " + ME + " before?", "[Old name]", "100 offers since", "[Pak hem]");
 		press("Old name");
-		has(shown(), "Is Old name the old name of " + ME + "?", "Old name.json", "100, 2024 to 2026", "Profit in 1.x", "You can take it out again here, until it is on osrs.cloud.");
+		has(shown(), "Is Old name the old name of " + ME + "?", "Old name.json", "100, 2024 to 2026", "Profit in 1.x", "Be sure: it can't be taken out again.");
 		assertNull("asked first", taken());
 		press("No");
 		has(shown(), "Which of these was");
@@ -315,20 +315,11 @@ public class FirstStartTest
 		assertEquals("Old name", taken().getOldName());
 		assertEquals(100, scenes.trades(HASH));
 
-		// the card says whose it was, and the page has the way back
 		has(open(), "Your 1.x history is here", "Old name: Old name", "Pak hem loads when it logs in.");
+		// one each: the page doesn't ask again
 		openOldName(null);
-		has(shown(), "The 1.x history here was saved as Old name. Not your account?", ME + " keeps its own trades.");
-		press("Take it out");
-		scenes.runtime().read(() -> null).join();
-		assertNull(taken());
-		assertEquals(0, scenes.trades(HASH));
-		scenes.until("Old name", State.WAITING);
-		open();
-		press("I was renamed");
-		t = shown();
-		assertTrue("the one taken out comes last:\n" + t, t.indexOf("[Pak hem]") < t.indexOf("[Old name]"));
-		has(t, "taken out before");
+		has(shown(), "Backup and data");
+		hasNot(shown(), "old name");
 	}
 
 	private void openOldName(String id) throws Exception
@@ -352,7 +343,7 @@ public class FirstStartTest
 		hasNot(shown(), "Old name");
 	}
 
-	/** An alt that isn't logged in, from the card over all accounts, and by a link that names it. */
+	/** An alt that isn't logged in. */
 	@Test
 	public void anAltsOldNameOverAllAccounts() throws Exception
 	{
@@ -360,12 +351,6 @@ public class FirstStartTest
 		scenes.claim("Pak hem", "7709", "Alt");
 		state.setAllAccounts(true);
 		has(open(), "Alt", "Old name: Pak hem");
-		openOldName("7709");
-		has(shown(), "saved as Pak hem");
-		assertEquals("7709", state.getAccountId());
-		assertFalse(state.isAllAccounts());
-		press("Take it out");
-		assertNull(scenes.runtime().takenOver("7709").join());
 	}
 
 	/** A link from a history nobody has an idea about: the account being played, whose page asks. */

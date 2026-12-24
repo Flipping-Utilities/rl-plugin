@@ -67,7 +67,7 @@ public interface Nav
 	}
 
 	/**
-	 * Backup and data, at the 1.x history of the account's old name: to add it, or to take it out again. The sidebar goes to the account.
+	 * Backup and data, at the question which old name's 1.x history the account should get. The sidebar goes to the account.
 	 *
 	 * @param accountId null: the one picked in the sidebar, else the one logged in; with neither the page opens as it is
 	 */

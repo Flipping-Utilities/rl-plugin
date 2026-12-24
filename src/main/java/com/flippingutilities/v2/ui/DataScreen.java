@@ -314,8 +314,7 @@ public class DataScreen extends Screen
 			wait || blocked != null);
 		bindDeleted(loaded ? s.getDeleted() : new ArrayList<>(), wait ? WAIT : null);
 
-		boolean taken = ready && a.getOldName() != null;
-		row(oldName, oldName.row, taken || ready && !a.getOldNames().isEmpty(), taken ? "From " + a.getOldName() : "Did you change your name?", wait);
+		row(oldName, oldName.row, ready && !a.getOldNames().isEmpty(), "Did you change your name?", wait);
 		bindOldName(a, wait ? WAIT : null);
 		if (a != null && a.getRef().getId().equals(oldNameAsked) && !wait)
 		{
@@ -421,8 +420,6 @@ public class DataScreen extends Screen
 				return "a new upgrade";
 			case "before-claim":
 				return "adding an old name";
-			case "before-unclaim":
-				return "taking an old name out";
 			case "before-deletions":
 				return "deleting trades";
 			default:
@@ -568,17 +565,13 @@ public class DataScreen extends Screen
 		// what the files hold comes in while the question is open: it stays
 		DataSnapshot.OldName asked = !oldName.isOpen() ? null
 			: a.getOldNames().stream().filter(o -> o.getFile().equals(oldNamePicked)).findFirst().orElse(null);
-		if (a.getOldName() == null && asked != null)
+		if (asked != null)
 		{
 			askTakeOver(a, asked, wait);
 		}
-		else if (a.getOldName() == null)
-		{
-			pickOldName(a, wait);
-		}
 		else
 		{
-			askGiveBack(a, wait);
+			pickOldName(a, wait);
 		}
 	}
 
@@ -598,7 +591,7 @@ public class DataScreen extends Screen
 				scrollTo(oldName);
 			}).alignLeft();
 			link.disabled(wait);
-			JPanel line = Ui.row(link, null, Txt.small(o.isWasTakenOut() ? "taken out before" : holds(o), Theme.LIGHT), 6);
+			JPanel line = Ui.row(link, null, Txt.small(holds(o), Theme.LIGHT), 6);
 			line.setPreferredSize(new Dimension(0, 24));
 			list.add(line);
 		}
@@ -610,12 +603,10 @@ public class DataScreen extends Screen
 		return !o.isRead() ? "being read" : UiFormat.plural(o.getOffers(), "offer", "offers") + (o.getFirstYear() == 0 ? "" : " since " + o.getFirstYear());
 	}
 
-	/** Everything there is to tell whose it is: it may not be possible to take it out again. */
+	/** Everything there is to tell whose it is: it can't be taken out again. */
 	private void askTakeOver(DataSnapshot.Account a, DataSnapshot.OldName o, String wait)
 	{
 		String name = a.getRef().getDisplayName();
-		CloudSnapshot cloud = ctl.sources().getCloud().cloud();
-		boolean stays = !a.isOldNameUndo() || cloud.signedIn() && cloud.isSyncTrades();
 		oldNamePicked = o.getFile();
 		oldName.clear();
 		oldName.card.add(WrapText.small("Is " + o.getName() + " the old name of " + name + "?", Theme.TEXT));
@@ -624,9 +615,7 @@ public class DataScreen extends Screen
 			fact("Offers", Txt.small(o.isRead() ? UiFormat.exact(o.getOffers()) + years : "being read", Theme.TEXT)),
 			fact("Profit in 1.x", o.isRead() ? Txt.small(UiFormat.signedGp(o.getProfit()), Theme.profit(o.getProfit())) : Txt.small("being read", Theme.TEXT)),
 			fact("Will be added to", Txt.small(name, Theme.TEXT))));
-		oldName.card.add(WrapText.small(!a.isOldNameUndo() ? "Be sure: it can't be taken out again."
-			: stays ? "Be sure: it then goes to osrs.cloud, and can't be taken out again."
-			: "You can take it out again here, until it is on osrs.cloud.", stays ? Theme.WARN : Theme.LIGHT));
+		oldName.card.add(WrapText.small("Be sure: it can't be taken out again.", Theme.WARN));
 		oldName.card.add(Ui.buttons(FlatButton.primary("Yes, add it", () ->
 		{
 			closeAll();
@@ -641,24 +630,6 @@ public class DataScreen extends Screen
 	private static JComponent fact(String label, Txt value)
 	{
 		return Ui.row(Txt.small(label, Theme.LIGHT), null, value, 6);
-	}
-
-	private void askGiveBack(DataSnapshot.Account a, String wait)
-	{
-		String name = a.getRef().getDisplayName();
-		oldName.clear();
-		oldName.card.add(WrapText.small("The 1.x history here was saved as " + a.getOldName() + "." + (a.getOldNameStays() == null ? " Not your account?" : ""), Theme.TEXT));
-		if (a.getOldNameStays() != null)
-		{
-			oldName.card.add(WrapText.small(a.getOldNameStays(), Theme.LIGHT));
-			return;
-		}
-		oldName.card.add(WrapText.small("Take it out, and it waits for " + a.getOldName() + " to log in. " + name + " keeps its own trades.", Theme.LIGHT));
-		oldName.card.add(new FlatButton("Take it out", FlatButton.Style.WARN).onClick(() ->
-		{
-			closeAll();
-			act(oldName.row, "Taking it out…", () -> source().giveBack(a.getRef().getId()));
-		}).disabled(wait));
 	}
 
 	// ------------------------------------------------------------------ the 1.x file
