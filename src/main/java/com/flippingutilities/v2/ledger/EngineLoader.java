@@ -160,7 +160,10 @@ final class EngineLoader
 	{
 		if (!state.store.isHere(a))
 		{
-			return; // another account's choice names it (deleted, or on another PC): nothing of it is shown
+			// another account's choice names it (deleted, or on another PC): nothing of it is shown. When it comes, it is read with
+			// the accounts it is linked with: units can have been moved to it (EngineCommands.doAppend, LedgerEngine.load)
+			state.accounts.remove(a);
+			return;
 		}
 		Optional<DerivedState> od = state.store.loadDerived(a);
 		if (!od.isPresent() || od.get().getEngineVersion() != LedgerEngine.ENGINE_VERSION)

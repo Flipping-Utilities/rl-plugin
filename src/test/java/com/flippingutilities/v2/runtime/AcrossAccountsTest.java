@@ -200,6 +200,69 @@ public class AcrossAccountsTest
 		}
 	}
 
+	/**
+	 * Units were moved to an account ("Bought on Main") that was deleted since, and starts anew at its next login: they are still
+	 * moved to it, and its first sale is of those. The same in one session, after a restart, and calculated again.
+	 */
+	@Test
+	public void anAccountThatStartsAnewHasWhatWasMovedToIt() throws Exception
+	{
+		for (int how = 0; how < 3; how++)
+		{
+			begin("way " + how);
+			try
+			{
+				int item = ITEMS[0];
+				scenes.trade(NOVITAS, item, true, 20, 20, 950, 8 * HOUR);
+				scenes.trade(PAK_HEM, item, true, 1, 1, 940, 9 * HOUR);
+				scenes.trade(PAK_HEM, item, false, 21, 21, 1_000, 6 * HOUR);
+				agree(ACCOUNTS);
+				Suggestion s = review.suggestions(AccountScope.of(PAK_HEM), null).get(0);
+				review.accept(s.getKey(), onAlt(s), null, false, false);
+				agree(ACCOUNTS);
+				assertEquals(21, sold(PAK_HEM, item, null, null)[0]);
+				scenes.v1MayChange(scenes.root.resolve("Pak hem.json"));
+				scenes.client.rt.deleteAccount(PAK_HEM, true).join();
+				agree(NOVITAS);
+				if (how > 0)
+				{
+					restarted();
+					agree(NOVITAS);
+				}
+				if (how == 2)
+				{
+					// (what the engine kept of it is read, not made again)
+					restarted();
+				}
+				scenes.client.rt.onLogin(PAK_HEM, "Pak hem", scenes.now.get());
+				MultiClientFixture.await("a new history", () -> scenes.client.rt.upgraded(PAK_HEM));
+				scenes.client.rt.onLogout(PAK_HEM);
+				scenes.settle();
+				agree(ACCOUNTS);
+				scenes.trade(PAK_HEM, item, false, 15, 15, 1_100, HOUR);
+				for (int i = 0; i < 3; i++)
+				{
+					log.append(new String[]{" at once", " after a restart", " calculated again"}[i]);
+					agree(ACCOUNTS);
+					assertEquals(log.toString(), 15, sold(PAK_HEM, item, null, null)[0]);
+					assertEquals(log.toString(), 0, asked(PAK_HEM, item));
+					if (i == 0)
+					{
+						restarted();
+					}
+					else
+					{
+						scenes.client.rt.engine().rebuild(PAK_HEM).join();
+					}
+				}
+			}
+			finally
+			{
+				end();
+			}
+		}
+	}
+
 	private void play(long from, int seeds, int steps) throws Exception
 	{
 		for (long seed = from; seed < from + seeds; seed++)
@@ -389,6 +452,17 @@ public class AcrossAccountsTest
 		scenes.client = scenes.client();
 		scenes.awaitUpgraded(scenes.client, "Novitas");
 		scenes.awaitUpgraded(scenes.client, "Pak hem");
+		openReview();
+	}
+
+	/** The client starts again, whichever accounts there are. */
+	private void restarted() throws Exception
+	{
+		review.close();
+		scenes.close(scenes.client);
+		scenes.client = scenes.client();
+		scenes.client.rt.ready().join();
+		scenes.settle();
 		openReview();
 	}
 

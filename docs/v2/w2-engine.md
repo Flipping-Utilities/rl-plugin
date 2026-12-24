@@ -160,7 +160,7 @@ The apply of the same decision takes the same time, plus the journal write. W1's
 - `loadHot(fromMonth)` returns the months from `fromMonth` on, plus every `acct`, `pol` and `d` line of older months.
 - `DerivedState.engineState` is an opaque string: store it verbatim. `OpenLot.orderTime` was added.
 - Positions only need to be increasing per account.
-- Accounts without a journal of their own (a transfer target, a group member) still get `saveDerived` and `loadDerived` calls, unless `isHere` says that this PC doesn't have them (deleted, never here): a folder made for them would be in the way of the real one. `accounts()` may omit them; the engine finds them through transfers and groups.
+- Accounts without a journal of their own (a transfer target, a group member) still get `saveDerived` and `loadDerived` calls, unless `isHere` says that this PC doesn't have them (deleted, never here): a folder made for them would be in the way of the real one. Such an account isn't open; its first line here rebuilds it with the accounts it is linked with, so units moved to it are there (`EngineCommands.doAppend`). `accounts()` may omit them; the engine finds them through transfers and groups.
 - Profile lines (`grp`) go through `appendProfile`.
 
 **W3 (migration).**

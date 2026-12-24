@@ -65,6 +65,12 @@ final class EngineCommands
 		if (!state.accounts.contains(account))
 		{
 			state.accounts.add(account);
+			Set<String> linked = graph.cluster(Collections.singleton(account));
+			if (linked.size() > 1)
+			{
+				// its first line here, and others name it already: what they moved to it was left out when they were opened
+				rebuilds.rebuildCluster(linked);
+			}
 		}
 		List<StoredRecord> journaled = new ArrayList<>();
 		List<StoredRecord> pending = new ArrayList<>();
