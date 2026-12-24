@@ -1537,6 +1537,16 @@ public final class V1Sync
 			List<String> superseded = new ArrayList<>();
 			Set<String> dropped = new HashSet<>();
 			Set<String> imported = idSet(v1, IMPORTED);
+			for (String id : offers.keySet())
+			{
+				// known from elsewhere (recorded in 2.0, or carried over when a claim was undone), and new in this file all the same
+				Known k = known.get(id);
+				if (k != null && k.state != null && !imported.contains(id) && !fromFile.contains(k.position)
+					&& !(mirrored != null && mirrored(mirrored, k.position)))
+				{
+					news.add(id);
+				}
+			}
 			Timeline<Map.Entry<String, V1Offer>> sameItem = new Timeline<>(offers.entrySet(), e -> itemKey(e.getValue()), e -> e.getValue().time);
 			for (Map.Entry<String, Known> en : known.entrySet())
 			{
