@@ -62,6 +62,9 @@ final class ProfileCleanup
 		/** Imports a file 1.x saved for the account (inside a {@link Move}). */
 		V1Archive.Importer importer(String hash);
 
+		/** The account's v1 file was put back by hand: nothing takes it for one 2.0 took away any more. */
+		void v1PutBack(String hash) throws Exception;
+
 		/** 1.x's backup of this account was removed now. */
 		void v1BackupRemoved(String hash) throws Exception;
 	}
@@ -82,6 +85,8 @@ final class ProfileCleanup
 		String v1Sha;
 		/** When 2.0 last removed 1.x's backup of it, 0 if never. */
 		long v1BackupRemovedAt;
+		/** 2.0 took its v1 file away before, and the compressed copy stood in. */
+		boolean v1Compressed;
 		/** Confirmed long enough ago, and nothing of the v1 file waits: it can be kept compressed. */
 		boolean v1Unused;
 	}
@@ -171,6 +176,12 @@ final class ProfileCleanup
 		{
 			owner.move(a.hash, () -> V1Archive.settle(profile.gameRoot(), a.hash, a.v1File, profile.options(), owner.importer(a.hash)));
 			return; // what 1.x saved is imported first
+		}
+		if (a.v1File != null && a.v1Compressed && V1Archive.putBackByHand(profile, a.hash, a.v1File))
+		{
+			log.info("account {}: {} is there again: it stays for a while, like one 2.0 puts back", a.hash, a.v1File);
+			owner.v1PutBack(a.hash);
+			return;
 		}
 		if (!a.v1Unused || a.v1File == null || a.v1Sha == null)
 		{

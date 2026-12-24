@@ -43,6 +43,7 @@ import java.time.LocalDate;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.EnumMap;
@@ -774,10 +775,11 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 		{
 			return FirstRunState.NONE;
 		}
-		MigrationStatus scoped = scope.isAll() ? null : statusFor(scope.getAccountId());
+		Collection<MigrationStatus> all = runtime().statuses().values(); // once: progress moves between two looks
+		MigrationStatus scoped = scope.isAll() ? null : statusFor(scope.getAccountId(), all);
 		List<FirstRunState.Upgrade> mine = new ArrayList<>();
 		List<FirstRunState.Upgrade> waiting = new ArrayList<>();
-		for (MigrationStatus m : runtime().statuses().values())
+		for (MigrationStatus m : all)
 		{
 			// without a file there is nothing of 1.x to tell about
 			FirstRunState.Upgrade u = m.getV1File() == null ? null : upgrade(m);
@@ -996,9 +998,9 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 	 * The upgrade status of an account in view: by hash, else by its display name (a v1 file whose account id 2.0
 	 * couldn't read waits under its name while 1.x already knows the hash).
 	 */
-	private MigrationStatus statusFor(String accountId)
+	private MigrationStatus statusFor(String accountId, Collection<MigrationStatus> all)
 	{
-		MigrationStatus s = runtime().statusOf(accountId);
+		MigrationStatus s = V2Runtime.statusOf(accountId, all);
 		if (s != null)
 		{
 			return s;
@@ -1007,7 +1009,7 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 		{
 			if (a.getId().equals(accountId))
 			{
-				return runtime().statusOf(a.getDisplayName());
+				return V2Runtime.statusOf(a.getDisplayName(), all);
 			}
 		}
 		return null;
@@ -1016,7 +1018,7 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 	@Override
 	public ActionResult retry(String accountId)
 	{
-		MigrationStatus s = accountId == null || runtimes.get() == null ? null : statusFor(accountId);
+		MigrationStatus s = accountId == null || runtimes.get() == null ? null : statusFor(accountId, runtime().statuses().values());
 		if (s == null || s.getState() != MigrationStatus.State.FAILED)
 		{
 			return ActionResult.failed("Nothing to retry");

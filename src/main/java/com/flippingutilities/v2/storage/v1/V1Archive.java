@@ -335,6 +335,24 @@ public final class V1Archive
 		aside.delete();
 	}
 
+	/**
+	 * The user put the very same file back: it counts as written now, so it stays for {@link #AFTER_MS} like one {@link #putBack} wrote.
+	 * The copy still stands in. Only asked of a file 2.0 had taken away for good.
+	 */
+	public static boolean putBackByHand(ProfileStore profile, String hash, String name) throws IOException
+	{
+		Filepath file = profile.gameRoot().joinSegment(name);
+		long now = profile.options().now();
+		if (!file.exists() || !standsIn(profile.gameRoot(), hash) || now - file.getLastModifiedTime().toMillis() < AFTER_MS || !writable(file)
+			|| !same(file, copy(profile.gameRoot(), hash)))
+		{
+			return false;
+		}
+		// the same bytes, written now: its time is all that changes
+		AtomicFiles.write(profile.gameRoot(), name, AtomicFiles.read(file), profile.options().isFsync());
+		return true;
+	}
+
 	/** Something was left aside by a stop: {@link #settle} it. */
 	public static boolean leftAside(Filepath gameRoot, String hash)
 	{
