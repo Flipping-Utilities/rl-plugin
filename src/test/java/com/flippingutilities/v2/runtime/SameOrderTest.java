@@ -632,6 +632,181 @@ public class SameOrderTest extends RecordingFixture
 	}
 
 	/**
+	 * An order that went on in 1.x ended on mobile and was collected: a login here finds its slot empty, or with something else in it.
+	 * What 1.x places there after that is another order, also when it is just like the first and got further (seed 90034).
+	 */
+	@Test
+	public void placedAgainIn1xAfterTheSlotWasFoundWithoutTheFirst() throws Exception
+	{
+		for (boolean empty : new boolean[]{true, false})
+		{
+			begin(empty ? 60 : 61);
+			login();
+			game.place(5, 555, true, 10, 50); // the GE isn't empty: it is read
+			game.fill(5, 1);
+			game.place(0, V1_ITEM, false, 10, 90);
+			game.fill(0, 1);
+			rest();
+			logout();
+			V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+			x.login(name);
+			x.shows(game.slots, now.addAndGet(600));
+			game.fill(0, 7);
+			x.changed(0, game.slots[0], now.addAndGet(600), false);
+			x.logout();
+			c.rt.checkV1Soon();
+			settle();
+			assertUnits("goes on in 1.x", 8, V1_ITEM);
+			now.addAndGet(600_000);
+			game.fill(0, 2);
+			game.collect(0);
+			if (!empty)
+			{
+				game.place(0, 556, true, 3, 5);
+			}
+			login();
+			logout();
+			now.addAndGet(600_000);
+			x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+			x.login(name);
+			game.slots[0] = new Order(V1_ITEM, false, 10, 90);
+			x.changed(0, game.slots[0], now.addAndGet(600), false);
+			game.fill(0, 9);
+			x.changed(0, game.slots[0], now.addAndGet(600), false);
+			x.logout();
+			c.rt.checkV1Soon();
+			settle();
+			assertUnits("8 of the first, 9 of the second", 17, V1_ITEM);
+			login();
+			game.fill(0, 1);
+			rest();
+			logout();
+			assertUnits("the second to its end", 18, V1_ITEM);
+			assertEquals(2, trades(c, V1_ITEM).size());
+			tearDownClients();
+			clients.clear();
+			setUpClients();
+		}
+	}
+
+	/**
+	 * 1.x's sight counts from when it was seen, not from when its file was saved: of the order a login here found gone when it is from
+	 * before that login (or of the same millisecond), else of another one.
+	 */
+	@Test
+	public void a1xSightWithinSecondsOfTheLoginThatFoundTheSlotEmpty() throws Exception
+	{
+		int seed = 62;
+		for (long apart : new long[]{-5_000, -1_000, -1, 0, 1, 1_000, 5_000})
+		{
+			begin(seed++);
+			V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+			login();
+			game.place(5, 555, true, 10, 50);
+			game.fill(5, 1);
+			game.place(0, V1_ITEM, false, 10, 90);
+			game.fill(0, 1);
+			rest();
+			logout();
+			x.login(name);
+			x.shows(game.slots, now.addAndGet(600));
+			now.addAndGet(600_000);
+			Order o = new Order(V1_ITEM, false, 10, 90);
+			o.filled = 8;
+			o.spent = 8 * 90;
+			game.slots[0] = null;
+			long at = now.get();
+			x.changed(0, o, at + apart, false);
+			game.login(name, true);
+			assertEquals("the login's time", at, now.get());
+			rest();
+			logout();
+			assertEquals("found gone", TradeState.CANCELLED, trades(c, V1_ITEM).get(0).getState());
+			now.addAndGet(600_000);
+			x.logout(); // saved only now
+			c.rt.checkV1Soon();
+			settle();
+			assertUnits("apart " + apart, apart > 0 ? 1 + 8 : 8, V1_ITEM);
+			assertEquals("apart " + apart, apart > 0 ? 2 : 1, trades(c, V1_ITEM).size());
+			tearDownClients();
+			clients.clear();
+			setUpClients();
+		}
+	}
+
+	/** An order only a 1.x client recorded, with 4 of 10; two more fill while nobody watches. */
+	private void runsFrom1x(int seed, boolean another) throws Exception
+	{
+		begin(seed);
+		login();
+		logout();
+		now.addAndGet(600_000);
+		V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+		x.login(name);
+		game.place(0, V1_ITEM, false, 10, 90);
+		x.changed(0, game.slots[0], now.addAndGet(600), false);
+		game.fill(0, 4);
+		x.changed(0, game.slots[0], now.addAndGet(600), false);
+		x.logout();
+		c.rt.checkV1Soon();
+		settle();
+		assertUnits("imported", 4, V1_ITEM);
+		now.addAndGet(600_000);
+		game.fill(0, 2);
+		if (another)
+		{
+			game.place(5, 555, true, 10, 50);
+		}
+	}
+
+	/** The GE is read a few seconds after the login, and its offers come later than that: all of them, or this one. */
+	@Test
+	public void theOffersComeAfterTheGeIsRead() throws Exception
+	{
+		for (boolean another : new boolean[]{false, true})
+		{
+			runsFrom1x(another ? 70 : 71, another);
+			Order o = game.slots[0];
+			game.slots[0] = null;
+			login();
+			game.slots[0] = o;
+			game.send(0);
+			rest();
+			game.fill(0, 4);
+			rest();
+			logout();
+			assertUnits("to its end", 10, V1_ITEM);
+			assertEquals(1, trades(c, V1_ITEM).size());
+			tearDownClients();
+			clients.clear();
+			setUpClients();
+		}
+	}
+
+	/** The same, and the player leaves before any offer came: the order goes on in 1.x. */
+	@Test
+	public void theClientLeavesBeforeAnyOfferCame() throws Exception
+	{
+		runsFrom1x(72, false);
+		Order o = game.slots[0];
+		game.slots[0] = null;
+		login();
+		logout();
+		game.slots[0] = o;
+		now.addAndGet(600_000);
+		V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+		x.login(name);
+		x.shows(game.slots, now.addAndGet(600));
+		game.fill(0, 1);
+		x.changed(0, o, now.addAndGet(600), false);
+		x.logout();
+		c.rt.checkV1Soon();
+		settle();
+		assertUnits("one order", 7, V1_ITEM);
+		assertEquals(1, trades(c, V1_ITEM).size());
+	}
+
+	/**
 	 * The order known here ended on mobile, and 1.x placed the same offer again and saw it filled. It waits to be collected: what
 	 * the slot shows is that one, also for a client that follows the one that writes the journal.
 	 */

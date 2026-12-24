@@ -1906,6 +1906,10 @@ public final class V1Sync
 		{
 			return null;
 		}
+		if (l.guessed && o.time > l.updatedAt)
+		{
+			return null; // the slot was found without it at that time: what is there later is another order, however alike
+		}
 		String last = l.id;
 		V1Offer own = offers.get(last);
 		if (own != null && own.isComplete())

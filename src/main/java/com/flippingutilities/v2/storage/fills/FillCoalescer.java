@@ -526,6 +526,33 @@ public final class FillCoalescer
 		return at == 0 ? t.getCreatedAt() : at;
 	}
 
+	/**
+	 * The order the last login took for over because its slot looked empty, when the slot shows it after all: an offer nobody saw
+	 * start in front of the client was there at the login, and only came late. Else null.
+	 *
+	 * @param loginAt the last login whose slots were read
+	 */
+	public TradeRecord endedByLogin(OfferSeen seen, List<TradeRecord> slots, long loginAt) throws IOException
+	{
+		TradeRecord s = seen.getTrade();
+		if (loginAt <= 0 || seen.getAtMax() < loginAt || seen.getStart() != OfferSeen.Start.RUNNING || seen.placedAt() != null)
+		{
+			return null;
+		}
+		for (TradeRecord t : slots)
+		{
+			if (s.getSlot().equals(t.getSlot()) && SameOrder.fits(SameOrder.of(t), SameOrder.of(s)))
+			{
+				TradeRecord now = journaled(t.getId(), t.getItemId()).trade;
+				if (now != null && !now.isDeleted() && unobserved(now) && now.getUpdatedAt() == loginAt && SameOrder.fits(SameOrder.of(now), SameOrder.of(s)))
+				{
+					return now;
+				}
+			}
+		}
+		return null;
+	}
+
 	private static TradeRecord newest(Integer slot, String except, long since, List<TradeRecord> slots, long until)
 	{
 		TradeRecord out = null;

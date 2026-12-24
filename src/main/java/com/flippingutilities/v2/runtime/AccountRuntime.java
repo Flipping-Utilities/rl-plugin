@@ -8,6 +8,7 @@ import com.flippingutilities.v2.ledger.StoredRecord;
 import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.Quality;
 import com.flippingutilities.v2.model.TradeRecord;
+import com.flippingutilities.v2.model.TradeState;
 import com.flippingutilities.v2.storage.AccountStore;
 import com.flippingutilities.v2.storage.AtomicFiles;
 import com.flippingutilities.v2.storage.Inbox;
@@ -415,6 +416,8 @@ final class AccountRuntime
 		List<SlotSnapshot> loginSlots;
 		long loginSlotsAt;
 		int loginSlotsIndex;
+		/** The last login whose slots ended what they didn't show, 0: none here. */
+		private long slotsReadAt;
 		/** The live tracker's latest state not written yet (no lease yet, or the last write failed), or null. */
 		SessionState live;
 
@@ -706,6 +709,10 @@ final class AccountRuntime
 			}
 			int slot = offer.getTrade().getSlot();
 			TradeRecord open = coalescer.openOrder(offer, elsewhere, waited);
+			if (open == null && !ended)
+			{
+				open = coalescer.endedByLogin(offer, elsewhere, slotsReadAt);
+			}
 			if (open != null)
 			{
 				log.info("account {}: slot {} continues trade {} (seen as {})", hash, slot, open.getId(), was);
@@ -771,15 +778,18 @@ final class AccountRuntime
 
 		private void reconcile(List<SlotSnapshot> slots, long loginAt) throws IOException
 		{
-			if (slots.stream().allMatch(SlotSnapshot::isEmpty) && !coalescer.activeTrades().isEmpty())
+			List<TradeRecord> elsewhere = slotTrades.get();
+			if (slots.stream().allMatch(SlotSnapshot::isEmpty)
+				&& (!coalescer.activeTrades().isEmpty() || elsewhere.stream().anyMatch(t -> t.getState() == TradeState.ACTIVE)))
 			{
-				// an empty GE right after login is more likely not loaded yet than collected elsewhere: keep the
-				// active trades open (the next order in their slot, or the next login, ends them)
-				log.info("GE slots look empty at login with {} active trades; not closing them", coalescer.activeTrades().size());
+				// an empty GE right after login is more likely not loaded yet than collected elsewhere: keep the active trades
+				// open, whoever recorded them (the next order in their slot, or the next login, ends them)
+				log.info("GE slots look empty at login with active trades; not closing them");
 				return;
 			}
 			long since = offlineSince();
-			coalescer.reconcileLogin(slots, slotTrades.get(), since > 0 ? since : loginAt, loginAt);
+			coalescer.reconcileLogin(slots, elsewhere, since > 0 ? since : loginAt, loginAt);
+			slotsReadAt = loginAt;
 		}
 
 		private Map<String, String> aliases;
