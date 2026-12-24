@@ -20,6 +20,7 @@ import com.flippingutilities.v2.storage.AccountStore;
 import com.flippingutilities.v2.storage.JournalEntry;
 import com.flippingutilities.v2.storage.JournalLedgerStore;
 import com.flippingutilities.v2.storage.JournalLines;
+import com.flippingutilities.v2.storage.Months;
 import com.flippingutilities.v2.sync.SyncLedger;
 import com.flippingutilities.v2.sync.SyncResult;
 import com.flippingutilities.v2.sync.SyncWire;
@@ -1245,23 +1246,61 @@ public final class LedgerSync implements SyncLedger
 	volatile Runnable beforeJournalForTest;
 
 	/**
-	 * Journals an account's lines, in one ledger task with the look whether it is open here. Since the lines were read it can have
-	 * been deleted, or its folder taken away for another one: writing them would make a new folder in its place. Should it be here
-	 * again later, its history is pulled from the start ({@link #newFolders}).
+	 * Journals an account's pulled lines, in one ledger task with the look whether it is open here. Since the lines were read it can
+	 * have been deleted (then they aren't wanted: should it be here again later, its history is pulled from the start, {@link
+	 * #newFolders}). Closed for any other reason (2.0 stops, its folder is being replaced), this throws: the pull stays where it is
+	 * and gets the page again. Lines that are skipped here while the position moves on would never come again.
 	 */
-	private void journal(String hash, List<StoredRecord> lines, boolean remote)
+	private void journal(String hash, List<StoredRecord> lines)
 	{
 		runtime.read(() ->
 		{
-			if (runtime.accountRuntime(hash) != null)
+			AccountRuntime a = runtime.accountRuntime(hash);
+			if (a == null)
 			{
-				(remote ? runtime.engine().appendRemote(hash, lines) : runtime.engine().appendImported(hash, lines)).join();
+				if (runtime.isDeletedHere(hash))
+				{
+					return null;
+				}
+				throw new IllegalStateException("account " + hash + " was closed while lines of it arrived; they are pulled again");
+			}
+			Map<YearMonth, Long> before = ends(a, lines);
+			try
+			{
+				runtime.engine().appendRemote(hash, lines).join();
+			}
+			catch (RuntimeException e)
+			{
+				if (!ends(a, lines).equals(before))
+				{
+					// some of the lines are on disk, and the engine doesn't have them: the next pull finds them there and skips them
+					runtime.engine().open().join();
+				}
+				throw e;
 			}
 			return null;
 		}).join();
 	}
 
-	/** Reads an account's items again (none: all of them), if it is still open here ({@link #journal}). */
+	/** How long the months are that these lines go to. */
+	private static Map<YearMonth, Long> ends(AccountRuntime a, List<StoredRecord> lines) throws IOException
+	{
+		Map<YearMonth, Long> out = new TreeMap<>();
+		for (StoredRecord s : lines)
+		{
+			YearMonth m = Months.of(s.getArrivedAt());
+			if (!out.containsKey(m))
+			{
+				out.put(m, a.store.monthEnd(m));
+			}
+		}
+		return out;
+	}
+
+	/**
+	 * Reads an account's items again (none: all of them), if it is still open here: otherwise there is nothing in memory to renew, and
+	 * the lines are read when it is opened.
+	 */
 	private void reload(String hash, Set<Integer> items)
 	{
 		runtime.read(() ->
@@ -1285,6 +1324,31 @@ public final class LedgerSync implements SyncLedger
 
 	@Override
 	public Set<String> applyRemote(List<SyncWire.Remote> records, Set<String> only)
+	{
+		try
+		{
+			return apply(records, only);
+		}
+		catch (RuntimeException e)
+		{
+			// the look noted the page's lines as here, and not all of them are: the journals are read again for the next one
+			try
+			{
+				runtime.read(() ->
+				{
+					hashes.clear();
+					return null;
+				}).join();
+			}
+			catch (RuntimeException closed)
+			{
+				e.addSuppressed(closed);
+			}
+			throw e;
+		}
+	}
+
+	private Set<String> apply(List<SyncWire.Remote> records, Set<String> only)
 	{
 		Map<String, List<SyncWire.Remote>> byAccount = new LinkedHashMap<>();
 		for (SyncWire.Remote r : records)
@@ -1322,6 +1386,11 @@ public final class LedgerSync implements SyncLedger
 		Map<String, List<Long>> replaced = new TreeMap<>();
 		Map<String, List<StoredRecord>> fresh = runtime.read(() ->
 		{
+			if (runtime.isClosed())
+			{
+				// no account is open any more: a void in this page would look like one of a result this PC never had
+				throw new IllegalStateException("2.0 stops; the page is pulled again");
+			}
 			Map<String, List<StoredRecord>> out = new LinkedHashMap<>();
 			for (Map.Entry<String, List<SyncWire.Remote>> e : byAccount.entrySet())
 			{
@@ -1398,7 +1467,7 @@ public final class LedgerSync implements SyncLedger
 			{
 				hook.run();
 			}
-			journal(e.getKey(), e.getValue(), true);
+			journal(e.getKey(), e.getValue());
 		}
 		if (fresh.values().stream().flatMap(List::stream).anyMatch(s -> s.getRecord() instanceof AccountRecord))
 		{

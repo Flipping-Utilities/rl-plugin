@@ -1662,7 +1662,18 @@ public class SyncV2Engine
 				markUnreadable(p, at);
 				if (!p.getRecords().isEmpty())
 				{
-					ledger.applyRemote(p.getRecords(), ready);
+					Set<String> skipped = ledger.applyRemote(p.getRecords(), ready);
+					for (String a : skipped)
+					{
+						// closed here since: it stays held, from this page on
+						ready.remove(a);
+						held.merge(a, at, Math::max);
+						host.saveHeld(game, held);
+					}
+					if (ready.isEmpty())
+					{
+						return true;
+					}
 					counts.pulled += p.getRecords().size();
 					pulledTotal += p.getRecords().size();
 				}

@@ -6413,6 +6413,12 @@ public final class V2Runtime implements AutoCloseable
 		return accounts.get(hash);
 	}
 
+	/** 2.0 stops, or has stopped: its accounts are closed, or about to be. */
+	boolean isClosed()
+	{
+		return closed;
+	}
+
 	/** The account was deleted on this computer, and nothing of it is here since. Ledger thread, where accounts are deleted too. */
 	boolean isDeletedHere(String hash) throws IOException
 	{
