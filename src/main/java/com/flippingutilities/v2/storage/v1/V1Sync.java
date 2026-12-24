@@ -1906,6 +1906,10 @@ public final class V1Sync
 		{
 			return null;
 		}
+		if (l.guessed && o.time > l.updatedAt)
+		{
+			return null; // the slot was found without it at that time: what is there later is another order, however alike
+		}
 		String last = l.id;
 		V1Offer own = offers.get(last);
 		if (own != null && own.isComplete())
@@ -1993,8 +1997,9 @@ public final class V1Sync
 				{
 					Known k = l.get(i);
 					Known b = i == 0 ? null : out[i - 1];
-					// (by start: of two last seen at once, the later one)
-					out[i] = b == null || k.updatedAt >= b.updatedAt ? k : b;
+					// (by start: of two last seen at once, the later one. An end nobody saw is dated when the slot was found without the
+					// order: one that started later was there by then)
+					out[i] = b == null || b.guessed || k.updatedAt >= b.updatedAt ? k : b;
 				}
 				return out;
 			});

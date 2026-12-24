@@ -94,6 +94,21 @@ public final class SameOrder
 	static final long RACE_MS = 10_000;
 
 	/**
+	 * How long after its slot looked empty at a login (or a hop) an order can still turn up in it. The offers of a login come
+	 * together, a few ticks after it at the most, and the GE is read 3 seconds after it: a hop or a connection that hangs makes that
+	 * seconds. Who logs out and in again because the GE looks empty needs most of a minute. The wait for the other PCs' lines takes
+	 * none of it: an offer has the time it was seen. An offer that comes later and has units at its first event was placed since,
+	 * and filled at once.
+	 */
+	static final long LATE_MS = 90_000;
+
+	/** An offer seen at {@code at} can be the order whose slot looked empty at {@code emptyAt}: it only came late. */
+	public static boolean cameLate(long emptyAt, long at)
+	{
+		return at >= emptyAt && at - emptyAt <= LATE_MS;
+	}
+
+	/**
 	 * What {@code now} shows, under the id of {@code known}.
 	 *
 	 * @param guessed the end of {@code known} was a guess: its slot showed something else once
