@@ -357,7 +357,8 @@ public final class JournalLedgerStore implements LedgerStore
 	/**
 	 * Whether the lines behind {@code position} are still those the state was made from. Another PC's lines go to the months they
 	 * were recorded in, so a pull adds some to months before the position, where the engine doesn't look for new ones; and a line
-	 * can die. A crash (or a client that only reads) then finds a state that never heard of them.
+	 * can die. A crash (or a client that only reads) then finds a state that never heard of them. New lines after the position are
+	 * read in the hot months only: when its own month is over, the state is only good if that month ends where it did, too.
 	 */
 	private boolean sameLines(String account, AccountStore store, long position, JsonObject o) throws IOException
 	{
@@ -367,9 +368,10 @@ public final class JournalLedgerStore implements LedgerStore
 		}
 		JsonObject ends = o.getAsJsonObject(ENDS);
 		YearMonth last = JournalLines.monthOf(position);
+		boolean over = last.isBefore(Months.of(store.options().now()));
 		for (YearMonth m : store.months())
 		{
-			if (m.isBefore(last) && (!ends.has(m.toString()) || ends.get(m.toString()).getAsLong() != store.monthEnd(m)))
+			if ((m.isBefore(last) || (over && m.equals(last))) && (!ends.has(m.toString()) || ends.get(m.toString()).getAsLong() != store.monthEnd(m)))
 			{
 				return false;
 			}

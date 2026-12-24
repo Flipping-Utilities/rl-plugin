@@ -532,6 +532,199 @@ public class MultiPcSyncTest
 		assertTrue(Files.exists(a.root.resolve(name + ".json")));
 	}
 
+	/** B plays the account that A has too: new trades in two months, and a sale both know is deleted. */
+	private String linesWaitFor(Pc a, Pc b, String id) throws Exception
+	{
+		String x = h(id);
+		a.start();
+		b.start();
+		a.login(x, "One");
+		awaitTrue("opened", () -> a.rt.upgraded(x));
+		a.flip(x, 4151, 2, 1_500, 1_560);
+		a.flip(x, 554, 100, 5, 6);
+		settle();
+		a.logout(x);
+		settle();
+		site.advance(LEASE_OVER_MS);
+		b.login(x, "One");
+		alone(b);
+		b.flip(x, 561, 2, 1_500, 1_560);
+		// a void names a result only: what A knows of that is all there is to find its account by
+		TradeRecord sale = b.rt.recentTrades(x, 0).join().stream().filter(t -> t.getItemId() == 554 && !t.isBuy()).findFirst().get();
+		b.rt.engine().append(x, Collections.singletonList(sale.toBuilder().deleted(true).modifiedAt(site.now()).build())).join();
+		alone(b);
+		site.advance(20L * 24 * 3_600_000L); // the next month
+		b.flip(x, 562, 2, 1_500, 1_560);
+		alone(b);
+		return x;
+	}
+
+	private void alone(Pc p)
+	{
+		for (int i = 0; i < 6; i++)
+		{
+			p.tick();
+		}
+	}
+
+	private void anotherUser() throws Exception
+	{
+		for (Pc p : pcs)
+		{
+			p.dispose();
+		}
+		pcs.clear();
+		user = "e2e-" + UUID.randomUUID().toString().substring(0, 8);
+		run = String.valueOf(100_000_000 + new Random().nextInt(800_000_000));
+	}
+
+	private void sameOnANewPc(String when, Pc a, String x) throws Exception
+	{
+		Pc c = pc("new");
+		c.start();
+		settle(c);
+		assertEquals(when, "", lineDiff(c.view(Collections.singleton(x)), a.view(Collections.singleton(x))));
+	}
+
+	/** Like RuneLite's exit: 2.0 closes while a page of the site's lines is on its way in. They come at the next start, all of them. */
+	@Test
+	public void closedWhileLinesArrive() throws Exception
+	{
+		int n = 0;
+		for (String when : new String[]{"before the look", "before the journal"})
+		{
+			for (String what : new String[]{"it was played elsewhere", "the first pull", "its folder is new"})
+			{
+				String msg = what + ", closed " + when;
+				Pc a = pc("A");
+				Pc b = pc("B");
+				String x;
+				int[] page = {0};
+				if (what.equals("the first pull"))
+				{
+					Pc other = pc("C");
+					x = linesWaitFor(other, b, String.valueOf(1260 + n++));
+					other.stop();
+					a.net.pageLimit = 8;
+					a.start();
+					page[0] = -1;
+				}
+				else
+				{
+					x = linesWaitFor(a, b, String.valueOf(1260 + n++));
+				}
+				if (what.equals("its folder is new"))
+				{
+					Path file = a.root.resolve("b.jsonl");
+					a.rt.backupTo(x, Filepath.Unchecked.getRooted(file)).join();
+					a.rt.restoreFrom(x, Filepath.Unchecked.getRooted(file)).join();
+					a.net.pageLimit = 8;
+					page[0] = -1;
+				}
+				Thread[] closer = {null};
+				Runnable close = () ->
+				{
+					if (closer[0] != null || ++page[0] < 1)
+					{
+						return;
+					}
+					// the ledger thread is busy for a moment: the close waits behind that, and the page behind the close
+					a.rt.read(() ->
+					{
+						Thread.sleep(600);
+						return null;
+					});
+					closer[0] = new Thread(() -> a.rt.close(20_000), "exit hook");
+					closer[0].start();
+					try
+					{
+						Thread.sleep(250);
+					}
+					catch (InterruptedException e)
+					{
+						throw new IllegalStateException(e);
+					}
+				};
+				if (when.equals("before the look"))
+				{
+					a.net.afterPull = close;
+				}
+				else
+				{
+					a.ledger.beforeJournalForTest = close;
+				}
+				try
+				{
+					a.tick();
+				}
+				catch (RuntimeException e)
+				{
+					// 2.0 is closed: the harness's own look at the end of a tick fails
+				}
+				assertTrue(msg, closer[0] != null);
+				closer[0].join();
+				a.down = true;
+				a.net.afterPull = null;
+				a.net.pageLimit = Integer.MAX_VALUE;
+				a.restart();
+				settle();
+				site.advance(LEASE_OVER_MS);
+				settle();
+				check(msg);
+				sameOnANewPc(msg, a, x);
+				anotherUser();
+			}
+		}
+	}
+
+	/** The disk fails once while lines are written, before any, after the first month's or after all: the next round has them all, once. */
+	@Test
+	public void aWriteFailsWhileLinesArrive() throws Exception
+	{
+		int n = 0;
+		for (String when : new String[]{"nothing is written", "one month is written", "all of it is written"})
+		{
+			Pc a = pc("A");
+			Pc b = pc("B");
+			String x = linesWaitFor(a, b, String.valueOf(1270 + n++));
+			int[] failed = {0};
+			Runnable write = () ->
+			{
+				if (++failed[0] == 1)
+				{
+					throw new IllegalStateException("disk full (test)");
+				}
+			};
+			if (when.equals("nothing is written"))
+			{
+				a.ledger.beforeJournalForTest = write;
+			}
+			else
+			{
+				a.rt.ledgerStore().onJournaled((hash, lines) ->
+				{
+					// one write per month they arrived in (the real site has its own clock: there all of them are one)
+					if (failed[0] == 0 && (!when.equals("all of it is written")
+						|| lines.stream().anyMatch(s -> s.getItems().length > 0 && s.getItems()[0] == 562)))
+					{
+						write.run();
+					}
+					a.rt.noteBuys(hash, lines);
+				});
+			}
+			a.tick();
+			assertEquals(when, 1, failed[0]);
+			settle();
+			check(when);
+			sameOnANewPc(when, a, x); // without a restart: also what it has in memory
+			a.login(x, "One");
+			a.flip(x, 562, 1, 1_500, 1_560);
+			settle();
+			check(when + ", played on");
+			anotherUser();
+		}
+	}
+
 	/** Nothing of the account is on this PC but what was put aside, and nothing shows it. */
 	private void notHere(Pc p, String account)
 	{
@@ -2170,6 +2363,44 @@ public class MultiPcSyncTest
 			refusals.removeIf(r -> r.contains("\"m\":\"legacy\"") && (r.contains(" IMMUTABLE ") || r.contains(" OVER_ALLOCATED ")));
 		}
 		check("M2-b");
+	}
+
+	/** The same, and the disk fails right after the moved results were written: they are moved once, and none is lost. */
+	@Test
+	public void aWriteFailsWhileResultsMove() throws Exception
+	{
+		Assume.assumeTrue("corpus not found", Files.isRegularFile(RuntimeFixture.corpus().resolve("TakinaInoue.json")));
+		Pc a = pc("A");
+		Pc b = pc("B");
+		probeFiles(a, b);
+		carryProbe = true;
+		hybrid(a);
+		settle();
+		a.offer(h("9911"), PROBE_ITEM, false, 3, 1_300);
+		settle();
+		site.advance(60_000);
+		b.net.offline = true;
+		hybrid(b);
+		int[] failed = {0};
+		b.rt.ledgerStore().onJournaled((hash, lines) ->
+		{
+			if (lines.stream().anyMatch(s -> s.getRecord() instanceof TransactionRecord && ((TransactionRecord) s.getRecord()).getId().endsWith(".m"))
+				&& ++failed[0] == 1)
+			{
+				throw new IllegalStateException("disk full (test)");
+			}
+			b.rt.noteBuys(hash, lines);
+		});
+		b.net.offline = false;
+		settle();
+		site.advance(24 * 3_600_000L);
+		settle();
+		assertEquals("failed once, then moved", 2, failed[0]);
+		assertTrue("B's 1.x sale still counts", siteState().live.values().stream().anyMatch(t -> t.getClosedAt() == 1_796_992_000_000L));
+		Pc c = pc("C");
+		c.start();
+		settle(c);
+		check("moved after a failed write");
 	}
 
 	/** Shared base stock on both PCs' 1.x files, then a sale of it on each (different offers). */

@@ -30,6 +30,8 @@ public class CloudScreen extends Screen
 	static final String THIRD_PARTY = ", a 3rd party not controlled or verified by the RuneLite developers.";
 	private static final String WHAT = "GE trades, offers and IP address";
 	static final String SENT = "Signing in submits your " + WHAT + " to osrs.cloud" + THIRD_PARTY;
+	/** An order that an old version and this one both record can count twice. */
+	static final String EVERY_PC = "Several computers? Restart RuneLite on each one first, so they all have this version.";
 
 	private final StatusCard signedOut = new StatusCard(null);
 	private final StatusCard signingIn = new StatusCard(null);
@@ -56,7 +58,7 @@ public class CloudScreen extends Screen
 		add(header, BorderLayout.NORTH);
 
 		signIn = FlatButton.primary("Sign in with Discord", () -> act(() -> source().signIn()));
-		signedOut.with(sent(SENT, WHAT), signIn);
+		signedOut.with(sent(SENT, WHAT), WrapText.small(EVERY_PC, Theme.LIGHT), signIn);
 		body.add(signedOut);
 
 		openPage = FlatButton.primary("Open the page again", () -> source().openSignInPage());
