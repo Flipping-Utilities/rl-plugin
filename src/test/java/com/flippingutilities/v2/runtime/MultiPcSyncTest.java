@@ -2512,11 +2512,17 @@ public class MultiPcSyncTest
 	}
 
 	private String oldFile;
+	/** The id of a last purchase in the file, nothing of it sold; null: none. */
+	private String heldInTheFile;
 
 	private void oldName(Pc p, long seed) throws Exception
 	{
 		oldFile = p.seedFuzz(seed, 25, right) + ".json";
 		Path f = p.root.resolve(oldFile);
+		if (heldInTheFile != null)
+		{
+			RuntimeFixture.addV1Offer(f, heldInTheFile, 0, true, 10, 1_000, 1_796_990_000_000L);
+		}
 		JsonObject o = new JsonParser().parse(new String(Files.readAllBytes(f), StandardCharsets.UTF_8)).getAsJsonObject();
 		o.remove("accountId");
 		oldBytes = o.toString().getBytes(StandardCharsets.UTF_8);
@@ -2909,6 +2915,80 @@ public class MultiPcSyncTest
 			hasTheFile(what, wrong);
 			nothingDeleted(what);
 			anotherUser();
+		}
+	}
+
+	/**
+	 * The claiming account is linked with one another PC plays: units it had before, and units of the file, were moved there. Claiming
+	 * writes nothing of the other account's results that its own PC writes, and those stay right on the site.
+	 */
+	@Test
+	public void aLinkedAccountTakesAFile() throws Exception
+	{
+		int seed = 211;
+		for (String there : new String[]{"plays", "is off", "is offline"})
+		{
+			for (boolean own : new boolean[]{false, true})
+			{
+				ownFileToo = own;
+				String what = "the other PC " + there + (own ? ", a file of its own" : "");
+				String held = heldInTheFile = run + "-held" + seed;
+				Pc a = withAnOldName(seed++, true);
+				heldInTheFile = null;
+				Pc b = pc("B");
+				b.waitsForOthers = true;
+				b.start();
+				site.advance(LEASE_OVER_MS);
+				plays(b, right);
+				plays(a, wrong);
+				a.offer(wrong, WHIP, true, 5, 900);
+				String buy = a.lastTrade;
+				wrongHad.put(buy, 5L);
+				settle();
+				site.advance(10_000);
+				a.rt.engine().apply(wrong, moved(wrong, "f:" + buy + ":0", 2, right, site.now()), WHIP).join();
+				settle();
+				site.advance(10_000);
+				b.offer(right, WHIP, false, 2, 1_010);
+				rightHad.put(b.lastTrade, 2L);
+				rounds(6, 20_000);
+				String was = siteResults(right);
+				assertTrue(what + ": " + was, was.contains("FLIP 180"));
+				check(what + ", before");
+
+				b.net.offline = there.equals("is offline");
+				if (there.equals("is off"))
+				{
+					b.stop();
+				}
+				Map<String, Long> before = counted(a.rt, wrong);
+				a.rt.claim(oldFile, wrong, "Wrong").join();
+				rounds(6, 20_000);
+				fromFile = counted(a.rt, wrong);
+				fromFile.keySet().removeAll(before.keySet());
+				assertTrue(what, fromFile.size() > 20);
+				assertEquals(what + ", claimed", was, siteResults(right));
+
+				// units of the file go to the other account, too
+				a.rt.engine().apply(wrong, moved(wrong, "f:" + held + ":0", 2, right, site.now()),
+					a.trades(wrong).stream().filter(t -> t.getId().equals(held)).findFirst().get().getItemId()).join();
+				rounds(4, 20_000);
+				if (there.equals("is off"))
+				{
+					b.start();
+				}
+				b.net.offline = false;
+				rounds(4, LEASE_OVER_MS);
+				b.offer(right, WHIP, true, 1, 900);
+				rightHad.put(b.lastTrade, 1L);
+				rounds(6, 20_000);
+				staysClaimed(what, a);
+				hasTheFile(what, wrong);
+				linkedAgree(what);
+				assertEquals(what, was, siteResults(right));
+				nothingDeleted(what);
+				anotherUser();
+			}
 		}
 	}
 
