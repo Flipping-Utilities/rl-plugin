@@ -12,10 +12,14 @@ import lombok.Value;
 /** Wire values of the site's sync v2 API ({@code /api/sync/v2}, the site's docs/player-sync.md). */
 public final class SyncWire
 {
-	/** The protocol this plugin speaks. */
+	/** The protocol of the requests and answers below. */
 	public static final int PROTOCOL = 2;
-	/** The protocols this plugin can speak, oldest first: sent as {@code X-FU-Protocol} on every request. */
-	public static final List<Integer> PROTOCOLS = Collections.singletonList(PROTOCOL);
+	/**
+	 * The protocols this plugin can speak, oldest first: sent as {@code X-FU-Protocol} on every request. 3 has the requests and
+	 * answers of 2. A plugin that lists it sends an account's results after their trades and fills, and keeps what the player
+	 * excluded: the builds before it can damage an account's results at its first sign-in, so the site can refuse them (426).
+	 */
+	public static final List<Integer> PROTOCOLS = Collections.unmodifiableList(java.util.Arrays.asList(PROTOCOL, 3));
 	/** Request headers: the plugin version and the protocols it speaks (a site that doesn't know them ignores them). */
 	public static final String CLIENT_HEADER = "X-FU-Client";
 	public static final String PROTOCOL_HEADER = "X-FU-Protocol";

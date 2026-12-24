@@ -137,6 +137,42 @@ Measured on a busy PC with the largest history (428,142 lines) against the real 
 after a restore (its lines are here already), 24 to 48 s after a delete (everything is journaled again). Nothing is uploaded again. A trade
 waits for the ledger thread 25 to 70 ms (p99) meanwhile. A normal history (22,204 lines): 8 requests, 1 to 4 s on the fake site.
 
+## A pull changes nothing the player set
+
+An account's results are derived from its trades, fills and choices. So a first sign-in, or any pull, can only change its profit by
+changing those. Rules (`LatestEdits`, `LedgerSync.keepLatestEdits`, before the pulled lines are counted):
+
+- **The latest edit stands**, wherever it was made: the marks of a trade (excluded, deleted, pool, note) and the choices. A line of
+  the site that is older than ours, or the same edit with something cut out, is followed by ours again, which also goes up.
+- **1.x didn't say when it marked a trade.** Such a mark counts from the offer's own time: it wins over a value nobody ever set, and
+  loses to any edit made since. Without a time the site kept its own "not excluded" (a tie), the pull brought that back, and the
+  duplicates 1.x had saved twice were traded again.
+- **The real fill stands.** An account 1.x synced has fills the site made up of its trades, one each (`legacy`, seq 0). Ours goes up and
+  replaces it. The site then voids every result on the made-up one, so an account's results wait until it is registered and its trades
+  and fills went (`slice`).
+- **What the site makes itself names no item** (`@i`): its voids, and its results for a site-only account. They get their items when
+  they are journaled (`Hashes.itemsOf`), because a recalculation reads the journal by item: a void it misses would let the result count
+  again, and have the one made instead of it voided.
+- **Healing.** A folder synced by a plugin before these rules is looked over once (`edits`): marks and cut choices are written again, and
+  the site's voids filed under their items. The results follow, here and on the site, by a normal sync.
+- **Check.** Once per folder (`verified`), when this PC writes the account: the saved results add up to what is shown, and cover every
+  unit sold but those listed as missing a purchase. If not, the account is calculated again, and the log says so.
+- **The last version of a lot.** The lots recipes make (and the legs of transfers) are written again under their id when they change. The
+  site keeps the version the account's writer sent last, whatever its time of edit. So where an older version is due, the newest goes up
+  (`LedgerSync.newest`): after a lost answer the pull acknowledges the newest line only, and the older one alone would replace it.
+- **Made and voided before it went up.** Such a result isn't sent. Its void is, in case an answer was lost and the site has it. The site
+  answers `UNKNOWN_TRANSACTION` when it never had the result, and the void is dropped: the plugin relies on that code.
+- **Which results stand.** Only the account's writer replaces results, and what it calculates follows from the trades, fills and choices
+  alone. PCs with the same `ENGINE_VERSION` agree after one recalculation, whoever writes next. Until then a sale that found its
+  purchases in two steps can be two results where that happened and one where the account was calculated in one go: one flip more or
+  fewer, with the same units and profit. A PC whose plugin has an older engine version can bring its own results back when it writes.
+
+**Recipes with several products** (a set taken apart: `co`, records.md 6.3) need record format 2 on the site (`schema` of its hello). An
+older site cuts them out of the choice and refuses the result. Until the hello says 2, the choice, its result, the lots it makes and
+the sales of those stay here (`later`): counted, not sent, no retries or repairs. Then they go up once (`schema`), also what an older
+plugin had sent cut. An answer of an old site after a hello of a new one (a deploy) puts them back, and another hello is asked for after
+30 s, then twice as long each time. They are never refused for good. A new PC has the site's cut version until then.
+
 ## Who writes an account
 
 Facts (trades, fills) and choices (decisions, policies, user movements, account records) are written by every PC.
@@ -167,8 +203,9 @@ of the account's site lease (`POST lease`) once its pull reached the lease's `ac
 
 ## One round
 
-1. `hello` once per session. Every request carries `X-FU-Client` (plugin version) and `X-FU-Protocol` (2). A site
-   that doesn't speak protocol 2 (`protocols`, else `protocol`), whose `minClient` is above this version (enforced from
+1. `hello` once per session. Every request carries `X-FU-Client` (plugin version) and `X-FU-Protocol` (2, 3). Protocol 3 has
+   the requests of 2, and tells the site that this plugin keeps the rules above. A site
+   that speaks neither (`protocols`, else `protocol`), whose `minClient` is above this version (enforced from
    plugin 2.x on), or that answers 426 / `CLIENT_TOO_OLD` / `UPGRADE_REQUIRED` is `INCOMPATIBLE` for an hour (local
    mode). `lease.ttlMs` sets how long offline lasts before local mode. On `resync` (the site
    has less than this PC saw) the cursor goes back to 0 and every line is queued again (`resendAll`).
@@ -312,6 +349,8 @@ A page went to the month of its first line before, and item reads that start at 
 - A refused result this PC has voided meanwhile (its fill has the site's version now): the result and its void are marked dead.
 - `OVER_ALLOCATED` where this PC voided every result in the way: sent again. The site takes a push's voids first, so a result
   that goes up together with its void is there for one more round.
+- `INVALID` on a result: the site's rules don't allow it. It stays here and counts, and isn't sent again (`refusedForGood`).
+- A recipe with several products, or the sale of one of them, on a site of format 1: see above.
 - Other `OVER_ALLOCATED` on a derived line, or a derived line refused three times: the line is marked dead and the account
   **repaired**: held from rev 0, pulled again, and its components recalculated before it may write again (M4). Repairs
   are 30 s, 2 min, 8 min, 32 min, about 2 h and 8.5 h apart (saved in `account.json`, `repairs`), and stop after six:
@@ -320,6 +359,8 @@ A page went to the month of its first line before, and item reads that start at 
 - A 1.x (legacy) result refused `OVER_ALLOCATED`: another result on the site holds those units (another PC's 1.x sale of
   the same stock, or a 2.0 result). It is replaced by a **numbers-only** copy, `<id>.n`, on no lot, with 1.x's numbers
   (`merge.legacyNumbersOnly`), journaled in the same ledger task the refused line dies in. Its profit is never lost (N1).
+  1.x's closing of old stock (`lc-`) has no numbers without its lots: it closes the units the other result left, or is dropped when
+  that one holds them all.
 - A 1.x result refused `IMMUTABLE`: the site has the same result from another PC's upgrade of the same file (only the
   conversion time `cr` differs). This PC's copy dies; the site's comes with the pull (`merge.legacyAdopted`).
 - Any other rejection: retried after 30 s, doubling up to an hour, then **refused for good** after 10 tries
@@ -450,6 +491,12 @@ Checked against prices.osrs.cloud `origin/main` (2026-12-22): v2-only clients ne
   `aDeletedAccountStaysDeleted`, `aDeletedAccountFrom1xStaysDeleted`, `deletedWhileItsLinesArrive`,
   `aBackupFromBeforeItsLinesWentUp`, `aLargeHistoryIsPulledAgain` (prints time, requests, memory), and in `SyncV2EngineTest` the
   failing, capped and lost pulls.
+  An account the site knows from 1.x: `firstSignInOfAnAccountTheSiteKnowsFrom1x`, `anAccountDamagedByAnOlderPluginHeals`,
+  `recipesWithSeveralProductsWaitForTheSite`, `aVoidOfTheSiteHoldsInARecalculation`, `anOfferIsRecordedWhileItSyncs`, and
+  `aSiteThatWantsANewerPlugin` (426). Recipes: `aSetBoughtEarlierTurnsUpAfterAPieceWasSold`,
+  `theLastVersionOfALotStandsAfterALostAnswer`, `aRecipeWithALeftoverChosenOnTheOtherPc`, and `randomRecipesOnTwoPcs`: random play on
+  two PCs with lost answers, restarts and a lease that moves while a PC is away, then each PC calculates everything again in turn
+  (`-Dv2.recipes.runs=`, `-Dv2.recipes.seeds=`).
   WP4: `signedOutAtStartThenSignsIn` (no follow mode until a sign-in, then the lease holder's results stand) and
   `aTradePushedBy1xReachesA2xPcThroughTheV2Pull` (fake site only).
   `SYNC_V2_PULL_CORPUS=<name>` picks the large pull's corpus; `-PtestHeap=10g` raises the test heap for Novitas.
@@ -458,7 +505,8 @@ Checked against prices.osrs.cloud `origin/main` (2026-12-22): v2-only clients ne
   nothing waiting for a retry.
   - Default: `FakeSyncServer`, an in-process model of the site's rules (CI). It uses TakinaInoue for the large pull. It follows
     `prices.osrs.cloud` `src/server/ledger/push.ts` and `merge.ts` for trades, fills, choices, movements, voids and leases; it
-    checks only flips among the transactions, and has no rate limit nor request deadline.
+    checks only flips among the transactions (and the lots recipes make), and has no rate limit nor request deadline. An account 1.x
+    synced: `v1Account` (made-up fills, results of the site). `schema` 1 or 2.
   - Real site: start prices.osrs.cloud `scripts/sync-v2-test-server.ts` (the real handler on a disposable Postgres,
     test auth `user:<id>`, test clock), then
     `SYNC_V2_TEST_URL=http://127.0.0.1:4310 ./gradlew test --tests '*MultiPcSyncTest'`. The large pull is Novitas.

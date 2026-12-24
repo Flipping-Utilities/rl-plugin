@@ -68,17 +68,20 @@ final class ComponentBuilder
 		final Set<Integer> items;
 		final Reconciler.Reconcile rec;
 		final Map<String, TransactionRecord> stored;
+		/** Engine-made movements the journal lacks ({@link ComponentBuilder#lotsToWrite}). */
+		final List<MovementRecord> lots;
 		final long loadMicros;
 		final long replayMicros;
 
 		Comp(Ledger l, Set<String> accounts, Set<Integer> items, Reconciler.Reconcile rec, Map<String, TransactionRecord> stored,
-			long loadMicros, long replayMicros)
+			List<MovementRecord> lots, long loadMicros, long replayMicros)
 		{
 			this.l = l;
 			this.accounts = accounts;
 			this.items = items;
 			this.rec = rec;
 			this.stored = stored;
+			this.lots = lots;
 			this.loadMicros = loadMicros;
 			this.replayMicros = replayMicros;
 		}
@@ -272,6 +275,7 @@ final class ComponentBuilder
 			}
 		}
 		Map<String, TransactionRecord> stored = new LinkedHashMap<>();
+		Map<String, MovementRecord> storedLots = new java.util.HashMap<>();
 		// legacy results claim their units before anything is replayed: a group member's sale replayed earlier in
 		// arrival order must not take units v1 already used (review L1)
 		List<TransactionRecord> legacy = new ArrayList<>();
@@ -324,8 +328,12 @@ final class ComponentBuilder
 			{
 				continue;
 			}
-			if (r instanceof SuggestionRecord || r instanceof UnknownRecord || r instanceof HeaderRecord || r instanceof GroupRecord
-				|| (r instanceof MovementRecord && ((MovementRecord) r).getOrigin() == Origin.ENGINE))
+			if (r instanceof MovementRecord && ((MovementRecord) r).getOrigin() == Origin.ENGINE)
+			{
+				storedLots.put(((MovementRecord) r).getId(), (MovementRecord) r);
+				continue;
+			}
+			if (r instanceof SuggestionRecord || r instanceof UnknownRecord || r instanceof HeaderRecord || r instanceof GroupRecord)
 			{
 				continue;
 			}
@@ -350,8 +358,41 @@ final class ComponentBuilder
 		applyRun(l, runAccount, run, runAt, skipped);
 		l.releaseClaims();
 		Reconciler.Reconcile rec = l.adoptStoredIds(stored.values());
-		return new Comp(l, accts, items, rec, stored, g.loadMicros, (System.nanoTime() - t1) / 1000);
+		return new Comp(l, accts, items, rec, stored, lotsToWrite(l, storedLots), g.loadMicros, (System.nanoTime() - t1) / 1000);
 	}
+
+	/**
+	 * The engine-made movements (the lots recipes make, legs of transfers) that the journal doesn't have as this derivation does:
+	 * a result refers to them, so whoever gets it needs them too. One written before has to say when it changed, or the site keeps
+	 * the version it has.
+	 */
+	private static List<MovementRecord> lotsToWrite(Ledger l, Map<String, MovementRecord> storedLots)
+	{
+		List<MovementRecord> out = new ArrayList<>();
+		for (MovementRecord m : l.engineMovements())
+		{
+			MovementRecord was = storedLots.remove(m.getId());
+			if (was == null)
+			{
+				out.add(m);
+			}
+			else if (was.isDeleted() || !Reconciler.sameEncoding(m, was.toBuilder().modifiedAt(m.getModifiedAt()).build()))
+			{
+				out.add(m.toBuilder().modifiedAt(CHANGED).build());
+			}
+		}
+		for (MovementRecord was : storedLots.values())
+		{
+			if (!was.isDeleted())
+			{
+				out.add(was.toBuilder().deleted(true).modifiedAt(CHANGED).build()); // nothing makes it any more
+			}
+		}
+		return out;
+	}
+
+	/** Stands for the time a repair is written, which a replay (on another thread) doesn't know. */
+	private static final Long CHANGED = -1L;
 
 	/** Whether a component replay applies the line to its ledger (the others are derived or informational). */
 	private static boolean applies(LedgerRecord r)
@@ -408,7 +449,8 @@ final class ComponentBuilder
 	void repair(Comp c) throws IOException
 	{
 		boolean follower = !sync.writesAll(c.accounts);
-		if (c.rec.orphanIds.isEmpty() && c.rec.missing.isEmpty())
+		boolean lots = !c.lots.isEmpty();
+		if (c.rec.orphanIds.isEmpty() && c.rec.missing.isEmpty() && (!lots || state.readOnly))
 		{
 			if (sync.syncFollow)
 			{
@@ -438,7 +480,7 @@ final class ComponentBuilder
 			return;
 		}
 		state.stats.repairs += c.rec.orphanIds.size() + c.rec.missing.size();
-		if (c.stored.isEmpty())
+		if (c.stored.isEmpty() || (c.rec.orphanIds.isEmpty() && c.rec.missing.isEmpty()))
 		{
 			// nothing stored yet (a converted journal's first open): the first derivation, not a divergence
 			log.debug("ledger: {} transactions derived for the first time, items {}", c.rec.missing.size(), c.items);
@@ -463,6 +505,13 @@ final class ComponentBuilder
 			String a = x != null && x.getAccount() != null ? x.getAccount() : c.accounts.iterator().next();
 			byAccount.computeIfAbsent(a, k -> new ArrayList<>()).add(StoredRecord.of(now, ItemTags.itemsOf(x, c.l, null),
 				VoidRecord.builder().transactionId(id).at(now).reason("repair").build()));
+		}
+		for (MovementRecord m : c.lots)
+		{
+			// before the results that refer to them
+			MovementRecord x = CHANGED.equals(m.getModifiedAt()) ? m.toBuilder().modifiedAt(now).build() : m;
+			String a = x.getAccount() != null ? x.getAccount() : c.accounts.iterator().next();
+			byAccount.computeIfAbsent(a, k -> new ArrayList<>()).add(StoredRecord.of(now, ItemTags.itemsOf(x, c.l, null), x));
 		}
 		for (TransactionRecord x : c.rec.missing)
 		{

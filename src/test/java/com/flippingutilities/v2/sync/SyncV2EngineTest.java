@@ -413,7 +413,7 @@ public class SyncV2EngineTest
 	public void refusesAnotherProtocol()
 	{
 		Stub stub = new Stub();
-		stub.protocol = 3;
+		stub.protocol = 4;
 		Ledger ledger = new Ledger();
 		SyncV2Engine engine = new SyncV2Engine(stub, ledger, new Host(), clock::get, new Random(1));
 		assertEquals(SyncV2Status.State.INCOMPATIBLE, engine.tick().getState());
@@ -940,7 +940,7 @@ public class SyncV2EngineTest
 	public void stopAfterAnIncompatibleRoundSendsNothing()
 	{
 		Stub stub = new Stub();
-		stub.protocol = 3;
+		stub.protocol = 4;
 		Ledger ledger = new Ledger();
 		ledger.outbox.add(trade("t1", "1"));
 		SyncV2Engine engine = new SyncV2Engine(stub, ledger, new Host(), clock::get, new Random(1));
@@ -1093,11 +1093,11 @@ public class SyncV2EngineTest
 	public void aSiteThatStillSpeaksThisProtocolIsCompatible()
 	{
 		Stub stub = new Stub();
-		stub.protocol = 3;
+		stub.protocol = 4;
 		stub.protocols = java.util.Arrays.asList(2, 3);
 		assertEquals(SyncV2Status.State.SYNCED,
 			new SyncV2Engine(stub, new Ledger(), new Host(), clock::get, new Random(1)).tick().getState());
-		stub.protocols = Collections.singletonList(3);
+		stub.protocols = Collections.singletonList(4);
 		assertEquals(SyncV2Status.State.INCOMPATIBLE,
 			new SyncV2Engine(stub, new Ledger(), new Host(), clock::get, new Random(1)).tick().getState());
 	}
