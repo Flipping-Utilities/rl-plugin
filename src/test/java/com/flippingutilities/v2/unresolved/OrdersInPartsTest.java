@@ -1,0 +1,227 @@
+package com.flippingutilities.v2.unresolved;
+
+import com.flippingutilities.v2.ledger.LedgerPosition;
+import com.flippingutilities.v2.ledger.PeriodTotals;
+import com.flippingutilities.v2.model.FillRecord;
+import com.flippingutilities.v2.model.LedgerRecord;
+import com.flippingutilities.v2.model.Pool;
+import com.flippingutilities.v2.model.Quality;
+import com.flippingutilities.v2.model.TradeRecord;
+import com.flippingutilities.v2.model.TradeState;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.function.BiConsumer;
+import org.junit.Test;
+
+import static com.flippingutilities.v2.unresolved.UnresolvedKit.A;
+import static com.flippingutilities.v2.unresolved.UnresolvedKit.B;
+import static com.flippingutilities.v2.unresolved.UnresolvedKit.D;
+import static com.flippingutilities.v2.unresolved.UnresolvedKit.H;
+import static com.flippingutilities.v2.unresolved.UnresolvedKit.T;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
+
+/** An order recorded in parts is asked about, and answered, like the same order recorded in one go. */
+public class OrdersInPartsTest
+{
+	private static final long[] ONCE = {100};
+	private static final long[] PARTS = {20, 20, 30, 30};
+
+	/** One order whose fills are recorded 10 s, 1 min, 5 min and 20 min after each other, the last at {@code end}. */
+	private static void order(UnresolvedKit k, String id, int item, boolean buy, long unit, long end, long... parts)
+	{
+		long total = Arrays.stream(parts).sum();
+		long filled = 0;
+		long[] before = {5_170_000, 5_100_000, 4_800_000, 0};
+		for (int i = 0; i < parts.length; i++)
+		{
+			filled += parts[i];
+			long t = i == parts.length - 1 ? end : end - before[i];
+			k.clock.set(Math.max(k.clock.get(), t));
+			List<LedgerRecord> rs = Arrays.asList(
+				TradeRecord.builder().id(id).account(A).itemId(item).buy(buy).totalQty(total).filledQty(filled).spent(filled * unit)
+					.state(filled == total ? TradeState.COMPLETE : TradeState.ACTIVE).createdAt(end - 5_200_000).updatedAt(t).slot(1).build(),
+				FillRecord.builder().tradeId(id).seq(i).account(A).itemId(item).buy(buy).qty(parts[i]).spent(parts[i] * unit).atMin(t).atMax(t)
+					.quality(Quality.LIVE).build());
+			k.engine.append(A, rs).join();
+		}
+	}
+
+	private static String held(UnresolvedKit k, String account, int item)
+	{
+		LedgerPosition p = k.engine.snapshot().position(account, item);
+		return p == null ? "none" : p.getHeldQty() + " for " + p.getCostTotal();
+	}
+
+	private static String result(UnresolvedKit k, int... items)
+	{
+		PeriodTotals.Row t = k.engine.totals(0, Long.MAX_VALUE, null).join().getTotal();
+		StringBuilder out = new StringBuilder(" profit=" + t.getProfit() + " tax=" + t.getTax() + " flips=" + t.flips() + " unknown="
+			+ t.getUnknownCount() + " noBuy=" + k.unresolvedValue(A));
+		for (int item : items)
+		{
+			out.append(" held(").append(item).append(")=").append(held(k, A, item)).append(" and ").append(held(k, B, item));
+		}
+		return out.toString();
+	}
+
+	/** What every question and every answer to it comes to, with the orders of a history in parts or not. */
+	private static List<String> answers(BiConsumer<UnresolvedKit, long[]> history, long[] parts)
+	{
+		List<String> out = new ArrayList<>();
+		UnresolvedKit look = new UnresolvedKit();
+		history.accept(look, parts);
+		look.scan();
+		for (Suggestion s : look.service.view().getSuggestions())
+		{
+			out.add(s.getDetector() + " guess=" + s.getGuessChoice() + " qty=" + s.getQty() + " confidence=" + s.getConfidence());
+			for (Choice c : s.getChoices())
+			{
+				if (c.isLeave())
+				{
+					continue;
+				}
+				UnresolvedKit k = new UnresolvedKit();
+				history.accept(k, parts);
+				k.scan();
+				k.service.accept(s.getKey(), c.getId(), c.getInput() == Choice.Input.COST ? "1.5m" : null, false, false);
+				k.scan();
+				out.add(c.getId() + " " + c.getEffect() + " about " + c.getProfitDelta() + ":" + result(k, 4151)
+					+ " left=" + k.service.view().getSuggestions().size());
+			}
+		}
+		return out;
+	}
+
+	private static void assertSame(String choice, BiConsumer<UnresolvedKit, long[]> history)
+	{
+		List<String> once = answers(history, ONCE);
+		assertTrue("offered: " + once, once.stream().anyMatch(s -> s.startsWith(choice)));
+		assertEquals(String.join("\n", once), String.join("\n", answers(history, PARTS)));
+	}
+
+	/** Sold 100, then bought 100 back for less: "I sold first, then bought it back" is the guess, however either was recorded. */
+	@Test
+	public void boughtBackInParts()
+	{
+		assertSame(Det.REVERSE + " null", (k, parts) ->
+		{
+			k.buy(A, 4151, 100, 1_600_000L, T - 400 * D);
+			k.sell(A, 4151, 100, 1_700_000L, T - 399 * D);
+			k.sell(A, 4151, 100, 1_800_000L, T);
+			order(k, "again", 4151, true, 1_650_000L, T + 9 * H, parts);
+		});
+		assertSame(Det.REVERSE + " null", (k, parts) ->
+		{
+			k.buy(A, 4151, 100, 1_600_000L, T - 400 * D);
+			k.sell(A, 4151, 100, 1_700_000L, T - 399 * D);
+			order(k, "sale", 4151, false, 1_800_000L, T, parts);
+			order(k, "again", 4151, true, 1_650_000L, T + 9 * H, parts);
+		});
+	}
+
+	/** The sale took an old purchase, and the item was bought back for less: the paired question. */
+	@Test
+	public void boughtBackAfterSellingAnOldOne()
+	{
+		assertSame(Det.REVERSE + " guess", (k, parts) ->
+		{
+			k.buy(A, 4151, 100, 1_600_000L, T - 60 * D);
+			order(k, "sale", 4151, false, 1_800_000L, T, parts);
+			order(k, "again", 4151, true, 1_650_000L, T + 9 * H, parts);
+		});
+	}
+
+	/** The buy back is used by a later sale already. */
+	@Test
+	public void boughtBackAndSoldAgain()
+	{
+		assertSame(Det.REVERSE + " changes", (k, parts) ->
+		{
+			k.buy(A, 4151, 100, 1_600_000L, T - 400 * D);
+			k.sell(A, 4151, 100, 1_700_000L, T - 399 * D);
+			order(k, "sale", 4151, false, 1_800_000L, T, parts);
+			order(k, "again", 4151, true, 1_650_000L, T + 9 * H, parts);
+			k.sell(A, 4151, 100, 1_900_000L, T + 20 * H);
+		});
+	}
+
+	/** An order that is still buying says nothing yet, however much it has so far. */
+	@Test
+	public void stillBuyingBack()
+	{
+		UnresolvedKit k = new UnresolvedKit();
+		k.buy(A, 4151, 100, 1_600_000L, T - 400 * D);
+		k.sell(A, 4151, 100, 1_700_000L, T - 399 * D);
+		k.sell(A, 4151, 40, 1_800_000L, T);
+		order(k, "again", 4151, true, 1_650_000L, T + 9 * H, 40, 60);
+		k.scan();
+		assertEquals(null, k.service.view().getSuggestions().get(0).getGuessChoice());
+		TradeRecord half = TradeRecord.builder().id("again").account(A).itemId(4151).buy(true).totalQty(100).filledQty(40).spent(40 * 1_650_000L)
+			.state(TradeState.ACTIVE).createdAt(T + H).updatedAt(T + 9 * H).slot(1).build();
+		UnresolvedKit running = new UnresolvedKit();
+		running.buy(A, 4151, 100, 1_600_000L, T - 400 * D);
+		running.sell(A, 4151, 100, 1_700_000L, T - 399 * D);
+		running.sell(A, 4151, 40, 1_800_000L, T);
+		running.clock.set(T + 9 * H);
+		running.engine.append(A, Arrays.asList(half, FillRecord.builder().tradeId("again").seq(0).account(A).itemId(4151).buy(true).qty(40)
+			.spent(40 * 1_650_000L).atMin(T + 9 * H).atMax(T + 9 * H).quality(Quality.LIVE).build())).join();
+		running.scan();
+		assertEquals(null, running.service.view().getSuggestions().get(0).getGuessChoice());
+	}
+
+	/** Some were kept before, and there is a cost to enter: both are there for the first units sold. */
+	@Test
+	public void someOfTheKeptOnesSoldInParts()
+	{
+		assertSame(AnswerId.KEPT, (k, parts) ->
+		{
+			String b = k.buy(A, 4151, 100, 1_600_000L, T - 40 * D);
+			k.move(A, 4151, b, 100, Pool.PERSONAL, T - 39 * D);
+			order(k, "sale", 4151, false, 1_800_000L, T, parts);
+		});
+	}
+
+	@Test
+	public void boughtOnAnotherAccountSoldInParts()
+	{
+		assertSame(Det.CROSS_ACCOUNT, (k, parts) ->
+		{
+			k.buy(B, 4151, 100, 1_600_000L, T - 4 * D);
+			order(k, "sale", 4151, false, 1_800_000L, T, parts);
+		});
+	}
+
+	/** Prayer-potion like: 4 x brew(3) make 3 x brew(4). */
+	private static String decant(long bought, long... parts)
+	{
+		UnresolvedKit k = new UnresolvedKit();
+		k.buy(A, 6687, bought, 6_000L, T);
+		order(k, "sale", 6685, false, 9_000L, T + 5 * H, parts);
+		k.scan();
+		List<String> how = new ArrayList<>();
+		for (int i = 0; i < 6 && !k.service.view().getSuggestions().isEmpty(); i++)
+		{
+			Suggestion s = k.service.view().getSuggestions().get(0);
+			if (!s.getDetector().equals(Det.DECANT))
+			{
+				how.add("left " + s.getDetector() + " " + s.getQty());
+				break;
+			}
+			how.add(s.getConfidence() + " " + s.getQty() + " about " + s.getRecord().getGp());
+			k.service.accept(s.getKey(), s.getGuessChoice(), null, false, false);
+			k.scan();
+		}
+		return how + result(k, 6687, 6685);
+	}
+
+	@Test
+	public void aDecantSoldInParts()
+	{
+		assertEquals(decant(100, 75), decant(100, 10, 13, 20, 32));
+		assertEquals("whole batches", decant(100, 75), decant(100, 9, 12, 21, 33));
+		assertEquals("something left over", decant(101, 74), decant(101, 10, 13, 20, 31));
+		assertEquals("one at a time", decant(4, 3), decant(4, 1, 1, 1));
+	}
+}

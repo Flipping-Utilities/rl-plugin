@@ -258,6 +258,22 @@ One `recipe` transaction holds a whole tree (owner add-on, from `poc/v2-ledger`)
   transaction with exactly `q` units.
 - Expand/collapse = a new recipe decision on the same sale: it replaces the previous recipe (void + new), voiding
   whatever consumed its leftovers.
+- **A sale recorded in parts** (§8) ends like the same sale recorded in one go. A decision is one part's; the parts of an
+  order that name the same recipe share its batches (`RecipeMatcher.batches`, one batch as `RecipeBatch` reads it from the
+  decision's tree):
+  - a part first uses the units the parts before it left over, then makes whole new batches, so batches are rounded up once an
+    order and not once a part;
+  - what is left over is what the **last** batch cost (`rt`), not a share of all batches. At most 1 gp of rounding can stay
+    with the leftover units instead of the profit; with co-products, up to 1 gp a result;
+  - batches whose ingredients are all there have a known cost, the others are a missing buy, so one short ingredient
+    doesn't hide what the rest cost;
+  - a part that is recorded **after** the answer follows it (`DecisionIndex.followed`): what sold after the answer is made by
+    the recipe first and takes a purchase of the product only for the rest; what sold before it (another PC's late record) the
+    other way round. Undoing the answer undoes those parts too. Only recipes are followed: other answers (kept, sold first,
+    another account's) are about units that were there, and a later part is asked about again;
+  - the lots of a following part are named after its record: `m:<decision>.lo.f<seq>`, with `.u<unit>` when it is the
+    record's second result.
+  Recipes that name explicit lots, contain other recipes or make more than the sale needs keep a tree of their own per part.
 
 ### 6.4 Produced items
 
@@ -326,7 +342,11 @@ What the early records cost (`FillCostProbe`; three orders in five run from 2 mi
 | busy day, hourly only | 66 | 1.6 KB | 106 B | 75 |
 | busy day, now | 66 | 2.8 KB | 163 B | 136 |
 
-Each record of a sale makes a result of its own, about as long as before; the pages still show the order as one flip.
+Each record of a sale makes a result of its own, about as long as before; the pages still show the order as one flip, and so
+do the counts: `totals.json.gz` counts a sale once a month and knows which sales go on in another month
+(`MonthItemTotals.parts`, `across`), so a report over both months has one flip as well. An answer in Unresolved is about the
+order too: what was kept, bought on another account or entered as a cost is there for the first part that sold, and "sold
+first, bought back" compares whole orders, one that is still buying not yet.
 
 The record covers every fill since the previous flush: `q`/`sp` are the deltas, `a0`/`a1` the time range, `s` the next
 seq. A flush mixing qualities takes the worst one (`legacy` > `offline` > `live`). The trade line (with cumulative
@@ -653,10 +673,13 @@ All additive (schema version stays 1), except the schema 2 entry below.
   - Partial closing of an open short: the `awaiting_rebuy` record is voided and replaced by a closed `reverse` for the
     covered units plus a new `awaiting_rebuy` for the rest.
   - `totals.json.gz` rows come from stored totals only (`DerivedState.MonthItemTotals`, month = UTC month of `a`, recipes
-    under their root item, missing buys on rows with `kind = null` in the sale's month).
+    under their root item, missing buys on rows with `kind = null` in the sale's month). `parts` (`sp`): how many of a row's
+    results are further parts of a sale the month already counts; `across` (`sm`): the ids of the row's sales that other
+    months count too. Only results with a known profit count. `ENGINE_VERSION` 3: older files are made again at the first start.
 - **Recipe root leftovers**: the §6.3 node rule applies to the root too: a root whose batch makes more units (`mk`) than
-  the decision's sold range gets a leftover craft lot (`lo`) for the extra units, at the batch's remaining cost. Built by
-  `RecipeCatalog.decision` (W8 seam) when the sold units are not a whole number of batches.
+  the decision's sold range gets a leftover craft lot (`lo`) for the extra units, at the last batch's remaining cost. Built by
+  `RecipeCatalog.decision` (W8 seam) when the sold units are not a whole number of batches; the engine books it over the parts
+  of the order (§6.3, "A sale recorded in parts").
 - **Item tags (`StoredRecord.items`, W1)**: facts: their item; `x`: items of all legs (and tree); `xv`: its
   transaction's items; `d`: target, refs, trade, tree and rule items (plus the items the UI passes); `pol`: its item;
   account-wide choices: none. The engine relies on `loadItem` returning every line tagged with the item.

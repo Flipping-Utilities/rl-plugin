@@ -351,7 +351,8 @@ final class ItemPages
 			Row x = rows.computeIfAbsent(pool + ":" + trade, k ->
 			{
 				Row n = new Row();
-				n.key = account + ":h:" + u.ref + ":" + u.from;
+				// (not the unit it starts at: an open row stays open while more of them sell)
+				n.key = account + ":h:" + trade + ":" + pool.wire();
 				n.kind = pool == Pool.MERCH ? HistoryKind.INVEST : pool == Pool.PERSONAL ? HistoryKind.KEPT : HistoryKind.HOLDING;
 				n.account = account;
 				n.cost = 0L;

@@ -317,4 +317,18 @@ public class ItemPageTest
 			assertEquals(before.getHeld(), page(scope, PLANK).getHeld());
 		}
 	}
+
+	/** The row is the same one after some of them sold: opened, it stays open. */
+	@Test
+	public void aHeldRowKeepsItsKeyWhileItSells()
+	{
+		int item = 2353;
+		scenes.trade(ItemScenes.NOVITAS, item, true, 10, 10, 1_000, 5 * ItemScenes.HOUR);
+		HistoryEntry before = only(page(ONE, item), HistoryKind.HOLDING);
+		scenes.trade(ItemScenes.NOVITAS, item, false, 3, 3, 1_100, 4 * ItemScenes.HOUR);
+		HistoryEntry after = only(page(ONE, item), HistoryKind.HOLDING);
+		assertEquals("7 bought", after.getQtyText());
+		assertEquals(before.getKey(), after.getKey());
+		assertEquals(1, source.tradesOf(ONE, item, after.getKey()).size());
+	}
 }

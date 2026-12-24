@@ -27,8 +27,8 @@ import org.junit.Test;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
-/** PR #221: what an order that is recorded while it runs becomes, whatever happens to it then. */
-public class ReviewRunning221Test extends RecordingFixture
+/** What an order that is recorded while it runs becomes, whatever happens to it then. */
+public class RunningOrdersTest extends RecordingFixture
 {
 	private static final int ITEM = 100;
 
@@ -227,11 +227,9 @@ public class ReviewRunning221Test extends RecordingFixture
 		c.rt.restoreFrom(A, file).join();
 		settle();
 		pass(400);
-		System.out.println("REVIEW221 restored, running: " + lines(c, ITEM));
 		game.fill(0, 10);
 		pass(1);
 		logout();
-		System.out.println("REVIEW221 restored, logged out: " + lines(c, ITEM));
 		assertOrders("restored", 1, 70);
 	}
 
@@ -425,7 +423,6 @@ public class ReviewRunning221Test extends RecordingFixture
 			String said = "seed " + seed + ": orders " + game.orders.size() + ", sales " + sold + ", flips " + (t.flips() - before.flips()) + ", results " + results
 				+ ", voids " + voids + ", fills " + (fills(5000).size() + fills(5001).size() + fills(5002).size()) + ", units " + sum[0] + " of " + units
 				+ ", tax " + sum[2] + " (2% is " + out / 50 + "), profit " + sum[4];
-			System.out.println("REVIEW221 " + said);
 			assertEquals(said, units, sum[0]);
 			assertEquals(said, out, sum[1]);
 			assertEquals(said, in, sum[3]);
@@ -464,7 +461,6 @@ public class ReviewRunning221Test extends RecordingFixture
 		c.rt.ready().join();
 		c.rt.read(() -> null).join();
 		long later = totals().flips() - before;
-		System.out.println("REVIEW221 flips of 10 sales of 40 minutes: " + then + ", 100 days later " + later);
 		assertEquals(10, then);
 		assertEquals(10, later);
 	}
