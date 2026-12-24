@@ -118,7 +118,9 @@ from rev 0, as a repair does (`held`), and until it has all of it nothing of it 
   order that went on: this PC numbered its next fill as if the ones the site has weren't there. The site's fills stand, this PC's
   under those numbers are dropped, and what it saw beyond them becomes one more fill (`LedgerSync.overtaken`: 100 before the backup,
   300 on the site since, 1,000 seen here: a fill of 600). The same holds for two PCs that recorded one order without
-  knowing of each other's fills, when it has one id on both.
+  knowing of each other's fills, when it has one id on both. And for an order 1.x saved more of after the upgrade, once its account
+  is rebuilt: the file has as one fill what the site has as two. `firstParts` keeps how many units its first fill had when it was
+  sent; when the site's fill with those units comes, the site's fills stand.
 - **A failure keeps what was pulled**: `held` moves with every page, so a long history over a bad line, or into the site's rate
   limit, goes on where it stopped, after the usual backoff. The account asks for its next round itself.
 - **The position only moves over lines that are on disk.** A page fails, and is pulled again, when 2.0 closes or the account's folder
@@ -205,7 +207,8 @@ of the account's site lease (`POST lease`) once its pull reached the lease's `ac
   (`SyncRoles.writesResults`). Groups aren't in 2.0's sync (`GROUPS_READY`), the engine's rule is held by
   `LinkedAccountsWriterTest.aGroupIsWrittenByOnePcOnly`.
 - The lease is wanted for accounts played on this PC (`V2Runtime.playedAccounts`), and for accounts that have work
-  waiting for a writer. Others are released, and `logout()` releases everything.
+  waiting for a writer (after a rebuild: whatever the new folder has and the site lacks). Others are released, and `logout()`
+  releases everything.
 - **Only accounts this PC plays** (`SyncLedger.playedHere`: logged in here, or an offer, a local trade or fill line,
   in its journal; a 1.x history upgraded here counts) are ever leased or have derived lines pushed. An account whose
   lines all came from the site or other devices stays a follower whatever the ledger says waits: its writer, or the
@@ -313,7 +316,7 @@ Saved with the offsets:
   under `keep` the site had refused (retry or refused then): not kept, so they can be dropped (m-new-3). All three are
   forgotten once the derived offset passes them again.
 - `registered`, `reconciled`, `merge` (counts of what a reconcile replaced, below).
-- `pull` and `overtaken` (above).
+- `pull`, `overtaken` and `firstParts` (above).
 
 In a folder made anew (a rebuild) the lines are others, at other places: the offsets, `acked`, `retry`, `refused`, the kept and
 replaced positions, `overtaken` and `pull` stay behind, everything else goes along (`LedgerSync.forNewFolder`). The lines the pull
@@ -513,7 +516,9 @@ Checked against prices.osrs.cloud `origin/main` (2026-12-22): v2-only clients ne
   Accounts linked by a transfer: `eachPcPlaysOneOfTwoLinkedAccounts`, `theOtherAccountsPcIsOff`,
   `aMoveTakenBackByThePcThatNeverPlayedMain`, `bothPcsUseTheSameUnits`, `aRecipeChangesAfterItsPieceWasMoved`, `linkedWithSyncOffThenOn`, `madeOfflineForAnAccountWrittenElsewhere`, and
   `randomPlayOfLinkedAccounts` (`-Dv2.linked.runs`, `-Dv2.linked.seed`).
-  An account with a new folder: `restored*`, `deleted*`, `rebuiltWithSyncOn`, `crashBetweenTheRestoreAndThePull`,
+  An account with a new folder: `restored*`, `deleted*`, `rebuiltWithSyncOn`, `choicesStayAfterARebuild`, `anOrderInPartsStaysAfterARebuild`,
+  `anOrder1xFilledFurtherCountsOnce`,
+  `aRecipeOf1xTakenApartStaysApart`, `deletedOnTwoPcsAndRebuilt`, `crashBetweenTheRestoreAndThePull`,
   `aSwapTriedAgainOrUndoneIsPulledAgain`,
   `aDeletedAccountStaysDeleted`, `aDeletedAccountFrom1xStaysDeleted`, `deletedWhileItsLinesArrive`,
   `aBackupFromBeforeItsLinesWentUp`, `aLargeHistoryIsPulledAgain` (prints time, requests, memory), and in `SyncV2EngineTest` the

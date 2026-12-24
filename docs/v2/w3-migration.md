@@ -112,9 +112,19 @@ stale and refused their choices.
   frozen file (`V2Runtime.review`, status `REVIEW`); Apply calls `rebuild(hash, mode, carry, oldStock)`, which replaces
   1.x-era Redo: a backup, the folder moved aside (`<hash>.rebuild-<ms>`, gone once the rebuild finished and that backup
   read back in full: storage.md, "Copies 2.0 removes"), the file converted again
-  with the original cutover, then 2.0's facts since the cutover carried (trades, fills, movements; an order the file
-  has part of gets only what it lacks) and its choices applied again (decisions, policies; groups once they ship). The
-  sync section is kept, to be reconciled again. A rebuild interrupted by a crash is put back at the next start
+  with the original cutover, then 2.0's facts since the cutover carried (trades, fills, movements; of an order the file
+  has part of, the parts it lacks, each with its own time, arrival and number, `V2Runtime.missingParts`) and its choices put into the new journal as they were (`CarriedChoices`: decisions,
+  policies; groups once they ship), with their own times, as the last of two choices counts, and the items of what they name.
+  `LedgerEngine.carryChoices` recalculates those items once. A choice that doesn't fit the history (one about units 1.x's own
+  results used, once those are kept; or about a part of an order that 1.x saved since, as the file has the first units of an
+  order as one fill) stays in the journal without effect, and counts again after a rebuild it does fit. The log
+  has a warning for each, and the player gets their number as a notice until it is dismissed; the same ones aren't told again
+  (`choicesLostAre`). An error other than that, such as a full disk, stops the rebuild and puts the old history back.
+  What the upgrade decided by itself (1.x's recipes, ticked units) is made again from the file, unless the player changed it
+  since: a recipe taken apart stays apart, found by its sale, as ids follow the file's order. The answer about old stock given in
+  the wizard stays too, unless this rebuild has another one. The
+  sync section is kept, to be reconciled again, and the PC asks for the account's lease (`LedgerEngine.askForWriter`): what it
+  carried over may not be on the site yet. A rebuild interrupted by a crash is put back at the next start
   (`recoverAside`), like a restore. Applying a review also confirms ("Looks right").
   Before the folder moves, fills a crashed client still buffered are journaled. The live tracker's `session.json` (slots, GE
   limits, session) comes along, as it does when a backup is restored. The 1.x file counts as holding what was converted from it,
@@ -315,7 +325,7 @@ the checkout, which is the case in CI.
 | Live offers reach the journal; the v1 file only through the escape hatch; round trip to 1.x and back | `V2RuntimeTest.liveOffersReachTheJournalAndTheEscapeHatchAndSurviveARoundTrip`, `EscapeHatchRoundTripTest` | pass |
 | WP1 first start: every file, the logged-in one first; no-id files wait for login; failed → empty history, Retry rebuilds; earlier betas' accounts frozen; hardcore untouched; review rebuilds | `FirstStartUpgradeTest` | pass |
 | WP1 offers while an account isn't open (upgrade, follower, rebuild), folded once even twice over | `OffersDuringUpgradeTest` | pass |
-| WP1 rebuild carries 2.0's facts and choices, idempotent across rebuilds | `RebuildCarriesFactsTest` | pass |
+| WP1 rebuild carries 2.0's facts and choices, idempotent across rebuilds | `RebuildCarriesFactsTest`, `ChoicesStayTest` | pass |
 | Orders open in 1.x at the upgrade or after a visit there, with nothing filled or part-filled, that end before 2.0 looks or after; the same item again in the slot; 1.x opened once more; a rebuild | `OpenIn1xTest`, `SwitchingClientsTest`, `RandomPlayTest` | pass |
 | WP1 a 2.0 client next to the Plugin Hub release; renames 1.x made while 2.0 was away | `OneClientIsOneXTest`, `RenamedWhileAwayTest` | pass |
 | No v1 file write outside the escape hatch (every multi-client test) | `MultiClientFixture.assertV1FilesUntouched` | pass |

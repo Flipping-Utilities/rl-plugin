@@ -248,7 +248,7 @@ public class RecalculationTest
 					{
 						batch.add(decision());
 					}
-					log(ledger.applyAll(A, batch, now, e -> log.append("refused ").append(e.getMessage()).append('\n')));
+					log(ledger.applyAll(A, batch, now, (r, e) -> log.append("refused ").append(e.getMessage()).append('\n')));
 					Set<String> known = ledger.decisions().stream().map(DecisionRecord::getId).collect(Collectors.toSet());
 					batch.stream().filter(d -> known.contains(d.getId())).forEach(d -> made.put(d.getId(), d));
 				}
