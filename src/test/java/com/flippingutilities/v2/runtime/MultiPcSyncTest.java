@@ -494,8 +494,140 @@ public class MultiPcSyncTest
 		settle();
 		a.rt.tickNow().join();
 		settle();
-		assertFalse(a.rt.upgraded(x));
 		assertEquals(4, b.localState(Collections.singleton(x)).fills.size());
+		notHere(a, x);
+		stops(a, b);
+		a.stop();
+		a.restart();
+		settle();
+		notHere(a, x);
+	}
+
+	/** The same for one with a history from 1.x, whose file stays. */
+	@Test
+	public void aDeletedAccountFrom1xStaysDeleted() throws Exception
+	{
+		Pc a = pc("A");
+		Pc b = pc("B");
+		String x = h("1218");
+		String name = a.seedFuzz(75, 20, x);
+		b.seedEmpty(name, x);
+		a.start();
+		b.start();
+		a.awaitUpgraded(name);
+		b.awaitUpgraded(name);
+		a.login(x, name);
+		settle();
+		a.logout(x);
+		settle();
+		a.rt.deleteAccount(x, false).join();
+		b.login(x, name);
+		b.flip(x, 561, 2, 1_500, 1_560);
+		settle();
+		notHere(a, x);
+		a.stop();
+		a.restart();
+		settle();
+		notHere(a, x);
+		assertTrue(Files.exists(a.root.resolve(name + ".json")));
+	}
+
+	/** Nothing of the account is on this PC but what was put aside, and nothing shows it. */
+	private void notHere(Pc p, String account)
+	{
+		p.rt.read(() -> null).join();
+		assertFalse(p.rt.upgraded(account));
+		assertFalse("no folder is made for it", Files.exists(p.root.resolve("accounts").resolve(account)));
+		assertFalse(p.rt.read(p.rt::upgradedAccounts).join().contains(account));
+	}
+
+	/**
+	 * Deleted while its lines arrive from another PC: before they are looked at, or before they are journaled. It stays deleted, and
+	 * is whole again when it is brought back, or logs in here.
+	 */
+	@Test
+	public void deletedWhileItsLinesArrive() throws Exception
+	{
+		int n = 0;
+		for (String when : new String[]{"before the look", "before the journal", "while a push is answered"})
+		{
+			for (boolean login : new boolean[]{false, true})
+			{
+				String what = when + (login ? ", then a login" : ", then brought back");
+				Pc a = pc("A");
+				Pc b = pc("B");
+				String x = h(String.valueOf(1220 + n++));
+				a.start();
+				b.start();
+				a.login(x, "One");
+				awaitTrue("opened", () -> a.rt.upgraded(x));
+				a.flip(x, 4151, 2, 1_500, 1_560);
+				settle();
+				a.logout(x);
+				settle();
+				b.login(x, "One");
+				b.flip(x, 561, 2, 1_500, 1_560);
+				String[] key = {null};
+				Runnable delete = () ->
+				{
+					if (key[0] == null)
+					{
+						key[0] = a.rt.deleteAccount(x, false).join();
+					}
+				};
+				if (when.equals("before the look"))
+				{
+					a.net.afterPull = delete;
+				}
+				else if (when.equals("before the journal"))
+				{
+					a.ledger.beforeJournalForTest = delete;
+				}
+				else
+				{
+					a.login(x, "One");
+					a.offer(x, 554, true, 5, 100);
+					a.logout(x);
+					a.net.afterPush = delete;
+				}
+				settle();
+				assertTrue(what, key[0] != null);
+				a.net.afterPull = null;
+				a.net.afterPush = null;
+				a.ledger.beforeJournalForTest = null;
+				notHere(a, x);
+				b.flip(x, 561, 2, 1_500, 1_560);
+				settle();
+				stops(a, b);
+				notHere(a, x);
+				a.stop();
+				a.restart();
+				settle();
+				notHere(a, x);
+				if (login)
+				{
+					a.login(x, "One");
+					awaitTrue("opened", () -> a.rt.upgraded(x));
+				}
+				else
+				{
+					a.rt.bringBack(key[0]).join();
+				}
+				settle();
+				site.advance(LEASE_OVER_MS);
+				settle();
+				check(what);
+				assertTrue(what, a.rt.upgraded(x));
+				assertEquals(what, siteState().fills, a.localState(Collections.singleton(x)).fills);
+				assertEquals(what, Collections.singletonList("One"), names(x));
+				for (Pc p : pcs)
+				{
+					p.dispose();
+				}
+				pcs.clear();
+				user += "-2";
+			}
+		}
 	}
 
 	/** An earlier build of 2.0 made the account without a record: it gets one at the start, with the name it had then. */
@@ -536,6 +668,423 @@ public class MultiPcSyncTest
 		settle();
 		assertEquals(1, a.net.accountRecords.get());
 		assertEquals(Collections.singletonList("Beta Name"), a.names(x));
+	}
+
+	/** A new PC has nothing of its own: the accounts sync brings are shown once they are there, not first after a restart. */
+	@Test
+	public void aNewPcShowsTheHistoryAtOnce() throws Exception
+	{
+		String account = h("9701");
+		Pc a = pc("A");
+		String x = a.seedFuzz(97, 20, account);
+		a.start();
+		a.awaitUpgraded(x);
+		a.login(account, x);
+		settle();
+		a.flip(account, 2434, 20, 8_300, 8_650);
+		settle();
+		site.advance(LEASE_OVER_MS);
+		settle();
+		Pc b = pc("B");
+		b.start();
+		settle();
+		check("pulled");
+		shows("pulled", b, account, x);
+		a.logout(account);
+		settle();
+		b.login(account, x);
+		settle();
+		b.flip(account, 2434, 10, 8_300, 8_650);
+		settle();
+		check("played there");
+		shows("played there", b, account, x);
+		b.stop();
+		b.restart();
+		settle();
+		shows("restarted", b, account, x);
+	}
+
+	private void shows(String when, Pc p, String account, String name) throws Exception
+	{
+		AccountDirectory names = new AccountDirectory(() -> p.rt);
+		com.flippingutilities.v2.ui.model.DataSource data = new LedgerDataSource(() -> p.rt, names, i -> null);
+		long end = System.currentTimeMillis() + 5_000; // the names are read when they are asked for
+		while (!name.equals(names.displayName(account)) && System.currentTimeMillis() < end)
+		{
+			Thread.sleep(20);
+		}
+		assertEquals(when, name, names.displayName(account));
+		assertTrue(when + ": its history is shown", p.rt.upgraded(account));
+		assertEquals(when, Collections.singletonList(name), data.data(com.flippingutilities.v2.ui.model.AccountScope.ALL).getRecorded().stream()
+			.map(com.flippingutilities.v2.ui.model.AccountRef::getDisplayName).collect(java.util.stream.Collectors.toList()));
+	}
+
+	// ------------------------------------------------------------------ names
+
+	/** Account lines in this PC's journal of the account that it wrote itself. */
+	private static int recordsWritten(Pc p, String account)
+	{
+		return p.rt.read(() ->
+		{
+			int[] n = {0};
+			p.rt.profile().account(account).loadAll(en ->
+			{
+				if (en.getRecord() instanceof AccountRecord && !en.isRemote())
+				{
+					n[0]++;
+				}
+			});
+			return n[0];
+		}).join();
+	}
+
+	/** The login records of other clients are looked at every 2 s: three times that. */
+	private void looksAtLogins(Pc... of) throws Exception
+	{
+		long until = System.currentTimeMillis() + 6_500;
+		while (System.currentTimeMillis() < until)
+		{
+			Thread.sleep(500);
+			settle(of);
+		}
+	}
+
+	private static String shown(Pc p, String account)
+	{
+		return p.rt.read(p.rt::names).join().get(account);
+	}
+
+	/** Its login record stays, with the old name: it doesn't come back in the client that starts next, whatever it does. */
+	@Test
+	public void aCrashedClientsLoginNamesNothing() throws Exception
+	{
+		for (boolean from1x : new boolean[]{false, true})
+		{
+			Pc a = pc("A");
+			String x = h(from1x ? "1202" : "1201");
+			String old = from1x ? a.seedFuzz(71, 10, x) : "Old Name";
+			a.start();
+			if (from1x)
+			{
+				a.awaitUpgraded(old);
+			}
+			a.login(x, old);
+			awaitTrue("opened", () -> a.rt.upgraded(x));
+			a.flip(x, 4151, 2, 1_500, 1_560);
+			settle();
+			a.crash();
+			site.advance(60_000);
+			a.restart();
+			a.login(x, "New Name");
+			settle();
+			int lines = recordsWritten(a, x);
+			int sent = a.net.accountRecords.get();
+			looksAtLogins(a);
+			assertEquals(Arrays.asList(old, "New Name"), a.names(x));
+			assertEquals(a.names(x), names(x));
+			assertEquals(lines, recordsWritten(a, x));
+			assertEquals(sent, a.net.accountRecords.get());
+			// and in one that only shows the login screen
+			a.logout(x);
+			a.stop();
+			a.restart();
+			looksAtLogins(a);
+			assertEquals(Arrays.asList(old, "New Name"), a.names(x));
+			assertEquals(sent, a.net.accountRecords.get());
+		}
+	}
+
+	/** Renamed on the other PC meanwhile: the crashed client's login doesn't take the new name back there. */
+	@Test
+	public void aCrashedClientsLoginAndARenameElsewhere() throws Exception
+	{
+		Pc a = pc("A");
+		Pc b = pc("B");
+		String x = h("1203");
+		a.start();
+		b.start();
+		a.login(x, "Old Name");
+		awaitTrue("opened", () -> a.rt.upgraded(x));
+		a.flip(x, 4151, 2, 1_500, 1_560);
+		settle();
+		a.crash();
+		site.advance(LEASE_OVER_MS);
+		b.login(x, "New Name");
+		b.flip(x, 561, 2, 1_500, 1_560);
+		settle(b);
+		assertEquals(Arrays.asList("Old Name", "New Name"), names(x));
+		a.restart(); // nobody logs in here
+		looksAtLogins(a, b);
+		assertEquals(Arrays.asList("Old Name", "New Name"), names(x));
+		assertEquals(names(x), a.names(x));
+		assertEquals("New Name", shown(a, x));
+	}
+
+	/** Two clients of one profile that run, one of them with a login from before the rename: each login counts once, at its time. */
+	@Test
+	public void twoClientsSeeDifferentNames() throws Exception
+	{
+		Pc a = pc("A");
+		String x = h("1204");
+		a.start();
+		Pc c = pcOn(a);
+		c.start();
+		assertFalse(c.rt.isWriter());
+		c.login(x, "Old Name");
+		awaitTrue("the writer saw the login", () -> a.names(x).size() == 1);
+		c.offer(x, 4151, true, 2, 1_500);
+		site.advance(60_000);
+		a.login(x, "New Name"); // c's connection is gone, and it doesn't know
+		looksAtLogins(a, c);
+		assertEquals(Arrays.asList("Old Name", "New Name"), a.names(x));
+		assertEquals(2, recordsWritten(a, x));
+		// renamed back, seen by the client that doesn't write
+		a.logout(x);
+		site.advance(60_000);
+		c.logout(x);
+		c.login(x, "Old Name");
+		looksAtLogins(a, c);
+		assertEquals(Arrays.asList("Old Name", "New Name", "Old Name"), a.names(x));
+		assertEquals(3, recordsWritten(a, x));
+		// and once more, seen by the writer, while c stands there
+		site.advance(60_000);
+		a.login(x, "New Name");
+		looksAtLogins(a, c);
+		site.advance(24 * 3_600_000L);
+		a.rt.tickNow().join();
+		assertEquals(Arrays.asList("Old Name", "New Name", "Old Name", "New Name"), a.names(x));
+		assertEquals(4, recordsWritten(a, x));
+		assertEquals(a.names(x), names(x));
+	}
+
+	/** The name comes later than the first look at the account's record: it goes up in the same session. Then a second client renames. */
+	@Test
+	public void theNameComesLater() throws Exception
+	{
+		Pc a = pc("A");
+		String x = h("1205");
+		a.start();
+		a.login(x, null);
+		awaitTrue("opened", () -> a.rt.upgraded(x));
+		a.flip(x, 4151, 2, 1_500, 1_560);
+		a.rt.tickNow().join();
+		settle();
+		assertEquals(0, recordsWritten(a, x));
+		assertEquals(Collections.emptyList(), names(x));
+		site.advance(60_000);
+		a.logout(x);
+		a.login(x, "One");
+		settle();
+		assertEquals(Collections.singletonList("One"), names(x));
+		assertEquals("its earlier trades are up", 2, siteState().fills.size());
+		a.logout(x);
+		site.advance(60_000);
+		Pc c = pcOn(a);
+		c.start();
+		c.login(x, "Two");
+		awaitTrue("the writer saw the login", () -> a.names(x).size() == 2);
+		c.flip(x, 561, 2, 1_500, 1_560);
+		looksAtLogins(a, c);
+		a.rt.tickNow().join();
+		assertEquals(2, recordsWritten(a, x));
+		assertEquals(Arrays.asList("One", "Two"), names(x));
+		assertEquals(2, a.net.accountRecords.get());
+		c.logout(x);
+	}
+
+	/** The writer stops before it knew the name; the client that takes over does, and sends the account at once. */
+	@Test
+	public void aTakeoverNamesTheAccount() throws Exception
+	{
+		Pc a = pc("A");
+		String x = h("1206");
+		a.start();
+		a.login(x, null);
+		awaitTrue("opened", () -> a.rt.upgraded(x));
+		a.flip(x, 4151, 2, 1_500, 1_560);
+		settle();
+		Pc c = pcOn(a);
+		c.start();
+		settle();
+		a.crash();
+		c.login(x, "One");
+		c.rt.tickNow().join();
+		awaitTrue("c writes", c.rt::isWriter);
+		site.advance(LEASE_OVER_MS);
+		settle();
+		assertEquals(Collections.singletonList("One"), names(x));
+		assertEquals("its earlier trades are up", 2, siteState().fills.size());
+		assertEquals(1, c.net.accountRecords.get());
+	}
+
+	/** What each PC calls the account: the name its record has now, wherever that came from. */
+	@Test
+	public void theNameShownFollowsTheRecord() throws Exception
+	{
+		Pc a = pc("A");
+		Pc b = pc("B");
+		Pc c = pc("C");
+		String x = h("1207");
+		a.start();
+		b.start();
+		c.start();
+		a.login(x, "One");
+		awaitTrue("opened", () -> a.rt.upgraded(x));
+		a.flip(x, 4151, 2, 1_500, 1_560);
+		b.login(x, "One"); // before anything was pulled there
+		awaitTrue("opened", () -> b.rt.upgraded(x));
+		b.logout(x);
+		settle();
+		assertEquals("One", shown(c, x));
+		a.logout(x);
+		site.advance(60_000);
+		a.login(x, "Two");
+		settle();
+		for (Pc p : pcs)
+		{
+			assertEquals(p + "", "Two", shown(p, x));
+			assertEquals(p + "", "Two", p.rt.statusOf(x).getDisplayName());
+		}
+		b.stop();
+		b.restart();
+		assertEquals("after a restart", "Two", shown(b, x));
+	}
+
+	/** Killed right after the name was journaled, before the account's state was: the state follows. */
+	@Test
+	public void aCrashAfterTheRecord() throws Exception
+	{
+		Pc a = pc("A");
+		String x = h("1208");
+		a.start();
+		a.login(x, "One");
+		awaitTrue("opened", () -> a.rt.upgraded(x));
+		a.flip(x, 4151, 2, 1_500, 1_560);
+		a.logout(x);
+		Path state = a.root.resolve("accounts").resolve(x).resolve("account.json");
+		JsonObject was = new JsonParser().parse(new String(Files.readAllBytes(state), StandardCharsets.UTF_8)).getAsJsonObject();
+		site.advance(60_000);
+		a.login(x, "Two");
+		a.logout(x);
+		a.crash();
+		JsonObject now = new JsonParser().parse(new String(Files.readAllBytes(state), StandardCharsets.UTF_8)).getAsJsonObject();
+		assertFalse(was.get("acct").equals(now.get("acct")));
+		now.add("acct", was.get("acct"));
+		Files.write(state, now.toString().getBytes(StandardCharsets.UTF_8));
+		a.restart();
+		assertEquals("Two", shown(a, x));
+		a.login(x, "Two");
+		settle();
+		assertEquals(2, recordsWritten(a, x));
+		assertEquals(Arrays.asList("One", "Two"), names(x));
+	}
+
+	/** The first PC to sign in has the old name only, and the other one renamed the account: both names stay, in their order. */
+	@Test
+	public void theOldNameArrivesLate() throws Exception
+	{
+		for (boolean atOnce : new boolean[]{false, true})
+		{
+			Pc a = pc("A");
+			Pc b = pc("B");
+			String x = h(atOnce ? "1210" : "1209");
+			b.signedIn = false;
+			a.start();
+			b.start();
+			for (Pc p : Arrays.asList(a, b))
+			{
+				p.login(x, "First Name");
+				awaitTrue("opened", () -> p.rt.upgraded(x));
+				p.flip(x, p == a ? 4151 : 561, 2, 1_500, 1_560);
+				p.logout(x);
+				site.advance(60_000);
+			}
+			a.login(x, "Second Name");
+			if (!atOnce)
+			{
+				settle();
+			}
+			else
+			{
+				b.net.beforePush = a::tick;
+			}
+			b.signedIn = true;
+			b.tick();
+			settle();
+			site.advance(LEASE_OVER_MS);
+			settle();
+			check("B signed in");
+			assertEquals(Arrays.asList("First Name", "Second Name"), names(x));
+			assertEquals(names(x), b.names(x));
+			for (Pc p : pcs)
+			{
+				p.dispose();
+			}
+			pcs.clear();
+			user += "-2";
+		}
+	}
+
+	/** Deleted here and brought back, then renamed before the next round: no name twice, none lost. */
+	@Test
+	public void broughtBackAndRenamed() throws Exception
+	{
+		Pc a = pc("A");
+		String x = h("1211");
+		a.start();
+		a.login(x, "One");
+		awaitTrue("opened", () -> a.rt.upgraded(x));
+		a.flip(x, 4151, 2, 1_500, 1_560);
+		settle();
+		a.logout(x);
+		String key = a.rt.deleteAccount(x, false).join();
+		a.rt.bringBack(key).join();
+		site.advance(60_000);
+		a.login(x, "Two");
+		settle();
+		stops(a);
+		check("back");
+		assertEquals(Arrays.asList("One", "Two"), names(x));
+		assertEquals(2, recordsWritten(a, x));
+	}
+
+	/**
+	 * Renamed twice, each time seen by one PC while neither synced: the later record counts, so the name in between isn't among the
+	 * earlier ones (a known limit). Every PC and the site agree, and nothing goes back and forth.
+	 */
+	@Test
+	public void renamedTwiceApart() throws Exception
+	{
+		Pc a = pc("A");
+		Pc b = pc("B");
+		String x = h("1212");
+		a.start();
+		b.start();
+		a.login(x, "One");
+		awaitTrue("opened", () -> a.rt.upgraded(x));
+		a.flip(x, 4151, 2, 1_500, 1_560);
+		settle();
+		a.logout(x);
+		b.signedIn = false;
+		site.advance(60_000);
+		a.login(x, "Two");
+		settle();
+		a.logout(x);
+		site.advance(60_000);
+		a.signedIn = false;
+		b.login(x, "Three");
+		b.flip(x, 561, 2, 1_500, 1_560);
+		b.logout(x);
+		a.signedIn = true;
+		b.signedIn = true;
+		settle();
+		site.advance(LEASE_OVER_MS);
+		settle();
+		stops(a, b);
+		assertEquals("Three", names(x).get(names(x).size() - 1));
+		assertEquals(names(x), a.names(x));
+		assertEquals(names(x), b.names(x));
+		assertEquals("Three", shown(a, x));
 	}
 
 	/** Two PCs, each playing its own account at the same time: each writes its account and follows the other's. */
@@ -2455,7 +3004,7 @@ public class MultiPcSyncTest
 		stays("deleted, then played again");
 	}
 
-	/** Deleted here while the other PC goes on: its lines bring the account back, whole. */
+	/** Deleted here while the other PC goes on: it stays deleted, and the next login here brings it back, whole. */
 	@Test
 	public void deletedWhileTheOtherPcPlays() throws Exception
 	{
@@ -2468,10 +3017,12 @@ public class MultiPcSyncTest
 		other.login(h(NEW_FOLDER), player);
 		other.offer(h(NEW_FOLDER), LOGS, false, 100, 170);
 		settle();
-		check("deleted, and back with the other PC's lines");
+		notHere(one, h(NEW_FOLDER));
 		other.logout(h(NEW_FOLDER));
 		settle();
 		one.login(h(NEW_FOLDER), player);
+		settle();
+		check("back with the other PC's lines");
 		one.flip(h(NEW_FOLDER), LOGS, 10, 150, 160);
 		settle();
 		stays("then played here");
@@ -3592,6 +4143,23 @@ public class MultiPcSyncTest
 	/** The plugin install id the next PCs share (a copied plugin folder), or null for their own. */
 	static String sharedInstall;
 
+	/** The profile folder the next PC shares, or null for its own. */
+	private Path sharedRoot;
+
+	/** A second client on that PC. */
+	private Pc pcOn(Pc other) throws IOException
+	{
+		sharedRoot = other.root;
+		try
+		{
+			return pc(other.name + "2");
+		}
+		finally
+		{
+			sharedRoot = null;
+		}
+	}
+
 	private Pc pc(String name) throws IOException
 	{
 		return pc(name, user);
@@ -3631,7 +4199,7 @@ public class MultiPcSyncTest
 		Pc(String name, String siteUser) throws IOException
 		{
 			this.name = name;
-			this.root = Files.createTempDirectory("e2e-pc-" + name + "-");
+			this.root = sharedRoot != null ? sharedRoot : Files.createTempDirectory("e2e-pc-" + name + "-");
 			this.install = sharedInstall != null ? sharedInstall : UUID.randomUUID().toString();
 			this.machine = "machine-" + name + "-" + UUID.randomUUID().toString().substring(0, 8);
 			this.device = DeviceIdentity.of(install, machine);
@@ -4156,6 +4724,9 @@ public class MultiPcSyncTest
 		volatile boolean failDerivedPushes;
 		/** Runs once, before the next push. */
 		volatile Runnable beforePush;
+		/** Run whenever the site's answer is here, and before anything of it is used. */
+		volatile Runnable afterPull;
+		volatile Runnable afterPush;
 		/** Accounts the user removed on the site: it refuses everything of them (its {@code removed} feature). */
 		final Set<String> removed = ConcurrentHashMap.newKeySet();
 		/** How many account records this PC sent. */
@@ -4268,6 +4839,10 @@ public class MultiPcSyncTest
 				loseNextPushAnswer = false;
 				throw new IOException("answer lost (test)");
 			}
+			if (afterPush != null && !records.isEmpty())
+			{
+				afterPush.run();
+			}
 			return r;
 		}
 
@@ -4280,7 +4855,12 @@ public class MultiPcSyncTest
 			{
 				throw new IOException("the line went down (test)");
 			}
-			return inner.pull(game, since, Math.min(limit, pageLimit));
+			SyncWire.PullPage page = inner.pull(game, since, Math.min(limit, pageLimit));
+			if (afterPull != null && !page.getRecords().isEmpty())
+			{
+				afterPull.run();
+			}
+			return page;
 		}
 	}
 

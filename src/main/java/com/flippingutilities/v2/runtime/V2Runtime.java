@@ -20,6 +20,7 @@ import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.Origin;
 import com.flippingutilities.v2.model.PolicyRecord;
 import com.flippingutilities.v2.model.Quality;
+import com.flippingutilities.v2.model.RecordCodec;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TradeState;
 import com.flippingutilities.v2.model.Refs;
@@ -254,6 +255,7 @@ public final class V2Runtime implements AutoCloseable
 	private final List<Consumer<V2Runtime>> listeners = new java.util.concurrent.CopyOnWriteArrayList<>();
 	private volatile String loggedIn;
 	private volatile String loggedInName;
+	private volatile long loggedInAt;
 	private volatile boolean closed;
 	private ScheduledFuture<?> tick;
 	private ScheduledFuture<?> fastTick;
@@ -1437,6 +1439,7 @@ public final class V2Runtime implements AutoCloseable
 		unclaimed = Collections.emptyMap();
 		recordHeld();
 		log.info("this client writes the profile's history now ({} ms)", (System.nanoTime() - t0) / 1_000_000);
+		nameAccounts();
 		consumeInboxes();
 		catchUpUnsettled();
 		scanFiles();
@@ -1614,7 +1617,7 @@ public final class V2Runtime implements AutoCloseable
 			{
 				o.addProperty("name", name);
 			}
-			o.addProperty("at", System.currentTimeMillis());
+			o.addProperty("at", options.now()); // the name counts from there (named)
 			if (loginLock == null)
 			{
 				// held while this client runs: a record without its holder is one of a client that crashed
@@ -1707,7 +1710,7 @@ public final class V2Runtime implements AutoCloseable
 	/**
 	 * Writer: logins in other clients ({@link #loginSeen}): a v1 file waiting for its account's login (no account id in
 	 * the file) is upgraded, an account 2.0 has nothing of gets an empty history (its offers wait in that client's
-	 * {@code .pending} until then).
+	 * {@code .pending} until then). The record of a client that crashed stays; it doesn't say whose a name is any more.
 	 */
 	@SuppressWarnings("deprecation")
 	private void scanClientLogins()
@@ -1733,7 +1736,11 @@ public final class V2Runtime implements AutoCloseable
 						.getAsJsonObject();
 					if (o.has("hash") && o.has("name"))
 					{
-						loginSeen(o.get("hash").getAsString(), o.get("name").getAsString());
+						String n = f.getFileName();
+						String lock = n.replaceFirst("\\.json$", LOGIN_LOCK);
+						boolean live = n.equals(clientId + ".json") || dir.joinSegment(lock).exists() && runs(dir, lock);
+						loginSeen(o.get("hash").getAsString(), o.get("name").getAsString(), o.has("at") ? o.get("at").getAsLong() : 0,
+							live ? Login.RUNS : Login.CRASHED);
 					}
 				}
 				catch (IOException | RuntimeException e)
@@ -3366,6 +3373,8 @@ public final class V2Runtime implements AutoCloseable
 		}
 		loggedIn = hash;
 		loggedInName = displayName;
+		long at = options.now();
+		loggedInAt = at;
 		buyWaits.login(hash, loginAt);
 		OtherPcs others = otherPcs;
 		CompletableFuture<?> pull = others == null ? null : others.pull();
@@ -3379,7 +3388,7 @@ public final class V2Runtime implements AutoCloseable
 			{
 				startPlaying(a, loginAt);
 			}
-			loginSeen(hash, displayName);
+			loginSeen(hash, displayName, at, Login.NOW);
 			return a == null ? null : a.v1Name;
 		}).whenComplete((v1Name, e) ->
 		{
@@ -3400,13 +3409,13 @@ public final class V2Runtime implements AutoCloseable
 	 * its v1 file, when it waits for this login (no account id in it), is upgraded now; a file without an account id
 	 * whose upgrade failed opens an empty history; an account 2.0 has nothing of gets an empty history.
 	 */
-	private void loginSeen(String hash, String displayName)
+	private void loginSeen(String hash, String displayName, long at, Login login)
 	{
 		if (!primary || closed || hash == null)
 		{
 			return;
 		}
-		if (displayName != null)
+		if (displayName != null && login != Login.CRASHED)
 		{
 			try
 			{
@@ -3456,7 +3465,7 @@ public final class V2Runtime implements AutoCloseable
 		}
 		if (open != null)
 		{
-			named(open, displayName);
+			named(open, login == Login.CRASHED ? null : displayName, at, login == Login.NOW);
 		}
 		if (accounts.containsKey(hash) || converting.contains(hash) || suspended.containsKey(hash))
 		{
@@ -3655,21 +3664,44 @@ public final class V2Runtime implements AutoCloseable
 		}
 	}
 
+	/** How a login is known. */
+	private enum Login
+	{
+		/** It happens now, in this client. */
+		NOW,
+		/** Of a client that runs: it can be long ago. */
+		RUNS,
+		/** Of a client that crashed: nobody took its record away, and the account can have been renamed since. */
+		CRASHED
+	}
+
 	/** Every open account has its record, and the one logged in here its name ({@link #named}). Ledger thread. */
-	private void nameAccounts()
+	void nameAccounts()
 	{
 		for (AccountRuntime a : new ArrayList<>(accounts.values()))
 		{
-			named(a, a.hash.equals(loggedIn) ? loggedInName : null);
+			named(a);
 		}
+	}
+
+	private void named(AccountRuntime a)
+	{
+		named(a, a.hash.equals(loggedIn) ? loggedInName : null, loggedInAt, false);
 	}
 
 	/**
 	 * The account's record says what it is called, and osrs.cloud takes nothing of an account before it has that. An upgrade from 1.x
 	 * writes it. An account 1.x never saved gets it here once its name is known, also one that an earlier build of 2.0 made without.
 	 * And when the account logs in under another name than the record's last, that name is added. Writer, ledger thread.
+	 * <p>
+	 * Logins are looked at again and again, also ones from before a rename that another client or another PC saw. So a name counts only
+	 * from a login that came after the record's last name: each login adds one name at most.
+	 *
+	 * @param name  null: not known, or nobody is logged in
+	 * @param at    when it logged in under that name
+	 * @param login it does so now. A name the record doesn't have is added then even if its last one is from a clock that is ahead
 	 */
-	private void named(AccountRuntime a, String name)
+	private void named(AccountRuntime a, String name, long at, boolean login)
 	{
 		if (!primary || closed || converting.contains(a.hash) || suspended.containsKey(a.hash) || !a.store.holdsLease()
 			|| a.store.isReadOnly())
@@ -3692,20 +3724,31 @@ public final class V2Runtime implements AutoCloseable
 				}
 				r = AccountRecord.builder().id(a.hash).game(host.game()).name(first).modifiedAt(AccountRecord.NEVER_EDITED).build();
 			}
-			if (name != null && !name.equals(r.currentName()))
+			long last = r.getNames().isEmpty() ? Long.MIN_VALUE : r.getNames().get(r.getNames().size() - 1).getSince();
+			if (name != null && !name.equals(r.currentName())
+				&& (at > last || login && (at == last || r.getNames().stream().noneMatch(n -> name.equals(n.getName())))))
 			{
-				long after = r.getNames().isEmpty() ? now : Math.max(now, r.getNames().get(r.getNames().size() - 1).getSince());
-				r = r.toBuilder().name(new AccountRecord.NameSince(name, after))
+				r = r.toBuilder().name(new AccountRecord.NameSince(name, Math.max(Math.max(now, at), last)))
 					.modifiedAt(Math.max(now, r.getModifiedAt() == null ? 0 : r.getModifiedAt() + 1)).build();
 			}
-			if (r == was)
+			if (r != was)
 			{
-				return;
+				engine.append(a.hash, Collections.singletonList(r)).join();
 			}
-			engine.append(a.hash, Collections.singletonList(r)).join();
-			a.store.state().setAccount(r);
-			a.store.saveState();
-			bumpSeq();
+			// what the account is called here follows the record, also one that another PC wrote
+			AccountRecord shown = a.store.state().account();
+			if (shown == null || !RecordCodec.toJson(shown).equals(RecordCodec.toJson(r)))
+			{
+				String before = a.displayName();
+				a.store.state().setAccount(r);
+				a.store.saveState();
+				if (!java.util.Objects.equals(before, a.displayName()) && statusOf(a.hash) != null)
+				{
+					publishUpgraded(a);
+				}
+				bumpSeq();
+				changed();
+			}
 		}
 		catch (IOException | RuntimeException e)
 		{
@@ -3739,7 +3782,7 @@ public final class V2Runtime implements AutoCloseable
 		{
 			throw new java.io.UncheckedIOException(e);
 		}
-		named(a, a.hash.equals(loggedIn) ? loggedInName : null);
+		named(a);
 		publishUpgraded(a);
 		notice(a);
 		bumpSeq();
@@ -7105,10 +7148,19 @@ public final class V2Runtime implements AutoCloseable
 		return accounts.get(hash);
 	}
 
+	/** The account was deleted on this computer, and nothing of it is here since. Ledger thread, where accounts are deleted too. */
+	boolean isDeletedHere(String hash) throws IOException
+	{
+		return !accounts.containsKey(hash) && !profile.accountsDir().joinSegment(hash).exists() && DeletedAccounts.isDeleted(profile, hash);
+	}
+
 	/**
 	 * Sync v2: an account this PC has no history of (no 1.x file upgraded here: played on another PC, or a brand-new
 	 * install) gets its journal here, so what is pulled for it is kept and shown. Only the client that writes the
 	 * profile opens one; null while the account is being upgraded here or another client writes. Ledger thread.
+	 * <p>
+	 * Also null for an account that was deleted here: it stays deleted, however much another PC plays it. It is opened again when it
+	 * is brought back, or logs in here.
 	 */
 	AccountRuntime openSynced(String hash) throws IOException
 	{
@@ -7120,7 +7172,7 @@ public final class V2Runtime implements AutoCloseable
 		synchronized (roleLock)
 		{
 			if (!primary || demoting || closed || converting.contains(hash) || hash == null
-				|| !hash.matches("[A-Za-z0-9_-]{1,64}") || Migrator.unfinished(profile, hash))
+				|| !hash.matches("[A-Za-z0-9_-]{1,64}") || Migrator.unfinished(profile, hash) || isDeletedHere(hash))
 			{
 				return null;
 			}
@@ -7134,7 +7186,7 @@ public final class V2Runtime implements AutoCloseable
 			a.attach(engine);
 		}
 		log.info("sync v2: account {} opened from the site's history", hash);
-		changed();
+		publishUpgraded(a); // shown from now on, by its name once the record is here (named)
 		return a;
 	}
 

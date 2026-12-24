@@ -751,7 +751,7 @@ public final class LedgerSync implements SyncLedger
 	private void registerFirst(String hash, AccountRuntime a, Acct s, Set<Long> fly, long now, int max, List<Outgoing> out)
 		throws IOException
 	{
-		if (s.acctLine == null)
+		if (s.acctLine == null || s.acctLine < 0 && runtime.engine().account(hash).join() != null) // it got one since
 		{
 			s.acctLine = findAcctLine(hash, a);
 		}
@@ -968,8 +968,7 @@ public final class LedgerSync implements SyncLedger
 		}).join();
 		for (Map.Entry<String, Set<Integer>> e : reload.entrySet())
 		{
-			runtime.engine().reloadItems(e.getKey(), e.getValue() == null ? Collections.emptySet() : e.getValue(),
-				e.getValue() == null || e.getValue().isEmpty()).join();
+			reload(e.getKey(), e.getValue() == null ? Collections.emptySet() : e.getValue());
 		}
 		if (!reload.isEmpty())
 		{
@@ -1368,6 +1367,48 @@ public final class LedgerSync implements SyncLedger
 		return runtime.read(() -> writable(account) != null).join();
 	}
 
+	/** Test hook: runs on the sync thread between the look at pulled lines and their journaling. */
+	volatile Runnable beforeJournalForTest;
+
+	/**
+	 * Journals an account's lines, in one ledger task with the look whether it is open here. Since the lines were read it can have
+	 * been deleted, or its folder taken away for another one: writing them would make a new folder in its place. Should it be here
+	 * again later, its history is pulled from the start ({@link #newFolders}).
+	 */
+	private void journal(String hash, List<StoredRecord> lines, boolean remote)
+	{
+		runtime.read(() ->
+		{
+			if (runtime.accountRuntime(hash) != null)
+			{
+				(remote ? runtime.engine().appendRemote(hash, lines) : runtime.engine().appendImported(hash, lines)).join();
+			}
+			return null;
+		}).join();
+	}
+
+	/** Reads an account's items again (none: all of them), if it is still open here ({@link #journal}). */
+	private void reload(String hash, Set<Integer> items)
+	{
+		runtime.read(() ->
+		{
+			if (runtime.accountRuntime(hash) != null)
+			{
+				runtime.engine().reloadItems(hash, items, items.isEmpty()).join();
+			}
+			return null;
+		}).join();
+	}
+
+	/** The account's pulled lines can't be taken now: later, unless it was deleted here (then they aren't wanted). Ledger thread. */
+	private void hold(String account, Set<String> held) throws IOException
+	{
+		if (!runtime.isDeletedHere(account))
+		{
+			held.add(account);
+		}
+	}
+
 	@Override
 	public Set<String> applyRemote(List<SyncWire.Remote> records, Set<String> only)
 	{
@@ -1413,7 +1454,7 @@ public final class LedgerSync implements SyncLedger
 				AccountRuntime a = writable(e.getKey());
 				if (a == null)
 				{
-					held.add(e.getKey());
+					hold(e.getKey(), held);
 					continue;
 				}
 				Acct s = acct(e.getKey(), a);
@@ -1479,7 +1520,20 @@ public final class LedgerSync implements SyncLedger
 					adopted++;
 				}
 			}
-			runtime.engine().appendRemote(e.getKey(), e.getValue()).join();
+			Runnable hook = beforeJournalForTest;
+			if (hook != null)
+			{
+				hook.run();
+			}
+			journal(e.getKey(), e.getValue(), true);
+		}
+		if (fresh.values().stream().flatMap(List::stream).anyMatch(s -> s.getRecord() instanceof AccountRecord))
+		{
+			runtime.read(() ->
+			{
+				runtime.nameAccounts();
+				return null;
+			}).join();
 		}
 		return held;
 	}
@@ -1891,7 +1945,7 @@ public final class LedgerSync implements SyncLedger
 			AccountRuntime a = writable(account);
 			if (a == null)
 			{
-				held.add(account);
+				hold(account, held);
 				continue;
 			}
 			if (!known(a, hashesOf(account, a, Long.MAX_VALUE), acct(account, a), v.getRecord(),
@@ -2220,9 +2274,9 @@ public final class LedgerSync implements SyncLedger
 				+ " free units, {} of them on no lot)", hash, counts[0], moved.size(), noLots);
 			if (!moved.isEmpty())
 			{
-				runtime.engine().appendImported(hash, moved).join();
+				journal(hash, moved, false);
 			}
-			runtime.engine().reloadItems(hash, Collections.emptySet(), true).join();
+			reload(hash, Collections.emptySet());
 		}
 		if (isWriter(hash))
 		{
@@ -3082,7 +3136,7 @@ public final class LedgerSync implements SyncLedger
 		{
 			dropped += n;
 			log.info("sync v2: {} derived lines of {} dropped: another device writes this account", n, account);
-			runtime.engine().reloadItems(account, Collections.emptySet(), true).join();
+			reload(account, Collections.emptySet());
 		}
 	}
 
