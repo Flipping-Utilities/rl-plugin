@@ -326,6 +326,25 @@ public class ClaimTest extends MultiClientFixture
 		assertEquals("and goes on", own, filled(w.rt, A));
 	}
 
+	/** An account with a claimed file and one of its own is rebuilt while it plays: the next offer is recorded, and doesn't wait. */
+	@Test
+	public void rebuiltWhileItPlays() throws Exception
+	{
+		file(9003);
+		expected();
+		V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+		x.startEmpty(NEW);
+		x.place(1333, true, 4, 9_000, 4, now.addAndGet(60_000));
+		x.logout();
+		Client w = waiting();
+		trade2(w, "before", NEW);
+		w.rt.claim(old + ".json", A).join();
+		w.rt.onLogin(A, NEW, now.addAndGet(60_000));
+		assertTrue(w.rt.rebuild(A, MigrationMode.RECALC, null, null).join());
+		w.rt.observe(A, running(100, TradeState.COMPLETE, now.addAndGet(60_000)), now.get(), now.get(), Quality.LIVE).join();
+		assertEquals(Long.valueOf(100), filled(w.rt, A).get("running"));
+	}
+
 	/**
 	 * While a file is claimed, 1.x takes an unfinished offer out of the account's own file, as it does when the next one of the item
 	 * comes. Undone, that isn't taken for an offer the user removed there.
