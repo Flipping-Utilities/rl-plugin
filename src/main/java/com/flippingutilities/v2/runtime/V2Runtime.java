@@ -268,6 +268,9 @@ public final class V2Runtime implements AutoCloseable
 	private final java.util.LinkedHashSet<String> upgradeQueue = new java.util.LinkedHashSet<>();
 	/** Upgrades of files whose account just logged in: before the queue. */
 	private final java.util.concurrent.ConcurrentLinkedQueue<Runnable> upgradesFirst = new java.util.concurrent.ConcurrentLinkedQueue<>();
+	/** The file {@link #upgrade} works on (migration thread), and the login one made way for ({@link #makeWay}). */
+	private volatile String upgrading;
+	private volatile String madeWayFor;
 	/** Why an upgrade failed (shown with "Copy details"), by v1 file. */
 	private final Map<String, String[]> failures = new ConcurrentHashMap<>();
 	/** Files whose upgrade failed at the swap ({@link NotInPlaceException}). */
@@ -3636,6 +3639,37 @@ public final class V2Runtime implements AutoCloseable
 	{
 	}
 
+	/** The account that plays waits for its own file: this one goes on after it ({@link #makeWay}). */
+	private static final class MakesWay extends RuntimeException
+	{
+	}
+
+	/**
+	 * A large file takes minutes, and the player who logs in to another account shouldn't wait for it: it is put back in the queue and
+	 * begun anew after theirs. Once a login, so it always gets done. Only what nobody asked for makes way. Migration thread.
+	 */
+	private void makeWay(String file)
+	{
+		String h = loggedIn;
+		if (h == null || h.equals(madeWayFor) || !file.equals(upgrading))
+		{
+			return;
+		}
+		boolean waits;
+		synchronized (upgradeQueue)
+		{
+			String next = ofLoggedIn();
+			waits = next != null && !next.equals(file);
+		}
+		waits |= !upgradesFirst.isEmpty() && statuses.entrySet().stream().anyMatch(e -> !e.getKey().equals(file)
+			&& h.equals(e.getValue().getAccountHash()) && e.getValue().getState() == MigrationStatus.State.WAITING);
+		if (waits)
+		{
+			madeWayFor = h;
+			throw new MakesWay();
+		}
+	}
+
 	/**
 	 * RuneLite's list gave the file of this name to another account, whose name this was before: a login says whose it is. An
 	 * upgrade that didn't start, or runs, stops ({@link #progress}); returns the file then. Writer, ledger thread.
@@ -4588,25 +4622,14 @@ public final class V2Runtime implements AutoCloseable
 			first.run();
 			return;
 		}
-		String file = null;
+		String file;
 		synchronized (upgradeQueue)
 		{
 			if (upgradeQueue.isEmpty())
 			{
 				return;
 			}
-			String h = loggedIn;
-			String n = loggedInName;
-			for (String f : upgradeQueue)
-			{
-				MigrationStatus s = statuses.get(f);
-				if (s != null && ((h != null && h.equals(s.getAccountHash()))
-					|| (n != null && s.getAccountHash() == null && n.equalsIgnoreCase(s.getDisplayName()))))
-				{
-					file = f;
-					break;
-				}
-			}
+			file = ofLoggedIn();
 			if (file == null)
 			{
 				file = upgradeQueue.iterator().next();
@@ -4614,6 +4637,23 @@ public final class V2Runtime implements AutoCloseable
 			upgradeQueue.remove(file);
 		}
 		upgrade(file, null);
+	}
+
+	/** The queued file of the account that plays, or null. Holds {@link #upgradeQueue}. */
+	private String ofLoggedIn()
+	{
+		String h = loggedIn;
+		String n = loggedInName;
+		for (String f : upgradeQueue)
+		{
+			MigrationStatus s = statuses.get(f);
+			if (s != null && ((h != null && h.equals(s.getAccountHash()))
+				|| (n != null && s.getAccountHash() == null && n.equalsIgnoreCase(s.getDisplayName()))))
+			{
+				return f;
+			}
+		}
+		return null;
 	}
 
 	/**
@@ -4631,6 +4671,7 @@ public final class V2Runtime implements AutoCloseable
 		}
 		String hash = login != null ? login[0] : s.getAccountHash();
 		String name = login != null ? login[1] : s.getDisplayName();
+		upgrading = file;
 		try
 		{
 			progress(file, hash, x -> x.withIds(hash, name).running(0, 0, 0));
@@ -4638,7 +4679,9 @@ public final class V2Runtime implements AutoCloseable
 			int orders = base.getResult().getOrders();
 			progress(file, hash, x -> x.running(0, 0, orders)
 				.withFound(new MigrationStatus.Found(orders, base.getSince(), base.getResult().getAllTime())));
+			makeWay(file);
 			MigrationPreview preview = MigrationPolicy.small(orders) ? null : preview(file, base);
+			makeWay(file);
 			MigrationMode mode = MigrationPolicy.defaultMode(orders, preview);
 			OldStock.Plan old = OldStock.Plan.of(OldStock.Answer.LATER);
 			if (hash == null)
@@ -4654,6 +4697,10 @@ public final class V2Runtime implements AutoCloseable
 		catch (Throwable e)
 		{
 			fail(file, hash, name, e);
+		}
+		finally
+		{
+			upgrading = null;
 		}
 	}
 
@@ -4692,6 +4739,7 @@ public final class V2Runtime implements AutoCloseable
 	/** Progress of a preview, unless it isn't waited for any more (its review was closed: the status is as before it). */
 	private void previewed(String file, long n, long orders)
 	{
+		makeWay(file);
 		statuses.computeIfPresent(file, (f, s) -> s.getState() == MigrationStatus.State.RUNNING ? s.running(-1, n, orders) : s);
 		changed();
 	}
@@ -4747,6 +4795,12 @@ public final class V2Runtime implements AutoCloseable
 		}
 	}
 
+	private void converted(String file, String hash, long n, long orders)
+	{
+		makeWay(file);
+		progress(file, hash, s -> s.running(Math.min(0.9, 0.9 * n / Math.max(1, orders)), n, orders));
+	}
+
 	/**
 	 * The upgrade of a 1.x file whose account this PC already has from osrs.cloud (migration thread): the file is
 	 * converted in a throwaway folder as usual, then its lines this account's journal lacks (by sync identity: the same
@@ -4779,8 +4833,7 @@ public final class V2Runtime implements AutoCloseable
 		try (ProfileStore p = new ProfileStore(profile.gameRoot(), dir, options.toBuilder().fsync(false).build()))
 		{
 			Migrator.migrate(p, file, hash, name, host.game(), mode, carry, options.now(), host.gson(), b, auto,
-				n -> progress(file, hash, s -> s.running(Math.min(0.9, 0.9 * n / Math.max(1, orders)), n, orders)), true,
-				oldStock);
+				n -> converted(file, hash, n, orders), true, oldStock);
 			AccountStore s = p.account(hash);
 			for (YearMonth m : s.months())
 			{
@@ -4952,8 +5005,7 @@ public final class V2Runtime implements AutoCloseable
 				return null;
 			});
 			Migrator.Outcome o = Migrator.migrate(profile, file, hash, name, host.game(), mode, carry, cutover,
-				host.gson(), b, auto, n -> progress(file, hash, s -> s.running(Math.min(0.9, 0.9 * n / Math.max(1, orders)),
-					n, orders)), true, oldStock);
+				host.gson(), b, auto, n -> converted(file, hash, n, orders), true, oldStock);
 			onLedger(() ->
 			{
 				profile.closeAccount(hash);
@@ -5074,6 +5126,14 @@ public final class V2Runtime implements AutoCloseable
 			{
 				log.info("{} isn't account {}'s: another one logged in under its name", file, hash);
 				return; // that one's upgrade is next
+			}
+			if (c instanceof MakesWay)
+			{
+				log.info("the upgrade of {} makes way for the account that logged in", file);
+				MigrationStatus s = statuses.get(file);
+				publish(file, MigrationStatus.queued(hash, name, file).withFound(s == null ? null : s.getFound()));
+				queueUpgrade(file);
+				return;
 			}
 		}
 		log.warn("upgrade of {} failed", file, e);

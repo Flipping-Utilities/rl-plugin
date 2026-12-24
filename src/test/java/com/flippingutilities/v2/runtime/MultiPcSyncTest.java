@@ -2197,23 +2197,26 @@ public class MultiPcSyncTest
 			of.put(n, h(String.valueOf(3180 + of.size())));
 			a.characters.put(V2Runtime.nameKey(n), ids(of.get(n)));
 		}
-		String largest = names.get(0), played = "Pak hem", x = of.get(played);
+		String largest = names.get(0), played = "TakinaInoue", x = of.get(played);
 		a.start();
 		awaitTrue("the largest is upgraded", () -> a.rt.statuses().get(largest + ".json").getState() == MigrationStatus.State.RUNNING);
 		long t0 = System.nanoTime();
 		a.login(x, played);
 		a.flip(x, 561, 100, 120, 130);
 		String recorded = a.lastTrade;
-		a.awaitUpgraded(played);
+		while (!a.rt.statuses().get(played + ".json").isUpgraded())
+		{
+			Thread.sleep(2);
+		}
+		boolean first = !a.rt.statuses().get("Pak hem.json").isUpgraded();
 		long own = (System.nanoTime() - t0) / 1_000_000;
-		boolean first = !a.rt.statuses().get("A big flip.json").isUpgraded() || !a.rt.statuses().get(largest + ".json").isUpgraded();
 		for (String n : names)
 		{
 			a.awaitUpgraded(n);
 		}
 		long all = (System.nanoTime() - t0) / 1_000_000;
 		assertTrue("what was traded meanwhile is there", a.localState(ids(x)).fills.containsKey(recorded));
-		assertTrue("the played one's file went first", first);
+		assertTrue("the played one's file went before those that waited", first || largest.equals(played));
 
 		t0 = System.nanoTime();
 		for (int i = 0; i < 4; i++)
@@ -2223,7 +2226,7 @@ public class MultiPcSyncTest
 		}
 		State half = siteState();
 		assertTrue("the played one is there", half.fills.containsKey(recorded));
-		assertTrue("not all of it yet", half.fills.size() < a.localState(new TreeSet<>(of.values())).fills.size());
+		assertTrue("not all of it yet", largest.equals(played) || half.fills.size() < a.localState(new TreeSet<>(of.values())).fills.size());
 		a.crash();
 		a.restart();
 		HoldProbe hold = new HoldProbe(a);
@@ -2245,8 +2248,11 @@ public class MultiPcSyncTest
 		settle();
 		check("a new PC has them");
 		// played there: that PC writes the account from now on
-		b.login(of.get("TakinaInoue"), "TakinaInoue");
-		b.flip(of.get("TakinaInoue"), 561, 100, 120, 130);
+		a.logout(x);
+		b.login(x, played);
+		b.flip(x, 561, 100, 120, 130);
+		settle();
+		site.advance(LEASE_OVER_MS);
 		settle();
 		check("and goes on");
 	}

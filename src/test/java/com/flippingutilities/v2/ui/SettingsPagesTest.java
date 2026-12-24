@@ -20,6 +20,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 /** The settings, osrs.cloud, and backup and data pages: what they say in each state, and what their buttons do. */
@@ -177,6 +178,38 @@ public class SettingsPagesTest
 			button(s, "Sign out").doClick();
 			assertEquals(java.util.Arrays.asList("SYNC_TRADES=false", "SYNC_TRADES=true", "syncNow", "signOut"), r.cloud.calls);
 			assertNotNull(button(s, "Sign in with Discord"));
+		});
+	}
+
+	/** The accounts are named above the button that starts sending them, and signed in there is the same list. */
+	@Test
+	public void eachAccountCanStayOnThisComputer() throws Exception
+	{
+		edt(() ->
+		{
+			SettingsRenders.Run r = opened();
+			r.cloud.accounts();
+			CloudScreen s = r.cloud();
+			s.refresh();
+			String words = text(s);
+			assertTrue(words, words.indexOf("Old main") > 0 && words.indexOf("Old main") < words.indexOf("Sign in with Discord"));
+			assertTrue(words, words.contains("Zezima isn't sent: its account isn't known yet."));
+			assertFalse(words, words.contains("stays on this computer."));
+			assertEquals("both on", java.util.Arrays.asList(true, true),
+				s.accounts().boxes().values().stream().map(b -> b.isSelected()).collect(java.util.stream.Collectors.toList()));
+			s.accounts().boxes().get("22").doClick();
+			assertEquals("before anything is sent", Collections.singletonList("22=false"), r.cloud.calls);
+			assertTrue(text(s), text(s).contains("An account that is off stays on this computer. Another computer that has it can still sync it."));
+
+			r.cloud.signedIn(CloudSnapshot.Sync.SYNCED).set(b -> b.linkedWaiting(2));
+			s.refresh();
+			words = text(s);
+			assertTrue(words, words.contains("2 sales aren't sent: they were bought on an account that is off."));
+			assertFalse(s.accounts().boxes().get("22").isSelected());
+			javax.swing.JCheckBox box = s.accounts().boxes().get("22");
+			box.doClick();
+			assertSame("a refresh keeps the box, and the keyboard on it", box, s.accounts().boxes().get("22"));
+			assertEquals(java.util.Arrays.asList("22=false", "22=true"), r.cloud.calls);
 		});
 	}
 

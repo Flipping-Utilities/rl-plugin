@@ -33,6 +33,13 @@ public final class SampleCloud implements CloudSource
 			.sync(sync).syncedAt(sync == CloudSnapshot.Sync.SYNCED ? now - 2 * 60_000 : 0).nextAt(now + 6 * 60_000));
 	}
 
+	/** Two accounts, and a file nobody knows the account of. */
+	public SampleCloud accounts()
+	{
+		return set(b -> b.accounts(java.util.Arrays.asList(new CloudSnapshot.Account("11", "Novitas", true),
+			new CloudSnapshot.Account("22", "Old main", true))).unknownFiles(java.util.Collections.singletonList("Zezima")));
+	}
+
 	public SampleCloud withCode()
 	{
 		return set(b -> b.signIn(CloudSnapshot.SignIn.CODE).code("WXYZ-2345").codeExpiresAt(now + 10 * 60_000).problem(null));

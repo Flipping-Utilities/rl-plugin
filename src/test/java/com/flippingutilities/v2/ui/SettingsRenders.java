@@ -142,6 +142,13 @@ public final class SettingsRenders
 			m.put("14-" + s.name().toLowerCase().replace('_', '-'), new Shot(r -> r.cloud.signedIn(s), cloud, s == CloudSnapshot.Sync.SYNCED
 				? new int[][]{FOLD, TALL, NARROW} : new int[][]{FOLD}));
 		}
+		m.put("16-accounts-signed-out", new Shot(r -> r.cloud.accounts(), cloud, FOLD, TALL, NARROW_FOLD));
+		m.put("17-accounts-synced", new Shot(r -> r.cloud.accounts().signedIn(CloudSnapshot.Sync.SYNCED), cloud, FOLD, TALL, NARROW_FOLD));
+		m.put("18-one-stays-here", new Shot(r ->
+		{
+			r.cloud.accounts().signedIn(CloudSnapshot.Sync.SYNCED).sync("22", false);
+			r.cloud.set(b -> b.linkedWaiting(3).unknownFiles(Arrays.asList("Zezima", "Woox")));
+		}, cloud, FOLD, TALL, NARROW_FOLD));
 		m.put("15-other-user", new Shot(r -> r.cloud.signedIn(CloudSnapshot.Sync.SYNCED).set(b -> b.othersAccounts(Arrays.asList("Pak hem"))), cloud));
 		m.put("20-data", new Shot(none, data, FOLD, TALL, NARROW_FOLD));
 		m.put("21-data-all", new Shot(r -> r.state.setAllAccounts(true), data));
