@@ -114,7 +114,9 @@ stale and refused their choices.
   read back in full: storage.md, "Copies 2.0 removes"), the file converted again
   with the original cutover, then 2.0's facts since the cutover carried (trades, fills, movements; an order the file
   has part of gets only what it lacks) and its choices applied again (decisions, policies; groups once they ship). The
-  sync section is kept, to be reconciled again. A rebuild interrupted by a crash is put back at the next start
+  sync section is kept, to be reconciled again. An order that was open in the
+  file and went on in 2.0 keeps the parts it filled in since, each with its time, arrival and number (`V2Runtime.missingParts`):
+  a sale of several days stays on its days. A rebuild interrupted by a crash is put back at the next start
   (`recoverAside`), like a restore. Applying a review also confirms ("Looks right").
   Before the folder moves, fills a crashed client still buffered are journaled. The live tracker's `session.json` (slots, GE
   limits, session) comes along, as it does when a backup is restored. The 1.x file counts as holding what was converted from it,
