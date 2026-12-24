@@ -450,7 +450,8 @@ public class FolderCrashTest extends MultiClientFixture
 		}
 		now.addAndGet(ProfileCleanup.ASIDE_MS + 60_000);
 		w.rt.cleanUpNow().join();
-		assertTrue("its order still waits: " + folders(), folders().toString().contains(".replaced-"));
+		// the minute's look can have recorded it already, without a login
+		assertTrue("its order still waits: " + folders(), folders().toString().contains(".replaced-") || filled(w.rt, A).containsKey("in-between"));
 		w.rt.onLogin(A, name, now.addAndGet(60_000));
 		w.rt.onLogout(A);
 		settle();
