@@ -439,12 +439,6 @@ with 404, `ACCOUNT_NOT_REGISTERED` and `removed: true`. Its history here stays, 
 Tests: `aRemovedAccountIsAllowedAgain` (never sent, sent before, only pulled before; for 1, 12 and 60 hours; restarted or not),
 `everythingIsSentAgain`, `anAccountDeletedOnTheSiteByHand`, `theSiteLostItsData`.
 
-## Results no writer wrote yet
-
-What this PC derives while another PC has the lease isn't journaled: the other one writes it. When that one is gone, this PC takes the
-lease and writes them. The engine's saved state says which items wait (`SyncRoles.saveWaiting`), so closing RuneLite in between
-loses nothing (`closedBeforeTheLeaseWasFree`).
-
 ## Held accounts never write (M3)
 
 An account whose pulled records are held (this PC can't apply them yet) is never made the writer, even if its journal

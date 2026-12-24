@@ -266,6 +266,9 @@ public class CloudAccountTest
 		status = status.toBuilder().accounts(Collections.singletonMap("7", SyncV2Status.AccountState.REMOVED)).build();
 		assertEquals(Collections.emptyList(), cloud.cloud().getOthersAccounts());
 		assertEquals(Collections.singletonList("Pak hem"), cloud.cloud().getRemovedAccounts());
+		status = status.toBuilder().accounts(Collections.singletonMap("7", SyncV2Status.AccountState.VANISHED)).build();
+		assertEquals(Collections.emptyList(), cloud.cloud().getRemovedAccounts());
+		assertEquals(Collections.singletonList("Pak hem"), cloud.cloud().getVanishedAccounts());
 
 		cloud.set(Option.SYNC_TRADES, false);
 		assertEquals(CloudSnapshot.Sync.OFF, cloud.cloud().getSync());
