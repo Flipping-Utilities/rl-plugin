@@ -441,8 +441,8 @@ public final class LedgerSync implements SyncLedger
 		boolean full;
 		/** The current account has lines of this phase not done. */
 		boolean accountBlocked;
-		/** The current account has a result to send: which ones this PC voided itself has to be known ({@link #scanMonths}). */
-		boolean needsVoids;
+		/** The current account has results or lots to send: which are voided or have a newer version has to be known ({@link #scanMonths}). */
+		boolean needsHashes;
 
 		Scan(boolean derivedPhase, Set<String> only)
 		{
@@ -461,7 +461,7 @@ public final class LedgerSync implements SyncLedger
 		{
 			account++;
 			accountBlocked = false;
-			needsVoids = false;
+			needsHashes = false;
 			month = 0;
 			resume = -1;
 			blocked = -1;
@@ -540,7 +540,7 @@ public final class LedgerSync implements SyncLedger
 				scan.nextAccount();
 				continue;
 			}
-			if (scan.needsVoids && !hashesOf(hash, a, deadline).complete)
+			if (scan.needsHashes && !hashesOf(hash, a, deadline).complete)
 			{
 				return true; // read on in the next slice
 			}
@@ -604,7 +604,7 @@ public final class LedgerSync implements SyncLedger
 		JsonObject derivedCursors = cursors(section, PUSHED_DERIVED);
 		Set<Long> dead = runtime.ledgerStore().dead(hash);
 		Set<Long> done = scan.derivedPhase ? s.acked : s.answered;
-		Hashes h = scan.needsVoids ? hashes.get(hash) : null;
+		Hashes h = scan.needsHashes ? hashes.get(hash) : null;
 		List<Long> gone = new ArrayList<>();
 		List<YearMonth> months = a.store.months();
 		for (; scan.month < months.size(); scan.nextMonth())
@@ -655,9 +655,9 @@ public final class LedgerSync implements SyncLedger
 					return;
 				}
 				boolean result = r instanceof TransactionRecord && !fly.contains(p);
-				if (result && h == null)
+				if ((result || (engineLot(r) && !fly.contains(p))) && h == null)
 				{
-					scan.needsVoids = true;
+					scan.needsHashes = true;
 					stoppedAt[0] = off;
 					throw AccountStore.StopScan.INSTANCE;
 				}
@@ -666,6 +666,11 @@ public final class LedgerSync implements SyncLedger
 					// made and voided before it went up: it would only be in the way of what came after it. The void goes, in case an
 					// answer was lost and the site has it
 					gone.add(p);
+					return;
+				}
+				JournalEntry up = newest(en, h);
+				if (up == null)
+				{
 					return;
 				}
 				if (siteSchema < PRODUCTS_SCHEMA && needsProducts(r))
@@ -688,7 +693,7 @@ public final class LedgerSync implements SyncLedger
 					stoppedAt[0] = off;
 					throw AccountStore.StopScan.INSTANCE;
 				}
-				out.add(outgoing(hash, en));
+				out.add(outgoing(hash, up, p));
 			});
 			if (!gone.isEmpty())
 			{
@@ -753,6 +758,7 @@ public final class LedgerSync implements SyncLedger
 		}
 		Hashes h = derivedPhase ? hashesOf(hash, a, Long.MAX_VALUE) : null;
 		List<Long> gone = new ArrayList<>();
+		List<Long> done = new ArrayList<>();
 		Map<YearMonth, Set<Long>> due = new TreeMap<>();
 		for (Map.Entry<Long, long[]> e : s.retry.entrySet())
 		{
@@ -775,9 +781,13 @@ public final class LedgerSync implements SyncLedger
 					{
 						gone.add(en.getPosition()); // the site refused it, and it was voided here since: only the void still matters
 					}
+					else if (derivedPhase && newest(en, h) == null)
+					{
+						done.add(en.getPosition());
+					}
 					else if (out.size() < max && derivedPhase == derived(en.getRecord()))
 					{
-						out.add(outgoing(hash, en));
+						out.add(outgoing(hash, derivedPhase ? newest(en, h) : en, en.getPosition()));
 					}
 					if (--left[0] == 0)
 					{
@@ -790,6 +800,12 @@ public final class LedgerSync implements SyncLedger
 		{
 			runtime.ledgerStore().markDead(hash, gone);
 			gone.forEach(s.retry::remove);
+			s.dirty = true;
+		}
+		for (long p : done)
+		{
+			s.retry.remove(p);
+			s.acked.add(p);
 			s.dirty = true;
 		}
 	}
@@ -897,7 +913,34 @@ public final class LedgerSync implements SyncLedger
 
 	private static Outgoing outgoing(String hash, JournalEntry en)
 	{
-		return new Outgoing(hash, LatestEdits.dated(en.getRecord()), en.getPosition(), en.getArrivedAt(), en.getItems());
+		return outgoing(hash, en, en.getPosition());
+	}
+
+	/** @param token the position the answer is for: that of an older version of the same lot, or the line's own */
+	private static Outgoing outgoing(String hash, JournalEntry en, long token)
+	{
+		return new Outgoing(hash, LatestEdits.dated(en.getRecord()), token, en.getArrivedAt(), en.getItems());
+	}
+
+	/** A lot the engine made (a recipe's, the leg of a transfer): written again under its id when it changes. */
+	private static boolean engineLot(LedgerRecord r)
+	{
+		return r instanceof MovementRecord && ((MovementRecord) r).getOrigin() == Origin.ENGINE;
+	}
+
+	/**
+	 * What goes up for a line: the line, but the newest version of a lot in place of an older one, null when that came from the site.
+	 * The site keeps the version its writer sent last, whatever its time of edit. After a push whose answer was lost, the pull brings
+	 * the newest only: an older one that then went up alone would replace it.
+	 */
+	private static JournalEntry newest(JournalEntry en, Hashes h)
+	{
+		if (h == null || !engineLot(en.getRecord()))
+		{
+			return en;
+		}
+		JournalEntry n = h.lots.get(((MovementRecord) en.getRecord()).getId());
+		return n == null || n.getPosition() == en.getPosition() ? en : n.isRemote() ? null : n;
 	}
 
 	/** A recipe that makes several items: a site of an older format cuts them out of the choice, and refuses its result. */
@@ -2876,6 +2919,10 @@ public final class LedgerSync implements SyncLedger
 						hh.siteVoids.add(StoredRecord.of(en.getArrivedAt(), new int[0], r));
 					}
 				}
+				if (engineLot(r))
+				{
+					hh.lots.put(((MovementRecord) r).getId(), en);
+				}
 				hh.items.resolve(r);
 				if (!en.isRemote() && derived(r) && JournalLines.offsetOf(p) >= derivedCursor)
 				{
@@ -2917,6 +2964,8 @@ public final class LedgerSync implements SyncLedger
 		final Map<Long, int[]> severalItems = new HashMap<>();
 		/** Voids the site made, until they were looked at ({@link #keepLatestEdits}). */
 		final List<StoredRecord> siteVoids = new ArrayList<>();
+		/** The newest line of every lot the engine made ({@link LedgerSync#newest}). */
+		final Map<String, JournalEntry> lots = new HashMap<>();
 		/** This PC's choices, and results and lots, of recipes with several products ({@link LedgerSync#needsProducts}). */
 		final Set<Long> ownChoices = new HashSet<>();
 		final Set<Long> ownProducts = new HashSet<>();

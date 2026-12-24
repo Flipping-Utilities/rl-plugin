@@ -147,6 +147,15 @@ changing those. Rules (`LatestEdits`, `LedgerSync.keepLatestEdits`, before the p
   the site's voids filed under their items. The results follow, here and on the site, by a normal sync.
 - **Check.** Once per folder (`verified`), when this PC writes the account: the saved results add up to what is shown, and cover every
   unit sold but those listed as missing a purchase. If not, the account is calculated again, and the log says so.
+- **The last version of a lot.** The lots recipes make (and the legs of transfers) are written again under their id when they change. The
+  site keeps the version the account's writer sent last, whatever its time of edit. So where an older version is due, the newest goes up
+  (`LedgerSync.newest`): after a lost answer the pull acknowledges the newest line only, and the older one alone would replace it.
+- **Made and voided before it went up.** Such a result isn't sent. Its void is, in case an answer was lost and the site has it. The site
+  answers `UNKNOWN_TRANSACTION` when it never had the result, and the void is dropped: the plugin relies on that code.
+- **Which results stand.** Only the account's writer replaces results, and what it calculates follows from the trades, fills and choices
+  alone. PCs with the same `ENGINE_VERSION` agree after one recalculation, whoever writes next. Until then a sale that found its
+  purchases in two steps can be two results where that happened and one where the account was calculated in one go: one flip more or
+  fewer, with the same units and profit. A PC whose plugin has an older engine version can bring its own results back when it writes.
 
 **Recipes with several products** (a set taken apart: `co`, records.md 6.3) need record format 2 on the site (`schema` of its hello). An
 older site cuts them out of the choice and refuses the result. Until the hello says 2, the choice, its result, the lots it makes and
@@ -184,8 +193,9 @@ of the account's site lease (`POST lease`) once its pull reached the lease's `ac
 
 ## One round
 
-1. `hello` once per session. Every request carries `X-FU-Client` (plugin version) and `X-FU-Protocol` (2). A site
-   that doesn't speak protocol 2 (`protocols`, else `protocol`), whose `minClient` is above this version (enforced from
+1. `hello` once per session. Every request carries `X-FU-Client` (plugin version) and `X-FU-Protocol` (2, 3). Protocol 3 has
+   the requests of 2, and tells the site that this plugin keeps the rules above. A site
+   that speaks neither (`protocols`, else `protocol`), whose `minClient` is above this version (enforced from
    plugin 2.x on), or that answers 426 / `CLIENT_TOO_OLD` / `UPGRADE_REQUIRED` is `INCOMPATIBLE` for an hour (local
    mode). `lease.ttlMs` sets how long offline lasts before local mode. On `resync` (the site
    has less than this PC saw) the cursor goes back to 0 and every line is queued again (`resendAll`).
@@ -470,6 +480,12 @@ Checked against prices.osrs.cloud `origin/main` (2026-12-22): v2-only clients ne
   `aSwapTriedAgainOrUndoneIsPulledAgain`,
   `aBackupFromBeforeItsLinesWentUp`, `aLargeHistoryIsPulledAgain` (prints time, requests, memory), and in `SyncV2EngineTest` the
   failing, capped and lost pulls.
+  An account the site knows from 1.x: `firstSignInOfAnAccountTheSiteKnowsFrom1x`, `anAccountDamagedByAnOlderPluginHeals`,
+  `recipesWithSeveralProductsWaitForTheSite`, `aVoidOfTheSiteHoldsInARecalculation`, `anOfferIsRecordedWhileItSyncs`, and
+  `aSiteThatWantsANewerPlugin` (426). Recipes: `aSetBoughtEarlierTurnsUpAfterAPieceWasSold`,
+  `theLastVersionOfALotStandsAfterALostAnswer`, `aRecipeWithALeftoverChosenOnTheOtherPc`, and `randomRecipesOnTwoPcs`: random play on
+  two PCs with lost answers, restarts and a lease that moves while a PC is away, then each PC calculates everything again in turn
+  (`-Dv2.recipes.runs=`, `-Dv2.recipes.seeds=`).
   WP4: `signedOutAtStartThenSignsIn` (no follow mode until a sign-in, then the lease holder's results stand) and
   `aTradePushedBy1xReachesA2xPcThroughTheV2Pull` (fake site only).
   `SYNC_V2_PULL_CORPUS=<name>` picks the large pull's corpus; `-PtestHeap=10g` raises the test heap for Novitas.
