@@ -141,6 +141,8 @@ public class DataScreen extends Screen
 	private final Part oldName = new Part(new SettingRow("1.x history of an old name", "", () -> toggle(this.oldName)));
 	private DataSnapshot.Account oldNameShown;
 	private String oldNameWait;
+	/** The file it asks about, null: it shows the list. */
+	private String oldNamePicked;
 	/** The account another page asked it for: it unfolds once that one is read. */
 	private String oldNameAsked;
 	private final Stack rare = new Stack(2);
@@ -218,6 +220,10 @@ public class DataScreen extends Screen
 
 	private void closeCards()
 	{
+		if (oldNamePicked != null)
+		{
+			pickOldName(oldNameShown, oldNameWait); // the list, the next time it opens
+		}
 		for (Part p : parts)
 		{
 			p.fold(true);
@@ -240,6 +246,11 @@ public class DataScreen extends Screen
 	{
 		closeCards();
 		p.fold(false);
+		scrollTo(p);
+	}
+
+	private void scrollTo(Part p)
+	{
 		revalidate();
 		repaint();
 		SwingUtilities.invokeLater(() -> p.scrollRectToVisible(new Rectangle(0, 0, p.getWidth(), p.getHeight())));
@@ -554,7 +565,14 @@ public class DataScreen extends Screen
 		}
 		oldNameShown = a;
 		oldNameWait = wait;
-		if (a.getOldName() == null)
+		// what the files hold comes in while the question is open: it stays
+		DataSnapshot.OldName asked = !oldName.isOpen() ? null
+			: a.getOldNames().stream().filter(o -> o.getFile().equals(oldNamePicked)).findFirst().orElse(null);
+		if (a.getOldName() == null && asked != null)
+		{
+			askTakeOver(a, asked, wait);
+		}
+		else if (a.getOldName() == null)
 		{
 			pickOldName(a, wait);
 		}
@@ -567,13 +585,18 @@ public class DataScreen extends Screen
 	private void pickOldName(DataSnapshot.Account a, String wait)
 	{
 		String name = a.getRef().getDisplayName();
+		oldNamePicked = null;
 		oldName.clear();
 		oldName.card.add(WrapText.small("Which of these was " + name + " before?", Theme.TEXT));
 		Stack list = new Stack(0);
 		oldName.card.add(list);
 		for (DataSnapshot.OldName o : a.getOldNames())
 		{
-			FlatButton link = FlatButton.link(o.getName(), () -> askTakeOver(a, o)).alignLeft();
+			FlatButton link = FlatButton.link(o.getName(), () ->
+			{
+				askTakeOver(a, o, null);
+				scrollTo(oldName);
+			}).alignLeft();
 			link.disabled(wait);
 			JPanel line = Ui.row(link, null, Txt.small(o.isWasTakenOut() ? "taken out before" : holds(o), Theme.LIGHT), 6);
 			line.setPreferredSize(new Dimension(0, 24));
@@ -584,29 +607,40 @@ public class DataScreen extends Screen
 
 	private static String holds(DataSnapshot.OldName o)
 	{
-		return o.getOffers() == 0 ? "" : UiFormat.plural(o.getOffers(), "offer", "offers") + (o.getSinceYear() == 0 ? "" : " since " + o.getSinceYear());
+		return !o.isRead() ? "being read" : UiFormat.plural(o.getOffers(), "offer", "offers") + (o.getFirstYear() == 0 ? "" : " since " + o.getFirstYear());
 	}
 
-	private void askTakeOver(DataSnapshot.Account a, DataSnapshot.OldName o)
+	/** Everything there is to tell whose it is: it may not be possible to take it out again. */
+	private void askTakeOver(DataSnapshot.Account a, DataSnapshot.OldName o, String wait)
 	{
 		String name = a.getRef().getDisplayName();
+		CloudSnapshot cloud = ctl.sources().getCloud().cloud();
+		boolean stays = !a.isOldNameUndo() || cloud.signedIn() && cloud.isSyncTrades();
+		oldNamePicked = o.getFile();
 		oldName.clear();
 		oldName.card.add(WrapText.small("Is " + o.getName() + " the old name of " + name + "?", Theme.TEXT));
-		CloudSnapshot cloud = ctl.sources().getCloud().cloud();
-		boolean goes = cloud.signedIn() && cloud.isSyncTrades();
-		oldName.card.add(WrapText.small("Its 1.x history is added to " + name + ".", Theme.LIGHT));
-		oldName.card.add(WrapText.small(goes ? "Be sure: it then goes to osrs.cloud, and can't be taken out again."
-			: "You can take it out again here, until it is on osrs.cloud.", goes ? Theme.WARN : Theme.LIGHT));
+		String years = o.getFirstYear() == 0 ? "" : o.getFirstYear() == o.getLastYear() ? ", " + o.getFirstYear() : ", " + o.getFirstYear() + " to " + o.getLastYear();
+		oldName.card.add(new Stack(2).with(fact("1.x file", Txt.small(o.getFile(), Theme.TEXT)),
+			fact("Offers", Txt.small(o.isRead() ? UiFormat.exact(o.getOffers()) + years : "being read", Theme.TEXT)),
+			fact("Profit in 1.x", o.isRead() ? Txt.small(UiFormat.signedGp(o.getProfit()), Theme.profit(o.getProfit())) : Txt.small("being read", Theme.TEXT)),
+			fact("Will be added to", Txt.small(name, Theme.TEXT))));
+		oldName.card.add(WrapText.small(!a.isOldNameUndo() ? "Be sure: it can't be taken out again."
+			: stays ? "Be sure: it then goes to osrs.cloud, and can't be taken out again."
+			: "You can take it out again here, until it is on osrs.cloud.", stays ? Theme.WARN : Theme.LIGHT));
 		oldName.card.add(Ui.buttons(FlatButton.primary("Yes, add it", () ->
 		{
 			closeAll();
 			act(oldName.row, "Adding the history…", () -> source().takeOver(a.getRef().getId(), o.getFile()));
-		}), FlatButton.outline("No", () ->
+		}).disabled(wait != null ? wait : o.isRead() ? null : "2.0 is still reading the file"), FlatButton.outline("No", () ->
 		{
 			pickOldName(a, null);
 			revalidate();
 		})));
-		open(oldName);
+	}
+
+	private static JComponent fact(String label, Txt value)
+	{
+		return Ui.row(Txt.small(label, Theme.LIGHT), null, value, 6);
 	}
 
 	private void askGiveBack(DataSnapshot.Account a, String wait)

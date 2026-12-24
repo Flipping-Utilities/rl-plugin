@@ -53,6 +53,8 @@ public final class Claims
 		Integer orders;
 		/** Year of its first offer (UTC), null while that isn't known or there is none. */
 		Integer firstYear;
+		/** Of its last one. */
+		Integer lastYear;
 		/** The all-time profit 1.x showed, null while it isn't read yet. */
 		Long allTimeProfit;
 		/** Accounts it was given to and taken from again: never offered to those without asking. */
@@ -94,10 +96,15 @@ public final class Claims
 			notOf = notOf == null ? read(profile) : notOf;
 			MigrationStatus.Found f = s.getFound();
 			out.add(new Claimable(s.getV1File(), s.getDisplayName(), f == null ? null : (Integer) f.getOffers(),
-				f == null || f.getSince() <= 0 ? null : (Integer) Instant.ofEpochMilli(f.getSince()).atOffset(ZoneOffset.UTC).getYear(),
+				f == null ? null : year(f.getSince()), f == null ? null : year(f.getUntil()),
 				f == null ? null : (Long) f.getV1AllTime(), notOf(notOf, s.getV1File())));
 		}
 		return Collections.unmodifiableList(out);
+	}
+
+	private static Integer year(long at)
+	{
+		return at <= 0 ? null : (Integer) Instant.ofEpochMilli(at).atOffset(ZoneOffset.UTC).getYear();
 	}
 
 	/** The file waits for its account's login. (One of a name that has a new holder is a linked account's: never here.) */

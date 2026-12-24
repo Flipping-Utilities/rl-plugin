@@ -46,6 +46,8 @@ public class DataSnapshot
 		String oldName;
 		/** Why that history can't be taken out any more, as a sentence; null: it can. */
 		String oldNameStays;
+		/** One that is added can be taken out again, at least until it is on osrs.cloud. */
+		boolean oldNameUndo;
 		/** 1.x histories nobody logged in to: one of them can be this account's, from before its name changed. */
 		@Builder.Default
 		List<OldName> oldNames = Collections.emptyList();
@@ -53,13 +55,19 @@ public class DataSnapshot
 
 	/** A 1.x history that waits for its account. */
 	@Value
+	@Builder
 	public static class OldName
 	{
 		String file;
 		String name;
-		/** 0 while it isn't read yet. */
+		/** What it holds is known: the player can tell whose it is. */
+		boolean read;
 		int offers;
-		int sinceYear;
+		/** Of its first and its last offer; 0: it has none. */
+		int firstYear;
+		int lastYear;
+		/** All time, as 1.x showed it. */
+		long profit;
 		/** This account had it, and gave it back. */
 		boolean wasTakenOut;
 	}

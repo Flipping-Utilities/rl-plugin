@@ -8,6 +8,7 @@ import com.flippingutilities.v2.ui.components.Txt;
 import com.flippingutilities.v2.ui.model.CloudSnapshot;
 import com.flippingutilities.v2.ui.model.DataSnapshot;
 import com.flippingutilities.v2.ui.model.RestoreCheck;
+import com.flippingutilities.v2.ui.sample.SampleData;
 import com.flippingutilities.v2.ui.sample.SampleSidebarData;
 import java.awt.Component;
 import java.awt.Container;
@@ -278,15 +279,31 @@ public class SettingsPagesTest
 			SettingsRenders.Run r = opened();
 			DataScreen s = r.data();
 			assertFalse("nothing waits: no question", s.oldNameRow().getParent().isVisible());
-			r.data.oldNames = Collections.singletonList(new DataSnapshot.OldName("Old name.json", "Old name", 100, 2021, false));
+			r.data.oldNames = Collections.singletonList(DataSnapshot.OldName.builder().file("Old name.json").name("Old name").build());
 			s.refresh();
 			s.oldNameRow().press();
 			button(s.oldNameCard(), "Old name").doClick();
+			assertFalse("nobody can tell whose it is yet", button(s.oldNameCard(), "Yes, add it").isEnabled());
+			r.data.oldNames = Collections.singletonList(SampleData.oldName("Old name", 1_234, 2021, 2025, -5_600_000));
+			s.refresh();
+			for (String fact : new String[]{"Is Old name the old name of Novitas?", "Old name.json", "1,234, 2021 to 2025", "-5.60M", "Will be added to\nNovitas"})
+			{
+				assertTrue(fact + " in the question that stayed open:\n" + text(s.oldNameCard()), text(s.oldNameCard()).contains(fact));
+			}
+			assertTrue(button(s.oldNameCard(), "Yes, add it").isEnabled());
 			assertTrue(text(s.oldNameCard()), text(s.oldNameCard()).contains("You can take it out again here, until it is on osrs.cloud."));
 			button(s.oldNameCard(), "No").doClick();
 			r.cloud.signedIn(CloudSnapshot.Sync.SYNCED);
 			button(s.oldNameCard(), "Old name").doClick();
 			assertTrue(text(s.oldNameCard()), text(s.oldNameCard()).contains("it then goes to osrs.cloud, and can't be taken out again."));
+			s.oldNameRow().press();
+			s.oldNameRow().press();
+			assertTrue("closed and opened: the list again", text(s.oldNameCard()).contains("Which of these"));
+			r.cloud.signedIn(CloudSnapshot.Sync.OFF);
+			r.data.oldNameUndo = false;
+			s.refresh();
+			button(s.oldNameCard(), "Old name").doClick();
+			assertTrue(text(s.oldNameCard()), text(s.oldNameCard()).contains("Be sure: it can't be taken out again."));
 			assertTrue("nothing yet", r.data.calls.isEmpty());
 			button(s.oldNameCard(), "Yes, add it").doClick();
 			assertEquals("takeOver " + SampleSidebarData.NOVITAS + " Old name.json", r.data.calls.get(0));

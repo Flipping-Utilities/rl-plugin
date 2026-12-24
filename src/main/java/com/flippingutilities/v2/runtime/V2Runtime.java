@@ -4240,7 +4240,7 @@ public final class V2Runtime implements AutoCloseable
 			Migrator.Baseline base = baselines.computeIfAbsent(file, f -> load(f));
 			int orders = base.getResult().getOrders();
 			publish(file, statuses.get(file).running(0, 0, orders)
-				.withFound(new MigrationStatus.Found(orders, base.getSince(), base.getResult().getAllTime())));
+				.withFound(new MigrationStatus.Found(orders, base.getSince(), base.getUntil(), base.getResult().getAllTime())));
 			MigrationPreview preview = MigrationPolicy.small(orders) ? null : preview(file, base);
 			MigrationMode mode = MigrationPolicy.defaultMode(orders, preview);
 			OldStock.Plan old = OldStock.Plan.of(OldStock.Answer.LATER);

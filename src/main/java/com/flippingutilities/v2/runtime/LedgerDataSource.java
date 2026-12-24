@@ -50,6 +50,9 @@ public final class LedgerDataSource implements DataSource
 	private final AccountDirectory directory;
 	private final IntFunction<String> itemNames;
 
+	/** Whether a history that was added under an old name can be taken out again: false leaves that out everywhere. */
+	private static final boolean UNDO_CLAIMS = true;
+
 	/** @param itemNames an item's name for the spreadsheet, null when unknown */
 	public LedgerDataSource(Supplier<V2Runtime> runtimes, AccountDirectory directory, IntFunction<String> itemNames)
 	{
@@ -94,15 +97,22 @@ public final class LedgerDataSource implements DataSource
 		return DataSnapshot.Account.builder().ref(ref).recorded(recorded).backups(recorded ? backups(r, ref.getId()) : Collections.emptyList())
 			.v1(v1).v1File(v1File == null ? ref.getDisplayName() + ".json" : v1File).canReview(recorded && v1File != null && (there || packed))
 			.deleteBlocked(deleteBlocked(r, ref, s)).v1Deletable(recorded && there && !packed)
-			.oldName(recorded ? s == null ? null : s.getTakenFrom() : null).oldNames(recorded && !packed ? oldNames(r, ref.getId()) : Collections.emptyList()).build();
+			.oldName(recorded && s != null ? s.getTakenFrom() : null).oldNameUndo(UNDO_CLAIMS)
+			.oldNameStays(UNDO_CLAIMS ? null : "This version can't take it out again.").oldNames(recorded && !packed ? oldNames(r, ref.getId()) : Collections.emptyList()).build();
 	}
 
 	private static List<DataSnapshot.OldName> oldNames(V2Runtime r, String hash)
 	{
-		return r.claimable().stream().map(c -> new DataSnapshot.OldName(c.getFile(), c.getDisplayName(), c.getOrders() == null ? 0 : c.getOrders(),
-				c.getFirstYear() == null ? 0 : c.getFirstYear(), c.getNotOf().contains(hash)))
+		return r.claimable().stream().map(c -> DataSnapshot.OldName.builder().file(c.getFile()).name(c.getDisplayName()).read(c.getOrders() != null)
+				.offers(or0(c.getOrders())).firstYear(or0(c.getFirstYear())).lastYear(or0(c.getLastYear()))
+				.profit(c.getAllTimeProfit() == null ? 0 : c.getAllTimeProfit()).wasTakenOut(c.getNotOf().contains(hash)).build())
 			.sorted(Comparator.comparing(DataSnapshot.OldName::isWasTakenOut).thenComparing(DataSnapshot.OldName::getName, String.CASE_INSENSITIVE_ORDER))
 			.collect(Collectors.toList());
+	}
+
+	private static int or0(Integer n)
+	{
+		return n == null ? 0 : n;
 	}
 
 	private static List<DataSnapshot.Backup> backups(V2Runtime r, String hash)
@@ -315,7 +325,8 @@ public final class LedgerDataSource implements DataSource
 			String old = r.claimable().stream().filter(c -> c.getFile().equals(file)).map(Claims.Claimable::getDisplayName).findFirst()
 				.orElse(file.replaceFirst("\\.json$", ""));
 			r.claim(file, accountId, name).join();
-			return ActionResult.done(old + "'s 1.x history is in " + name + " now", () -> undoing(() -> running().unclaim(accountId).join()));
+			return ActionResult.done(old + "'s 1.x history is in " + name + " now",
+				UNDO_CLAIMS ? () -> undoing(() -> running().unclaim(accountId).join()) : null);
 		});
 	}
 

@@ -305,7 +305,7 @@ public class FirstStartTest
 		String t = shown();
 		has(t, "Which of these was " + ME + " before?", "[Old name]", "100 offers since", "[Pak hem]");
 		press("Old name");
-		has(shown(), "Is Old name the old name of " + ME + "?", "You can take it out again here, until it is on osrs.cloud.");
+		has(shown(), "Is Old name the old name of " + ME + "?", "Old name.json", "100, 2024 to 2026", "Profit in 1.x", "You can take it out again here, until it is on osrs.cloud.");
 		assertNull("asked first", taken());
 		press("No");
 		has(shown(), "Which of these was");

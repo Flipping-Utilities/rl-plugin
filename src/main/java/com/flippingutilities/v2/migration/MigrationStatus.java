@@ -40,6 +40,8 @@ public class MigrationStatus
 		int offers;
 		/** When its first offer was, epoch ms; 0 when it has none. */
 		long since;
+		/** When its last one was; 0 when it has none. */
+		long until;
 		/** The all-time profit 1.x showed. */
 		long v1AllTime;
 	}

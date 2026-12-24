@@ -21,6 +21,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.LongStream;
 import lombok.Value;
 import net.runelite.client.util.Filepath;
 
@@ -159,8 +160,19 @@ public final class V1Baseline
 	/** When the first offer of the file was, epoch ms; 0 when it has none. */
 	static long since(AccountData data)
 	{
+		return times(data).min().orElse(0);
+	}
+
+	/** When its last one was, 0 when it has none. */
+	static long until(AccountData data)
+	{
+		return times(data).max().orElse(0);
+	}
+
+	private static LongStream times(AccountData data)
+	{
 		return data.getTrades().stream().flatMap(i -> i.getHistory().getCompressedOfferEvents().stream())
-			.filter(o -> o.getTime() != null).mapToLong(o -> o.getTime().toEpochMilli()).filter(t -> t > 0).min().orElse(0);
+			.filter(o -> o.getTime() != null).mapToLong(o -> o.getTime().toEpochMilli()).filter(t -> t > 0);
 	}
 
 	static void hydrate(AccountData data)
