@@ -3,6 +3,7 @@ package com.flippingutilities.v2.runtime;
 import com.flippingutilities.v2.ledger.LedgerEngine;
 import com.flippingutilities.v2.ledger.LiveTransactions;
 import com.flippingutilities.v2.ledger.StoredRecord;
+import com.flippingutilities.v2.migration.MigrationMode;
 import com.flippingutilities.v2.model.AccountRecord;
 import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.FillRecord;
@@ -16,6 +17,7 @@ import com.flippingutilities.v2.model.RecordCodec;
 import com.flippingutilities.v2.model.SuggestionRecord;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TransactionRecord;
+import com.flippingutilities.v2.model.TxKind;
 import com.flippingutilities.v2.model.VoidRecord;
 import com.flippingutilities.v2.storage.AccountStore;
 import com.flippingutilities.v2.storage.JournalEntry;
@@ -891,6 +893,12 @@ public final class LedgerSync implements SyncLedger
 			setRegistered(a);
 		}
 		return found[0];
+	}
+
+	/** The site has this account, with the way its past counts: a rebuild in another mode is undone by the next pull. */
+	static boolean siteHas(com.flippingutilities.v2.storage.AccountState state)
+	{
+		return registered(state.section(SECTION));
 	}
 
 	private static boolean registered(JsonObject section)
@@ -2596,6 +2604,11 @@ public final class LedgerSync implements SyncLedger
 		/** Units of the site's live results, per source ref (then of this PC's results that stay too). */
 		final Map<String, List<long[]>> claimed = new HashMap<>();
 		final Set<String> remoteTxIds = new HashSet<>();
+		/** The cutover of this PC's own upgrade. */
+		Long ownFz;
+		/** The site has flips or recipes as 1.x counted them; old stock an upgrade closed. */
+		boolean remoteKept;
+		boolean remoteClosed;
 		/** The site's results not voided (so far): every one holds its units, 2.0 ones included (N1). */
 		final Map<String, TransactionRecord> remoteLive = new HashMap<>();
 		final Set<String> remoteVoided = new HashSet<>();
@@ -2612,7 +2625,9 @@ public final class LedgerSync implements SyncLedger
 	 * <li>Its account record: dropped, the site's stands (its freeze cutover above all: a later one would freeze the other
 	 * PC's 2.0 results).</li>
 	 * <li>Its 1.x results sold at or after the site's cutover, or all of them when the site has none: dropped, 2.0 matches
-	 * those sales (they aren't frozen).</li>
+	 * those sales (they aren't frozen). Not those of the upgrade the site has, made again by a rebuild (the same cutover): the pull
+	 * skipped the site's copies of them, and old stock is closed at that very moment.</li>
+	 * <li>Its 1.x flips and recipes when the past counts from zero on the site (only old stock closed there): dropped.</li>
 	 * <li>A 1.x result under an id the site has (the same sale, from the shared part of both files): dropped, the site's
 	 * counts.</li>
 	 * <li>A 1.x result on units the site's results already use (both files sold the same stock after they diverged, or a
@@ -2652,11 +2667,15 @@ public final class LedgerSync implements SyncLedger
 		Map<Long, TransactionRecord> overlapping = new LinkedHashMap<>();
 		List<Long> drop = new ArrayList<>();
 		int onNoLot = 0;
+		boolean fresh = false;
 		if (sv.remoteAcct)
 		{
 			drop.addAll(sv.ownAcct);
 			Set<String> ids = new HashSet<>();
 			sv.ownLegacy.values().forEach(e -> ids.add(((TransactionRecord) e.getRecord()).getId()));
+			// the same upgrade once more, by a rebuild: what it made then is what it made now
+			boolean again = sv.siteFz != null && sv.siteFz.equals(sv.ownFz);
+			fresh = !again && sv.siteFz != null && sv.remoteClosed && !sv.remoteKept;
 			for (Map.Entry<Long, JournalEntry> e : sv.ownLegacy.entrySet())
 			{
 				TransactionRecord x = (TransactionRecord) e.getValue().getRecord();
@@ -2664,7 +2683,7 @@ public final class LedgerSync implements SyncLedger
 				{
 					drop.add(e.getKey()); // moved, and stopped before the one it was moved from died: once more
 				}
-				else if (sv.siteFz == null || x.getClosedAt() >= sv.siteFz || sv.remoteTxIds.contains(x.getId()))
+				else if (sv.siteFz == null || !again && x.getClosedAt() >= sv.siteFz || fresh && !closed(x) || sv.remoteTxIds.contains(x.getId()))
 				{
 					drop.add(e.getKey());
 				}
@@ -2717,6 +2736,7 @@ public final class LedgerSync implements SyncLedger
 			moved.add(StoredRecord.of(en.getArrivedAt(), en.getItems(), x));
 		}
 		int noLots = onNoLot;
+		boolean kept = sv.remoteKept || !fresh && sv.ownLegacy.values().stream().anyMatch(e -> !closed((TransactionRecord) e.getRecord()));
 		int[] counts = runtime.read(() ->
 		{
 			AccountRuntime a = writable(hash);
@@ -2748,6 +2768,11 @@ public final class LedgerSync implements SyncLedger
 				}
 			}
 			a.store.state().section(SECTION).addProperty(RECONCILED, true);
+			if (sv.remoteAcct)
+			{
+				// the past counts as the site has it, whatever this PC's upgrade chose
+				runtime.countsLike(a, sv.siteFz == null ? MigrationMode.RECALC : kept ? MigrationMode.HYBRID : MigrationMode.FRESH);
+			}
 			a.store.saveState();
 			return new int[]{drop.size()};
 		}).join();
@@ -2770,6 +2795,12 @@ public final class LedgerSync implements SyncLedger
 			startWriting(hash);
 		}
 		return true;
+	}
+
+	/** Old stock an upgrade closed, not a sale or recipe as 1.x counted it. */
+	private static boolean closed(TransactionRecord x)
+	{
+		return x.getType() == TxKind.WRITEOFF;
 	}
 
 	/**
@@ -2826,6 +2857,7 @@ public final class LedgerSync implements SyncLedger
 					else
 					{
 						sv.ownAcct.add(p);
+						sv.ownFz = ((AccountRecord) r).getFrozenBefore();
 					}
 				}
 				else if (r instanceof TransactionRecord)
@@ -2834,6 +2866,8 @@ public final class LedgerSync implements SyncLedger
 					if (en.isRemote())
 					{
 						sv.remoteTxIds.add(x.getId());
+						sv.remoteKept |= x.getMethod() == Method.LEGACY && !closed(x);
+						sv.remoteClosed |= x.getMethod() == Method.LEGACY && closed(x);
 						if (!sv.remoteVoided.contains(x.getId()))
 						{
 							sv.remoteLive.put(x.getId(), x);

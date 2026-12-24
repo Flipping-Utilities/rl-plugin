@@ -5018,7 +5018,8 @@ public final class V2Runtime implements AutoCloseable
 		if (s.isOpen() && s.getAccountHash() != null
 			&& (s.getState() == MigrationStatus.State.REVIEW || s.getState() == MigrationStatus.State.FAILED))
 		{
-			rebuild(s.getAccountHash(), mode, carry, oldStock).whenComplete((v, e) ->
+			// another way would be undone by the next pull
+			rebuild(s.getAccountHash(), s.isOnSite() && s.getMode() != null ? s.getMode() : mode, carry, oldStock).whenComplete((v, e) ->
 			{
 				if (e != null)
 				{
@@ -6418,10 +6419,18 @@ public final class V2Runtime implements AutoCloseable
 		{
 			s = s.withFound(was.getFound());
 		}
+		s = s.withOnSite(engine.isSyncFollow() && LedgerSync.siteHas(a.store.state()));
 		statuses.entrySet().removeIf(e -> !e.getKey().equals(key) && a.hash.equals(e.getValue().getAccountHash())
 			&& e.getValue().isOpen());
 		statuses.put(key, s);
 		changed();
+	}
+
+	/** Sync: the account's past counts the way the site has it, not the way its upgrade here chose. Ledger thread. */
+	void countsLike(AccountRuntime a, MigrationMode mode)
+	{
+		a.store.state().section("migration").addProperty(Migrator.MODE, mode.wire());
+		publishUpgraded(a);
 	}
 
 	void publish(String file, MigrationStatus s)

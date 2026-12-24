@@ -459,7 +459,10 @@ public final class V1Sync
 		{
 			data.setAccountId(store.accountHash()); // the released 1.x doesn't know it, and drops it at each save
 		}
-		nameTheNameless(data, file);
+		if (!nameTheNameless(data, new V1Source(fileName(), file)))
+		{
+			throw new IOException(fileName() + " reads differently twice; it isn't written over");
+		}
 		renameAliases(data, aliasTargets(v1));
 		apply(data, new ArrayList<>(changed.values()), displayName());
 		data.setLastStoredAt(Instant.now());
@@ -482,18 +485,19 @@ public final class V1Sync
 
 	/**
 	 * An offer without an id (old versions wrote none) gets the one its trade has in the journal, made from what it holds:
-	 * otherwise the trade would be written next to it.
+	 * otherwise the trade would be written next to it, and what 1.x made of the offer would have other ids at every load. False when
+	 * the file can't be read the same way twice: then nothing is named.
 	 */
-	private static void nameTheNameless(AccountData data, Filepath file) throws IOException
+	public static boolean nameTheNameless(AccountData data, V1Source file) throws IOException
 	{
 		if (data.getTrades().stream().allMatch(i -> i.getHistory().getCompressedOfferEvents().stream().allMatch(o -> o.getUuid() != null)))
 		{
-			return;
+			return true;
 		}
 		// both read the file in its order
 		List<List<V1Offer>> read = new ArrayList<>();
 		List<Integer> items = new ArrayList<>();
-		try (InputStream in = file.openInputStream())
+		try (InputStream in = file.open())
 		{
 			V1Reader.read(in, (itemId, name, by, offers) ->
 			{
@@ -501,13 +505,17 @@ public final class V1Sync
 				items.add(itemId);
 			});
 		}
-		for (int i = 0; i < data.getTrades().size() && i < read.size(); i++)
+		for (int i = 0; i < data.getTrades().size(); i++)
+		{
+			if (i >= read.size() || items.get(i) != data.getTrades().get(i).getItemId()
+				|| data.getTrades().get(i).getHistory().getCompressedOfferEvents().size() != read.get(i).size())
+			{
+				return false;
+			}
+		}
+		for (int i = 0; i < data.getTrades().size(); i++)
 		{
 			List<OfferEvent> offers = data.getTrades().get(i).getHistory().getCompressedOfferEvents();
-			if (items.get(i) != data.getTrades().get(i).getItemId() || offers.size() != read.get(i).size())
-			{
-				throw new IOException(file.getFileName() + " reads differently twice; it isn't written over");
-			}
 			for (int k = 0; k < offers.size(); k++)
 			{
 				V1Offer o = read.get(i).get(k);
@@ -517,6 +525,7 @@ public final class V1Sync
 				}
 			}
 		}
+		return true;
 	}
 
 	/** The v1 file is kept compressed ({@link V1Archive}): one under its name was started by a 1.x client since. */
@@ -1382,6 +1391,7 @@ public final class V1Sync
 		// known to continue a trade under another id counts under that trade's id
 		Map<String, String> aliases = linked ? aliasTargets(store.state().v1()) : new HashMap<>();
 		Set<String> fileIds = new HashSet<>();
+		Map<String, String> named = new LinkedHashMap<>();
 		Map<String, V1Offer> offers = new LinkedHashMap<>();
 		Set<String> tombstones = new HashSet<>();
 		Long[] stamp = {null};
@@ -1412,6 +1422,11 @@ public final class V1Sync
 					String fileId = V1Mapping.tradeId(o, o.itemId);
 					fileIds.add(fileId);
 					String id = aliases.getOrDefault(fileId, fileId);
+					if (!known.containsKey(id) && known.containsKey(V1Mapping.madeId(o, o.itemId)))
+					{
+						id = V1Mapping.madeId(o, o.itemId); // read here before 1.x gave it an id
+						named.put(fileId, id);
+					}
 					if (Boolean.TRUE.equals(o.deleted))
 					{
 						tombstones.add(id);
@@ -1431,6 +1446,11 @@ public final class V1Sync
 				V1LastOffers.keep(store.state().v1(), s.lastOffers, fileIds::contains);
 			}
 		}
+		if (linked)
+		{
+			named.forEach((id, trade) -> alias(store.state().v1(), id, trade));
+		}
+		aliases.putAll(named);
 		Map<YearMonth, Long> base = linked ? baseFor(stamp[0]) : null;
 		Set<String> gone = new HashSet<>();
 		V1Archive.Fuller fuller = !linked || archived() ? null : V1Archive.fuller(gameRoot, store.accountHash(), file, id ->
@@ -1859,12 +1879,7 @@ public final class V1Sync
 			{
 				news.add(f.getValue());
 			}
-			JsonObject a = v1.has(ALIASES) && v1.get(ALIASES).isJsonObject() ? v1.getAsJsonObject(ALIASES) : new JsonObject();
-			com.google.gson.JsonArray to = new com.google.gson.JsonArray();
-			to.add(f.getValue());
-			to.add(store.options().now());
-			a.add(f.getKey(), to);
-			v1.add(ALIASES, a);
+			alias(v1, f.getKey(), f.getValue());
 			report.continued++;
 			log.info("{}: snapshot {} continues trade {} (a new id for the same order)", report.file, f.getKey(), f.getValue());
 		}
@@ -2070,6 +2085,16 @@ public final class V1Sync
 		JsonObject o = new com.google.gson.JsonParser().parse(extra).getAsJsonObject();
 		o.remove(flag);
 		return o.size() == 0 ? null : o.toString();
+	}
+
+	private void alias(JsonObject v1, String snapshot, String trade)
+	{
+		JsonObject a = v1.has(ALIASES) && v1.get(ALIASES).isJsonObject() ? v1.getAsJsonObject(ALIASES) : new JsonObject();
+		com.google.gson.JsonArray to = new com.google.gson.JsonArray();
+		to.add(trade);
+		to.add(store.options().now());
+		a.add(snapshot, to);
+		v1.add(ALIASES, a);
 	}
 
 	/** Aliases of snapshots still in the file stay; the others are forgotten after {@link #ALIAS_TTL_MS}. */

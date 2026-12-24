@@ -420,13 +420,26 @@ goes up before it):
 - This PC's account record is dropped when the site has one. The site's freeze cutover stands; a later one would
   freeze the other PC's 2.0 results.
 - This PC's 1.x results sold at or after the site's cutover, or all of them if the site has no cutover, are dropped:
-  2.0 matches those sales from the fills.
+  2.0 matches those sales from the fills. Not when the site's cutover is this PC's own: then a rebuild made them again, just as the
+  site has them, and the pull skipped the site's copies. Old stock is closed at that very moment, so its closings were dropped here:
+  this PC had more units than the site, used them for later sales, and the site refused those (`OVER_ALLOCATED`).
+- This PC's 1.x flips and recipes are dropped when the site counts the past from zero (it has old stock closed at the upgrade, and no
+  result of 1.x).
 - A 1.x result whose id the site has (the same sale, from the shared part of both files) is dropped: the site's counts.
 - A 1.x result on units the site's live results already use (both files sold the same stock after they diverged, or
   the other PC's 2.0 sold units this file's 1.x sold: carried-in stock) is moved onto units of the same buys that
   nobody uses, with 1.x's numbers (`<id>.m`, `merge.legacyMoved`). When there are none left (the two files together
   sold more of those buys than they hold), it is kept as a numbers-only result on no lot (`merge.legacyNumbersOnly`),
   as 1.x does with a sale it can't match.
+
+**The way the past counts is the site's.** The account says so from then on (`V2Runtime.countsLike`), also when its upgrade here chose
+another. A rebuild in another way would come undone at the next pull, so the window offers none for an account the site has
+(`MigrationStatus.onSite`). Changing it on the site too isn't built.
+
+**Offers without an id** (files from before 1.x had them) get one made from what they hold, for the trade (`V1Mapping.tradeId`) and for
+1.x's results of it (`V1Sync.nameTheNameless`, in `V1Baseline.load`). They got a random one at every load before, and so did their
+results: each rebuild, and each PC that upgraded the file, added them to the site once more. A 1.x client does the same and saves it.
+When 2.0 reads such a file again it knows the offers by what they hold (`V1Mapping.madeId`) and remembers 1.x's ids as `aliases`.
 
 So nothing is lost and nothing counts twice. The cost is that a moved result's cost basis is 1.x's FIFO guess, as for
 any 1.x result.
@@ -499,7 +512,7 @@ Checked against prices.osrs.cloud `origin/main` (2026-12-22): v2-only clients ne
   An account with a new folder: `restored*`, `deleted*`, `rebuiltWithSyncOn`, `choicesStayAfterARebuild`, `anOrderInPartsStaysAfterARebuild`,
   `anOrder1xFilledFurtherCountsOnce`,
   `aRecipeOf1xTakenApartStaysApart`, `deletedOnTwoPcsAndRebuilt`, `crashBetweenTheRestoreAndThePull`,
-  `aSwapTriedAgainOrUndoneIsPulledAgain`,
+  `keptResultsStayAfterARebuild`, `twoPcsCountOnePastInTwoWays`, `oneXGaveTheOffersIdsAfterTheUpgrade`, `aSwapTriedAgainOrUndoneIsPulledAgain`,
   `aDeletedAccountStaysDeleted`, `aDeletedAccountFrom1xStaysDeleted`, `deletedWhileItsLinesArrive`,
   `aBackupFromBeforeItsLinesWentUp`, `aLargeHistoryIsPulledAgain` (prints time, requests, memory), and in `SyncV2EngineTest` the
   failing, capped and lost pulls.

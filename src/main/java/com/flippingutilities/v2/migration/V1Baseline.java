@@ -22,6 +22,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import lombok.Value;
+import lombok.extern.slf4j.Slf4j;
 import net.runelite.client.util.Filepath;
 
 /**
@@ -40,6 +41,7 @@ import net.runelite.client.util.Filepath;
  * The same walk yields the per-sale {@link Slice}s that hybrid migration freezes as legacy transactions: summing
  * their profits gives back the item part of the header exactly.
  */
+@Slf4j
 public final class V1Baseline
 {
 	/** Units [from, to) of one v1 offer. */
@@ -150,6 +152,10 @@ public final class V1Baseline
 		if (data == null)
 		{
 			throw new IOException("v1 file " + source.getName() + " is empty");
+		}
+		if (!V1Sync.nameTheNameless(data, source))
+		{
+			log.warn("{} reads differently twice: what 1.x made of offers without an id isn't tied to their trades", source.getName());
 		}
 		V1Sync.renameAliases(data, source.getOrderIds());
 		hydrate(data);
