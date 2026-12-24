@@ -108,7 +108,9 @@ public class FirstRunState
 			 */
 			ONE_X_SAVED,
 			/** A 1.x client that was open when the 1.x file was restored saved its shorter copy over it. "Restore it again". */
-			ONE_X_FILE_SHRANK
+			ONE_X_FILE_SHRANK,
+			/** {@code count} of the user's choices have no effect on the history made anew ("Apply" in the review). Dismiss. */
+			CHOICES_LOST
 		}
 
 		Kind kind;

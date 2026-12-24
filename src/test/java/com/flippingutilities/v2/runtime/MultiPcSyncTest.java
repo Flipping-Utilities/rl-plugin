@@ -58,6 +58,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
@@ -4713,6 +4714,378 @@ public class MultiPcSyncTest
 		one.offer(h(NEW_FOLDER), LOGS, false, 40, 171);
 		settle();
 		stays("rebuilt, then played");
+	}
+
+	/** Old trades deleted, one of them brought back, one kept: a rebuild changes nothing of that, here or on the site. */
+	@Test
+	public void choicesStayAfterARebuild() throws Exception
+	{
+		Pc a = pc("A");
+		Pc b = pc("B");
+		String x = h("8002");
+		String name = a.seedFuzz(82, 60, x);
+		b.seedEmpty(name, x);
+		a.start();
+		b.start();
+		a.awaitUpgraded(name);
+		b.awaitUpgraded(name);
+		a.login(x, name);
+		settle();
+		List<TradeRecord> old = new ArrayList<>();
+		a.rt.read(() ->
+		{
+			a.rt.ledgerStore().loadAll(x, r ->
+			{
+				if (r.getRecord() instanceof TradeRecord && ((TradeRecord) r.getRecord()).getFilledQty() > 0 && !((TradeRecord) r.getRecord()).isDeleted())
+				{
+					old.add((TradeRecord) r.getRecord());
+				}
+			});
+			return null;
+		}).join();
+		old.sort((u, v) -> Long.compare(u.getUpdatedAt(), v.getUpdatedAt()));
+		for (int i = 0; i < 5; i++)
+		{
+			TradeRecord t = old.get(i);
+			site.advance(1_000);
+			a.rt.engine().apply(x, (i == 4 ? decision(x, DecisionOp.POOL_TRADE).pool(Pool.MERCH) : decision(x, DecisionOp.DELETE_TRADE)).tradeId(t.getId())
+				.build(), t.getItemId()).join();
+			if (i == 3)
+			{
+				site.advance(1_000);
+				a.rt.engine().apply(x, decision(x, DecisionOp.INCLUDE_TRADE).tradeId(t.getId()).build(), t.getItemId()).join();
+			}
+		}
+		settle();
+		check("chosen");
+		long profit = siteState().profit;
+		site.advance(70L * 24 * 3_600_000L);
+		a.stop();
+		a.restart();
+		settle();
+		for (String how : new String[]{"rebuilt", "rebuilt again", "pulled in full"})
+		{
+			if (how.startsWith("rebuilt"))
+			{
+				assertTrue(a.rt.rebuild(x, a.rt.statusOf(x).getMode(), null, null).join());
+			}
+			else
+			{
+				Path file = a.root.resolve("b.jsonl");
+				a.rt.backupTo(x, Filepath.Unchecked.getRooted(file)).join();
+				a.rt.restoreFrom(x, Filepath.Unchecked.getRooted(file)).join();
+			}
+			assertEquals(how + ", before the site is asked", profit,
+				a.rt.engine().totals(0, Long.MAX_VALUE, Collections.singleton(x)).join().getTotal().getProfit());
+			settle();
+			check(how);
+			assertEquals(how, profit, siteState().profit);
+			for (int i = 0; i < 3; i++)
+			{
+				String gone = old.get(i).getId();
+				assertTrue(how, siteState().live.values().stream().noneMatch(t -> java.util.stream.Stream.concat(t.getInputs().stream(), t.getOutputs().stream())
+					.anyMatch(l -> l.getRef().startsWith("f:" + gone + ":"))));
+			}
+		}
+		a.logout(x);
+		settle();
+		b.login(x, name);
+		b.flip(x, 561, 100, 119, 127);
+		settle();
+		check("played on the other PC");
+		sameOnANewPc("a new PC", a, x);
+	}
+
+	/**
+	 * An order the 1.x file has a part of, and a dearer buy and the sale after it, all in 2.0.
+	 *
+	 * @param by1x units bought next in 1.x, after the upgrade, not in 2.0: the file has them too
+	 */
+	private Pc orderInParts(String hash, int by1x) throws Exception
+	{
+		Pc a = pc("A");
+		player = "Parts " + hash;
+		a.seedEmpty(player, hash);
+		V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.CLASSIC, a.root, GSON);
+		x.login(player);
+		V1ClientSim.Order buy = x.place(1333, true, 40, 9_000, 4, site.now() - 60_000);
+		x.logout();
+		partOf = buy.uuids.iterator().next();
+		a.start();
+		a.login(hash, player);
+		a.awaitUpgraded(player);
+		settle();
+		for (int filled : new int[]{14, 40})
+		{
+			site.advance(2 * 3_600_000L);
+			long at = site.now();
+			if (by1x == 36 && filled == 40)
+			{
+				break;
+			}
+			if (by1x > 0 && filled == 14)
+			{
+				a.logout(hash);
+				settle();
+				x.login(player);
+				x.snapshot(buy, by1x, at);
+				x.logout();
+				a.rt.checkV1Soon();
+				a.rt.tickNow().join();
+				settle();
+				a.login(hash, player);
+				settle();
+				continue;
+			}
+			a.rt.observe(hash, TradeRecord.builder().id(partOf).account(hash).itemId(1333).buy(true).slot(buy.slot).offerPrice(9_000L).totalQty(40).filledQty(filled)
+				.spent(filled * 9_000L).state(filled == 40 ? TradeState.COMPLETE : TradeState.ACTIVE).createdAt(buy.started.toEpochMilli()).updatedAt(at)
+				.source("plugin").build(), at, at, Quality.LIVE).join();
+			site.advance(60_000);
+			a.rt.tickNow().join(); // recorded: a part of its own
+			settle();
+		}
+		site.advance(60_000);
+		a.offer(hash, 1333, true, 40, 20_000);
+		site.advance(60_000);
+		a.offer(hash, 1333, false, by1x > 0 ? 5 : 35, 9_500);
+		a.logout(hash);
+		settle();
+		site.advance(3L * 24 * 3_600_000L);
+		return a;
+	}
+
+	/** The order {@link #orderInParts} made. */
+	private String partOf;
+
+	/** A rebuild leaves the parts of such an order where they were: the same result here and on the site, whatever was chosen since. */
+	@Test
+	public void anOrderInPartsStaysAfterARebuild() throws Exception
+	{
+		String suffix = folderSuffix;
+		for (String what : new String[]{"nothing", "match again", "pool", "deleted", "units of a part", "units of a part 1.x has too"})
+		{
+			folderSuffix = String.valueOf(folderRun++);
+			String x = h(NEW_FOLDER);
+			Pc a = orderInParts(x, what.endsWith("too") ? 10 : 0);
+			if (!what.equals("nothing"))
+			{
+				a.rt.engine().apply(x, what.equals("match again") ? decision(x, DecisionOp.REMATCH).itemId(1333).since(0L).build()
+					: what.equals("pool") ? decision(x, DecisionOp.POOL_TRADE).tradeId(partOf).pool(Pool.MERCH).build()
+					: what.equals("deleted") ? decision(x, DecisionOp.DELETE_TRADE).tradeId(partOf).build()
+					: what.endsWith("part") ? decision(x, DecisionOp.MOVE).ref("f:" + partOf + ":2").from(23L).to(26L).pool(Pool.PERSONAL).build()
+					: decision(x, DecisionOp.MOVE).ref("f:" + partOf + ":1").from(2L).to(5L).pool(Pool.PERSONAL).build(), 1333).join();
+				settle();
+			}
+			String view = a.view(Collections.singleton(x));
+			long profit = siteState().profit;
+			for (int i = 0; i < 2; i++)
+			{
+				site.advance(3L * 24 * 3_600_000L);
+				a.net.offline = i == 1;
+				assertTrue(a.rt.rebuild(x, MigrationMode.RECALC, null, null).join());
+				assertEquals(what + ", before the site is asked", profit, a.rt.engine().totals(0, Long.MAX_VALUE, Collections.singleton(x)).join().getTotal().getProfit());
+				a.net.offline = false;
+				settle();
+				check(what);
+				assertEquals(what, profit, siteState().profit);
+				assertEquals(what, "", lineDiff(view, a.view(Collections.singleton(x))));
+			}
+			sameOnANewPc(what + ", a new PC", a, x);
+			startOver();
+		}
+		folderSuffix = suffix;
+	}
+
+	/**
+	 * An order the upgrade read a part of was filled further in 1.x, and ended there or in 2.0: the file has the first units as one fill,
+	 * the site has them apart. Nothing of it counts twice after a rebuild.
+	 */
+	@Test
+	public void anOrder1xFilledFurtherCountsOnce() throws Exception
+	{
+		String suffix = folderSuffix;
+		for (MigrationMode mode : new MigrationMode[]{MigrationMode.RECALC, MigrationMode.HYBRID})
+		{
+			for (int add : new int[]{10, 36})
+			{
+				folderSuffix = String.valueOf(folderRun++);
+				String x = h(NEW_FOLDER);
+				String what = mode + ", " + add + " more in 1.x";
+				Pc a = orderInParts(x, add);
+				check(what);
+				for (int i = 0; i < 3; i++)
+				{
+					site.advance(3L * 24 * 3_600_000L);
+					a.net.offline = i > 0;
+					assertTrue(a.rt.rebuild(x, mode, null, null).join());
+					if (i == 2)
+					{
+						assertTrue(a.rt.rebuild(x, mode, null, null).join()); // once more before the site is asked
+						a.stop();
+						a.restart();
+					}
+					a.net.offline = false;
+					settle();
+					site.advance(LEASE_OVER_MS);
+					settle();
+					check(what + ", rebuilt " + i);
+					assertEquals(what, Long.valueOf(40), siteState().fills.get(partOf));
+				}
+				sameOnANewPc(what + ", a new PC", a, x);
+				startOver();
+			}
+		}
+		folderSuffix = suffix;
+	}
+
+	/** Two PCs delete trades and bring them back, one of them offline, and that one rebuilds; also trades of an order in parts. */
+	@Test
+	@Category(SlowTests.class)
+	public void deletedOnTwoPcsAndRebuilt() throws Exception
+	{
+		String suffix = folderSuffix;
+		for (int c = 0; c < 8; c++)
+		{
+			folderSuffix = String.valueOf(folderRun++);
+			Random rnd = new Random(c);
+			String x = h(NEW_FOLDER);
+			String what = "case " + c;
+			Pc a = orderInParts(x, 0);
+			Pc b = pc("B");
+			b.seedEmpty(player, x);
+			b.start();
+			b.awaitUpgraded(player);
+			a.login(x, player);
+			for (int i = 0; i < 12; i++)
+			{
+				site.advance(60_000);
+				a.offer(x, 1333 + rnd.nextInt(3), rnd.nextBoolean(), 1 + rnd.nextInt(30), 9_000 + rnd.nextInt(1_000));
+			}
+			settle();
+			Map<String, Integer> items = new LinkedHashMap<>();
+			a.rt.read(() ->
+			{
+				a.rt.ledgerStore().loadAll(x, r ->
+				{
+					if (r.getRecord() instanceof TradeRecord && ((TradeRecord) r.getRecord()).getFilledQty() > 0)
+					{
+						items.put(((TradeRecord) r.getRecord()).getId(), ((TradeRecord) r.getRecord()).getItemId());
+					}
+				});
+				return null;
+			}).join();
+			List<String> trades = new ArrayList<>(items.keySet()); // as they came in
+			Map<String, Boolean> gone = new TreeMap<>();
+			for (int i = 0; i < 30; i++)
+			{
+				if (i == 12)
+				{
+					site.advance(70L * 24 * 3_600_000L);
+					b.stop();
+					b.restart();
+					settle();
+					a.net.offline = c % 2 == 0;
+				}
+				site.advance(60_000 + rnd.nextInt(60_000));
+				Pc p = rnd.nextBoolean() ? a : b;
+				String t = rnd.nextInt(4) == 0 ? partOf : trades.get(rnd.nextInt(trades.size()));
+				boolean delete = !gone.getOrDefault(t, false);
+				p.rt.engine().apply(x, decision(x, delete ? DecisionOp.DELETE_TRADE : DecisionOp.INCLUDE_TRADE).tradeId(t).build(), items.get(t)).join();
+				gone.put(t, delete);
+				if (!a.net.offline)
+				{
+					settle();
+				}
+				else
+				{
+					b.tick();
+				}
+			}
+			if (c % 4 >= 2)
+			{
+				boolean offline = a.net.offline;
+				a.stop();
+				a.restart();
+				a.net.offline = offline;
+			}
+			for (int i = 0; i < 2; i++)
+			{
+				assertTrue(a.rt.rebuild(x, MigrationMode.RECALC, null, null).join());
+				a.net.offline = false;
+				settle();
+				site.advance(LEASE_OVER_MS); // the one of them that writes for the site
+				settle();
+				check(what + ", rebuilt " + i);
+				for (Map.Entry<String, Boolean> g : gone.entrySet())
+				{
+					assertTrue(what + ": " + g.getKey(), !g.getValue() || siteState().live.values().stream().noneMatch(t -> java.util.stream.Stream
+						.concat(t.getInputs().stream(), t.getOutputs().stream()).anyMatch(l -> l.getRef().startsWith("f:" + g.getKey() + ":"))));
+				}
+			}
+			a.logout(x);
+			settle();
+			b.login(x, player);
+			b.flip(x, 561, 100, 119, 127);
+			settle();
+			check(what + ", played on the other PC");
+			sameOnANewPc(what + ", a new PC", a, x);
+			startOver();
+		}
+		folderSuffix = suffix;
+	}
+
+	/** A recipe of the 1.x file, on two PCs that upgraded the same file: taken apart on one, it is apart on both, also after a rebuild. */
+	@Test
+	public void aRecipeOf1xTakenApartStaysApart() throws Exception
+	{
+		String x = h("8009");
+		Pc a = pc("A");
+		Pc b = pc("B");
+		long t = site.now() - 100L * 24 * 3_600_000L;
+		for (Pc p : new Pc[]{a, b})
+		{
+			ChoicesStayTest.makerFile(p.root, "Maker", x, true, t);
+			p.start();
+			p.awaitUpgraded("Maker");
+			settle();
+		}
+		a.rt.rebuild(x, MigrationMode.RECALC, null, null).join();
+		settle();
+		b.rt.rebuild(x, MigrationMode.RECALC, null, null).join();
+		settle();
+		check("upgraded");
+		long made = siteState().profit;
+		site.advance(24 * 3_600_000L);
+		TradeEdits edits = new TradeEdits(() -> a.rt, () -> java.time.ZoneOffset.UTC);
+		com.flippingutilities.v2.ui.model.ActionResult apart = edits.apply(4163, x + ":r:" + ChoicesStayTest.recipeOf(a.rt, x, "made1"));
+		assertTrue(apart.getMessage(), apart.isOk());
+		settle();
+		check("apart");
+		long profit = siteState().profit;
+		assertTrue(profit != made);
+		for (Pc p : new Pc[]{a, b, a})
+		{
+			for (boolean offline : new boolean[]{false, true})
+			{
+				site.advance(24 * 3_600_000L);
+				p.net.offline = offline;
+				assertTrue(p.rt.rebuild(x, MigrationMode.RECALC, null, null).join());
+				assertEquals("before the site is asked", profit, p.rt.engine().totals(0, Long.MAX_VALUE, Collections.singleton(x)).join().getTotal().getProfit());
+				p.net.offline = false;
+				settle();
+				check("rebuilt");
+				assertEquals(profit, siteState().profit);
+			}
+		}
+		sameOnANewPc("a new PC", a, x);
+		apart.getUndo().run();
+		settle();
+		check("a recipe again");
+		assertEquals(made, siteState().profit);
+		assertTrue(b.rt.rebuild(x, MigrationMode.RECALC, null, null).join());
+		settle();
+		check("rebuilt as one");
+		assertEquals(made, siteState().profit);
 	}
 
 	/** Deleted with its 1.x file kept, which 1.x then saved again: the upgrade runs again, and the site's history joins it. */
