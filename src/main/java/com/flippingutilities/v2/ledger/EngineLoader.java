@@ -11,7 +11,6 @@ import com.flippingutilities.v2.model.Origin;
 import com.flippingutilities.v2.model.PolicyRecord;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.UnknownRecord;
-import com.google.gson.JsonObject;
 import java.io.IOException;
 import java.time.Instant;
 import java.time.YearMonth;
@@ -168,11 +167,11 @@ final class EngineLoader
 			return;
 		}
 		DerivedState d = od.get();
-		JsonObject[] waits = {null};
+		SyncRoles.Waiting[] waits = {null};
 		try
 		{
 			state.hot.seedLots(d.getLots());
-			for (int[] t : EngineStateCodec.seed(state.hot, d.getEngineState(), w -> waits[0] = w))
+			for (int[] t : EngineStateCodec.seed(state.hot, d.getEngineState(), w -> waits[0] = SyncRoles.Waiting.of(w)))
 			{
 				graph.addTie(t);
 			}
@@ -218,17 +217,14 @@ final class EngineLoader
 		if (waits[0] != null)
 		{
 			// results held back for a writer before the restart
-			Set<Integer> items = new HashSet<>();
-			waits[0].getAsJsonArray("items").forEach(i -> items.add(i.getAsInt()));
-			boolean all = waits[0].get("wide").getAsBoolean();
 			if (sync.writes(a))
 			{
-				wide[0] |= all; // (sync is off now)
-				tail.addAll(items);
+				wide[0] |= waits[0].wide; // (sync is off now)
+				tail.addAll(waits[0].items);
 			}
 			else
 			{
-				sync.restoreWaiting(a, items, all, waits[0].get("ask").getAsBoolean());
+				sync.restoreWaiting(a, waits[0]);
 			}
 		}
 		if (wide[0])

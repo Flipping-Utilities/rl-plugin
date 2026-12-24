@@ -137,4 +137,30 @@ public class PulledDivergenceTest
 			third.close();
 		}
 	}
+
+	/** What waits is saved damaged: the account is calculated anew, which finds it again. */
+	@Test
+	public void whatWaitsIsDamaged() throws Exception
+	{
+		for (String w : new String[]{"{}", "[]", "{\"items\":[1],\"wide\":false}", "{\"items\":[\"x\"],\"wide\":false,\"ask\":true}"})
+		{
+			InMemoryLedgerStore store = new InMemoryLedgerStore();
+			LedgerEngine e = follower(store);
+			List<LedgerRecord> mine = new ArrayList<>(trade("lb", WHIP, true, 5, 5_000_000, T + 3 * H));
+			mine.addAll(trade("ls", WHIP, false, 5, 6_000_000, T + 4 * H));
+			e.append(A, mine).join();
+			e.flush().join();
+			e.close();
+			DerivedState d = store.loadDerived(A).get();
+			com.google.gson.JsonObject o = new com.google.gson.JsonParser().parse(d.getEngineState()).getAsJsonObject();
+			assertTrue(o.has("waits"));
+			o.add("waits", new com.google.gson.JsonParser().parse(w));
+			store.saveDerived(A, DerivedState.builder().engineVersion(d.getEngineVersion()).position(d.getPosition()).savedAt(d.getSavedAt())
+				.lots(d.getLots()).index(d.getIndex()).engineState(o.toString()).build());
+			LedgerEngine again = follower(store);
+			assertEquals(w, Collections.singleton(A), again.waitingForWriter());
+			assertEquals(w, 1, transactions(again.setSyncWriter(A, true).join()));
+			again.close();
+		}
+	}
 }

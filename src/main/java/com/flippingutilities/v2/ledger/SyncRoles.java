@@ -151,18 +151,36 @@ final class SyncRoles
 		return o;
 	}
 
-	/** {@link #saveWaiting} read back, for an account that follows. */
-	void restoreWaiting(String account, Set<Integer> items, boolean wide, boolean ask)
+	/** {@link #saveWaiting} read back. */
+	static final class Waiting
 	{
-		if (!items.isEmpty())
+		final Set<Integer> items = new HashSet<>();
+		boolean wide;
+		boolean ask;
+
+		/** Throws on anything else than what {@link #saveWaiting} writes: the account is calculated anew then. */
+		static Waiting of(JsonObject o)
 		{
-			waitingItems.computeIfAbsent(account, k -> new HashSet<>()).addAll(items);
+			Waiting w = new Waiting();
+			o.getAsJsonArray("items").forEach(i -> w.items.add(i.getAsInt()));
+			w.wide = o.get("wide").getAsBoolean();
+			w.ask = o.get("ask").getAsBoolean();
+			return w;
 		}
-		if (wide)
+	}
+
+	/** For an account that follows. */
+	void restoreWaiting(String account, Waiting w)
+	{
+		if (!w.items.isEmpty())
+		{
+			waitingItems.computeIfAbsent(account, k -> new HashSet<>()).addAll(w.items);
+		}
+		if (w.wide)
 		{
 			waitingWide.add(account);
 		}
-		if (ask)
+		if (w.ask)
 		{
 			waitingAccounts.add(account);
 		}

@@ -4965,6 +4965,8 @@ public class MultiPcSyncTest
 		long cursor;
 		Map<String, Long> held = new TreeMap<>();
 		boolean down = true;
+		/** How far this PC's clock is ahead. */
+		volatile long skew;
 		/** A login's offers wait for the pull, as SyncV2Wiring has it (off: the other tests sync by hand). */
 		boolean waitsForOthers;
 		int pushed;
@@ -4989,6 +4991,11 @@ public class MultiPcSyncTest
 		public String toString()
 		{
 			return "PC " + name;
+		}
+
+		long now()
+		{
+			return site.now() + skew;
 		}
 
 		String seedFuzz(long seed, int trades, String hash) throws IOException
@@ -5060,7 +5067,7 @@ public class MultiPcSyncTest
 					return metrics;
 				}
 			};
-			rt = new V2Runtime(host, scheduler, StoreOptions.builder().fsync(false).clock(site::now).build());
+			rt = new V2Runtime(host, scheduler, StoreOptions.builder().fsync(false).clock(this::now).build());
 			if (signedIn)
 			{
 				// as V2Integration: follow mode from the start only when sync is on then
@@ -5123,7 +5130,7 @@ public class MultiPcSyncTest
 				{
 					held = new TreeMap<>(h);
 				}
-			}, site::now);
+			}, this::now);
 			if (waitsForOthers)
 			{
 				rt.setOtherPcs(new V2Runtime.OtherPcs()
@@ -6186,6 +6193,75 @@ public class MultiPcSyncTest
 				one.login(hash, player);
 				allTheSame(what, hash);
 				assertEquals(what, choices(one, hash), choices(other, hash));
+				startOver();
+			}
+		}
+		folderSuffix = suffix;
+	}
+
+	/**
+	 * A sale was answered on a PC whose clock is ahead. Then another PC, or the same one with its clock put right, records something that
+	 * changes the recipe's lot. The lot goes up with its result: the site has the sale at once and refuses nothing.
+	 */
+	@Test
+	public void theLotGoesUpWithItsResultWhateverTheClocks() throws Exception
+	{
+		if (schema() < 2)
+		{
+			return;
+		}
+		String suffix = folderSuffix;
+		for (String then : new String[]{"a late purchase", "a purchase deleted", "a purchase left out", "a late purchase, one PC"})
+		{
+			for (long ahead : new long[]{600_000, 20_000})
+			{
+				String what = then + ", the clock " + ahead / 1_000 + " s ahead";
+				folderSuffix = String.valueOf(folderRun++);
+				onePlaysTwoHaveIt(2_700 + folderRun);
+				String hash = h(NEW_FOLDER);
+				long early = site.now() - 60_000;
+				trades(one, hash, THREE, true, 40, 6_000, site.now());
+				String cheap = trades(one, hash, THREE, true, 40, 4_000, early);
+				String sale = trades(one, hash, FOUR, false, 30, 9_000, site.now());
+				settle();
+				Pc answers = then.endsWith("one PC") ? one : other;
+				if (answers == other)
+				{
+					one.logout(hash);
+					settle();
+				}
+				answers.skew = ahead;
+				if (answers == other)
+				{
+					other.login(hash, player);
+					settle();
+				}
+				answers.rt.engine().apply(hash, decanted(hash, sale, 30, true)).join();
+				settle();
+				if (answers == other)
+				{
+					other.logout(hash);
+					settle();
+					one.login(hash, player);
+					settle();
+				}
+				one.skew = 0;
+				if (then.startsWith("a late purchase"))
+				{
+					trades(one, hash, THREE, true, 20, 3_000, early - 60_000);
+				}
+				else
+				{
+					TradeRecord t = one.trade(hash, cheap).toBuilder().modifiedAt(site.now()).build();
+					one.rt.engine().append(hash, Collections.singletonList(then.endsWith("deleted") ? t.toBuilder().deleted(true).build()
+						: t.toBuilder().excluded(true).build())).join();
+				}
+				settle();
+				assertEquals(what + ": " + refusals, 0, refusals.size());
+				assertEquals(what + ": the site has the sale", 1, siteState().live.values().stream()
+					.filter(x -> x.getOutputs().stream().anyMatch(l -> l.getRef().startsWith("f:" + sale))).count());
+				allTheSame(what, hash);
+				assertEquals(what + ": " + refusals, 0, refusals.size());
 				startOver();
 			}
 		}

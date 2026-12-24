@@ -162,7 +162,8 @@ changing those. Rules (`LatestEdits`, `LedgerSync.keepLatestEdits`, before the p
   (`LedgerSync.newest`): after a lost answer the pull acknowledges the newest line only, and the older one alone would replace it.
   The newest is the version the engine goes by (`LedgerEngine.newerLot`): the one that arrived last, then the later line. It isn't
   always the last line, because a pull can bring another PC's older version after this PC calculated the lot again. A lot written
-  again never arrives before the version it replaces, also when that came from a PC whose clock is ahead.
+  again always arrives after the version it replaces (`Comp.lotArrives`), also when that came from a PC whose clock is ahead, or this
+  one's was set back: else the result would go up without its lot, and the site refuses it.
 - **Made and voided before it went up.** Such a result isn't sent. Its void is, in case an answer was lost and the site has it. The site
   answers `UNKNOWN_TRANSACTION` when it never had the result, and the void is dropped: the plugin relies on that code.
 - **Which results stand.** Only the account's writer replaces results, and what it calculates follows from the trades, fills and choices
