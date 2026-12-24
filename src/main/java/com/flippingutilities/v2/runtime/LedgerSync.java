@@ -141,6 +141,8 @@ public final class LedgerSync implements SyncLedger
 	private final Map<String, Acct> accts = new HashMap<>();
 	/** Per account (ledger thread): content hashes of journal lines, for skipping remote copies of what we have. */
 	private final Map<String, Hashes> hashes = new HashMap<>();
+	/** Those of the running ledger task, up to date ({@link #hashesNow}); null outside of one. */
+	private Map<String, Hashes> current;
 	private final Map<String, Boolean> writer = new ConcurrentHashMap<>();
 	/** Accounts whose derived lines were refused: to be pulled again from the start (sync engine). */
 	private final Set<String> repairs = ConcurrentHashMap.newKeySet();
@@ -411,7 +413,6 @@ public final class LedgerSync implements SyncLedger
 		boolean full;
 		/** The current account has lines of this phase not done. */
 		boolean accountBlocked;
-
 		Scan(boolean derivedPhase, Set<String> only)
 		{
 			this.derivedPhase = derivedPhase;
@@ -564,6 +565,10 @@ public final class LedgerSync implements SyncLedger
 		List<YearMonth> months = a.store.months();
 		for (; scan.month < months.size(); scan.nextMonth())
 		{
+			if (scan.month > 0 && System.nanoTime() > deadline)
+			{
+				return false; // (asking a month for its size takes a moment too, and there can be a hundred)
+			}
 			YearMonth m = months.get(scan.month);
 			long cursor = cursorOf(cursors, m);
 			long end = a.store.monthEnd(m);
@@ -874,7 +879,7 @@ public final class LedgerSync implements SyncLedger
 		}
 		// per account: items to recalculate (null: the whole account)
 		Map<String, Set<Integer>> reload = new TreeMap<>();
-		runtime.read(() ->
+		runtime.read(() -> inOneTask(() ->
 		{
 			long now = runtime.options().now();
 			Map<String, AccountRuntime> touched = new LinkedHashMap<>();
@@ -921,10 +926,10 @@ public final class LedgerSync implements SyncLedger
 				save(e.getValue(), acct(e.getKey(), e.getValue()));
 			}
 			return null;
-		}).join();
+		})).join();
 		for (Map.Entry<String, Set<Integer>> e : reload.entrySet())
 		{
-			runtime.engine().reloadItems(e.getKey(), e.getValue() == null ? Collections.emptySet() : e.getValue(),
+			runtime.engine().reloadLater(e.getKey(), e.getValue() == null ? Collections.emptySet() : e.getValue(),
 				e.getValue() == null || e.getValue().isEmpty()).join();
 		}
 		if (!reload.isEmpty())
@@ -1097,7 +1102,7 @@ public final class LedgerSync implements SyncLedger
 	 */
 	private boolean txMayReachSite(String hash, AccountRuntime a, Acct s, String txId) throws IOException
 	{
-		Hashes h = hashesOf(hash, a, Long.MAX_VALUE);
+		Hashes h = hashesNow(hash, a);
 		long p = h.txPos.get(idHash(txId));
 		if (p == LongLongMap.MISSING)
 		{
@@ -1125,7 +1130,7 @@ public final class LedgerSync implements SyncLedger
 	/** Where this PC voided the transaction itself, or -1. Ledger thread. */
 	private long ownVoid(String hash, AccountRuntime a, String txId) throws IOException
 	{
-		long p = hashesOf(hash, a, Long.MAX_VALUE).voidPos.get(voidHash(txId));
+		long p = hashesNow(hash, a).voidPos.get(voidHash(txId));
 		return p == LongLongMap.MISSING ? -1 : p;
 	}
 
@@ -1279,7 +1284,7 @@ public final class LedgerSync implements SyncLedger
 		Set<String> held = new TreeSet<>();
 		// per account: this PC's lines the site holds another version of (same id)
 		Map<String, List<Long>> replaced = new TreeMap<>();
-		Map<String, List<StoredRecord>> fresh = runtime.read(() ->
+		Map<String, List<StoredRecord>> fresh = runtime.read(() -> inOneTask(() ->
 		{
 			Map<String, List<StoredRecord>> out = new LinkedHashMap<>();
 			for (Map.Entry<String, List<SyncWire.Remote>> e : byAccount.entrySet())
@@ -1291,7 +1296,7 @@ public final class LedgerSync implements SyncLedger
 					continue;
 				}
 				Acct s = acct(e.getKey(), a);
-				Hashes known = hashesOf(e.getKey(), a, Long.MAX_VALUE);
+				Hashes known = hashesNow(e.getKey(), a);
 				Set<Long> dead = runtime.ledgerStore().dead(e.getKey());
 				List<Long> gone = replaced.computeIfAbsent(e.getKey(), k -> new ArrayList<>());
 				List<StoredRecord> lines = new ArrayList<>();
@@ -1338,7 +1343,7 @@ public final class LedgerSync implements SyncLedger
 				}
 			}
 			return out;
-		}).join();
+		})).join();
 		for (Map.Entry<String, List<StoredRecord>> e : fresh.entrySet())
 		{
 			if (e.getValue().isEmpty())
@@ -1574,7 +1579,7 @@ public final class LedgerSync implements SyncLedger
 				{
 					continue;
 				}
-				Hashes h = hashesOf(hash, a, Long.MAX_VALUE);
+				Hashes h = hashesNow(hash, a);
 				for (String id : missing)
 				{
 					if (h.txPos.get(idHash(id)) != LongLongMap.MISSING)
@@ -1607,7 +1612,7 @@ public final class LedgerSync implements SyncLedger
 				held.add(account);
 				continue;
 			}
-			if (!known(a, hashesOf(account, a, Long.MAX_VALUE), acct(account, a), v.getRecord(),
+			if (!known(a, hashesNow(account, a), acct(account, a), v.getRecord(),
 				runtime.ledgerStore().dead(account), replaced.computeIfAbsent(account, k -> new ArrayList<>())))
 			{
 				out.computeIfAbsent(account, k -> new ArrayList<>()).add(stored(v));
@@ -1935,12 +1940,13 @@ public final class LedgerSync implements SyncLedger
 			{
 				runtime.engine().appendImported(hash, moved).join();
 			}
-			runtime.engine().reloadItems(hash, Collections.emptySet(), true).join();
+			runtime.engine().reloadLater(hash, Collections.emptySet(), true).join();
+			runtime.engine().settleRemote().join();
 		}
 		if (isWriter(hash))
 		{
 			// a merge (V2Runtime.mergeInto) stopped the engine writing while it held the lease: it writes again
-			runtime.engine().setSyncWriter(hash, true).join();
+			startWriting(hash);
 		}
 		return true;
 	}
@@ -2145,6 +2151,39 @@ public final class LedgerSync implements SyncLedger
 	}
 
 	// ------------------------------------------------------------------ hashes
+
+	/** Runs one ledger task in which {@link #hashesNow} looks at each journal once. */
+	private <T> T inOneTask(Callable<T> task) throws Exception
+	{
+		current = new HashMap<>();
+		try
+		{
+			return task.call();
+		}
+		finally
+		{
+			current = null;
+		}
+	}
+
+	/**
+	 * {@link #hashesOf}, whole. Finding out that nothing was appended asks every month's file for its size (50 ms and more with
+	 * a few years of months), so a task that needs them for each of its lines looks once. Ledger thread.
+	 */
+	private Hashes hashesNow(String account, AccountRuntime a) throws IOException
+	{
+		Hashes h = current == null ? null : current.get(account);
+		if (h != null && h == hashes.get(account) && h.store == a.store)
+		{
+			return h;
+		}
+		h = hashesOf(account, a, Long.MAX_VALUE);
+		if (current != null)
+		{
+			current.put(account, h);
+		}
+		return h;
+	}
 
 	/**
 	 * Content hashes and transaction ids of an account's journal, brought up to date with what was appended since; reads
@@ -2487,7 +2526,20 @@ public final class LedgerSync implements SyncLedger
 	public void setWriter(String account, boolean value)
 	{
 		writer.put(account, value);
-		runtime.engine().setSyncWriter(account, value).join();
+		if (value)
+		{
+			startWriting(account);
+		}
+		else
+		{
+			runtime.engine().setSyncWriter(account, false).join();
+		}
+	}
+
+	private void startWriting(String account)
+	{
+		runtime.engine().startSyncWriter(account).join();
+		runtime.engine().settleRemote().join();
 	}
 
 	@Override
@@ -2795,7 +2847,8 @@ public final class LedgerSync implements SyncLedger
 		{
 			dropped += n;
 			log.info("sync v2: {} derived lines of {} dropped: another device writes this account", n, account);
-			runtime.engine().reloadItems(account, Collections.emptySet(), true).join();
+			runtime.engine().reloadLater(account, Collections.emptySet(), true).join();
+			runtime.engine().settleRemote().join();
 		}
 	}
 

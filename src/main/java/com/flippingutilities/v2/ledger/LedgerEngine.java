@@ -261,6 +261,54 @@ public final class LedgerEngine implements AutoCloseable
 		});
 	}
 
+	/**
+	 * {@link #setSyncWriter} on, but what waited for a writer is left to the next {@link #settleRemote}, which works in slices: a
+	 * first sign-in can have a whole history waiting.
+	 */
+	public CompletableFuture<Void> startSyncWriter(String account)
+	{
+		return run(() -> {
+			settler.settled(account);
+			sync.syncWriters.add(account);
+			Set<String> accts = graph.cluster(Collections.singleton(account));
+			if (state.readOnly || !state.accounts.contains(account) || !sync.writesAll(accts))
+			{
+				return null;
+			}
+			for (String a : accts)
+			{
+				if (sync.waitingWide.remove(a))
+				{
+					sync.remoteWide.add(a);
+				}
+				Set<Integer> items = sync.waitingItems.remove(a);
+				if (items != null)
+				{
+					sync.remoteTail.computeIfAbsent(a, k -> new TreeSet<>()).addAll(items);
+				}
+				sync.waitingAccounts.remove(a);
+			}
+			return null;
+		});
+	}
+
+	/** {@link #reloadItems}, left to the next {@link #settleRemote}, which works in slices. */
+	public CompletableFuture<Void> reloadLater(String account, Collection<Integer> items, boolean wide)
+	{
+		return run(() -> {
+			settler.settled(account);
+			if (wide)
+			{
+				sync.remoteWide.add(account);
+			}
+			else
+			{
+				sync.remoteTail.computeIfAbsent(account, k -> new TreeSet<>()).addAll(items);
+			}
+			return null;
+		});
+	}
+
 	/** Every account is a writer (tests: see {@link #setSyncWriterAll(boolean, Collection)}). */
 	public CompletableFuture<List<StoredRecord>> setSyncWriterAll(boolean writer)
 	{
