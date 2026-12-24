@@ -224,4 +224,46 @@ public class OrdersInPartsTest
 		assertEquals("something left over", decant(101, 74), decant(101, 10, 13, 20, 31));
 		assertEquals("one at a time", decant(4, 3), decant(4, 1, 1, 1));
 	}
+
+	/** Answered while it sells: what sells after the answer is asked about too, whatever the answer was. */
+	@Test
+	public void whatSellsAfterTheAnswerIsAskedAbout()
+	{
+		for (String answer : new String[]{AnswerId.KEPT, AnswerId.COST, Det.CROSS_ACCOUNT})
+		{
+			UnresolvedKit k = new UnresolvedKit();
+			boolean other = answer.equals(Det.CROSS_ACCOUNT);
+			String b = k.buy(other ? B : A, 4151, 100, 1_600_000L, T - (other ? 4 : 40) * D);
+			if (!other)
+			{
+				k.move(A, 4151, b, 100, Pool.PERSONAL, T - 39 * D);
+			}
+			part(k, 0, 40, 40, T);
+			k.scan();
+			Suggestion s = k.service.view().getSuggestions().get(0);
+			Choice c = s.getChoices().stream().filter(x -> x.getId().startsWith(answer)).findFirst().get();
+			k.service.accept(s.getKey(), c.getId(), c.getInput() == Choice.Input.COST ? "1.5m" : null, false, false);
+			k.scan();
+			assertEquals(answer, 0, k.service.view().getSuggestions().size());
+			part(k, 1, 60, 100, T + H);
+			k.scan();
+			assertEquals(answer, 1, k.service.view().getSuggestions().size());
+			assertEquals(answer, 60, k.service.view().getSuggestions().get(0).getQty());
+			// the same records a later start finds: a version that kept quiet about these units left them so
+			UnresolvedKit later = new UnresolvedKit(k.store);
+			later.clock.set(k.clock.get() + D);
+			later.scan();
+			assertEquals(answer + ", at the next start", 1, later.service.view().getSuggestions().size());
+			assertEquals(answer + ", at the next start", 60, later.service.view().getSuggestions().get(0).getQty());
+		}
+	}
+
+	private static void part(UnresolvedKit k, int seq, long qty, long filled, long at)
+	{
+		k.clock.set(Math.max(k.clock.get(), at));
+		k.engine.append(A, Arrays.<LedgerRecord>asList(TradeRecord.builder().id("sale").account(A).itemId(4151).buy(false).totalQty(100).filledQty(filled)
+				.spent(filled * 1_800_000L).state(filled == 100 ? TradeState.COMPLETE : TradeState.ACTIVE).createdAt(T - 1000).updatedAt(at).slot(1).build(),
+			FillRecord.builder().tradeId("sale").seq(seq).account(A).itemId(4151).buy(false).qty(qty).spent(qty * 1_800_000L).atMin(at).atMax(at)
+				.quality(Quality.LIVE).build())).join();
+	}
 }

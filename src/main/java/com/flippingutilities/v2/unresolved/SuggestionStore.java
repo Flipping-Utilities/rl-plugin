@@ -150,8 +150,9 @@ final class SuggestionStore
 						sales.add(d.getAccount() + "|" + sale);
 					}
 				}
-				else if (d.getType() == DecisionType.ANSWER && d.getKey() != null && d.getOp() == DecisionOp.NONE)
+				else if (d.getType() == DecisionType.ANSWER && d.getKey() != null && d.getOp() == DecisionOp.NONE && of == null)
 				{
+					// (a cost entered for a sale is for the units sold so far: those that sell after it are asked about, as after any answer)
 					hidden.add(d.getKey());
 				}
 				else if (d.getType() == DecisionType.RULE && d.getRule() != null && d.getRule().isDismiss())

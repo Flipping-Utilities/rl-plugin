@@ -119,7 +119,7 @@ Every suggestion has:
 | Choice | Writes |
 |---|---|
 | guess / any choice | its records, pinned, origin `SUGGESTION`, key set; event decisions backdated to sale−1 |
-| I know what it cost | `OPENING` movement (qty × gp at sale−1) + `ANSWER/NONE` marker with key and `m:<id>` ref |
+| I know what it cost | `OPENING` movement (qty × gp at sale−1) + `ANSWER/NONE` marker with key and `m:<id>` ref. It is for the units sold so far: what the order sells after it is asked about, as after any other answer |
 | Bought on X | transfers of that account's lots, oldest first, as many units as the sale needs |
 | Not a flip, or not sure / It was a regular flip / Both orders are real / Still flipping it | `DISMISS/NONE` with the key |
 | Always do this | also a `RULE` (pinned, origin `USER`); `applyTo` = `FUTURE` unless "also change the earlier ones" is ticked |
