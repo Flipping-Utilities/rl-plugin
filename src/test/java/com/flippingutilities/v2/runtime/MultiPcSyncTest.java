@@ -2198,7 +2198,7 @@ public class MultiPcSyncTest
 			names.add(0, "Novitas");
 		}
 		Pc a = pc("A");
-		String ids = String.format("%08x", random.nextInt());
+		String ids = UUID.randomUUID().toString().substring(0, 8); // (random starts the same in every test)
 		Map<String, String> of = new java.util.LinkedHashMap<>();
 		for (String n : names)
 		{
