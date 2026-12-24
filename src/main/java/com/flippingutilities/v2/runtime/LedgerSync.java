@@ -3315,7 +3315,7 @@ public final class LedgerSync implements SyncLedger
 		return fnv(key);
 	}
 
-	private static long fnv(String key)
+	static long fnv(String key)
 	{
 		long h = 0xcbf29ce484222325L;
 		for (byte b : key.getBytes(StandardCharsets.UTF_8))

@@ -17,7 +17,6 @@ import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.GroupRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
-import com.flippingutilities.v2.model.Origin;
 import com.flippingutilities.v2.model.PolicyRecord;
 import com.flippingutilities.v2.model.Quality;
 import com.flippingutilities.v2.model.RecordCodec;
@@ -195,6 +194,8 @@ public final class V2Runtime implements AutoCloseable
 	static final String ONE_X_NOTICE_DONE = "oneXNoticeDone";
 	/** {@code migration} key: how many choices don't fit the history a rebuild made ({@link CarriedChoices}), until the user has seen it. */
 	static final String CHOICES_LOST = "choicesLost";
+	/** {@code migration} key: which choices those are. It stays when the user has seen it: the same ones aren't told again. */
+	private static final String CHOICES_LOST_ARE = "choicesLostAre";
 	/** {@code v1} key: when 2.0 last took the 1.x file away, once its compressed copy stood in. One that is there again was put back. */
 	static final String V1_COMPRESSED = "compressedAt";
 	/** {@code v1} key: when 2.0 last removed 1.x's {@code <name>.backup.json} ({@link ProfileCleanup}). */
@@ -5193,6 +5194,8 @@ public final class V2Runtime implements AutoCloseable
 		com.google.gson.JsonElement lastOffers;
 		final List<StoredRecord> facts = new ArrayList<>();
 		final List<StoredRecord> choices = new ArrayList<>();
+		/** The choices without effect the user was told of and has dismissed ({@link #CHOICES_LOST_ARE}), or null. */
+		String choicesSeen;
 	}
 
 	/**
@@ -5264,6 +5267,7 @@ public final class V2Runtime implements AutoCloseable
 		JsonObject m = a.store.state().section("migration");
 		r.cutover = m.has(Migrator.CUTOVER) ? m.get(Migrator.CUTOVER).getAsLong()
 			: m.has("convertedAt") ? m.get("convertedAt").getAsLong() : options.now();
+		r.choicesSeen = m.has(CHOICES_LOST_ARE) && !m.has(CHOICES_LOST) ? m.get(CHOICES_LOST_ARE).getAsString() : null;
 		r.wasConfirmed = a.confirmed();
 		r.confirmedByUserAt = a.v1.confirmedByUserAt();
 		r.preview = reviews.remove(hash);
@@ -5318,7 +5322,7 @@ public final class V2Runtime implements AutoCloseable
 					{
 						return;
 					}
-					if ((rec instanceof DecisionRecord && ((DecisionRecord) rec).getOrigin() != Origin.MIGRATION)
+					if ((rec instanceof DecisionRecord && CarriedChoices.isPlayers((DecisionRecord) rec))
 						|| rec instanceof PolicyRecord
 						|| (rec instanceof GroupRecord && com.flippingutilities.v2.sync.LatentFeatures.GROUPS_READY))
 					{
@@ -5438,6 +5442,10 @@ public final class V2Runtime implements AutoCloseable
 				m = MigrationPolicy.defaultMode(orders, p);
 			}
 			OldStock.Plan old = oldStockPlan(p, oldStock == null ? OldStock.Answer.LATER : oldStock);
+			if (old.getAnswer() != OldStock.Answer.LATER)
+			{
+				r.choices.removeIf(c -> CarriedChoices.isOldStock(c.getRecord())); // answered anew
+			}
 			MigrationMode chosen = m;
 			publish(r.file, statuses.get(r.file).chose(chosen).running(0, 0, orders));
 			Migrator.Outcome o = Migrator.migrate(profile, source, r.hash, r.name, host.game(), chosen,
@@ -5530,10 +5538,19 @@ public final class V2Runtime implements AutoCloseable
 		}
 		a.v1.fileHoldsWhatIsHere();
 		int facts = carryFacts(a, r.facts);
-		int lost = CarriedChoices.apply(engine, a.store, r.hash, r.choices);
-		if (lost > 0)
+		Set<String> lost = CarriedChoices.apply(engine, a.store, r.hash, r.choices);
+		if (!lost.isEmpty())
 		{
-			m.addProperty(CHOICES_LOST, lost);
+			String are = Long.toHexString(LedgerSync.fnv(String.join(" ", lost)));
+			m.addProperty(CHOICES_LOST_ARE, are);
+			if (!are.equals(r.choicesSeen))
+			{
+				m.addProperty(CHOICES_LOST, lost.size());
+			}
+		}
+		if (r.sync != null)
+		{
+			engine.askForWriter(r.hash).join();
 		}
 		freeze(a);
 		if (reviewed || r.wasConfirmed)
@@ -5573,7 +5590,7 @@ public final class V2Runtime implements AutoCloseable
 			startPlaying(a, options.now());
 		}
 		log.info("rebuilt {} as {}: {} lines and {} lines of choices carried over, {} choices without effect now", r.hash, mode.wire(), facts,
-			r.choices.size(), lost);
+			r.choices.size(), lost.size());
 	}
 
 	/**

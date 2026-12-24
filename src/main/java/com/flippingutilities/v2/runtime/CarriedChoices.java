@@ -6,11 +6,13 @@ import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.MovementRecord;
+import com.flippingutilities.v2.model.Origin;
 import com.flippingutilities.v2.model.PolicyRecord;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.storage.AccountStore;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
@@ -28,68 +30,126 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 final class CarriedChoices
 {
-	/** Of what the choices name ({@link #names}): its item, and when it came into the journal. */
+	/** Of what the choices name ({@link #names}): its item. */
 	private final Map<String, Integer> items = new HashMap<>();
-	private final Map<String, Long> arrivals = new HashMap<>();
+	/** When the first fill of an order came into the journal. */
+	private final Map<String, Long> firstFills = new HashMap<>();
+	/** The recipes and pools this history got from the 1.x file: what they say, and their ids. */
+	private final Map<String, String> made = new HashMap<>();
 
 	private CarriedChoices(AccountStore store, List<StoredRecord> choices) throws IOException
 	{
 		Set<String> named = new HashSet<>();
 		choices.forEach(c -> named.addAll(names(c.getRecord())));
-		if (named.isEmpty())
-		{
-			return;
-		}
 		store.loadAll(e ->
 		{
 			LedgerRecord r = e.getRecord();
 			if (r instanceof TradeRecord)
 			{
-				note(named, "f:" + ((TradeRecord) r).getId(), ((TradeRecord) r).getItemId(), e.getArrivedAt());
+				note(named, "f:" + ((TradeRecord) r).getId(), ((TradeRecord) r).getItemId());
 			}
 			else if (r instanceof FillRecord)
 			{
-				note(named, "f:" + ((FillRecord) r).getTradeId() + ':' + ((FillRecord) r).getSeq(), ((FillRecord) r).getItemId(), e.getArrivedAt());
+				FillRecord f = (FillRecord) r;
+				note(named, f.ref(), f.getItemId());
+				if (f.getSeq() == 0 && named.contains(f.ref()))
+				{
+					firstFills.putIfAbsent(f.ref(), e.getArrivedAt());
+				}
 			}
 			else if (r instanceof MovementRecord)
 			{
-				note(named, ((MovementRecord) r).ref(), ((MovementRecord) r).getItemId(), e.getArrivedAt());
+				note(named, ((MovementRecord) r).ref(), ((MovementRecord) r).getItemId());
+			}
+			else if (r instanceof DecisionRecord && ofTheFile((DecisionRecord) r))
+			{
+				made.put(content((DecisionRecord) r), ((DecisionRecord) r).getId());
 			}
 		});
+	}
+
+	/**
+	 * Whether a rebuild has to carry it: not what the upgrade makes of the 1.x file by itself, as long as the player left it alone. An
+	 * answer about old stock, given in the upgrade's wizard, is the player's too.
+	 */
+	static boolean isPlayers(DecisionRecord d)
+	{
+		return d.getOrigin() != Origin.MIGRATION || d.getModifiedAt() != null;
+	}
+
+	/** An answer about old stock, given in the upgrade's wizard. */
+	static boolean isOldStock(LedgerRecord r)
+	{
+		return r instanceof DecisionRecord && ((DecisionRecord) r).getOrigin() == Origin.MIGRATION && ((DecisionRecord) r).getKey() != null;
+	}
+
+	/** A recipe or a pool as 1.x had it, whether the player changed it since or not. */
+	private static boolean ofTheFile(DecisionRecord d)
+	{
+		return d.getOrigin() == Origin.MIGRATION && d.getKey() == null;
+	}
+
+	private static String content(DecisionRecord d)
+	{
+		return d.getOp() + " " + d.getRef() + " " + d.getFrom() + "-" + d.getTo();
 	}
 
 	/**
 	 * Ledger thread. {@code store} has the trades already.
 	 *
 	 * @param choices in the order they were made, as their lines were
-	 * @return how many of the choices in force don't fit this history: they are logged, and stay in its journal without effect
+	 * @return the choices in force that don't fit this history: they are logged, and stay in its journal without effect
 	 */
-	static int apply(LedgerEngine engine, AccountStore store, String hash, List<StoredRecord> choices) throws IOException
+	static Set<String> apply(LedgerEngine engine, AccountStore store, String hash, List<StoredRecord> choices) throws IOException
 	{
 		if (choices.isEmpty())
 		{
-			return 0;
+			return Collections.emptySet();
 		}
 		CarriedChoices known = new CarriedChoices(store, choices);
 		List<StoredRecord> lines = new ArrayList<>();
 		// a choice is written once per change of it: the last one counts
 		Map<String, LedgerRecord> last = new HashMap<>();
-		for (StoredRecord c : choices)
+		for (StoredRecord choice : choices)
 		{
-			lines.add(known.line(c));
-			last.put(id(c.getRecord()), c.getRecord());
+			StoredRecord c = known.underItsId(choice);
+			if (c != null)
+			{
+				lines.add(known.line(c));
+				last.put(id(c.getRecord()), c.getRecord());
+			}
 		}
-		int lost = 0;
+		Set<String> lost = new TreeSet<>();
 		for (Map.Entry<String, String> e : engine.carryChoices(hash, lines).join().entrySet())
 		{
 			LedgerRecord r = last.get(e.getKey());
-			if (r instanceof DecisionRecord ? ((DecisionRecord) r).isActive() : r instanceof PolicyRecord && !((PolicyRecord) r).isDeleted())
+			// (old stock that 1.x's own results close needs no answer; in To review otherwise)
+			if (r instanceof DecisionRecord ? ((DecisionRecord) r).isActive() && ((DecisionRecord) r).getOrigin() != Origin.MIGRATION : r instanceof PolicyRecord && !((PolicyRecord) r).isDeleted())
 			{
-				lost++;
+				lost.add(e.getKey());
 				log.warn("account {}: the choice {} doesn't fit its history any more and has no effect: {}", hash, e.getKey(), e.getValue());
 			}
 		}
 		return lost;
+	}
+
+	/**
+	 * What the player changed of the file's own recipes, under the id this history has the recipe under: ids count the file's recipes, so
+	 * they move when 1.x lost one. Null when its id is another recipe's now, and it isn't in the file any more.
+	 */
+	private StoredRecord underItsId(StoredRecord c)
+	{
+		if (!(c.getRecord() instanceof DecisionRecord) || !ofTheFile((DecisionRecord) c.getRecord()))
+		{
+			return c;
+		}
+		DecisionRecord d = (DecisionRecord) c.getRecord();
+		String id = made.get(content(d));
+		if (id == null)
+		{
+			return made.containsValue(d.getId()) ? null : c;
+		}
+		return id.equals(d.getId()) ? c : StoredRecord.of(c.getArrivedAt(), c.getItems(), d.toBuilder().id(id).build());
 	}
 
 	private StoredRecord line(StoredRecord c)
@@ -105,19 +165,19 @@ final class CarriedChoices
 			if (items.containsKey(name))
 			{
 				its.add(items.get(name));
-				// an order the 1.x file has a part of gets the rest as one fill, which arrives now: no choice about it can come before it
-				at = Math.max(at, arrivals.get(name));
+				// what 1.x has of an order is one fill, there since 1.x's last save of it: a choice about its first units can be older.
+				// (The parts 2.0 recorded come as they were; a choice older than a part is about another one that had its number.)
+				at = Math.max(at, firstFills.getOrDefault(name, at));
 			}
 		}
 		return StoredRecord.of(at, its.stream().mapToInt(Integer::intValue).toArray(), c.getRecord());
 	}
 
-	private void note(Set<String> named, String name, int item, long arrivedAt)
+	private void note(Set<String> named, String name, int item)
 	{
 		if (named.contains(name))
 		{
 			items.put(name, item);
-			arrivals.merge(name, arrivedAt, Math::min);
 		}
 	}
 

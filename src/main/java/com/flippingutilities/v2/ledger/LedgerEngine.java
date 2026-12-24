@@ -361,6 +361,23 @@ public final class LedgerEngine implements AutoCloseable
 		return new TreeSet<>(sync.waitingAccounts);
 	}
 
+	/**
+	 * What waits for a writer of this account is this PC's own, not only what the site sent: its history was made anew here, with
+	 * trades and choices the site may not have yet. This PC asks for the lease, also when nobody plays the account; what the site
+	 * has too stops waiting once it is pulled.
+	 */
+	public CompletableFuture<Void> askForWriter(String account)
+	{
+		return run(() -> {
+			settler.settled(account);
+			if (sync.waitingItems.containsKey(account) || sync.waitingWide.contains(account))
+			{
+				sync.waitingAccounts.add(account);
+			}
+			return null;
+		});
+	}
+
 	/** Recalculates and repairs what waited for a writer in the account's cluster, once every member writes. */
 	private List<StoredRecord> settleWaiting(String account) throws IOException
 	{

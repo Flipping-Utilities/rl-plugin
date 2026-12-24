@@ -2,10 +2,12 @@ package com.flippingutilities.v2.runtime;
 
 import com.flippingutilities.SlowTests;
 import com.flippingutilities.v2.migration.MigrationMode;
+import com.flippingutilities.v2.migration.OldStock;
 import com.flippingutilities.v2.model.ApplyTo;
 import com.flippingutilities.v2.model.DecisionOp;
 import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.DecisionType;
+import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.MovementKind;
 import com.flippingutilities.v2.model.MovementRecord;
@@ -18,7 +20,11 @@ import com.flippingutilities.v2.model.Quality;
 import com.flippingutilities.v2.model.RecipeNode;
 import com.flippingutilities.v2.model.RecordCodec;
 import com.flippingutilities.v2.model.Rule;
+import com.flippingutilities.v2.model.TradeState;
 import com.flippingutilities.v2.model.WriteoffMode;
+import com.flippingutilities.v2.ui.model.ActionResult;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -26,6 +32,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
 import java.util.TreeMap;
 import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
@@ -259,6 +266,469 @@ public class ChoicesStayTest extends MultiClientFixture
 		}
 	}
 
+	/**
+	 * Choices that name no part of such an order, made days after it: they still come after its rest. (The rest used to arrive with the
+	 * rebuild: "match again" and a sale brought back lost their effect, and the sale took the dearer buy.)
+	 */
+	@Test
+	public void afterAnOrderThatWentOn() throws Exception
+	{
+		for (String what : new String[]{"nothing", "match again", "brought back", "paired again", "rule"})
+		{
+			seed(5, 6, B);
+			V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.CLASSIC, root, GSON);
+			x.startEmpty(NAME);
+			V1ClientSim.Order o = x.place(1333, true, 40, 9_000, 4, now.addAndGet(10_000));
+			x.logout();
+			String id = o.uuids.iterator().next();
+			Client w = client();
+			w.rt.onLogin(A, NAME, now.addAndGet(60_000));
+			awaitUpgraded(w, NAME);
+			long at = now.addAndGet(600_000);
+			w.rt.observe(A, trade(id, true, 40, 360_000, at).toBuilder().slot(o.slot).createdAt(o.started.toEpochMilli()).build(), at, at, Quality.LIVE).join();
+			w.rt.observe(A, trade("dear", true, 40, 40 * 20_000, now.addAndGet(60_000)), now.get(), now.get(), Quality.LIVE).join();
+			w.rt.observe(A, trade("sale", false, 40, 40 * 9_500, now.addAndGet(60_000)), now.get(), now.get(), Quality.LIVE).join();
+			w.rt.onLogout(A);
+			settle();
+			now.addAndGet(3 * DAY);
+			ids.put("sale", "sale");
+			switch (what)
+			{
+				case "match again":
+					decide(w, "a", "again", 1333, d -> d.op(DecisionOp.REMATCH).itemId(1333).since(0L));
+					break;
+				case "brought back":
+					decide(w, "a", "deleted", 1333, d -> d.op(DecisionOp.DELETE_TRADE).tradeId("sale"));
+					decide(w, "a", "back", 1333, d -> d.op(DecisionOp.INCLUDE_TRADE).tradeId("sale"));
+					break;
+				case "paired again":
+					decide(w, "a", "paired", 1333, d -> d.op(DecisionOp.SWAP_REGULAR).ref(fill("sale")).from(0L).to(40L));
+					break;
+				case "rule":
+					w.rt.engine().apply(A, PolicyRecord.builder().id("a-policy").account(A).itemId(1333).type(PolicyType.CONSUMED).since(0)
+						.applyTo(ApplyTo.FUTURE_AND_PAST).modifiedAt(now.addAndGet(1_000)).build(), 1333).join();
+					break;
+				default:
+			}
+			assertEquals(Collections.emptyList(), refused);
+			settle();
+			String figures = figures(w);
+			assertTrue(figures, what.equals("rule") || figures.contains("profit=12400"));
+			for (int i = 0; i < 2; i++)
+			{
+				now.addAndGet(3 * DAY);
+				assertTrue(w.rt.rebuild(A, MigrationMode.RECALC, null, null).join());
+				settle();
+				assertEquals(what + ", rebuild " + i, figures, figures(w));
+				assertEquals(what, 0, lost(w));
+			}
+			startOver();
+		}
+	}
+
+	private void startOver() throws Exception
+	{
+		tearDownClients();
+		v1Seen.clear();
+		clients.clear();
+		setUpClients();
+	}
+
+	/** A 1.x file with two recipes, or the second one only: each made one thing of another. */
+	private void makerFile(boolean both) throws Exception
+	{
+		v1MayChange(makerFile(root, NAME, A, both, 1_797_000_000_000L - 100 * DAY));
+	}
+
+	static Path makerFile(Path root, String name, String hash, boolean both, long t) throws Exception
+	{
+		List<String> items = new ArrayList<>();
+		List<String> recipes = new ArrayList<>();
+		for (int k = 0; k < 2; k++)
+		{
+			int part = 4151 + 10 * k;
+			items.add(item(part, offer("part" + k, true, part, 2, 1_000, t, 2 * k)));
+			items.add(item(part + 2, offer("made" + k, false, part + 2, 2, 9_000, t + DAY, 2 * k + 1)));
+			if (k == 1 || both)
+			{
+				recipes.add("{'timeOfCreation':" + (t + 2 * DAY + k) + ",'coinCost':0,'inputs':{'" + part + "':{'part" + k + "':{'offerUuid':'part" + k
+					+ "','amountConsumed':2}}},'outputs':{'" + (part + 2) + "':{'made" + k + "':{'offerUuid':'made" + k + "','amountConsumed':2}}}}");
+			}
+		}
+		Path f = root.resolve(name + ".json");
+		Files.write(f, ("{'trades':[" + String.join(",", items) + "],'recipeFlipGroups':[{'recipeKey':'r','recipeFlips':[" + String.join(",", recipes)
+			+ "]}],'accountId':'" + hash + "','lastModifiedAt':1700000000001}").replace('\'', '"').getBytes(StandardCharsets.UTF_8));
+		return f;
+	}
+
+	private static String item(int id, String offers)
+	{
+		return "{'id':" + id + ",'name':'i','tGL':70,'h':{'sO':[" + offers + "]}}";
+	}
+
+	private static String offer(String id, boolean buy, int item, int q, long p, long at, int slot)
+	{
+		return "{'uuid':'" + id + "','b':" + buy + ",'id':" + item + ",'cQIT':" + q + ",'p':" + p + ",'t':" + at + ",'s':" + slot + ",'st':'"
+			+ (buy ? "BOUGHT" : "SOLD") + "','tAA':1,'tSFO':10,'tQIT':" + q + ",'tradeStartedAt':" + (at - 3_600_000L) + "}";
+	}
+
+	/** The recipe that made what a sale sold, in the journal now. */
+	static String recipeOf(V2Runtime rt, String account, String sale)
+	{
+		String[] id = {null};
+		rt.read(() ->
+		{
+			rt.profile().account(account).loadAll(e ->
+			{
+				LedgerRecord r = e.getRecord();
+				if (r instanceof DecisionRecord && ((DecisionRecord) r).getOp() == DecisionOp.RECIPE && ("f:" + sale + ":0").equals(((DecisionRecord) r).getRef()))
+				{
+					id[0] = ((DecisionRecord) r).getId();
+				}
+			});
+			return null;
+		}).join();
+		return id[0];
+	}
+
+	/** A recipe the upgrade took over from 1.x, taken apart with the item page's button, stays apart; and is a recipe again once that is undone. */
+	@Test
+	public void aRecipeOf1xTakenApart() throws Exception
+	{
+		makerFile(true);
+		Client w = client();
+		awaitUpgraded(w, NAME);
+		assertTrue(w.rt.rebuild(A, MigrationMode.RECALC, null, null).join());
+		settle();
+		String recipes = figures(w);
+		TradeEdits edits = new TradeEdits(() -> w.rt, () -> java.time.ZoneOffset.UTC);
+		now.addAndGet(DAY);
+		ActionResult apart = edits.apply(4163, A + ":r:" + recipeOf(w.rt, A, "made1"));
+		assertTrue(apart.getMessage(), apart.getMessage().startsWith("Not a recipe any more"));
+		String figures = figures(w);
+		assertTrue(!figures.equals(recipes));
+		// 1.x's own results in between: they are as 1.x had them, and it is apart again when recalculated
+		for (MigrationMode mode : new MigrationMode[]{MigrationMode.RECALC, MigrationMode.HYBRID, MigrationMode.RECALC, MigrationMode.RECALC})
+		{
+			now.addAndGet(DAY);
+			assertTrue(w.rt.rebuild(A, mode, null, null).join());
+			settle();
+			assertEquals(0, lost(w));
+			if (mode == MigrationMode.RECALC)
+			{
+				assertEquals(figures, figures(w));
+			}
+		}
+		apart.getUndo().run();
+		assertEquals(recipes, figures(w));
+		now.addAndGet(DAY);
+		assertTrue(w.rt.rebuild(A, MigrationMode.RECALC, null, null).join());
+		settle();
+		assertEquals(recipes, figures(w));
+	}
+
+	/** The upgrade numbers the file's recipes. With the first one gone from it, the same one is apart, not the one that has its number now. */
+	@Test
+	public void aRecipeTakenApartInAChangedFile() throws Exception
+	{
+		makerFile(true);
+		Client w = client();
+		awaitUpgraded(w, NAME);
+		assertTrue(w.rt.rebuild(A, MigrationMode.RECALC, null, null).join());
+		settle();
+		TradeEdits edits = new TradeEdits(() -> w.rt, () -> java.time.ZoneOffset.UTC);
+		String was = recipeOf(w.rt, A, "made1");
+		assertTrue(edits.apply(4163, A + ":r:" + was).isOk());
+		makerFile(false);
+		now.addAndGet(DAY);
+		assertTrue(w.rt.rebuild(A, MigrationMode.RECALC, null, null).join());
+		settle();
+		assertTrue(!was.equals(recipeOf(w.rt, A, "made1")));
+		assertTrue(figures(w), figures(w).contains("pos 4161 2 2000"));
+	}
+
+	/** What was answered about old stock in the upgrade's wizard stays too, unless it is answered anew. */
+	@Test
+	public void theWizardsAnswerAboutOldStock() throws Exception
+	{
+		now.addAndGet(-500 * DAY);
+		V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.CLASSIC, root, GSON);
+		x.startEmpty(NAME);
+		for (int i = 0; i < 12; i++)
+		{
+			x.place(5000 + i, true, 3, 1_000 + i, 3, now.addAndGet(60_000));
+		}
+		now.addAndGet(500 * DAY);
+		x.place(5100, true, 1, 1_000, 1, now.addAndGet(60_000));
+		x.logout();
+		seed(5, 6, B);
+		Client w = client();
+		w.rt.onLogin(A, NAME, now.addAndGet(60_000));
+		awaitUpgraded(w, NAME);
+		w.rt.onLogout(A);
+		String open = figures(w);
+		assertTrue(w.rt.rebuild(A, MigrationMode.RECALC, null, OldStock.Answer.USED).join());
+		settle();
+		String used = figures(w);
+		assertTrue(!open.equals(used));
+		for (int i = 0; i < 2; i++)
+		{
+			now.addAndGet(DAY);
+			assertTrue(w.rt.rebuild(A, MigrationMode.RECALC, null, null).join());
+			settle();
+			assertEquals(used, figures(w));
+		}
+		assertTrue(w.rt.rebuild(A, MigrationMode.HYBRID, null, null).join());
+		settle();
+		assertEquals("1.x's results have none open: nothing to tell", 0, lost(w));
+		assertTrue(w.rt.rebuild(A, MigrationMode.RECALC, null, OldStock.Answer.KEEP).join());
+		settle();
+		String kept = figures(w);
+		assertEquals("answered anew", open.replaceAll("answers .*", ""), kept.replaceAll("answers .*", ""));
+		assertTrue(w.rt.rebuild(A, MigrationMode.RECALC, null, null).join());
+		settle();
+		assertEquals(kept, figures(w));
+	}
+
+	/**
+	 * Units of one of the parts of an order are the same units after a rebuild. 1.x having saved more of the order meanwhile, its file has
+	 * the first ones in one part: a choice about one of those has no effect, never another part's units instead, and the player is told
+	 * once, until he has seen it.
+	 */
+	@Test
+	public void aboutUnitsOfAPart() throws Exception
+	{
+		for (boolean savedMore : new boolean[]{false, true})
+		{
+			seed(5, 6, B);
+			V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.CLASSIC, root, GSON);
+			x.startEmpty(NAME);
+			V1ClientSim.Order o = x.place(1333, true, 100, 9_000, 10, now.addAndGet(10_000));
+			x.logout();
+			String id = o.uuids.iterator().next();
+			Client w = client();
+			w.rt.onLogin(A, NAME, now.addAndGet(60_000));
+			awaitUpgraded(w, NAME);
+			w.rt.onLogout(A);
+			settle();
+			if (savedMore)
+			{
+				x.login(NAME);
+				x.snapshot(o, 20, now.addAndGet(600_000));
+				x.logout();
+				v1MayChange(root.resolve(NAME + ".json"));
+				w.rt.checkV1Soon();
+				settle();
+			}
+			w.rt.onLogin(A, NAME, now.addAndGet(60_000));
+			for (int filled = savedMore ? 100 : 30; filled <= 100; filled += 70)
+			{
+				long at = now.addAndGet(2 * 3_600_000L);
+				w.rt.observe(A, trade(id, true, 100, 90_000, at).toBuilder().slot(o.slot).createdAt(o.started.toEpochMilli()).offerPrice(9_000L).filledQty(filled)
+					.spent(filled == 30 ? 270_000 : 760_000).state(filled == 100 ? TradeState.COMPLETE : TradeState.ACTIVE).build(), at, at, Quality.LIVE).join();
+				now.addAndGet(60_000);
+				w.rt.tickNow().join(); // recorded: a part of its own
+				settle();
+			}
+			w.rt.onLogout(A);
+			settle();
+			decide(w, "it", "first", 1333, d -> d.op(DecisionOp.MOVE).ref("f:" + id + ":0").from(0L).to(1L).pool(Pool.PERSONAL));
+			decide(w, "it", "second", 1333, d -> d.op(DecisionOp.MOVE).ref("f:" + id + ":1").from(0L).to(5L).pool(Pool.PERSONAL));
+			decide(w, "it", "third", 1333, d -> d.op(DecisionOp.MOVE).ref("f:" + id + ":2").from(0L).to(7L).pool(Pool.PERSONAL));
+			// changed within the same millisecond: only the last version counts, also for what the player is told
+			decide(w, "it", "again", 1333, d -> d.op(DecisionOp.MOVE).ref("f:" + id + ":1").from(5L).to(7L).pool(Pool.PERSONAL));
+			decide(w, "it", "again", 1333, d -> d.op(DecisionOp.MOVE).ref("f:" + id + ":2").from(8L).to(9L).pool(Pool.PERSONAL).madeAt(now.addAndGet(-1_000)));
+			assertEquals(Collections.emptyList(), refused);
+			assertTrue(figures(w), figures(w).contains("hold PERSONAL [14, " + (9_000 + 5 * 9_000 + 8 * 7_000) + "]"));
+			String figures = figures(w);
+			for (int i = 0; i < 3; i++)
+			{
+				now.addAndGet(DAY);
+				assertTrue(w.rt.rebuild(A, MigrationMode.RECALC, null, null).join());
+				settle();
+				if (!savedMore)
+				{
+					assertEquals(figures, figures(w));
+					assertEquals(0, lost(w));
+					continue;
+				}
+				assertTrue(figures(w), figures(w).contains("hold PERSONAL [9, " + (9_000 + 8 * 7_000) + "]"));
+				assertEquals("rebuild " + i, i < 2 ? 1 : 0, lost(w));
+				if (i == 1)
+				{
+					w.rt.dismissV1Notice(A).join();
+					assertEquals(0, lost(w));
+				}
+			}
+			startOver();
+		}
+	}
+
+	/**
+	 * Any choices, in any order, about any trade of a random history with an order that went on in 2.0: nothing changes with a rebuild, or a
+	 * second one. {@code -Dv2.choices.seeds=} runs others.
+	 */
+	@Test
+	@Category(SlowTests.class)
+	public void anyChoicesOnARandomHistory() throws Exception
+	{
+		for (Object[] seed : seeds("v2.choices.seed", "v2.choices.seeds", 1, 2, 3))
+		{
+			for (MigrationMode mode : new MigrationMode[]{MigrationMode.RECALC, MigrationMode.HYBRID})
+			{
+				anyChoices((Long) seed[0], mode);
+				startOver();
+			}
+		}
+	}
+
+	private void anyChoices(long seed, MigrationMode mode) throws Exception
+	{
+		Random rnd = new Random(seed * 31 + 7);
+		String name = seed(seed, 60, A);
+		seed(5000 + seed, 6, B);
+		V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.CLASSIC, root, GSON);
+		x.login(name);
+		V1ClientSim.Order o = x.place(1333, true, 40, 9_000, 4, now.addAndGet(10_000));
+		x.logout();
+		String id = o.uuids.iterator().next();
+		Client v = client();
+		v.rt.onLogin(A, name, now.addAndGet(60_000));
+		awaitUpgraded(v, name);
+		await("the other one", () -> v.rt.upgraded(B));
+		for (int filled = 14; filled <= 40; filled += 13)
+		{
+			long at = now.addAndGet(2 * 3_600_000L);
+			v.rt.observe(A, trade(id, true, 40, 360_000, at).toBuilder().slot(o.slot).createdAt(o.started.toEpochMilli()).offerPrice(9_000L).filledQty(filled)
+				.spent(filled * 9_000L).state(filled == 40 ? TradeState.COMPLETE : TradeState.ACTIVE).build(), at, at, Quality.LIVE).join();
+			now.addAndGet(60_000);
+			v.rt.tickNow().join(); // recorded: a part of its own
+			v.rt.observe(A, trade("s" + filled, false, 5, 5 * 9_500, now.get()).toBuilder().slot(7).build(), now.get(), now.get(), Quality.LIVE).join();
+		}
+		assertTrue(v.rt.rebuild(A, mode, null, null).join());
+		settle();
+		List<FillRecord> all = new ArrayList<>(allFills(v));
+		List<FillRecord> ordered = all.stream().filter(f -> f.getItemId() == 1333).collect(Collectors.toList());
+		assertEquals(4, ordered.stream().filter(f -> f.getTradeId().equals(id)).count());
+		Map<String, Integer> itemOf = new HashMap<>();
+		List<DecisionRecord> made = new ArrayList<>();
+		for (int i = 0; i < 60; i++)
+		{
+			now.addAndGet(1_000 + rnd.nextInt(3_600_000));
+			FillRecord f = rnd.nextInt(4) == 0 ? ordered.get(rnd.nextInt(ordered.size())) : all.get(rnd.nextInt(all.size()));
+			if (rnd.nextInt(5) == 0)
+			{
+				long q = 1 + rnd.nextInt(20);
+				v.rt.observe(A, trade("n" + i, rnd.nextBoolean(), q, q * Math.max(1, f.getSpent() / f.getQty()), now.get()).toBuilder().itemId(f.getItemId())
+					.build(), now.get(), now.get(), Quality.LIVE).join();
+				continue;
+			}
+			LedgerRecord r = any(rnd, "c" + i, f);
+			if (r == null)
+			{
+				if (!made.isEmpty())
+				{
+					int at = rnd.nextInt(made.size());
+					DecisionRecord m = made.get(at);
+					m = m.toBuilder().revertedAt(m.isActive() ? (Long) now.get() : null).modifiedAt(now.get()).build();
+					if (fits(v, m, itemOf.get(m.getId())))
+					{
+						made.set(at, m);
+					}
+				}
+			}
+			else if (fits(v, r, f.getItemId()) && r instanceof DecisionRecord)
+			{
+				made.add((DecisionRecord) r);
+				itemOf.put(((DecisionRecord) r).getId(), f.getItemId());
+			}
+		}
+		settle();
+		close(v);
+		now.addAndGet(70 * DAY);
+		Client u = client();
+		await("open", () -> u.rt.upgraded(A) && u.rt.upgraded(B));
+		u.rt.read(() -> null).join();
+		settle();
+		String figures = figures(u);
+		Map<String, String> choices = choices(u);
+		String what = "seed " + seed + ", " + mode;
+		assertTrue(what + ": " + choices.size(), choices.size() > 15);
+		for (int i = 0; i < 2; i++)
+		{
+			now.addAndGet(60_000);
+			assertTrue(u.rt.rebuild(A, mode, null, null).join());
+			settle();
+			assertEquals(what, figures, figures(u));
+			assertEquals(what, choices, choices(u));
+			assertEquals(what, 0, lost(u));
+		}
+	}
+
+	private static java.util.Collection<FillRecord> allFills(Client w)
+	{
+		Map<String, FillRecord> out = new TreeMap<>();
+		w.rt.read(() ->
+		{
+			w.rt.profile().account(A).loadAll(e ->
+			{
+				if (e.getRecord() instanceof FillRecord)
+				{
+					out.put(((FillRecord) e.getRecord()).ref(), (FillRecord) e.getRecord());
+				}
+			});
+			return null;
+		}).join();
+		return out.values();
+	}
+
+	private static boolean fits(Client w, LedgerRecord r, int item)
+	{
+		try
+		{
+			w.rt.engine().apply(A, r, item).join();
+			return true;
+		}
+		catch (java.util.concurrent.CompletionException e)
+		{
+			return false;
+		}
+	}
+
+	/** Some choice about a fill, or null: take one back, or make it again. */
+	private LedgerRecord any(Random rnd, String id, FillRecord f)
+	{
+		long from = rnd.nextInt((int) Math.min(1_000, f.getQty()));
+		long to = Math.min(f.getQty(), from + 1 + rnd.nextInt(5));
+		boolean buy = f.isBuy();
+		DecisionRecord.DecisionRecordBuilder d = DecisionRecord.builder().id(id).account(A).type(DecisionType.EDIT).pinned(true).madeAt(now.get())
+			.modifiedAt(now.get()).origin(Origin.USER);
+		DecisionRecord.DecisionRecordBuilder units = d.build().toBuilder().ref(f.ref()).from(from).to(to);
+		switch (rnd.nextInt(11))
+		{
+			case 0:
+				return d.op(DecisionOp.DELETE_TRADE).tradeId(f.getTradeId()).build();
+			case 1:
+				return d.op(DecisionOp.INCLUDE_TRADE).tradeId(f.getTradeId()).build();
+			case 2:
+				return d.op(DecisionOp.POOL_TRADE).tradeId(f.getTradeId()).pool(rnd.nextBoolean() ? Pool.MERCH : Pool.PERSONAL).build();
+			case 3:
+				return buy ? units.op(DecisionOp.MOVE).pool(Pool.PERSONAL).build()
+					: units.op(DecisionOp.PRODUCED).type(DecisionType.ANSWER).key("k" + id).producedMode(ProducedMode.ZERO).build();
+			case 4:
+				return buy ? units.op(DecisionOp.WRITEOFF).writeoffMode(WriteoffMode.LOSS).reason("used").build() : units.op(DecisionOp.SWAP_REVERSE).build();
+			case 5:
+				return buy ? units.op(DecisionOp.TRANSFER).toAccount(B).build() : units.op(DecisionOp.SWAP_REGULAR).build();
+			case 6:
+				return d.op(DecisionOp.REMATCH).itemId(f.getItemId()).since(f.getAtMin()).build();
+			case 7:
+				return PolicyRecord.builder().id(id).account(A).itemId(f.getItemId()).type(PolicyType.CONSUMED).since(f.getAtMin())
+					.applyTo(rnd.nextBoolean() ? ApplyTo.FUTURE : ApplyTo.FUTURE_AND_PAST).modifiedAt(now.get()).build();
+			default:
+				return null;
+		}
+	}
+
 	@Test
 	@Category(SlowTests.class)
 	public void everyKindOfChoiceStays() throws Exception
@@ -321,6 +791,8 @@ public class ChoicesStayTest extends MultiClientFixture
 				assertEquals(0, lost(w));
 				w = restarted(w);
 				assertEquals(0, lost(w));
+				assertTrue(w.rt.rebuild(A, MigrationMode.HYBRID, null, null).join());
+				assertEquals("the same ones aren't told again", 0, lost(w));
 				// recalculated again, they count again
 				assertTrue(w.rt.rebuild(A, MigrationMode.RECALC, null, null).join());
 				settle();
@@ -329,10 +801,7 @@ public class ChoicesStayTest extends MultiClientFixture
 				w = restarted(w);
 				assertEquals(recalculated, figures(w));
 			}
-			tearDownClients();
-			v1Seen.clear();
-			clients.clear();
-			setUpClients();
+			startOver();
 		}
 	}
 }

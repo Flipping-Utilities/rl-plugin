@@ -186,7 +186,8 @@ of the account's site lease (`POST lease`) once its pull reached the lease's `ac
   arrival time. Legacy v1 results are kept (L2). `settleRemote` then recalculates the components they touch. So a
   follower's book equals a clean open of the same journal, and equals the writer's.
 - The lease is wanted for accounts played on this PC (`V2Runtime.playedAccounts`), and for accounts that have work
-  waiting for a writer. Others are released, and `logout()` releases everything.
+  waiting for a writer (after a rebuild: whatever the new folder has and the site lacks). Others are released, and `logout()`
+  releases everything.
 - **Only accounts this PC plays** (`SyncLedger.playedHere`: logged in here, or an offer, a local trade or fill line,
   in its journal; a 1.x history upgraded here counts) are ever leased or have derived lines pushed. An account whose
   lines all came from the site or other devices stays a follower whatever the ledger says waits: its writer, or the
@@ -487,7 +488,8 @@ Checked against prices.osrs.cloud `origin/main` (2026-12-22): v2-only clients ne
   offline uploads (`SyncV2EngineTest.neverLeasesAnAccountThisPcNeverPlayed` covers the guard over the stub).
   `SyncV2EngineTest` covers M1 and M3 over the stub, and no writer before a merge is reconciled (N2), no hourly flip of
   a foreign account, a stop after an incompatible round, and an offline stop's single release.
-  An account with a new folder: `restored*`, `deleted*`, `rebuiltWithSyncOn`, `crashBetweenTheRestoreAndThePull`,
+  An account with a new folder: `restored*`, `deleted*`, `rebuiltWithSyncOn`, `choicesStayAfterARebuild`, `anOrderInPartsStaysAfterARebuild`,
+  `aRecipeOf1xTakenApartStaysApart`, `deletedOnTwoPcsAndRebuilt`, `crashBetweenTheRestoreAndThePull`,
   `aSwapTriedAgainOrUndoneIsPulledAgain`,
   `aDeletedAccountStaysDeleted`, `aDeletedAccountFrom1xStaysDeleted`, `deletedWhileItsLinesArrive`,
   `aBackupFromBeforeItsLinesWentUp`, `aLargeHistoryIsPulledAgain` (prints time, requests, memory), and in `SyncV2EngineTest` the
