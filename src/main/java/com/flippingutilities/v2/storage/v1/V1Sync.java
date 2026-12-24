@@ -1483,6 +1483,8 @@ public final class V1Sync
 			continueOrders(offers, known, slots, report, news);
 		}
 
+		Map<String, String> duplicates = V1Converter.duplicatesOf(offers, id -> !known.containsKey(id) || known.get(id).state == null);
+		Set<String> stuck = V1Converter.stuck(offers);
 		List<LedgerRecord> out = new ArrayList<>();
 		Set<String> editable = new HashSet<>();
 		Map<String, V1Offer> changed = new LinkedHashMap<>();
@@ -1493,8 +1495,8 @@ public final class V1Sync
 			Known k = known.get(id);
 			if (k == null || k.state == null)
 			{
-				// an order 1.x recorded while it ran
-				out.add(V1Mapping.trade(o, id, o.itemId, false, null));
+				// an order 1.x recorded while it ran: judged as an upgrade does (a repeated one, one that ended unseen)
+				out.add(V1Mapping.trade(o, id, o.itemId, stuck.contains(id), duplicates.get(id)));
 				FillRecord f = V1Mapping.fill(o, id, o.itemId, k == null ? 0 : k.nextSeq);
 				if (f != null)
 				{

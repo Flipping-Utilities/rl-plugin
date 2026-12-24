@@ -469,7 +469,7 @@ public class ClaimTest extends MultiClientFixture
 	@Test
 	public void afterARestore() throws Exception
 	{
-		Path f = file(9012);
+		Path f = file(191);
 		expected();
 		byte[] was = Files.readAllBytes(f);
 		Client w = waiting();
@@ -477,7 +477,11 @@ public class ClaimTest extends MultiClientFixture
 		Path b = root.resolve("b.jsonl");
 		w.rt.backupTo(A, net.runelite.client.util.Filepath.Unchecked.getRooted(b)).join();
 		w.rt.claim(old + ".json", A).join();
+		Map<String, String> read = judged(w);
+		assertTrue("the file has some of each: " + read.values(), read.values().stream().anyMatch(x -> x.contains("v1dup"))
+			&& read.values().stream().anyMatch(x -> x.contains("v1stuck")));
 		w.rt.restoreFrom(A, net.runelite.client.util.Filepath.Unchecked.getRooted(b)).join();
+		assertEquals("imported as the upgrade read it", read, judged(w));
 		trade2(w, "since", NEW);
 		assertEquals(old + ".json", w.rt.claimedFile(A).join());
 		assertEquals(Collections.emptyList(), offered(w));
@@ -486,6 +490,25 @@ public class ClaimTest extends MultiClientFixture
 		assertEquals(plus(Collections.emptyMap(), "before", "since"), filled(w.rt, A));
 		assertArrayEquals(was, Files.readAllBytes(f));
 		await("waits again", () -> offered(w).contains(old + ".json"));
+	}
+
+	/** What was made of each trade: 1.x's duplicates don't count, and an order whose slot held a later one ended. */
+	private Map<String, String> judged(Client w) throws Exception
+	{
+		settle();
+		return w.rt.read(() ->
+		{
+			Map<String, String> out = new java.util.TreeMap<>();
+			w.rt.accountRuntime(A).store.loadAll(e ->
+			{
+				if (e.getRecord() instanceof TradeRecord)
+				{
+					TradeRecord t = (TradeRecord) e.getRecord();
+					out.put(t.getId(), t.getState() + " " + t.isExcluded() + " " + t.getExtra());
+				}
+			});
+			return out;
+		}).join();
 	}
 
 	private TradeRecord running(long filled, TradeState state, long placed)

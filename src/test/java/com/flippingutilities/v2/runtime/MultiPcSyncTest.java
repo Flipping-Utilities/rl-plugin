@@ -2264,8 +2264,12 @@ public class MultiPcSyncTest
 		Path f = p.root.resolve(oldFile);
 		JsonObject o = new JsonParser().parse(new String(Files.readAllBytes(f), StandardCharsets.UTF_8)).getAsJsonObject();
 		o.remove("accountId");
-		Files.write(f, o.toString().getBytes(StandardCharsets.UTF_8));
+		oldBytes = o.toString().getBytes(StandardCharsets.UTF_8);
+		Files.write(f, oldBytes);
 	}
+
+	/** The file as 1.x left it. */
+	private byte[] oldBytes;
 
 	private void plays(Pc p, String hash) throws Exception
 	{
@@ -2335,7 +2339,7 @@ public class MultiPcSyncTest
 		}
 	}
 
-	/** A PC whose fills of the file aren't word for word the ones it sent before: the site keeps the first ones, and refuses these. */
+	/** A PC whose fills of the file arrived there again, later: the site keeps the first ones, and refuses these. */
 	private Pc saysItDifferently;
 
 	private Map<String, Long> plus(Map<String, Long> had, boolean file)
@@ -2372,6 +2376,26 @@ public class MultiPcSyncTest
 		assertEquals(when, oldFile, p.rt.claimedFile(wrong).join());
 		assertTrue(when, p.rt.claimable().isEmpty());
 		assertEquals(when, plus(wrongHad, true), counted(p.rt, wrong));
+		keepsAllForLater(when, p);
+	}
+
+	/** What a later version needs to move it: whose it was made and when, the file itself, and the account's folder from before. */
+	private void keepsAllForLater(String when, Pc p) throws Exception
+	{
+		JsonObject c = p.rt.read(() -> Claims.claim(p.rt.accountRuntime(wrong).store.state()).deepCopy()).join();
+		assertEquals(when, oldFile, c.get("file").getAsString());
+		assertTrue(when, c.get("at").getAsLong() > 0);
+		// none where the account wasn't known before
+		assertTrue(when, c.has("was") || p != pcs.get(0));
+		Path before = c.has("was") ? p.root.resolve("accounts").resolve(c.get("was").getAsString()) : null;
+		assertTrue(when + ": " + before, before == null || Files.isDirectory(before) && before.getFileName().toString().contains(Claims.BEFORE));
+		com.flippingutilities.v2.storage.v1.V1Source now = com.flippingutilities.v2.storage.v1.V1Archive.source(
+			Filepath.Unchecked.getRooted(p.root), wrong, p.rt.accountRuntime(wrong).v1.fileName());
+		// the trades that came from the file are the ones it has: nothing else has to say so
+		com.flippingutilities.v2.storage.v1.V1BackupFile.Content file = new com.flippingutilities.v2.storage.v1.V1BackupFile.Content(now);
+		assertTrue(when, fromFile.keySet().stream().allMatch(file::has));
+		assertTrue(when, wrongHad.keySet().stream().noneMatch(file::has));
+		assertEquals(when, com.google.common.hash.Hashing.sha256().hashBytes(oldBytes).toString(), now.sha256());
 	}
 
 	/** No trade was ever deleted on the site. */
@@ -2503,8 +2527,8 @@ public class MultiPcSyncTest
 		a.rt.restoreFrom(wrong, Filepath.Unchecked.getRooted(backup)).join();
 		assertTrue(a.rt.claimStays(wrong).join() != null);
 		settle();
-		// a known limit: the backup is from before the claim, the file is imported into it, and its fills say it a little differently than
-		// the upgrade's did. The site keeps its own and refuses these; the trades and results are the same everywhere
+		// a known limit: the backup is from before the claim, so the file is imported into it, and its fills have another arrival time than
+		// the ones the claim sent. The site keeps its own and refuses these; everything else is the same everywhere
 		refusals.removeIf(r -> r.contains("FILLS_INCONSISTENT"));
 		saysItDifferently = a;
 		hasTheFile("restored", wrong);
