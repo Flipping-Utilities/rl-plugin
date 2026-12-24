@@ -356,6 +356,8 @@ public class V2RuntimeTest extends RuntimeFixture
 
 		// nothing of an upgrade goes up before a complete pull compared it with the site's history (here: none)
 		assertTrue(sync.pending(100_000, null).isEmpty());
+		assertEquals("a new folder: everything the site has of it first", Collections.singleton("666"), sync.newFolders(Collections.emptySet()));
+		sync.pullsAgain(Collections.singleton("666"), true);
 		assertTrue(sync.pulledAll());
 		// then the account record alone, which registers the account
 		List<com.flippingutilities.v2.sync.SyncLedger.Outgoing> acct = sync.pending(100_000, null);
