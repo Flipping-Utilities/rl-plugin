@@ -7,6 +7,7 @@ import com.flippingutilities.v2.model.TradeState;
 import com.flippingutilities.v2.runtime.GameSim.Order;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import org.junit.Test;
@@ -459,6 +460,53 @@ public class OtherPcsTest extends RecordingFixture
 			rest();
 			logout();
 			assertUnits("kept in .pending", 1000, ITEM);
+			assertEquals(1, trades(c, ITEM).size());
+			tearDownClients();
+			clients.clear();
+			setUpClients();
+			pulls.clear();
+		}
+	}
+
+	/**
+	 * A 1.x client found the order running and recorded nothing of it. It was over when 2.0 looked, and that look waited: the
+	 * client stopped before the other PCs answered. The next session says nothing about what was known then (seed 90083).
+	 */
+	@Test
+	public void whatA1xClientFoundRunningIsKnownAfterTheClientStoppedToo() throws Exception
+	{
+		for (boolean crash : new boolean[]{false, true})
+		{
+			start(crash ? 83 : 84);
+			game.place(0, ITEM, true, 10, 50);
+			game.fill(0, 4);
+			V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+			x.login(name);
+			assertEquals("a 1.x client records an offer with its next change", Collections.emptyList(), x.shows(game.slots, now.addAndGet(600)));
+			x.logout();
+			c.rt.checkV1Soon();
+			settle();
+			now.addAndGet(600_000);
+			game.fill(0, 6);
+			login();
+			game.close();
+			if (crash)
+			{
+				crash(c);
+			}
+			else
+			{
+				close(c);
+			}
+			now.addAndGet(60_000);
+			c = client();
+			sync(c);
+			plugIn(c);
+			login();
+			assertUnits("waits", 0, ITEM);
+			answer();
+			logout();
+			assertUnits("it was seen running", 10, ITEM);
 			assertEquals(1, trades(c, ITEM).size());
 			tearDownClients();
 			clients.clear();

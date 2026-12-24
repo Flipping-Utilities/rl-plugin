@@ -663,7 +663,7 @@ final class AccountRuntime
 			String seenAs = offer.getTrade().getId();
 			if (offer.getQuality() == Quality.OFFLINE && V1LastOffers.has(store.state().v1(), offer.getTrade().getSlot()))
 			{
-				offer = V1LastOffers.withStart(store.state().v1(), offer, offlineSince(),
+				offer = V1LastOffers.withStart(store.state().v1(), offer, watchedBefore(offer),
 					!coalescer.hasRecorded(offer.getTrade()));
 			}
 			// remembered: once that trade is finished nothing else tells that the two ids are one order, and its last
@@ -686,7 +686,7 @@ final class AccountRuntime
 			}
 			// an offer that moved while logged out (first event at login) filled at some point since the account was
 			// last watched (the last logout, or the last heartbeat after a hard exit)
-			long since = offlineSince();
+			long since = watchedBefore(offer);
 			long from = offer.getQuality() == Quality.OFFLINE && offer.getAtMin() <= 0 ? (since > 0 ? since : offer.getAtMax())
 				: offer.getAtMin();
 			coalescer.observe(offer.getTrade(), from, offer.getAtMax(), offer.getQuality(), waited);
@@ -851,6 +851,16 @@ final class AccountRuntime
 			{
 				throw failed instanceof IOException ? (IOException) failed : new IOException(failed);
 			}
+		}
+
+		/**
+		 * When the account was last watched before a login showed the offer, 0: not known. One that waited says it itself
+		 * ({@link #watchedSince}): there can have been a session since, and that one says nothing about what was known then.
+		 */
+		private long watchedBefore(OfferSeen o)
+		{
+			long since = offlineSince();
+			return o.getAtMin() > 0 ? o.getAtMin() : since <= o.getAtMax() ? since : 0;
 		}
 
 		/** An offer that will wait: what moved while logged out did since the account was last watched, as of now. */
