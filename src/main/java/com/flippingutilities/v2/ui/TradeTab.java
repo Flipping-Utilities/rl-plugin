@@ -83,11 +83,11 @@ public class TradeTab extends Screen
 		boolean none = snapshot.activeSlots() == 0;
 		boolean watching = !snapshot.getWatchlist().isEmpty();
 		firstRun.bind(upgrade, !none || watching, snapshot.isLive());
-		boolean told = firstRun.isInPlaceOfEmpty();
+		boolean told = firstRun.isInPlaceOfEmpty() || snapshot.isLoading();
 		boolean known = snapshot.isLive() || !none;
 		offersHeader.setVisible(!known && !told);
 		offers.setVisible(known && !(told && none));
-		offersNote.setVisible(none && !told);
+		offersNote.setVisible(none && !firstRun.isInPlaceOfEmpty());
 		watchEmptyHeader.setVisible(!watching && !told);
 		watchEmpty.setVisible(!watching && !told);
 		body.revalidate();
@@ -109,7 +109,7 @@ public class TradeTab extends Screen
 		if (none)
 		{
 			AccountRef a = ctl.scopedAccount();
-			offersNote.rich(known ? "Place an offer on the Grand Exchange: it shows up here, with what it would make."
+			offersNote.rich(s.isLoading() ? "Your history is loading." : known ? "Place an offer on the Grand Exchange: it shows up here, with what it would make."
 				: a == null ? "Log in to see your GE offers and what is left of your GE limits."
 				: a.getDisplayName() + " is logged out. Log in to see its offers and what is left of its GE limits.");
 		}

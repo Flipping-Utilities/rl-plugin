@@ -1,6 +1,7 @@
 package com.flippingutilities.v2.ledger;
 
 import com.flippingutilities.v2.model.AccountRecord;
+import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.MovementRecord;
 import com.flippingutilities.v2.model.Origin;
@@ -25,12 +26,14 @@ final class Facts
 	private final Sources sources;
 	private final Policies policies;
 	private final LegacyFreeze legacy;
+	private final DecisionIndex decisionIndex;
 	private final Matcher matcher;
 	private final Rematcher rematcher;
 
-	Facts(LedgerState state, LotIndex lots, Sources sources, Policies policies, LegacyFreeze legacy, Matcher matcher,
-		Rematcher rematcher)
+	Facts(LedgerState state, LotIndex lots, Sources sources, DecisionIndex decisionIndex, Policies policies, LegacyFreeze legacy,
+		Matcher matcher, Rematcher rematcher)
 	{
+		this.decisionIndex = decisionIndex;
 		this.state = state;
 		this.lots = lots;
 		this.sources = sources;
@@ -158,6 +161,17 @@ final class Facts
 			return;
 		}
 		Book b = s.book;
+		DecisionRecord made = decisionIndex.followed(s);
+		if (made != null && (s.key.compareTo(b.lastOutflow) > 0 || s.arrivedAt - s.lateTime <= state.autoRematchWindowMs))
+		{
+			// one more part of an order the player said how it was made: as if the recipe was chosen for it now
+			state.cmdWhy = "decision";
+			state.cmdBy = made.getId();
+			Set<Book> bs = new LinkedHashSet<>(rematcher.decisionBooks(made));
+			bs.add(b);
+			rematcher.rematch(bs, s.key);
+			return;
+		}
 		if (s.key.compareTo(b.lastOutflow) > 0)
 		{
 			state.stats.fastPath++;

@@ -826,13 +826,13 @@
    }
   },
   {
-   "name": "a set that was only partly bought: no cost, no lot values",
+   "name": "a set that was only partly bought: the one that was has its cost, the other no buy",
    "tags": [
     "recipe-tree",
     "co-products",
     "missing-buy"
    ],
-   "note": "Two sets were taken apart, one was bought: the cost is unknown, so the lot of 242 has no value and neither has the profit of its sale.",
+   "note": "Two sets were taken apart, one was bought: that one's pieces have their cost, and the other sale is still without a buy. Sold in two parts it is the same.",
    "input": [
     {
      "k": "t",
@@ -960,27 +960,30 @@
        [
         "f:s:0",
         0,
-        2
+        1
        ]
       ],
       "mk": [
        [
         "m:d-u.co0",
         0,
-        2
+        1
        ]
       ],
-      "pr": 4000000,
-      "tx": 80000,
+      "c": 3000000,
+      "pr": 2000000,
+      "tx": 40000,
+      "rt": 1500000,
+      "pf": 460000,
       "oa": 1767225600000,
       "a": 1767232800000,
       "tree": {
        "it": 241,
-       "q": 2,
+       "q": 1,
        "c": [
         {
          "it": 240,
-         "q": 2,
+         "q": 1,
          "in": [
           0
          ]
@@ -990,7 +993,7 @@
        "co": [
         {
          "it": 242,
-         "q": 2,
+         "q": 1,
          "lo": "m:d-u.co0",
          "w": 1
         }
@@ -1016,34 +1019,36 @@
         1
        ]
       ],
+      "c": 1500000,
       "pr": 1000000,
       "tx": 20000,
+      "pf": -520000,
       "oa": 1767225600000,
       "a": 1767236400000
      }
     ],
-    "unfunded": [],
-    "lots": [
+    "unfunded": [
      {
-      "r": "m:d-u.co0",
+      "r": "f:s:0",
       "u0": 1,
-      "u1": 2,
-      "pl": "flip"
+      "u1": 2
      }
     ],
+    "lots": [],
     "movements": [
      {
       "k": "m",
       "i": "d-u.co0",
       "ac": "1000000000000000001",
       "it": 242,
-      "q": 2,
+      "q": 1,
+      "val": 1500000,
       "ty": "craft",
       "a": 1767225600000,
       "src": "engine"
      }
     ],
-    "profit": 0
+    "profit": -60000
    }
   },
   {

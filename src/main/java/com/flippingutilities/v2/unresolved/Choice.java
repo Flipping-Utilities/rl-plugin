@@ -38,6 +38,8 @@ public class Choice
 	int[] items;
 	@Builder.Default
 	Input input = Input.NONE;
+	/** With {@link Input#COST}: when the first of the units sold, so what they cost is known before. */
+	long soldFrom;
 	/** Standing rule for "Always do this…", or null when the choice can't become one. */
 	Rule rule;
 	/** What the rule says, in words: "Always use Kept whips for sales like this". */

@@ -508,11 +508,26 @@ public final class JournalLedgerStore implements LedgerStore
 		j.addProperty("un", t.getUnknownCount());
 		j.addProperty("mq", t.getMissingQty());
 		j.addProperty("mp", t.getMissingProceeds());
+		if (t.getParts() != 0)
+		{
+			j.addProperty("sp", t.getParts());
+		}
+		if (!t.getAcross().isEmpty())
+		{
+			JsonArray across = new JsonArray();
+			t.getAcross().forEach(across::add);
+			j.add("sm", across);
+		}
 		return j;
 	}
 
 	private static DerivedState.MonthItemTotals totalsFromJson(JsonObject j)
 	{
+		List<String> across = new ArrayList<>(0);
+		if (j.has("sm"))
+		{
+			j.getAsJsonArray("sm").forEach(e -> across.add(e.getAsString()));
+		}
 		return DerivedState.MonthItemTotals.builder()
 			.month(j.get("mo").getAsString())
 			.account(str(j, "ac"))
@@ -528,6 +543,8 @@ public final class JournalLedgerStore implements LedgerStore
 			.unknownCount(j.get("un").getAsInt())
 			.missingQty(j.get("mq").getAsLong())
 			.missingProceeds(j.get("mp").getAsLong())
+			.parts(j.has("sp") ? j.get("sp").getAsInt() : 0)
+			.across(across)
 			.build();
 	}
 

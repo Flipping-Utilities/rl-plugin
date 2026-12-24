@@ -17,6 +17,7 @@ import com.flippingutilities.v2.model.Rule;
 import com.flippingutilities.v2.model.SuggestionRecord;
 import com.flippingutilities.v2.model.Tax;
 import com.flippingutilities.v2.model.TradeRecord;
+import com.flippingutilities.v2.model.TradeState;
 import com.flippingutilities.v2.model.TransactionRecord;
 import com.flippingutilities.v2.model.WriteoffMode;
 import com.flippingutilities.v2.ui.UiFormat;
@@ -290,10 +291,14 @@ public final class Detectors
 		}
 		long batches = (qty + t.getMakes() - 1) / t.getMakes();
 		long cost = Math.multiplyExact(t.getOtherCost(), batches);
+		// the units left over carry what the last batch cost (as the engine books it)
+		long before = Math.multiplyExact(t.getOtherCost(), batches - 1);
 		List<Suggestion.Claim> claims = new ArrayList<>();
 		List<String> parts = new ArrayList<>();
 		List<String> bought = new ArrayList<>();
 		boolean costKnown = true;
+		// whole batches there is enough for
+		long made = batches;
 		long staleSince = Long.MAX_VALUE;
 		int staleItem = 0;
 		for (Component c : t.getComponents())
@@ -306,6 +311,7 @@ public final class Detectors
 			if (fifo[0] >= need)
 			{
 				cost = Math.addExact(cost, fifo[1]);
+				before = Math.addExact(before, in.fifoAt(account, at, need - c.getQty())[1]);
 				if (fifo[2] < at - Det.RECIPE_WINDOW && fifo[2] < staleSince)
 				{
 					staleSince = fifo[2];
@@ -315,6 +321,7 @@ public final class Detectors
 			else
 			{
 				costKnown = false;
+				made = Math.min(made, fifo[0] / c.getQty());
 			}
 			claims.add(new Suggestion.Claim(account, c.getItemId(), need, null));
 			parts.add(shortName(c.getItemId()));
@@ -329,11 +336,14 @@ public final class Detectors
 				total = Math.addExact(total, co.getWeight());
 			}
 			cost = com.flippingutilities.v2.model.Shares.share(cost, 0, t.getWeight(), total);
+			before = com.flippingutilities.v2.model.Shares.share(before, 0, t.getWeight(), total);
 		}
-		long made = Math.multiplyExact(batches, t.getMakes());
-		long unitCost = made == 0 ? 0 : java.math.BigInteger.valueOf(cost).multiply(java.math.BigInteger.valueOf(qty))
-			.divide(java.math.BigInteger.valueOf(made)).longValueExact();
-		Long newProfit = costKnown ? proceeds - tax - unitCost : null;
+		long unitCost = before + com.flippingutilities.v2.model.Shares.share(cost - before, 0, qty - (batches - 1) * t.getMakes(),
+			t.getMakes());
+		// enough for some of the batches: the ledger counts those, and not the rest
+		long counted = costKnown ? qty : made * t.getMakes();
+		Long newProfit = counted == 0 ? null : costKnown ? Long.valueOf(proceeds - tax - unitCost)
+			: Long.valueOf(netOf(runs, counted) - costOf(account, t, inputs, at, made));
 		Long current = old ? currentProfit(runs) : null;
 		Long effect = newProfit == null ? null : old ? (current == null ? null : newProfit - current) : newProfit;
 		String key = SuggestionRecord.key(det, item, Collections.singletonList(tradeId));
@@ -355,7 +365,9 @@ public final class Detectors
 		{
 			// the inputs in Flip stock don't cover the batch: the recipe's profit would be unknown (review M19)
 			confidence = Confidence.LIKELY;
-			saw.append(" But there aren't enough of them left in Flip stock to make it, so its cost isn't known.");
+			saw.append(counted == 0 ? " But there aren't enough of them left in Flip stock to make it, so its cost isn't known."
+				: " But what is left of them in Flip stock is enough for " + UiFormat.qty(counted) + " of the " + UiFormat.qty(qty)
+					+ ". The profit is of those; the cost of the rest isn't known.");
 		}
 		if (staleItem != 0)
 		{
@@ -364,7 +376,7 @@ public final class Detectors
 			saw.append(" But older ").append(names.apply(staleItem)).append(" (from ").append(UiFormat.duration(at - staleSince))
 				.append(" before) are still in Flip stock and would be used first; sort out what's held a long time first.");
 		}
-		Choice accept = Choice.builder().id(Det.RECIPE).label(guess)
+		Choice accept = Choice.builder().id(Det.RECIPE).label(guess).effect(counted == 0 ? null : part(counted, qty))
 			.profitDelta(effect).account(account).records(recs)
 			.items(itemsOf(item, t)).build();
 		Suggestion.SuggestionBuilder b = base(det, item, at)
@@ -379,6 +391,36 @@ public final class Detectors
 		b.choice(old ? leave(account, item, det, "It was a regular flip", "keeps the profit as it is") : leave(account, item, det));
 		return b.record(record(det, key, account, item, tradeId, null, effect, confidence, runs.get(0).sale.legacy(), at,
 			(DecisionRecord) recs.get(0))).build();
+	}
+
+	/** What the first {@code units} of a sale brought in, after tax. */
+	private static long netOf(List<ItemFacts.Run> runs, long units)
+	{
+		long out = 0;
+		for (ItemFacts.Run r : runs)
+		{
+			long n = Math.min(units, r.qty());
+			ItemFacts.Run part = new ItemFacts.Run(r.sale, r.from, r.from + n, r.tx);
+			out += part.proceeds() - part.tax();
+			units -= n;
+		}
+		return out;
+	}
+
+	/** What whole batches cost that there are enough ingredients for: this product's share, where a batch makes other items too. */
+	private static long costOf(String account, Template t, Map<Integer, ItemFacts> inputs, long at, long batches)
+	{
+		long cost = Math.multiplyExact(t.getOtherCost(), batches);
+		for (Component c : t.getComponents())
+		{
+			cost = Math.addExact(cost, inputs.get(c.getItemId()).fifoAt(account, at, Math.multiplyExact(c.getQty(), batches))[1]);
+		}
+		long total = t.getWeight();
+		for (com.flippingutilities.v2.ledger.RecipeCatalog.CoProduct co : t.getCoProducts())
+		{
+			total = Math.addExact(total, co.getWeight());
+		}
+		return t.getCoProducts().isEmpty() ? cost : com.flippingutilities.v2.model.Shares.share(cost, 0, t.getWeight(), total);
 	}
 
 	private static int[] itemsOf(int item, Template t)
@@ -440,7 +482,7 @@ public final class Detectors
 			at = Math.max(at, r.sale.orderTime);
 		}
 		Elsewhere best = null;
-		for (Elsewhere e : elsewhere(account, f, at, at - Det.CROSS_WINDOW))
+		for (Elsewhere e : elsewhere(account, f, soldFrom(runs), soldFrom(runs) - Det.CROSS_WINDOW))
 		{
 			if (e.have >= qty * Det.CROSS_MIN_COVERAGE && (best == null || e.have > best.have))
 			{
@@ -453,7 +495,7 @@ public final class Detectors
 		}
 		String other = accountNames.apply(best.account);
 		String key = SuggestionRecord.key(Det.CROSS_ACCOUNT, item, Collections.singletonList(tradeId));
-		Choice accept = boughtOn(Det.CROSS_ACCOUNT, best, account, item, qty, proceeds, tax, at);
+		Choice accept = boughtOn(Det.CROSS_ACCOUNT, best, account, item, qty, proceeds, tax, soldFrom(runs));
 		Long effect = accept.getProfitDelta();
 		List<Suggestion.Claim> claims = new ArrayList<>();
 		for (LedgerRecord r : accept.getRecords())
@@ -462,11 +504,11 @@ public final class Detectors
 			claims.add(new Suggestion.Claim(best.account, item, d.getTo() - d.getFrom(), d.getRef()));
 		}
 		List<Choice> others = new ArrayList<>();
-		for (Elsewhere e : elsewhere(account, f, at, Long.MIN_VALUE))
+		for (Elsewhere e : elsewhere(account, f, soldFrom(runs), Long.MIN_VALUE))
 		{
 			if (!e.account.equals(best.account) && others.size() < OTHER_ACCOUNTS)
 			{
-				others.add(boughtOn(AnswerId.ACCOUNT + ":" + e.account, e, account, item, qty, proceeds, tax, at));
+				others.add(boughtOn(AnswerId.ACCOUNT + ":" + e.account, e, account, item, qty, proceeds, tax, soldFrom(runs)));
 			}
 		}
 		String before = UiFormat.duration(at - best.lots.get(0).orderTime);
@@ -555,6 +597,15 @@ public final class Detectors
 			.profitDelta(effect).account(from.account).records(transfers).items(new int[]{item}).build();
 	}
 
+	/**
+	 * When the first units of a sale sold. An order that takes hours is recorded in parts: what its answer brings (some kept
+	 * before, another account's, a cost) has to be there for the first of them.
+	 */
+	private static long soldFrom(List<ItemFacts.Run> runs)
+	{
+		return runs.stream().mapToLong(r -> r.sale.orderTime).min().orElse(0);
+	}
+
 	/** "covers 3 of 5" when an answer has a buy for only part of a sale, else null. */
 	private static String part(long used, long qty)
 	{
@@ -602,9 +653,10 @@ public final class Detectors
 		{
 			List<LedgerRecord> moves = new ArrayList<>();
 			long need = qty, used = 0, cost = 0, keptQty = 0, oldest = Long.MAX_VALUE, unit = 0;
+			long from = soldFrom(runs);
 			for (Ledger.OpenUnits u : pos.getOpenLots())
 			{
-				if (u.pool != Pool.PERSONAL || u.orderTime >= at)
+				if (u.pool != Pool.PERSONAL || u.orderTime >= from)
 				{
 					continue;
 				}
@@ -612,7 +664,7 @@ public final class Detectors
 				if (need > 0)
 				{
 					long n = Math.min(need, u.qty());
-					moves.add(Guesses.move(account, item, u.ref, u.from, u.from + n, Pool.FLIP, at - 1));
+					moves.add(Guesses.move(account, item, u.ref, u.from, u.from + n, Pool.FLIP, from - 1));
 					claims.add(new Suggestion.Claim(account, item, n, u.ref));
 					Long v = u.value();
 					cost += v == null ? 0 : v * n / u.qty();
@@ -640,22 +692,22 @@ public final class Detectors
 			}
 		}
 		// b) a re-buy after the sale: a reverse flip
-		ItemFacts.Fill rebuy = rebuy(f, account, runs.get(0).sale, qty);
+		ItemFacts.BuyOrder rebuy = rebuy(f, account, at, qty, proceeds);
 		if (rebuy != null)
 		{
-			boolean open = isOpen(account, item, rebuy.ref());
+			boolean open = isOpen(account, item, rebuy.refs());
 			boolean lowFreq = f.tradeCount(account) <= Det.REVERSE_MAX_TRADES && !recipes.isRecipeItem(item);
-			long effect = proceeds - tax - rebuy.f.getSpent() * qty / rebuy.f.getQty();
+			long effect = proceeds - tax - rebuy.spent;
 			List<LedgerRecord> swaps = new ArrayList<>();
 			for (ItemFacts.Run r : runs)
 			{
-				swaps.add(Guesses.swapReverse(account, item, r.sale.ref(), r.from, r.to, rebuy.ref(), !open));
+				swaps.add(Guesses.swapReverse(account, item, r.sale.ref(), r.from, r.to, rebuy.refs(), !open));
 			}
 			choices.add(Choice.builder().id(Det.REVERSE).label("I sold first, then bought it back")
 				.effect(open ? null : "changes the later sale too")
 				.profitDelta(effect).account(account).records(swaps).items(new int[]{item}).build());
-			String gap = UiFormat.duration(rebuy.orderTime - at);
-			saw.append(guessChoice == null ? " You" : ", and you").append(" bought ").append(UiFormat.qty(rebuy.f.getQty()))
+			String gap = UiFormat.duration(rebuy.orderTime() - at);
+			saw.append(guessChoice == null ? " You" : ", and you").append(" bought ").append(UiFormat.qty(rebuy.qty))
 				.append(" again ").append(gap).append(" later");
 			if (guessChoice == null)
 			{
@@ -674,11 +726,11 @@ public final class Detectors
 			saw.append(f.buys.isEmpty() ? " It was never bought on this account." : " Your earlier buys went to other sales.");
 		}
 		int offered = 0;
-		for (Elsewhere e : elsewhere(account, f, at, Long.MIN_VALUE))
+		for (Elsewhere e : elsewhere(account, f, soldFrom(runs), Long.MIN_VALUE))
 		{
 			if (offered++ < OTHER_ACCOUNTS)
 			{
-				choices.add(boughtOn(AnswerId.ACCOUNT + ":" + e.account, e, account, item, qty, proceeds, tax, at));
+				choices.add(boughtOn(AnswerId.ACCOUNT + ":" + e.account, e, account, item, qty, proceeds, tax, soldFrom(runs)));
 			}
 		}
 		choices.add(costChoice(account, item, runs));
@@ -715,23 +767,31 @@ public final class Detectors
 		return false;
 	}
 
-	/** The first buy of the same quantity, cheaper, placed after the sale and within 7 days of it. */
-	private static ItemFacts.Fill rebuy(ItemFacts f, String account, ItemFacts.Fill sale, long qty)
+	/**
+	 * The first buy order of the same quantity, cheaper, placed after the sale and done within 7 days of it. Either can be
+	 * recorded in parts: orders are compared, whole. One that is still buying says nothing yet.
+	 *
+	 * @param soldAt the last of the sale
+	 */
+	private static ItemFacts.BuyOrder rebuy(ItemFacts f, String account, long soldAt, long qty, long proceeds)
 	{
-		long saleUnit = sale.unit();
-		for (ItemFacts.Fill b : f.buys)
+		long saleUnit = proceeds / qty;
+		for (ItemFacts.BuyOrder b : f.buyOrders())
 		{
-			if (!account.equals(b.account()) || b.orderTime <= sale.orderTime)
+			ItemFacts.Fill first = b.parts.get(0);
+			if (!account.equals(first.account()) || first.orderTime <= soldAt)
 			{
 				continue;
 			}
-			if (b.orderTime - sale.orderTime > Det.REVERSE_WINDOW)
+			if (b.orderTime() - soldAt > Det.REVERSE_WINDOW)
 			{
 				break;
 			}
-			boolean placedAfter = b.trade != null && b.trade.getCreatedAt() > 0 ? b.trade.getCreatedAt() > sale.orderTime
-				: b.orderTime - sale.orderTime >= Det.REVERSE_MIN_GAP;
-			if (placedAfter && b.f.getQty() == qty && b.unit() < saleUnit)
+			TradeRecord t = b.trade();
+			boolean placedAfter = t != null && t.getCreatedAt() > 0 ? t.getCreatedAt() > soldAt
+				: first.orderTime - soldAt >= Det.REVERSE_MIN_GAP;
+			boolean buying = t != null && t.getState() == TradeState.ACTIVE && t.getFilledQty() < t.getTotalQty();
+			if (placedAfter && !buying && b.qty == qty && b.unit() < saleUnit)
 			{
 				return b;
 			}
@@ -739,7 +799,8 @@ public final class Detectors
 		return null;
 	}
 
-	private boolean isOpen(String account, int item, String ref)
+	/** Whether any of the lots still has units. */
+	private boolean isOpen(String account, int item, List<String> refs)
 	{
 		LedgerPosition p = snap.position(account, item);
 		if (p == null)
@@ -748,7 +809,7 @@ public final class Detectors
 		}
 		for (Ledger.OpenUnits u : p.getOpenLots())
 		{
-			if (u.ref.equals(ref))
+			if (refs.contains(u.ref))
 			{
 				return true;
 			}
@@ -778,31 +839,34 @@ public final class Detectors
 			tax += r.tax();
 			at = Math.max(at, r.sale.orderTime);
 		}
-		ItemFacts.Fill b = rebuy(f, account, runs.get(0).sale, qty);
+		ItemFacts.BuyOrder b = rebuy(f, account, at, qty, proceeds);
 		if (b == null)
 		{
 			return null;
 		}
-		boolean open = isOpen(account, item, b.ref());
+		boolean open = isOpen(account, item, b.refs());
 		boolean heldLong = open;
-		for (TransactionRecord x : f.usersOf(b.ref()))
+		for (ItemFacts.Fill part : b.parts)
 		{
-			heldLong |= x.getClosedAt() - b.orderTime >= Det.OLD_BASIS;
+			for (TransactionRecord x : f.usersOf(part.ref()))
+			{
+				heldLong |= x.getClosedAt() - part.orderTime >= Det.OLD_BASIS;
+			}
 		}
 		if (!heldLong)
 		{
 			return null;
 		}
 		Long current = currentProfit(runs);
-		long newProfit = proceeds - tax - b.f.getSpent() * qty / b.f.getQty();
+		long newProfit = proceeds - tax - b.spent;
 		Long effect = current == null ? null : newProfit - current;
 		List<LedgerRecord> swaps = new ArrayList<>();
 		for (ItemFacts.Run r : runs)
 		{
-			swaps.add(Guesses.swapReverse(account, item, r.sale.ref(), r.from, r.to, b.ref(), !open));
+			swaps.add(Guesses.swapReverse(account, item, r.sale.ref(), r.from, r.to, b.refs(), !open));
 		}
-		String gap = UiFormat.duration(b.orderTime - at);
-		String key = SuggestionRecord.key(Det.REVERSE, item, Arrays2.of(tradeId, b.f.getTradeId()));
+		String gap = UiFormat.duration(b.orderTime() - at);
+		String key = SuggestionRecord.key(Det.REVERSE, item, Arrays2.of(tradeId, b.parts.get(0).f.getTradeId()));
 		Choice accept = Choice.builder().id(Det.REVERSE).label("I sold first, then bought it back")
 			.profitDelta(effect).account(account).records(swaps)
 			.items(new int[]{item}).build();
@@ -816,9 +880,9 @@ public final class Detectors
 			.saleLine("sold " + UiFormat.qty(qty) + UiFormat.DOT + UiFormat.gp(proceeds) + UiFormat.DOT + day(at))
 			.guessText("Sold first, bought back " + gap + " later")
 			.whatWeSaw("We counted this sale against a buy from " + UiFormat.duration(at - oldestOf(f, runs)) + " before. You bought "
-				+ UiFormat.qty(b.f.getQty()) + " back " + gap + " later for less.")
+				+ UiFormat.qty(b.qty) + " back " + gap + " later for less.")
 			.group(names.apply(item)).guessChoice(Det.REVERSE).choice(accept).choice(keep)
-			.record(record(Det.REVERSE, key, account, item, tradeId, b.f.getTradeId(), effect, Confidence.LIKELY, legacy, at,
+			.record(record(Det.REVERSE, key, account, item, tradeId, b.parts.get(0).f.getTradeId(), effect, Confidence.LIKELY, legacy, at,
 				(DecisionRecord) swaps.get(0)))
 			.build();
 	}
@@ -1084,7 +1148,7 @@ public final class Detectors
 
 	private Choice costChoice(String account, int item, List<ItemFacts.Run> runs)
 	{
-		return Choice.builder().id(AnswerId.COST).label("I know what it cost").account(account).input(Choice.Input.COST)
+		return Choice.builder().id(AnswerId.COST).label("I know what it cost").account(account).input(Choice.Input.COST).soldFrom(soldFrom(runs))
 			.items(new int[]{item}).build();
 	}
 

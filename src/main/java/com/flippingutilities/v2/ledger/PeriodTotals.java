@@ -38,11 +38,24 @@ public class PeriodTotals
 	Row investments;
 	/** When the first month with a transaction began (or the period, when it began later); 0: there is none. */
 	long firstMs;
+	/** The sales counted here that other months count too, and where: added to those months ({@link #plus}), each is one still. */
+	Map<String, Counted> across;
+
+	/** Where a sale is counted. */
+	@Value
+	public static class Counted
+	{
+		int item;
+		TxKind kind;
+		Pool pool;
+		String account;
+	}
 
 	@Value
 	public static class Row
 	{
 		public static final Row NONE = of(new long[PeriodReports.WIDTH]);
+		private static final Row COUNTED_BEFORE = new Row(0, 0, 0, 0, 0, 0, 0, 0, 0, 1);
 
 		long count;
 		long qty;
@@ -55,8 +68,7 @@ public class PeriodTotals
 		long missingProceeds;
 		/**
 		 * Transactions with a known profit that aren't a flip of their own: units moved to another account or written off, and
-		 * further parts of one sale (an offer that takes hours is recorded in parts, each a transaction). Parts are only told
-		 * apart in the hot window and in cut months.
+		 * further parts of one sale (an offer that takes hours is recorded in parts, each a transaction).
 		 */
 		long notFlips;
 
@@ -98,14 +110,33 @@ public class PeriodTotals
 		return null;
 	}
 
-	/**
-	 * Two reports added up: of different accounts, or of times that follow each other. A sale with parts in both counts
-	 * twice.
-	 */
+	/** Two reports added up: of different accounts, or of times that follow each other, cut at the start of a month. */
 	public PeriodTotals plus(PeriodTotals o)
 	{
+		Row twice = Row.NONE;
+		Map<Integer, Row> twiceByItem = new TreeMap<>();
+		Map<TxKind, Row> twiceByKind = new TreeMap<>();
+		Map<Pool, Row> twiceByPool = new TreeMap<>();
+		Map<String, Row> twiceByAccount = new TreeMap<>();
+		Map<Integer, Map<TxKind, Row>> twiceKinds = new TreeMap<>();
+		Map<String, Counted> sales = new TreeMap<>(across);
+		for (Map.Entry<String, Counted> e : o.across.entrySet())
+		{
+			if (sales.putIfAbsent(e.getKey(), e.getValue()) != null)
+			{
+				Counted c = e.getValue();
+				Map<TxKind, Row> kind = Collections.singletonMap(c.kind, Row.COUNTED_BEFORE);
+				twice = twice.plus(Row.COUNTED_BEFORE);
+				twiceByItem.merge(c.item, Row.COUNTED_BEFORE, Row::plus);
+				twiceByKind.merge(c.kind, Row.COUNTED_BEFORE, Row::plus);
+				twiceByPool.merge(c.pool, Row.COUNTED_BEFORE, Row::plus);
+				twiceByAccount.merge(c.account, Row.COUNTED_BEFORE, Row::plus);
+				twiceKinds.merge(c.item, kind, PeriodTotals::add);
+			}
+		}
 		Map<Integer, Map<TxKind, Row>> kinds = new TreeMap<>(kindsByItem);
 		o.kindsByItem.forEach((item, m) -> kinds.merge(item, m, PeriodTotals::add));
+		twiceKinds.forEach((item, m) -> kinds.merge(item, m, PeriodTotals::add));
 		Map<Integer, Set<String>> accounts = new TreeMap<>(accountsByItem);
 		o.accountsByItem.forEach((item, s) -> accounts.merge(item, s, (a, b) ->
 		{
@@ -115,10 +146,11 @@ public class PeriodTotals
 		}));
 		Map<Integer, Long> last = new TreeMap<>(lastByItem);
 		o.lastByItem.forEach((item, at) -> last.merge(item, at, Math::max));
-		return new PeriodTotals(Math.min(from, o.from), Math.max(to, o.to), total.plus(o.total), add(byItem, o.byItem),
-			add(byKind, o.byKind), add(byPool, o.byPool), add(byAccount, o.byAccount), loadedFromDisk || o.loadedFromDisk,
+		return new PeriodTotals(Math.min(from, o.from), Math.max(to, o.to), total.plus(o.total).plus(twice),
+			add(add(byItem, o.byItem), twiceByItem), add(add(byKind, o.byKind), twiceByKind), add(add(byPool, o.byPool), twiceByPool),
+			add(add(byAccount, o.byAccount), twiceByAccount), loadedFromDisk || o.loadedFromDisk,
 			Collections.unmodifiableMap(kinds), accounts, last, investments.plus(o.investments),
-			firstMs == 0 ? o.firstMs : o.firstMs == 0 ? firstMs : Math.min(firstMs, o.firstMs));
+			firstMs == 0 ? o.firstMs : o.firstMs == 0 ? firstMs : Math.min(firstMs, o.firstMs), sales);
 	}
 
 	private static <K> Map<K, Row> add(Map<K, Row> a, Map<K, Row> b)

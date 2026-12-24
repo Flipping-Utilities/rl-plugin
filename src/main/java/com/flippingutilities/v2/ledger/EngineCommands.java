@@ -5,12 +5,15 @@ import com.flippingutilities.v2.ledger.ComponentBuilder.State;
 import com.flippingutilities.v2.model.AccountRecord;
 import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.DecisionType;
+import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.GroupRecord;
 import com.flippingutilities.v2.model.HeaderRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.PolicyRecord;
 import com.flippingutilities.v2.model.SuggestionRecord;
+import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TransactionRecord;
+import com.flippingutilities.v2.model.TxKind;
 import com.flippingutilities.v2.model.UnknownRecord;
 import com.flippingutilities.v2.model.VoidRecord;
 import java.io.IOException;
@@ -65,6 +68,7 @@ final class EngineCommands
 		}
 		List<StoredRecord> journaled = new ArrayList<>();
 		List<StoredRecord> pending = new ArrayList<>();
+		Map<String, List<TransactionRecord>> waiting = new HashMap<>();
 		for (int i = 0; i < records.size(); i++)
 		{
 			LedgerRecord r = records.get(i);
@@ -92,6 +96,7 @@ final class EngineCommands
 			if (r instanceof GroupRecord)
 			{
 				journaled.addAll(journal.flushPending(account, pending));
+				waiting.clear();
 				journaled.addAll(state.store.appendProfile(Collections.singletonList(StoredRecord.of(at, new int[0], r))));
 				Set<String> affected = graph.cluster(Collections.singleton(account));
 				affected.addAll(((GroupRecord) r).getMembers());
@@ -113,11 +118,13 @@ final class EngineCommands
 				{
 					// a new freeze cutover changes which outflows the engine matches: recalculate the accounts
 					journaled.addAll(journal.flushPending(account, pending));
+					waiting.clear();
 					rebuilds.rebuildCluster(graph.cluster(Collections.singleton(account)));
 				}
 				continue;
 			}
-			boolean recalc = r instanceof DecisionRecord || r instanceof PolicyRecord || state.hot.needsRecalculation(account, r);
+			boolean recalc = r instanceof DecisionRecord || r instanceof PolicyRecord || state.hot.needsRecalculation(account, r)
+				|| soldBeforeTheHotWindow(r);
 			if (!recalc)
 			{
 				try
@@ -125,6 +132,8 @@ final class EngineCommands
 					List<LedgerRecord> out = state.hot.apply(account, r, at);
 					state.stats.hotCommands++;
 					IndexMath.addLastCommand(state.index, state.hot);
+					countParts(state.hot.lastAdded(), waiting);
+					countParts(state.hot.lastLegacy(), waiting);
 					int[] tags = ItemTags.itemsOf(r, state.hot, null);
 					pending.add(StoredRecord.of(at, tags, r));
 					graph.noteTie(r, tags);
@@ -148,12 +157,67 @@ final class EngineCommands
 				}
 			}
 			journaled.addAll(journal.flushPending(account, pending));
+			waiting.clear();
 			doCommand(account, r, at, true, null);
 			journaled.addAll(journal.lastJournaled);
 		}
 		journaled.addAll(journal.flushPending(account, pending));
 		publisher.publish();
 		return journaled;
+	}
+
+	/**
+	 * Counts the new results of sales that have others as parts of the same sale.
+	 *
+	 * @param waiting results by sale that no line is written for yet
+	 */
+	private void countParts(List<Tx> made, Map<String, List<TransactionRecord>> waiting)
+	{
+		for (Tx t : made)
+		{
+			String sale = IndexMath.saleOf(t);
+			if (sale == null)
+			{
+				continue;
+			}
+			// (what was sold first and bought back later can have the start of a sale)
+			if (IndexMath.furtherPart(t) || t.kind == TxKind.REVERSE)
+			{
+				List<TransactionRecord> known = partsOf(sale, IndexMath.itemOf(t));
+				known.addAll(waiting.getOrDefault(sale, Collections.emptyList()));
+				state.index.addPart(sale, t, known);
+			}
+			waiting.computeIfAbsent(sale, k -> new ArrayList<>(1)).add(t.toRecord());
+		}
+	}
+
+	/** The results with a known profit of a sale that are in memory. */
+	private List<TransactionRecord> partsOf(String sale, int item)
+	{
+		List<TransactionRecord> out = new ArrayList<>();
+		for (String id : state.hotByItem.getOrDefault(item, Collections.emptySet()))
+		{
+			TransactionRecord x = state.hotTx.get(id);
+			if (x != null && x.getProfit() != null && PeriodTotals.isSale(x.getType()) && sale.equals(PeriodTotals.saleOf(x)))
+			{
+				out.add(x);
+			}
+		}
+		return out;
+	}
+
+	/**
+	 * Whether a fill goes on with a sale whose results so far aren't in memory: an order placed months ago. The months count a sale
+	 * once, so its item is read.
+	 */
+	private boolean soldBeforeTheHotWindow(LedgerRecord r)
+	{
+		if (!(r instanceof FillRecord) || ((FillRecord) r).isBuy() || ((FillRecord) r).getSeq() == 0)
+		{
+			return false;
+		}
+		TradeRecord t = state.hot.trades().get(((FillRecord) r).getTradeId());
+		return t != null && t.getCreatedAt() < state.hotStart && partsOf(t.getId(), t.getItemId()).isEmpty();
 	}
 
 	/**

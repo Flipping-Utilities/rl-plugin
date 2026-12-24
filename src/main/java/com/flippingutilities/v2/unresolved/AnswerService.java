@@ -114,7 +114,7 @@ final class AnswerService
 			{
 				return new Plan(null, null, null, "Enter a gp amount, like 1.4b or 12,000", c);
 			}
-			templates = Collections.singletonList(Guesses.opening(s.getAccount(), s.getItemId(), s.getQty(), each * s.getQty(), s.getAtMs() - 1));
+			templates = Collections.singletonList(Guesses.opening(s.getAccount(), s.getItemId(), s.getQty(), each * s.getQty(), c.getSoldFrom() - 1));
 			account = s.getAccount();
 		}
 		else

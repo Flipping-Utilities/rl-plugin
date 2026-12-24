@@ -116,7 +116,7 @@ public class LedgerLiveProviderTest
 		LedgerSnapshot e = LedgerSnapshot.EMPTY;
 		return new LedgerSnapshot(1, NOW, 0, e.getPositions(), e.getHoldings(), e.getSessionSales(), e.getSessionTotals(),
 			e.getUnresolved(), e.getSuggestions(), e.getRecent(), e.getActivity(), e.getAnswers(), e.getLastPrices(), T0,
-			java.util.Collections.singletonMap(HASH, version));
+			java.util.Collections.singletonMap(HASH, version), java.util.Collections.emptySet());
 	}
 
 	/** An old session's sales are read once, and again only when the old months changed; an undo brings a version back. */
@@ -132,7 +132,7 @@ public class LedgerLiveProviderTest
 			assertEquals(HASH, account);
 			long v = ledger[0].getOldVersions().get(HASH);
 			read.add(v);
-			return CompletableFuture.completedFuture(busy[0] ? null : new OldSales(2, 1_000 * v, 1, v));
+			return CompletableFuture.completedFuture(busy[0] ? null : new OldSales(2, 1_000 * v, 1, v, java.util.Collections.emptySet()));
 		});
 		provider.setAccount(HASH, T0 - 1_000, () -> 0L);
 		assertEquals("being settled: nothing yet", 0, provider.current().getSession().getProfit());

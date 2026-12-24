@@ -248,6 +248,10 @@ public class UnresolvedScreensTest
 			assertEquals("Nothing to review", list().emptyText());
 			list().bind(UnresolvedSnapshot.builder().scanning(true).build());
 			assertEquals("Reading your history", list().emptyText());
+			list().bind(UnresolvedSnapshot.builder().waiting(1).notCounted(3_600_000).build());
+			assertEquals("Nothing to answer yet", list().emptyText());
+			assertEquals("3.60M sold, not in profit yet", list().noteText());
+			assertEquals("A sale you answered has sold more. You're asked about the rest when its order ends.", list().statusText());
 			UnresolvedScreen fresh = new UnresolvedScreen(ctl, panel);
 			assertTrue(fresh.isLoading());
 			assertNull(fresh.emptyText());
