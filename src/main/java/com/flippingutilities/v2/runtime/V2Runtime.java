@@ -5194,6 +5194,8 @@ public final class V2Runtime implements AutoCloseable
 		com.google.gson.JsonElement lastOffers;
 		final List<StoredRecord> facts = new ArrayList<>();
 		final List<StoredRecord> choices = new ArrayList<>();
+		/** The first fill of each order that has more of them, where the site has them too ({@link LedgerSync#FIRST_PARTS}): its units. */
+		final Map<String, Long> firstParts = new HashMap<>();
 		/** The choices without effect the user was told of and has dismissed ({@link #CHOICES_LOST_ARE}), or null. */
 		String choicesSeen;
 	}
@@ -5310,6 +5312,7 @@ public final class V2Runtime implements AutoCloseable
 			{
 				r.facts.clear();
 				r.choices.clear();
+				r.firstParts.clear();
 				r.orderIds = a.store.state().v1().get(V1Sync.ALIASES);
 				r.orderIdsByFile = a.v1.orderIds();
 				r.kept = a.store.state().v1().get(V1Sync.KEPT);
@@ -5338,6 +5341,7 @@ public final class V2Runtime implements AutoCloseable
 						r.facts.add(StoredRecord.of(e.getArrivedAt(), e.getItems(), rec));
 					}
 				});
+				noteFirstParts(a, r, dead);
 				if (!backedUp.equals(journalEnds(a)))
 				{
 					// another client flushed its fills meanwhile: the folder goes once a backup holds all of it
@@ -5372,6 +5376,35 @@ public final class V2Runtime implements AutoCloseable
 		log.info("rebuild of {}: {} moved aside; {} facts and {} choices since the upgrade are carried over", hash,
 			r.aside.getFileName(), r.facts.size(), r.choices.size());
 		return r;
+	}
+
+	/** The units of the first fill of every order 2.0 or a later import added to, in a folder the site has all of. */
+	private static void noteFirstParts(AccountRuntime a, Rebuild r, Set<Long> dead) throws IOException
+	{
+		if (r.sync == null || !r.sync.has(LedgerSync.RECONCILED) || !r.sync.get(LedgerSync.RECONCILED).getAsBoolean())
+		{
+			return;
+		}
+		Set<String> inParts = new HashSet<>();
+		for (StoredRecord s : r.facts)
+		{
+			if (s.getRecord() instanceof FillRecord && ((FillRecord) s.getRecord()).getSeq() > 0)
+			{
+				inParts.add(((FillRecord) s.getRecord()).getTradeId());
+			}
+		}
+		if (inParts.isEmpty())
+		{
+			return;
+		}
+		a.store.loadAll(e ->
+		{
+			if (e.getRecord() instanceof FillRecord && ((FillRecord) e.getRecord()).getSeq() == 0 && !dead.contains(e.getPosition())
+				&& inParts.contains(((FillRecord) e.getRecord()).getTradeId()))
+			{
+				r.firstParts.putIfAbsent(((FillRecord) e.getRecord()).getTradeId(), ((FillRecord) e.getRecord()).getQty());
+			}
+		});
 	}
 
 	/** How far each journal month reaches: a change means something was journaled since. */
@@ -5550,6 +5583,7 @@ public final class V2Runtime implements AutoCloseable
 		}
 		if (r.sync != null)
 		{
+			sentApart(a, r);
 			engine.askForWriter(r.hash).join();
 		}
 		freeze(a);
@@ -5995,6 +6029,34 @@ public final class V2Runtime implements AutoCloseable
 		converting.add(hash);
 		String of = name != null ? name : file != null ? file.replaceFirst("\\.json$", "") : "Account " + hash;
 		publish(file == null ? NO_FILE + hash : file, MigrationStatus.queued(hash, of, file).failed(AWAY, null));
+	}
+
+	/** The orders whose first fill holds more units now than the one the site has: its fills stand once they are pulled. */
+	private static void sentApart(AccountRuntime a, Rebuild r) throws IOException
+	{
+		if (r.firstParts.isEmpty())
+		{
+			return;
+		}
+		JsonObject section = a.store.state().section(LedgerSync.SECTION);
+		JsonObject first = section.has(LedgerSync.FIRST_PARTS) ? section.getAsJsonObject(LedgerSync.FIRST_PARTS) : new JsonObject();
+		a.store.loadAll(e ->
+		{
+			if (e.getRecord() instanceof FillRecord && ((FillRecord) e.getRecord()).getSeq() == 0)
+			{
+				FillRecord f = (FillRecord) e.getRecord();
+				Long sent = r.firstParts.get(f.getTradeId());
+				// (one that is noted already: the site's fills weren't pulled since the last rebuild)
+				if (sent != null && sent != f.getQty() && !first.has(f.getTradeId()))
+				{
+					first.addProperty(f.getTradeId(), sent);
+				}
+			}
+		});
+		if (first.size() > 0)
+		{
+			section.add(LedgerSync.FIRST_PARTS, first);
+		}
 	}
 
 	/**

@@ -118,6 +118,11 @@ public final class LedgerSync implements SyncLedger
 	private static final String WHOLE = "whole";
 	/** {@code {<trade id>: what this PC had seen of the order}} until the pull is complete ({@link #settleOvertaken}). */
 	static final String OVERTAKEN = "overtaken";
+	/**
+	 * {@code {<trade id>: units}} of a folder made anew: the first fill of an order as it was sent, where the 1.x file has more of the
+	 * order in one fill by now. The site has the rest apart, so its fills stand ({@link #known}).
+	 */
+	static final String FIRST_PARTS = "firstParts";
 	/** Lines that wait for a site that reads their format ({@link #needsProducts}). */
 	static final String LATER = "later";
 	/** The site's format when this folder's lines were last looked over for it ({@link #siteSchema}). */
@@ -1803,6 +1808,11 @@ public final class LedgerSync implements SyncLedger
 			skipped++;
 			return true;
 		}
+		if (r instanceof FillRecord && sentFirst(a, (FillRecord) r))
+		{
+			overtake(a, s, h, (FillRecord) r, dead, replaced);
+			return false;
+		}
 		if (mine != LongLongMap.MISSING)
 		{
 			h.ownFills.put(hash, LongLongMap.MISSING); // once
@@ -1850,6 +1860,19 @@ public final class LedgerSync implements SyncLedger
 			acknowledgedByPull++;
 		}
 		return true;
+	}
+
+	/** Whether it is the first fill of an order as this PC had sent it, before its folder was made anew ({@link #FIRST_PARTS}). */
+	private static boolean sentFirst(AccountRuntime a, FillRecord f)
+	{
+		JsonObject section = a.store.state().section(SECTION);
+		if (f.getSeq() != 0 || !section.has(FIRST_PARTS)
+			|| (section.has(OVERTAKEN) && section.getAsJsonObject(OVERTAKEN).has(f.getTradeId()))) // it came already
+		{
+			return false;
+		}
+		JsonElement units = section.getAsJsonObject(FIRST_PARTS).get(f.getTradeId());
+		return units != null && units.getAsLong() == f.getQty();
 	}
 
 	/** A fill and what it says: another under its number, with other units or times, gives another value. */
@@ -1965,6 +1988,7 @@ public final class LedgerSync implements SyncLedger
 			}
 			// after the lines: a stop in between finds nothing more to add
 			section.remove(OVERTAKEN);
+			section.remove(FIRST_PARTS);
 			mergeCount(a, "overtaken", 1);
 			openOrders.add(hash);
 			return !lines.isEmpty();

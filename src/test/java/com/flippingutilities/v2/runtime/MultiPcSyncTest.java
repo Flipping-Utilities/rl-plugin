@@ -4692,8 +4692,12 @@ public class MultiPcSyncTest
 		sameOnANewPc("a new PC", a, x);
 	}
 
-	/** An order the 1.x file has a part of, and a dearer buy and the sale after it, all in 2.0. */
-	private Pc orderInParts(String hash) throws Exception
+	/**
+	 * An order the 1.x file has a part of, and a dearer buy and the sale after it, all in 2.0.
+	 *
+	 * @param by1x units bought next in 1.x, after the upgrade, not in 2.0: the file has them too
+	 */
+	private Pc orderInParts(String hash, int by1x) throws Exception
 	{
 		Pc a = pc("A");
 		player = "Parts " + hash;
@@ -4711,6 +4715,24 @@ public class MultiPcSyncTest
 		{
 			site.advance(2 * 3_600_000L);
 			long at = site.now();
+			if (by1x == 36 && filled == 40)
+			{
+				break;
+			}
+			if (by1x > 0 && filled == 14)
+			{
+				a.logout(hash);
+				settle();
+				x.login(player);
+				x.snapshot(buy, by1x, at);
+				x.logout();
+				a.rt.checkV1Soon();
+				a.rt.tickNow().join();
+				settle();
+				a.login(hash, player);
+				settle();
+				continue;
+			}
 			a.rt.observe(hash, TradeRecord.builder().id(partOf).account(hash).itemId(1333).buy(true).slot(buy.slot).offerPrice(9_000L).totalQty(40).filledQty(filled)
 				.spent(filled * 9_000L).state(filled == 40 ? TradeState.COMPLETE : TradeState.ACTIVE).createdAt(buy.started.toEpochMilli()).updatedAt(at)
 				.source("plugin").build(), at, at, Quality.LIVE).join();
@@ -4721,7 +4743,7 @@ public class MultiPcSyncTest
 		site.advance(60_000);
 		a.offer(hash, 1333, true, 40, 20_000);
 		site.advance(60_000);
-		a.offer(hash, 1333, false, 35, 9_500);
+		a.offer(hash, 1333, false, by1x > 0 ? 5 : 35, 9_500);
 		a.logout(hash);
 		settle();
 		site.advance(3L * 24 * 3_600_000L);
@@ -4736,17 +4758,18 @@ public class MultiPcSyncTest
 	public void anOrderInPartsStaysAfterARebuild() throws Exception
 	{
 		String suffix = folderSuffix;
-		for (String what : new String[]{"nothing", "match again", "pool", "deleted", "units of a part"})
+		for (String what : new String[]{"nothing", "match again", "pool", "deleted", "units of a part", "units of a part 1.x has too"})
 		{
 			folderSuffix = String.valueOf(folderRun++);
 			String x = h(NEW_FOLDER);
-			Pc a = orderInParts(x);
+			Pc a = orderInParts(x, what.endsWith("too") ? 10 : 0);
 			if (!what.equals("nothing"))
 			{
 				a.rt.engine().apply(x, what.equals("match again") ? decision(x, DecisionOp.REMATCH).itemId(1333).since(0L).build()
 					: what.equals("pool") ? decision(x, DecisionOp.POOL_TRADE).tradeId(partOf).pool(Pool.MERCH).build()
 					: what.equals("deleted") ? decision(x, DecisionOp.DELETE_TRADE).tradeId(partOf).build()
-					: decision(x, DecisionOp.MOVE).ref("f:" + partOf + ":2").from(23L).to(26L).pool(Pool.PERSONAL).build(), 1333).join();
+					: what.endsWith("part") ? decision(x, DecisionOp.MOVE).ref("f:" + partOf + ":2").from(23L).to(26L).pool(Pool.PERSONAL).build()
+					: decision(x, DecisionOp.MOVE).ref("f:" + partOf + ":1").from(2L).to(5L).pool(Pool.PERSONAL).build(), 1333).join();
 				settle();
 			}
 			String view = a.view(Collections.singleton(x));
@@ -4769,6 +4792,48 @@ public class MultiPcSyncTest
 		folderSuffix = suffix;
 	}
 
+	/**
+	 * An order the upgrade read a part of was filled further in 1.x, and ended there or in 2.0: the file has the first units as one fill,
+	 * the site has them apart. Nothing of it counts twice after a rebuild.
+	 */
+	@Test
+	public void anOrder1xFilledFurtherCountsOnce() throws Exception
+	{
+		String suffix = folderSuffix;
+		for (MigrationMode mode : new MigrationMode[]{MigrationMode.RECALC, MigrationMode.HYBRID})
+		{
+			for (int add : new int[]{10, 36})
+			{
+				folderSuffix = String.valueOf(folderRun++);
+				String x = h(NEW_FOLDER);
+				String what = mode + ", " + add + " more in 1.x";
+				Pc a = orderInParts(x, add);
+				check(what);
+				for (int i = 0; i < 3; i++)
+				{
+					site.advance(3L * 24 * 3_600_000L);
+					a.net.offline = i > 0;
+					assertTrue(a.rt.rebuild(x, mode, null, null).join());
+					if (i == 2)
+					{
+						assertTrue(a.rt.rebuild(x, mode, null, null).join()); // once more before the site is asked
+						a.stop();
+						a.restart();
+					}
+					a.net.offline = false;
+					settle();
+					site.advance(LEASE_OVER_MS);
+					settle();
+					check(what + ", rebuilt " + i);
+					assertEquals(what, Long.valueOf(40), siteState().fills.get(partOf));
+				}
+				sameOnANewPc(what + ", a new PC", a, x);
+				startOver();
+			}
+		}
+		folderSuffix = suffix;
+	}
+
 	/** Two PCs delete trades and bring them back, one of them offline, and that one rebuilds; also trades of an order in parts. */
 	@Test
 	@Category(SlowTests.class)
@@ -4781,7 +4846,7 @@ public class MultiPcSyncTest
 			Random rnd = new Random(c);
 			String x = h(NEW_FOLDER);
 			String what = "case " + c;
-			Pc a = orderInParts(x);
+			Pc a = orderInParts(x, 0);
 			Pc b = pc("B");
 			b.seedEmpty(player, x);
 			b.start();
@@ -4872,9 +4937,10 @@ public class MultiPcSyncTest
 		String x = h("8009");
 		Pc a = pc("A");
 		Pc b = pc("B");
+		long t = site.now() - 100L * 24 * 3_600_000L;
 		for (Pc p : new Pc[]{a, b})
 		{
-			ChoicesStayTest.makerFile(p.root, "Maker", x, true, site.now() - 100L * 24 * 3_600_000L);
+			ChoicesStayTest.makerFile(p.root, "Maker", x, true, t);
 			p.start();
 			p.awaitUpgraded("Maker");
 			settle();
