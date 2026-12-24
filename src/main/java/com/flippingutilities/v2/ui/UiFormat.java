@@ -211,13 +211,13 @@ public final class UiFormat
 		return compact(value, 2, 1000).replaceFirst("\\.0([KMB])$", "$1");
 	}
 
-	/** "Sat 12 Dec" */
 	/** "12 Mar 2026". */
 	public static String date(long at, ZoneId zone)
 	{
 		return DATE.format(Instant.ofEpochMilli(at).atZone(zone));
 	}
 
+	/** "Sat 12 Dec" */
 	public static String day(LocalDate day)
 	{
 		return DAY.format(day);

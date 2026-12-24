@@ -26,7 +26,9 @@ import com.flippingutilities.v2.model.TradeState;
 import com.flippingutilities.v2.model.Refs;
 import com.flippingutilities.v2.selfcheck.SelfCheckMetrics;
 import com.flippingutilities.v2.storage.AccountLock;
+import com.flippingutilities.v2.storage.AccountState;
 import com.flippingutilities.v2.storage.AccountStore;
+import com.flippingutilities.v2.storage.Asides;
 import com.flippingutilities.v2.ledger.StoredRecord;
 import java.time.YearMonth;
 import java.util.HashSet;
@@ -251,6 +253,12 @@ public final class V2Runtime implements AutoCloseable
 	private final Map<String, String[]> failures = new ConcurrentHashMap<>();
 	/** Files whose upgrade failed at the swap ({@link NotInPlaceException}). */
 	private final Set<String> notInPlace = ConcurrentHashMap.newKeySet();
+	/** 1.x files an account is taking over now: offered to no other, whatever finds them meanwhile. */
+	private final java.util.Set<String> beingClaimed = ConcurrentHashMap.newKeySet();
+	/** Files of a name one was taken over under, that hold none of its trades ({@link #savedAgain}), as they were then ({@link #attachKey}). */
+	private final java.util.Set<String> somebodyElses = ConcurrentHashMap.newKeySet();
+	/** Accounts whose unfinished upgrade couldn't be moved aside yet ({@link #setAsideUnfinished}). */
+	private final java.util.Set<String> leftUnfinished = ConcurrentHashMap.newKeySet();
 	/** Files attached to an open account this session (a copy 1.x saved under another name): not upgraded again. */
 	private final java.util.Set<String> attached = ConcurrentHashMap.newKeySet();
 	private final AtomicLong version = new AtomicLong();
@@ -523,9 +531,11 @@ public final class V2Runtime implements AutoCloseable
 		try
 		{
 			Migrator.setAside(profile, hash, "failed");
+			leftUnfinished.remove(hash);
 		}
 		catch (IOException | RuntimeException e)
 		{
+			leftUnfinished.add(hash); // its 1.x file counts as taken until then
 			log.warn("account {}: an unfinished upgrade's journal stays (another client may be upgrading it)", hash, e);
 		}
 	}
@@ -2784,9 +2794,17 @@ public final class V2Runtime implements AutoCloseable
 			acquirePrimary();
 			com.flippingutilities.v2.storage.export.BackupService.StreamSource src =
 				() -> com.flippingutilities.v2.storage.export.RollingBackups.open(file);
-			if (!com.flippingutilities.v2.storage.export.BackupService.inspect(src).accounts.contains(hash))
+			com.flippingutilities.v2.storage.export.BackupService.Summary holds = com.flippingutilities.v2.storage.export.BackupService.inspect(src);
+			if (!holds.accounts.contains(hash))
 			{
 				throw new IllegalStateException("This backup is of another account");
+			}
+			JsonObject claim = a.store.state().claim();
+			if (claim != null && !claim.get("file").getAsString().equals(holds.claims.get(hash)))
+			{
+				// the file's trades would be imported again right away, and the restore would do nothing the player asked for
+				throw new IllegalStateException("This backup is from before the history of " + withoutJson(claim.get("file").getAsString())
+					+ " was added to this account. That can't be taken out again yet, so nothing changed. Backups made since can be restored");
 			}
 			boolean wasPlaying = a.player != null;
 			stopPlaying(a, options.now());
@@ -2822,7 +2840,17 @@ public final class V2Runtime implements AutoCloseable
 					String aside = s[0].keptAside.get(hash);
 					if (aside != null)
 					{
-						carrySession(profile.accountsDir().joinSegment(aside), profile.accountsDir().joinSegment(hash));
+						Filepath was = profile.accountsDir().joinSegment(aside);
+						try
+						{
+							carrySession(was, profile.accountsDir().joinSegment(hash));
+						}
+						catch (IOException e)
+						{
+							// without it, an order that filled while logged out would look like one nobody ever saw
+							inItsPlaceAgain(hash, was);
+							throw e;
+						}
 					}
 				});
 			}
@@ -3032,10 +3060,17 @@ public final class V2Runtime implements AutoCloseable
 	private void scanFiles() throws IOException
 	{
 		boolean any = false;
+		for (String hash : new ArrayList<>(leftUnfinished))
+		{
+			if (!converting.contains(hash) && !accounts.containsKey(hash))
+			{
+				setAsideUnfinished(hash);
+			}
+		}
 		for (V1Files.Candidate c : V1Files.scan(profile))
 		{
 			String file = c.getFile();
-			if (c.isClaimed() || deletedV1(file) || heldAside.containsValue(file) || c.getAccountId() != null && heldAside.containsKey(c.getAccountId()))
+			if (c.isClaimed() || beingClaimed.contains(file) || deletedV1(file) || c.getTakenBy() != null && savedAgain(c) || heldAside.containsValue(file) || c.getAccountId() != null && heldAside.containsKey(c.getAccountId()))
 			{
 				continue;
 			}
@@ -3069,6 +3104,48 @@ public final class V2Runtime implements AutoCloseable
 		}
 	}
 
+	/**
+	 * A file of the name one was taken over under ({@link #claim}), saved since: by a 1.x client that had it open, usually. What is new in
+	 * it is that account's too, and it is offered to no other, where its trades would count again. Without any trade of that account it is
+	 * somebody else's, who has the name now.
+	 *
+	 * @return false: somebody else's
+	 */
+	private boolean savedAgain(V1Files.Candidate c)
+	{
+		String key = attachKey(c.getFile());
+		if (somebodyElses.contains(key))
+		{
+			return false;
+		}
+		AccountRuntime a = accounts.get(c.getTakenBy());
+		if (a == null || converting.contains(a.hash) || a.store.isReadOnly() || !a.store.holdsLease() || attached.contains(key))
+		{
+			return true;
+		}
+		try
+		{
+			JsonObject seen = new JsonObject();
+			Claims.read(seen, profile.gameRoot().joinSegment(c.getFile()));
+			if (V1Archive.has(profile.gameRoot(), a.hash, a.v1.fileName())
+				&& !V1BackupFile.share(V1Archive.source(profile.gameRoot(), a.hash, a.v1.fileName()), V1Source.file(profile, c.getFile())))
+			{
+				somebodyElses.add(key);
+				return false;
+			}
+			if (attachNow(c.getFile(), a, c.getDisplayName()) && a.store.state().claim() != null)
+			{
+				seen.entrySet().forEach(e -> a.store.state().claim().add(e.getKey(), e.getValue()));
+				a.store.saveState();
+			}
+		}
+		catch (IOException | RuntimeException e)
+		{
+			log.debug("{} can't be read now (1.x may be saving it): looked at again in a minute", c.getFile(), e);
+		}
+		return true;
+	}
+
 	/** The 1.x files the writer hasn't upgraded, for {@link #statuses()} of a client that doesn't write. Ledger thread. */
 	private void listUnclaimed()
 	{
@@ -3080,7 +3157,7 @@ public final class V2Runtime implements AutoCloseable
 			{
 				String name = c.getDisplayName();
 				// one whose account is here already is that account's, saved under another name
-				if (!c.isClaimed() && !deletedV1(c.getFile()) && name.equals(V1Files.withoutEarlier(name))
+				if (!c.isClaimed() && c.getTakenBy() == null && !deletedV1(c.getFile()) && name.equals(V1Files.withoutEarlier(name))
 					&& (c.getAccountId() == null || !accounts.containsKey(c.getAccountId())))
 				{
 					found.put(c.getFile(), MigrationStatus.queued(c.getAccountId(), name, c.getFile()).waiting().withElsewhere(true));
@@ -3590,11 +3667,6 @@ public final class V2Runtime implements AutoCloseable
 	 */
 	private void openNew(String hash, String name)
 	{
-		openNew(hash, name, a -> { });
-	}
-
-	private void openNew(String hash, String name, Carry carry)
-	{
 		AccountRuntime a = openEmpty(hash, name);
 		if (a == null)
 		{
@@ -3604,7 +3676,7 @@ public final class V2Runtime implements AutoCloseable
 		{
 			long now = options.now();
 			JsonObject m = a.store.state().section("migration");
-			m.addProperty("state", com.flippingutilities.v2.storage.AccountState.MIGRATION_CONFIRMED);
+			m.addProperty("state", AccountState.MIGRATION_CONFIRMED);
 			m.addProperty("from", "new");
 			m.addProperty(Migrator.CUTOVER, now);
 			m.addProperty(V1Sync.CONFIRMED_AT, now);
@@ -3616,7 +3688,7 @@ public final class V2Runtime implements AutoCloseable
 			log.warn("account {}: couldn't record its state; it still records", hash, e);
 		}
 		log.info("account {} ({}) has no history here: 2.0 starts an empty one", hash, name);
-		opened(a, carry);
+		opened(a);
 	}
 
 	/**
@@ -3635,7 +3707,7 @@ public final class V2Runtime implements AutoCloseable
 			long now = options.now();
 			JsonObject m = a.store.state().section("migration");
 			// frozen like every linked file (older betas stop writing one only when the state is confirmed)
-			m.addProperty("state", com.flippingutilities.v2.storage.AccountState.MIGRATION_CONFIRMED);
+			m.addProperty("state", AccountState.MIGRATION_CONFIRMED);
 			m.addProperty(UPGRADE_FAILED, true);
 			if (notInPlace.remove(file))
 			{
@@ -3688,7 +3760,7 @@ public final class V2Runtime implements AutoCloseable
 				profile.closeAccount(hash);
 				return null;
 			}
-			com.flippingutilities.v2.storage.AccountState st = a.store.state();
+			AccountState st = a.store.state();
 			if (st.account() == null && name != null)
 			{
 				long now = options.now();
@@ -3799,11 +3871,6 @@ public final class V2Runtime implements AutoCloseable
 	/** An account opened by the writer: followed by the engine, shown, and played when it is logged in here. */
 	private void opened(AccountRuntime a)
 	{
-		opened(a, x -> { });
-	}
-
-	private void opened(AccountRuntime a, Carry carry)
-	{
 		try
 		{
 			a.store.poll();
@@ -3814,14 +3881,6 @@ public final class V2Runtime implements AutoCloseable
 		}
 		accounts.put(a.hash, a);
 		a.attach(engine);
-		try
-		{
-			carry.into(a);
-		}
-		catch (IOException e)
-		{
-			throw new java.io.UncheckedIOException(e);
-		}
 		named(a);
 		publishUpgraded(a);
 		notice(a);
@@ -4759,7 +4818,7 @@ public final class V2Runtime implements AutoCloseable
 			{
 				m.addProperty(Migrator.FROM_BACKUP, backupAt);
 			}
-			m.addProperty("state", com.flippingutilities.v2.storage.AccountState.MIGRATION_CONFIRMED);
+			m.addProperty("state", AccountState.MIGRATION_CONFIRMED);
 			m.addProperty(V1Sync.FROZEN_AT, options.now());
 			m.addProperty(V1Sync.CONFIRMED_AT, options.now());
 			m.addProperty(V1Sync.CONFIRMED_BY_2, true);
@@ -4790,9 +4849,9 @@ public final class V2Runtime implements AutoCloseable
 		convert(file, hash, name, mode, carry, oldStock, base, auto, null);
 	}
 
-	/** @param claim when the account takes the file over ({@link #claim}), else null */
+	/** @param claim when the account takes the file over ({@link Claims#claim}), else null */
 	private void convert(String file, String hash, String name, MigrationMode mode, Map<Integer, MigrationBuild.CarryIn> carry,
-		OldStock.Plan oldStock, Migrator.Baseline base, boolean auto, Rebuild claim) throws Exception
+		OldStock.Plan oldStock, Migrator.Baseline base, boolean auto, JsonObject claim) throws Exception
 	{
 		long orders = base.getResult().getOrders();
 		boolean merge;
@@ -4875,7 +4934,7 @@ public final class V2Runtime implements AutoCloseable
 				a.store.state().section("migration").addProperty(Migrator.V2_ALL_TIME, v2);
 				if (claim != null)
 				{
-					a.store.state().section("migration").add(Claims.CLAIM, claimed(claim));
+					a.store.state().section("migration").add(AccountState.CLAIM, claim);
 				}
 				if (backupAt > 0)
 				{
@@ -4884,23 +4943,26 @@ public final class V2Runtime implements AutoCloseable
 				a.store.state().section("migration").remove(Migrator.PENDING); // the upgrade is complete
 				a.store.state().section("migration").addProperty(Migrator.LARGE, !MigrationPolicy.small((int) orders));
 				a.store.saveState();
-				freeze(a);
-				a.attach(engine);
-				accounts.put(hash, a);
-				converting.remove(hash);
-				engine.flush().join();
-				if (claim != null)
+				onceItIsDone(hash, file, () ->
 				{
-					nameClaimed(a, file, name);
-				}
-				publishUpgraded(a);
-				notice(a);
-				bumpSeq();
-				if (hash.equals(loggedIn))
-				{
-					pullAgain(a);
-					startPlaying(a, options.now()); // with the offers seen during the upgrade (.pending)
-				}
+					freeze(a);
+					a.attach(engine);
+					accounts.put(hash, a);
+					converting.remove(hash);
+					engine.flush().join();
+					if (claim != null)
+					{
+						nameClaimed(a, file, name);
+					}
+					publishUpgraded(a);
+					notice(a);
+					bumpSeq();
+					if (hash.equals(loggedIn))
+					{
+						pullAgain(a);
+						startPlaying(a, options.now()); // with the offers seen during the upgrade (.pending)
+					}
+				});
 				return null;
 			});
 			// the 1.x numbers (every item's slices and unsold parts: tens of MB for a large history) aren't needed once
@@ -4933,7 +4995,7 @@ public final class V2Runtime implements AutoCloseable
 		{
 			if (copied)
 			{
-				V1Archive.standNoMore(root, hash, backup, options); // an upgrade that was cut off, and the file is fine again
+				V1Archive.standNoMore(root, hash, options); // an upgrade that was cut off, and the file is fine again
 			}
 			return V1Source.file(profile, file);
 		}
@@ -4949,11 +5011,14 @@ public final class V2Runtime implements AutoCloseable
 	 * file without an account id turned out to be this account's): imported into it once (new trades, extra fills,
 	 * closes and edits; never deletions). When the linked file is gone (1.x renamed it), this one becomes the link.
 	 * Writer, ledger thread. Failures are logged: the file is looked at again when it changes.
+	 *
+	 * @return whether it is imported
 	 */
-	private void attachNow(String file, AccountRuntime a, String name)
+	private boolean attachNow(String file, AccountRuntime a, String name)
 	{
 		String key = attachKey(file);
 		attached.add(key);
+		boolean done = false;
 		try
 		{
 			acquirePrimary();
@@ -4970,6 +5035,7 @@ public final class V2Runtime implements AutoCloseable
 			}
 			statuses.remove(file);
 			attached.add(attachKey(file));
+			done = true;
 			oneXSaved(a, r);
 			log.info("account {}: imported {} (1.x saved it under another name): {}", a.hash, file, r);
 		}
@@ -4981,6 +5047,7 @@ public final class V2Runtime implements AutoCloseable
 		publishUpgraded(a);
 		notice(a);
 		bumpSeq();
+		return done;
 	}
 
 	/** A v1 file as it is now (name, size, time): imported once per change. */
@@ -5306,14 +5373,16 @@ public final class V2Runtime implements AutoCloseable
 		final List<StoredRecord> choices = new ArrayList<>();
 		/** The file the account takes over ({@link #claim}), or null. */
 		String claims;
-		/** What it took over before ({@link Claims#CLAIM}), or null. */
+		/** What the account has of that, or of a claim before ({@link Claims#claim}). Null: none. */
 		JsonObject claimed;
 		/** It stands in as a compressed copy: the account has a file of its own. */
 		boolean claimsCopy;
+		/** That copy, until it stands in. */
+		Filepath copy;
 		/** {@link Migrator#FROM_BACKUP}, or 0. */
 		long backupAt;
-		/** With sync on, the account had trades of the file already ({@link Claims#THERE}). */
-		boolean claimIsThere;
+		/** The new history is the account's: whatever fails now, the old one doesn't come back. */
+		boolean committed;
 	}
 
 	/**
@@ -5322,7 +5391,7 @@ public final class V2Runtime implements AutoCloseable
 	 * converted again with the original cutover, then what 2.0 recorded since the cutover is carried over: trades,
 	 * fills and movements (a trade the file has too gets only what it lacks), and the choices made in 2.0 (decisions,
 	 * policies, groups) are applied again. Offers seen meanwhile wait in {@code .pending}. A failure puts the old
-	 * folder back.
+	 * folder back, until the new one is marked finished ({@link #rebuildFinish}).
 	 *
 	 * @param mode     null = the recommended mode ({@link MigrationPolicy#defaultMode})
 	 * @param carry    the wizard's ticked carry-in (null = none)
@@ -5381,9 +5450,15 @@ public final class V2Runtime implements AutoCloseable
 		r.claims = claims;
 		if (claims != null)
 		{
-			if (V1Archive.standsIn(profile.gameRoot(), hash) || r.file != null && Claims.claim(a.store.state()) != null)
+			String who = r.name == null ? "This account" : r.name;
+			if (V1Archive.standsIn(profile.gameRoot(), hash) || a.store.state().claim() != null)
 			{
-				throw new IllegalStateException(r.name + " has a history from before 2.0 already");
+				throw new IllegalStateException(who + " has a history from before 2.0 already");
+			}
+			if (V1Archive.hasCopies(profile.gameRoot(), hash))
+			{
+				// one of them would be read instead of the file as soon as that lacks some of its trades
+				throw new IllegalStateException(who + " has a 1.x file that was compressed and written back since, so it can't take over another one");
 			}
 			r.claimsCopy = r.file != null && profile.gameRoot().joinSegment(r.file).exists();
 			r.file = r.claimsCopy ? r.file : claims;
@@ -5407,7 +5482,7 @@ public final class V2Runtime implements AutoCloseable
 			: V1Archive.fullSource(profile.gameRoot(), hash, r.file).withOrderIds(a.v1.orderIds()));
 		// a history the site has too comes back from there (and holds trades that never were in this file)
 		// (nor does an account that took its file over hold only what came from it)
-		r.claimed = Claims.claim(a.store.state());
+		r.claimed = a.store.state().claim();
 		if (claims == null && r.claimed == null && !m.has("merged") && !(r.sync != null && r.sync.has(LedgerSync.RECONCILED) && r.sync.get(LedgerSync.RECONCILED).getAsBoolean()))
 		{
 			int missing = a.v1.missingFrom(file, r.cutover);
@@ -5421,20 +5496,21 @@ public final class V2Runtime implements AutoCloseable
 		}
 		r.wasPlaying = a.player != null;
 		r.dir = profile.accountsDir().joinSegment(hash);
-		String why = claims != null ? Claims.BEFORE : REBUILD_ASIDE;
-		r.aside = profile.accountsDir().joinSegment(hash + why + options.now());
-		for (int i = 2; r.aside.exists(); i++)
+		r.aside = Asides.next(profile.accountsDir(), hash, claims != null ? Asides.CLAIM : Asides.REBUILD, options.now());
+		if (claims != null)
 		{
-			// a second rebuild within the same millisecond (a test clock): its own folder
-			r.aside = profile.accountsDir().joinSegment(hash + why + options.now() + "-" + i);
+			r.claimed = Claims.claim(profile.gameRoot().joinSegment(claims), options.now(), r.aside, r.claimsCopy);
 		}
 		converting.add(hash);
-		boolean moved = false;
 		try
 		{
 			stopPlaying(a, options.now());
 			catchUp(a); // a 1.x save not imported yet: the rebuild reads the file, the facts must match it
-			backup(a, claims != null ? "before-claim" : "before-rebuild");
+			if (r.claimsCopy)
+			{
+				copyClaimed(r);
+			}
+			backupBefore(a, claims);
 			String backedUp = journalEnds(a);
 			engine.flush().join();
 			Set<Long> dead = ledgerStore().dead(hash);
@@ -5474,14 +5550,12 @@ public final class V2Runtime implements AutoCloseable
 				});
 				if (claims != null)
 				{
-					r.claimIsThere = r.sync != null && r.facts.stream().map(StoredRecord::getRecord)
-						.anyMatch(x -> x instanceof TradeRecord && file.has(((TradeRecord) x).getId()));
 					oneOrderEach(r);
 				}
 				if (!backedUp.equals(journalEnds(a)))
 				{
 					// another client flushed its fills meanwhile: the folder goes once a backup holds all of it
-					backup(a, "before-rebuild");
+					backupBefore(a, claims);
 				}
 				a.close();
 				profile.closeAccount(hash);
@@ -5489,33 +5563,83 @@ public final class V2Runtime implements AutoCloseable
 				Dirs.move(r.dir, r.aside);
 				if (r.claimsCopy)
 				{
-					V1Archive.standFor(profile.gameRoot(), hash, profile.gameRoot().joinSegment(claims), options);
+					V1Archive.standFor(profile.gameRoot(), hash, r.copy);
 				}
 			});
-			moved = true;
+			accounts.remove(hash);
+			away.add(hash); // the review or a page can still ask for it
+			// the engine forgets the account (a rebuild would create an empty folder, in the way of the conversion's swap)
+			engine.open().join();
+			MigrationStatus s = statuses.get(r.file);
+			publish(r.file, (s == null ? MigrationStatus.queued(hash, r.name, r.file).opened(true) : s).running(0, 0, 0));
+			log.info("rebuild of {}: {} moved aside; {} facts and {} choices since the upgrade are carried over", hash,
+				r.aside.getFileName(), r.facts.size(), r.choices.size());
+			return r;
+		}
+		catch (IOException | RuntimeException e)
+		{
+			log.warn("rebuild of {} couldn't start: its history stays as it was", hash, e);
+			rebuildStopped(r);
+			if (e instanceof IOException)
+			{
+				throw new IllegalStateException(heldAside.containsKey(hash) ? AWAY : folderOperationFailed((IOException) e), e);
+			}
+			throw e;
+		}
+	}
+
+	/** Before anything moves: a full disk, or a file that can't be read, is known then. */
+	private void copyClaimed(Rebuild r)
+	{
+		try
+		{
+			r.copy = V1Archive.copyToStand(profile.gameRoot(), r.hash, profile.gameRoot().joinSegment(r.claims), options);
 		}
 		catch (IOException e)
 		{
-			log.warn("rebuild of {}: its folder couldn't be moved aside; nothing changed", hash, e);
-			throw new IllegalStateException(folderOperationFailed(e), e);
+			throw new IllegalStateException(r.claims + " couldn't be copied, so nothing changed. Is the disk full, or does another program"
+				+ " have the file open?", e);
 		}
-		finally
+	}
+
+	/** A claim can't be taken back yet, so it is only made once there is a backup of what the account had. */
+	private void backupBefore(AccountRuntime a, String claims)
+	{
+		if (backup(a, claims != null ? Asides.CLAIM : "before-rebuild") == null && claims != null)
 		{
-			if (!moved)
+			throw new IllegalStateException("What this account has now couldn't be backed up, so nothing changed. Is the disk full?");
+		}
+	}
+
+	/** A rebuild that couldn't start, whichever step failed: the account has its folder again, now or as soon as it can be moved. */
+	private void rebuildStopped(Rebuild r)
+	{
+		if (r.copy != null)
+		{
+			try
 			{
-				converting.remove(hash);
-				reopenWriter(a, r.wasPlaying);
+				r.copy.deleteIfExists();
+			}
+			catch (IOException e)
+			{
+				log.debug("{} stays until it is cleaned up", r.copy.getFileName(), e);
 			}
 		}
-		accounts.remove(hash);
-		away.add(hash); // the review or a page can still ask for it
-		// the engine forgets the account (a rebuild would create an empty folder, in the way of the conversion's swap)
-		engine.open().join();
-		MigrationStatus s = statuses.get(r.file);
-		publish(r.file, (s == null ? MigrationStatus.queued(hash, r.name, r.file).opened(true) : s).running(0, 0, 0));
-		log.info("rebuild of {}: {} moved aside; {} facts and {} choices since the upgrade are carried over", hash,
-			r.aside.getFileName(), r.facts.size(), r.choices.size());
-		return r;
+		if (!r.aside.exists())
+		{
+			converting.remove(r.hash);
+			reopen(r.hash, r.wasPlaying);
+			return;
+		}
+		try
+		{
+			rebuildUndo(r);
+		}
+		catch (IOException | RuntimeException e)
+		{
+			log.warn("rebuild of {}: couldn't put its history back ({} stays aside; tried again every minute, and at the next start)",
+				r.hash, r.aside.getFileName(), e);
+		}
 	}
 
 	/** Offers that were open in the file an account takes over, and that 2.0 went on with: the file's part goes to 2.0's trade. */
@@ -5582,7 +5706,7 @@ public final class V2Runtime implements AutoCloseable
 		to.createDirectories();
 		for (Filepath f : found)
 		{
-			f.moveTo(to.joinSegment("rebuild-" + options.now() + "-" + f.getFileName()));
+			Dirs.move(f, to.joinSegment("rebuild-" + options.now() + "-" + f.getFileName()));
 		}
 		log.info("rebuild of {}: {} files of offers waiting for its player lease kept in {}", hash, found.size(),
 			PreAccountStore.DIR);
@@ -5626,6 +5750,12 @@ public final class V2Runtime implements AutoCloseable
 		}
 		catch (Throwable e)
 		{
+			if (r.committed)
+			{
+				log.warn("the rebuild of {} is done, but something after it failed", r.hash, e);
+				done.complete(true);
+				return;
+			}
 			log.warn("rebuild of {} failed; its history is put back as it was", r.hash, e);
 			try
 			{
@@ -5647,7 +5777,10 @@ public final class V2Runtime implements AutoCloseable
 	/** Test hook: runs on the ledger thread when a rebuild has carried everything over, before it is marked finished. */
 	volatile java.util.function.Consumer<String> beforeRebuildDoneForTest;
 
-	/** Ledger thread: the rebuilt account opens, what 2.0 recorded since the cutover is carried over. */
+	/**
+	 * Ledger thread: the rebuilt account opens, what 2.0 recorded since the cutover is carried over. The state saved without {@link
+	 * Migrator#PENDING} is what decides: before that every failure and every crash brings the old folder back, and after it none does.
+	 */
 	private void rebuildFinish(Rebuild r, MigrationMode mode, int orders, boolean reviewed) throws IOException
 	{
 		profile.closeAccount(r.hash);
@@ -5729,40 +5862,70 @@ public final class V2Runtime implements AutoCloseable
 		{
 			a.store.state().section("migration").addProperty(Migrator.FROM_BACKUP, r.backupAt);
 		}
-		JsonObject claim = r.claims != null ? claimed(r) : r.claimed;
-		if (claim != null)
+		if (r.claimed != null)
 		{
-			a.store.state().section("migration").add(Claims.CLAIM, claim);
+			a.store.state().section("migration").add(AccountState.CLAIM, r.claimed);
 		}
 		engine.flush().join();
 		a.store.state().section("migration").remove(Migrator.PENDING);
 		a.store.saveState();
-		converting.remove(r.hash);
-		failures.remove(r.file);
-		if (r.claims != null)
+		r.committed = true;
+		onceItIsDone(r.hash, r.file, () ->
 		{
-			nameClaimed(a, r.claims, r.name);
-		}
-		if (r.claims != null ? r.claimsCopy : r.claimed != null)
-		{
-			// its own file is read as one 1.x started since: before the account records anything, which would wait for that
-			catchUp(a);
-		}
-		if (loggedIn != null && loggedInName != null)
-		{
-			settleName(loggedIn, loggedInName); // its name can have changed hands meanwhile
-		}
-		engine.flush().join();
-		publishUpgraded(a);
-		notice(a);
-		bumpSeq();
-		pullAgain(a);
-		if (r.hash.equals(loggedIn))
-		{
-			startPlaying(a, options.now());
-		}
+			converting.remove(r.hash);
+			failures.remove(r.file);
+			if (r.claims != null)
+			{
+				nameClaimed(a, r.claims, r.name);
+			}
+			if (r.claims != null ? r.claimsCopy : r.claimed != null)
+			{
+				// its own file is read as one 1.x started since: before the account records anything, which would wait for that
+				catchUp(a);
+			}
+			if (loggedIn != null && loggedInName != null)
+			{
+				settleName(loggedIn, loggedInName); // its name can have changed hands meanwhile
+			}
+			engine.flush().join();
+			publishUpgraded(a);
+			notice(a);
+			bumpSeq();
+			pullAgain(a);
+			if (r.hash.equals(loggedIn))
+			{
+				startPlaying(a, options.now());
+			}
+		});
 		log.info("rebuilt {} as {}: {} lines and {} lines of choices carried over, {} choices without effect now", r.hash, mode.wire(), facts,
 			r.choices.size(), lost);
+	}
+
+	/**
+	 * What follows once an account's new history is in place and marked finished. Nothing takes that back any more: when a step fails, the
+	 * account is opened anew as at a start, now or every minute until it works.
+	 */
+	private void onceItIsDone(String hash, String v1File, FolderMove steps)
+	{
+		try
+		{
+			steps.run();
+			return;
+		}
+		catch (IOException | RuntimeException e)
+		{
+			log.warn("account {} has its new history, but couldn't go on with it: it is opened again", hash, e);
+		}
+		converting.remove(hash);
+		try
+		{
+			openAgain(hash);
+		}
+		catch (IOException | RuntimeException e)
+		{
+			log.warn("account {} couldn't be opened again; tried every minute", hash, e);
+			Safely.run("closing an account for now", () -> goneAside(hash, v1File));
+		}
 	}
 
 	/**
@@ -5800,11 +5963,7 @@ public final class V2Runtime implements AutoCloseable
 	/** The folders rebuilds and restores of an account left beside it. */
 	private List<String> asides(String hash) throws IOException
 	{
-		try (java.util.stream.Stream<Filepath> files = Dirs.listing(profile.accountsDir()))
-		{
-			return files.map(f -> ASIDE.matcher(f.getFileName())).filter(m -> m.matches() && m.group(1).equals(hash))
-				.map(java.util.regex.MatchResult::group).collect(java.util.stream.Collectors.toList());
-		}
+		return Asides.of(profile.accountsDir(), hash).stream().map(a -> a.getDir().getFileName()).collect(java.util.stream.Collectors.toList());
 	}
 
 	/** Neither the new folder nor the old one is in the account's place. */
@@ -5827,7 +5986,13 @@ public final class V2Runtime implements AutoCloseable
 	private void goneAside(String hash)
 	{
 		AccountRuntime a = accounts.get(hash);
-		heldAside.put(hash, a == null || a.v1.fileName() == null ? "" : a.v1.fileName());
+		goneAside(hash, a == null ? null : a.v1.fileName());
+	}
+
+	/** @param v1File the account's own 1.x file, or null: nothing is upgraded from it meanwhile */
+	private void goneAside(String hash, String v1File)
+	{
+		heldAside.put(hash, v1File == null ? "" : v1File);
 		converting.add(hash); // its offers wait in .pending
 		accounts.remove(hash);
 		profile.closeAccount(hash);
@@ -5857,7 +6022,7 @@ public final class V2Runtime implements AutoCloseable
 			{
 				continue;
 			}
-			heldAside.remove(hash);
+			String v1File = heldAside.remove(hash);
 			converting.remove(hash);
 			try
 			{
@@ -5865,7 +6030,8 @@ public final class V2Runtime implements AutoCloseable
 			}
 			catch (IOException | RuntimeException e)
 			{
-				log.warn("account {} couldn't be opened again; it opens at the next start", hash, e);
+				log.warn("account {} couldn't be opened again; tried every minute", hash, e);
+				goneAside(hash, v1File.isEmpty() ? null : v1File);
 			}
 		}
 	}
@@ -5877,11 +6043,12 @@ public final class V2Runtime implements AutoCloseable
 		{
 			putBackAside(r);
 		}
-		catch (IOException e)
+		catch (IOException | RuntimeException e)
 		{
-			if (asideOnly(r.hash))
+			if (r.aside.exists())
 			{
-				goneAside(r.hash);
+				// (a file it was taking over isn't its own)
+				goneAside(r.hash, r.claims != null && !r.claimsCopy ? null : r.file);
 			}
 			throw e;
 		}
@@ -5891,34 +6058,37 @@ public final class V2Runtime implements AutoCloseable
 	{
 		if (r.claimsCopy)
 		{
-			standNoMore(r.hash);
-			unskipV1(r.claims);
+			V1Archive.standNoMore(profile.gameRoot(), r.hash, options);
 		}
-		profile.closeAccount(r.hash);
-		Filepath failed = null;
-		if (r.dir.exists() && Dirs.hasMonth(r.dir))
-		{
-			failed = profile.accountsDir().joinSegment(r.hash + ".failed-" + options.now());
-			Dirs.move(r.dir, failed);
-		}
-		Dirs.putBack(r.aside, r.dir);
-		if (failed != null)
-		{
-			Replaced.carry(failed, r.dir);
-		}
+		inItsPlaceAgain(r.hash, r.aside);
 		converting.remove(r.hash);
 		reopen(r.hash, r.wasPlaying);
 	}
 
-	/**
-	 * Folders a rebuild moves an account's history to while it runs ({@code <hash>.rebuild-<ms>[-n]}). It goes once the
-	 * rebuild finished and its {@code before-rebuild} backup was read back in full ({@link ProfileCleanup}).
-	 */
-	static final String REBUILD_ASIDE = ".rebuild-";
-
-	/** The same, and what a restore set aside, which stays for a while ({@link ProfileCleanup}): time, suffix. */
-	private static final java.util.regex.Pattern ASIDE = java.util.regex.Pattern.compile(
-		"([A-Za-z0-9_-]{1,64})\\.(?:rebuild|before-restore|before-claim|unclaimed)-(\\d+)(?:-(\\d+))?");
+	/** Moves an account's folder back over what a rebuild or a restore made in its place. */
+	private void inItsPlaceAgain(String hash, Filepath aside) throws IOException
+	{
+		Filepath dir = profile.accountsDir().joinSegment(hash);
+		profile.closeAccount(hash);
+		Filepath failed = null;
+		if (dir.exists() && Dirs.hasMonth(dir))
+		{
+			failed = Asides.next(profile.accountsDir(), hash, Asides.FAILED, options.now());
+			Dirs.move(dir, failed);
+		}
+		Dirs.putBack(aside, dir);
+		if (failed != null)
+		{
+			try
+			{
+				Replaced.carry(failed, dir);
+			}
+			catch (IOException e)
+			{
+				log.warn("account {}: what was recorded meanwhile stays in {}", hash, failed.getFileName(), e);
+			}
+		}
+	}
 
 	// ------------------------------------------------------------------ copies nothing needs any more
 
@@ -6074,12 +6244,6 @@ public final class V2Runtime implements AutoCloseable
 		}
 	}
 
-	/** Orders a rebuild's folders by start time, then by the same-millisecond suffix. */
-	private static long[] asideOrder(java.util.regex.Matcher mt)
-	{
-		return new long[]{Long.parseLong(mt.group(2)), mt.group(3) == null ? 1 : Long.parseLong(mt.group(3))};
-	}
-
 	/**
 	 * Start (writer): a rebuild or a restore interrupted by a crash left the account's folder aside, and no (finished) folder in its
 	 * place: it is put back, so the next start doesn't upgrade the v1 file again without what 2.0 recorded.
@@ -6096,24 +6260,14 @@ public final class V2Runtime implements AutoCloseable
 	private Set<String> recoverAside(Set<String> only)
 	{
 		Set<String> held = new HashSet<>();
-		Map<String, Filepath> latest = new HashMap<>();
-		Map<String, long[]> latestAt = new HashMap<>();
-		try (java.util.stream.Stream<Filepath> files = Dirs.listing(profile.accountsDir()))
+		Map<String, Asides.Aside> latest = new HashMap<>();
+		try
 		{
-			java.util.Iterator<Filepath> it = files.iterator();
-			while (it.hasNext())
+			for (Asides.Aside a : Asides.of(profile.accountsDir(), null))
 			{
-				Filepath f = it.next();
-				java.util.regex.Matcher mt = ASIDE.matcher(f.getFileName());
-				if (f.isDirectory() && mt.matches() && (only == null || only.contains(mt.group(1))))
+				if (only == null || only.contains(a.getHash()))
 				{
-					long[] at = asideOrder(mt);
-					long[] prev = latestAt.get(mt.group(1));
-					if (prev == null || prev[0] < at[0] || (prev[0] == at[0] && prev[1] < at[1]))
-					{
-						latest.put(mt.group(1), f);
-						latestAt.put(mt.group(1), at);
-					}
+					latest.put(a.getHash(), a);
 				}
 			}
 		}
@@ -6122,53 +6276,52 @@ public final class V2Runtime implements AutoCloseable
 			log.debug("couldn't look for interrupted rebuilds and restores", e);
 			return only == null ? held : only;
 		}
-		for (Map.Entry<String, Filepath> e : latest.entrySet())
+		for (Asides.Aside e : latest.values())
 		{
-			String hash = e.getKey();
+			String hash = e.getHash();
 			Filepath dir = profile.accountsDir().joinSegment(hash);
 			try
 			{
-				if (e.getValue().getFileName().contains(Claims.UNDONE))
+				// (what was restored, or was made of a claimed file, can be an empty history)
+				boolean there = Dirs.isThere(dir, e.getDir()) || e.is(Asides.RESTORE) && Dirs.hasState(dir) || e.is(Asides.CLAIM) && hasClaim(dir);
+				if (there && !Migrator.unfinished(profile, hash))
 				{
-					if (e.getValue().joinSegment(Claims.UNDOING).exists())
-					{
-						claimAgain(hash, e.getValue(), dir);
-					}
-					continue; // it finished: what is aside is what the claim had brought
+					continue; // it finished: what is aside is its backup
 				}
-				boolean restored = !e.getValue().getFileName().contains(REBUILD_ASIDE);
-				if ((Dirs.isThere(dir, e.getValue()) || restored && Dirs.hasState(dir)) && !Migrator.unfinished(profile, hash))
-				{
-					continue; // it finished: what is aside is its backup (and what was restored can be an empty history)
-				}
-				if (DeletedAccounts.wasDeletedWith(profile, hash, e.getValue().getFileName()))
+				if (DeletedAccounts.wasDeletedWith(profile, hash, e.getDir().getFileName()))
 				{
 					continue; // of an account the user deleted since: whatever is in its place now, it isn't this one's
 				}
-				if (e.getValue().getFileName().contains(Claims.BEFORE))
+				if (e.is(Asides.CLAIM))
 				{
-					standNoMore(hash); // the file it was taking over
+					V1Archive.standNoMore(profile.gameRoot(), hash, options); // the file it was taking over
 				}
 				Filepath failed = dir.exists() ? Migrator.setAside(profile, hash, "failed") : null;
-				Dirs.move(e.getValue(), dir);
+				Dirs.move(e.getDir(), dir);
 				if (failed != null)
 				{
 					Replaced.carry(failed, dir); // what a client recorded in it meanwhile
 				}
 				log.info("account {}: put back the history an interrupted rebuild or restore left aside ({})", hash,
-					e.getValue().getFileName());
+					e.getDir().getFileName());
 			}
 			catch (IOException | RuntimeException x)
 			{
-				log.warn("account {}: couldn't put back {}", hash, e.getValue().getFileName(), x);
+				log.warn("account {}: couldn't put back {}", hash, e.getDir().getFileName(), x);
 				held.add(hash);
 				if (only == null)
 				{
-					closedForNow(hash, e.getValue());
+					closedForNow(hash, e.getDir());
 				}
 			}
 		}
 		return held;
+	}
+
+	private static boolean hasClaim(Filepath dir) throws IOException
+	{
+		return Dirs.hasState(dir) && AccountState.parse(AtomicFiles.read(dir.joinSegment(AccountStore.STATE_FILE)))
+			.claim() != null;
 	}
 
 	/** At a start: nothing is upgraded or started anew in the place of a history that couldn't be moved back. */
@@ -6178,7 +6331,7 @@ public final class V2Runtime implements AutoCloseable
 		String name = null;
 		try
 		{
-			com.flippingutilities.v2.storage.AccountState s = com.flippingutilities.v2.storage.AccountState.parse(
+			AccountState s = AccountState.parse(
 				AtomicFiles.read(aside.joinSegment(AccountStore.STATE_FILE)));
 			file = s.v1() != null && s.v1().has("file") ? s.v1().get("file").getAsString() : null;
 			name = s.account() == null ? null : s.account().currentName();
@@ -6198,7 +6351,7 @@ public final class V2Runtime implements AutoCloseable
 	/** 1.x files that wait for their account's login: one of them can be this player's under an earlier name. Any thread, no I/O to speak of. */
 	public List<Claims.Claimable> claimable()
 	{
-		return Claims.of(profile, statuses().values());
+		return Claims.of(statuses().values());
 	}
 
 	/** {@link #claim(String, String, String)} under the name 1.x saved the file with, or the account's own when it is known here. */
@@ -6210,7 +6363,7 @@ public final class V2Runtime implements AutoCloseable
 	/**
 	 * The account takes over a 1.x file that waits ({@link #claimable}): it becomes the account's history from before 2.0, in the
 	 * recommended mode, and everything the account has already stays (its trades from a file of its own, from 2.0, or pulled from the
-	 * site). The account needn't be logged in, nor known here. {@link #unclaim} undoes it.
+	 * site). The account needn't be logged in, nor known here. Nothing takes it back yet.
 	 *
 	 * @param name the account's name now, null: not known
 	 * @return fails with an {@link IllegalStateException} whose message can be shown; nothing changed then
@@ -6221,36 +6374,31 @@ public final class V2Runtime implements AutoCloseable
 		// where 1.x files are read: one that is being read now is done before, and none is read meanwhile
 		migrationThread.execute(() ->
 		{
-			Rebuild r;
 			try
 			{
-				r = onLedger(() -> claimStart(file, hash));
+				Rebuild r = onLedger(() -> claimStart(file, hash));
+				if (r == null)
+				{
+					claimNew(file, hash, name);
+				}
+				else
+				{
+					CompletableFuture<Boolean> rebuilt = new CompletableFuture<>();
+					rebuildRun(r, null, null, null, false, rebuilt);
+					rebuilt.join();
+				}
+				beingClaimed.remove(file);
+				done.complete(null);
 			}
 			catch (Throwable e)
 			{
-				done.completeExceptionally(e instanceof java.util.concurrent.CompletionException && e.getCause() != null ? e.getCause() : e);
-				return;
-			}
-			if (r == null)
-			{
-				claimNew(file, hash, name, done);
-				return;
-			}
-			CompletableFuture<Boolean> rebuilt = new CompletableFuture<>();
-			rebuildRun(r, null, null, null, false, rebuilt);
-			rebuilt.whenComplete((v, x) ->
-			{
-				if (x == null)
-				{
-					done.complete(null);
-					return;
-				}
-				engine.submit(() ->
+				Throwable why = e instanceof java.util.concurrent.CompletionException && e.getCause() != null ? e.getCause() : e;
+				if (beingClaimed.contains(file)) // by this one: they run one after another
 				{
 					waitsAgain(file);
-					return null;
-				}).whenComplete((v2, x2) -> done.completeExceptionally(plain(hash, x)));
-			});
+				}
+				done.completeExceptionally(plain(hash, why));
+			}
 		});
 		return done;
 	}
@@ -6265,7 +6413,7 @@ public final class V2Runtime implements AutoCloseable
 		acquirePrimary();
 		scanFiles();
 		MigrationStatus s = statuses.get(file);
-		String name = file.replaceFirst("\\.json$", "");
+		String name = withoutJson(file);
 		if (V1Files.linkedToAnother(profile, "", file) != null || s != null && s.getAccountHash() != null && !s.getAccountHash().equals(hash))
 		{
 			throw new IllegalStateException(name + " belongs to another account");
@@ -6304,96 +6452,73 @@ public final class V2Runtime implements AutoCloseable
 		}
 		if (a.player == null && !a.store.playerFree())
 		{
-			throw new IllegalStateException("Log out of " + a.displayName() + " in the other RuneLite client first");
+			throw new IllegalStateException("Log out of " + (a.displayName() == null ? "this account" : a.displayName()) + " in the other RuneLite client"
+				+ " first");
 		}
 		taken(s);
-		try
-		{
-			return rebuildStart(hash, file);
-		}
-		catch (IOException | RuntimeException e)
-		{
-			waitsAgain(file);
-			throw e;
-		}
+		return rebuildStart(hash, file);
 	}
 
-	/** No login finds the file any more. */
+	private static String withoutJson(String file)
+	{
+		return file.replaceFirst("\\.json$", "");
+	}
+
+	/** Neither a login nor another account gets the file any more. */
 	private void taken(MigrationStatus s)
 	{
+		beingClaimed.add(s.getV1File());
 		waiting.values().removeIf(s.getV1File()::equals);
 		pendingChoices.remove(s.getV1File());
 		statuses.remove(s.getV1File());
 	}
 
 	/** Its claim failed: it is found again, as at a start. */
-	private void waitsAgain(String file) throws IOException
+	private void waitsAgain(String file)
 	{
-		statuses.remove(file);
-		scanFiles();
+		beingClaimed.remove(file);
+		try
+		{
+			onLedger(() ->
+			{
+				statuses.remove(file);
+				scanFiles();
+				return null;
+			});
+		}
+		catch (Exception e)
+		{
+			log.debug("{} is found again in a minute", file, e);
+		}
 	}
 
 	/** Migration thread: an account that has nothing here is upgraded from the file, as at its first login. */
-	private void claimNew(String file, String hash, String name, CompletableFuture<Void> done)
+	private void claimNew(String file, String hash, String name) throws Exception
 	{
-		String as = name != null ? name : file.replaceFirst("\\.json$", "");
+		String as = name != null ? name : withoutJson(file);
 		try
 		{
 			publish(file, MigrationStatus.queued(hash, as, file).running(0, 0, 0));
+			JsonObject claim = Claims.claim(profile.gameRoot().joinSegment(file), options.now(), null, false);
 			Migrator.Baseline base = baselines.computeIfAbsent(file, f -> load(f));
 			int orders = base.getResult().getOrders();
 			MigrationMode mode = MigrationPolicy.defaultMode(orders, MigrationPolicy.small(orders) ? null : preview(file, base));
-			Rebuild r = new Rebuild();
-			r.hash = hash;
-			r.claims = file;
-			convert(file, hash, as, mode, Collections.emptyMap(), OldStock.Plan.of(OldStock.Answer.LATER), base, true, r);
-			done.complete(null);
+			convert(file, hash, as, mode, Collections.emptyMap(), OldStock.Plan.of(OldStock.Answer.LATER), base, true, claim);
 		}
 		catch (Throwable e)
 		{
 			log.warn("{} couldn't be given to account {}; it waits again", file, hash, e);
-			try
+			onLedger(() ->
 			{
-				onLedger(() ->
+				converting.remove(hash);
+				if (Migrator.unfinished(profile, hash))
 				{
-					converting.remove(hash);
-					if (Migrator.unfinished(profile, hash))
-					{
-						setAsideUnfinished(hash);
-					}
-					waitsAgain(file);
-					return null;
-				});
-			}
-			catch (Exception x)
-			{
-				log.debug("couldn't put {} back in line", file, x);
-			}
-			done.completeExceptionally(plain(hash, e));
+					setAsideUnfinished(hash);
+				}
+				return null;
+			});
+			throw e;
 		}
-	}
-
-	/** Ledger thread, once the history is in place: what {@link #unclaim} needs. */
-	private JsonObject claimed(Rebuild r) throws IOException
-	{
-		JsonObject c = new JsonObject();
-		c.addProperty("file", r.claims);
-		c.addProperty("at", options.now());
-		if (r.aside != null)
-		{
-			c.addProperty("was", r.aside.getFileName());
-		}
-		if (r.claimsCopy)
-		{
-			c.addProperty("copy", true);
-			skipV1(r.claims); // it stays on disk, and isn't offered again
-		}
-		if (r.claimIsThere)
-		{
-			c.addProperty(Claims.THERE, true);
-		}
-		Claims.remember(profile, r.claims, r.hash, false);
-		return c;
 	}
 
 	/** The account's file gets the account's name, if no other file has it: a 1.x client opened under that name goes on with it. */
@@ -6414,323 +6539,27 @@ public final class V2Runtime implements AutoCloseable
 			log.info("{} keeps its name for now", claimed, e);
 			return;
 		}
-		relink(a, now);
+		try
+		{
+			relink(a, now);
+		}
+		catch (IOException | RuntimeException e)
+		{
+			Dirs.move(profile.gameRoot().joinSegment(now), profile.gameRoot().joinSegment(claimed)); // the name the account knows
+			throw e;
+		}
 		engine.flush().join();
 	}
 
-	/** The copy of a file an account took over goes, and the file waits again. */
-	private void standNoMore(String hash) throws IOException
-	{
-		Filepath file = V1Archive.copiedFrom(profile.gameRoot(), hash);
-		if (file != null)
-		{
-			unskipV1(file.getFileName());
-		}
-		V1Archive.standNoMore(profile.gameRoot(), hash, file, options);
-	}
-
-	/**
-	 * Undoes {@link #claim}, also one that was the wrong account's: the account has again what it had before, with everything it
-	 * traded since, and the file waits for its account as before. Refused once osrs.cloud may have something of the file ({@link
-	 * Claims#isThere}): it keeps a trade with its account, and a deletion there would be the user's own, for good.
-	 *
-	 * @return fails with an {@link IllegalStateException} whose message can be shown; nothing changed then
-	 */
-	public CompletableFuture<Void> unclaim(String hash)
-	{
-		return engine.submit(() ->
-		{
-			unclaimNow(hash);
-			return null;
-		});
-	}
-
-	/** Whether {@link #unclaim} can be asked of an account: the file it took over, or null. Any thread. */
+	/** The 1.x file under another name an account took over ({@link #claim}), or null. Any thread. */
 	public CompletableFuture<String> claimedFile(String hash)
 	{
 		return engine.submit(() ->
 		{
 			AccountRuntime a = hash == null ? null : accounts.get(hash);
-			JsonObject c = a == null ? null : Claims.claim(a.store.state());
+			JsonObject c = a == null ? null : a.store.state().claim();
 			return c == null ? null : c.get("file").getAsString();
 		});
-	}
-
-	/** Why {@link #unclaim} would refuse now because of osrs.cloud, as shown, or null. It is looked at again when it is undone. Any thread. */
-	public CompletableFuture<String> claimStays(String hash)
-	{
-		return engine.submit(() ->
-		{
-			AccountRuntime a = hash == null ? null : accounts.get(hash);
-			JsonObject c = a == null ? null : Claims.claim(a.store.state());
-			return c == null || !Claims.isThere(c) ? null : Claims.onTheSite(c);
-		});
-	}
-
-	private void unclaimNow(String hash) throws IOException
-	{
-		AccountRuntime a = hash == null ? null : accounts.get(hash);
-		JsonObject c = a == null ? null : Claims.claim(a.store.state());
-		if (c == null)
-		{
-			throw new IllegalStateException("This account took over no history from before 2.0");
-		}
-		acquirePrimary();
-		if (Claims.isThere(c))
-		{
-			throw new IllegalStateException(Claims.onTheSite(c));
-		}
-		String name = a.displayName();
-		if (a.store.isReadOnly())
-		{
-			throw new IllegalStateException("A newer version of the plugin writes this account");
-		}
-		if (converting.contains(hash))
-		{
-			throw new IllegalStateException(name + " is being set up; try again once it is done");
-		}
-		if (a.player == null && !a.store.playerFree())
-		{
-			throw new IllegalStateException("Log out of " + name + " in the other RuneLite client first");
-		}
-		String claimed = c.get("file").getAsString();
-		long at = c.get("at").getAsLong();
-		boolean copy = c.has("copy");
-		String linked = a.v1.fileName();
-		Filepath root = profile.gameRoot();
-		// the file was compressed since: it is written again from its copy
-		boolean compressed = !copy && V1Archive.standsIn(root, hash);
-		if (!copy && (compressed || !claimed.equalsIgnoreCase(linked)) && root.joinSegment(claimed).exists())
-		{
-			throw new IllegalStateException("Another file is called " + claimed + " now, so it can't be put back. Rename that one first");
-		}
-		if (!copy && !compressed && !root.joinSegment(linked).exists())
-		{
-			throw new IllegalStateException(linked + " is gone, so it can't be put back");
-		}
-		Filepath was = c.has("was") ? profile.accountsDir().joinSegment(c.get("was").getAsString()) : null;
-		if (was != null && !was.exists())
-		{
-			throw new IllegalStateException("What " + name + " had before isn't here any more. Restore a backup instead");
-		}
-		boolean wasPlaying = a.player != null;
-		boolean moved = false;
-		Filepath dir = profile.accountsDir().joinSegment(hash);
-		Filepath undone = profile.accountsDir().joinSegment(hash + Claims.UNDONE + options.now());
-		List<StoredRecord> facts = new ArrayList<>();
-		List<LedgerRecord> choices = new ArrayList<>();
-		JsonObject undoing = c.deepCopy();
-		undoing.addProperty("linked", linked);
-		undoing.addProperty("compressed", compressed);
-		// orders its own file has under other ids: only the claimed history knows those of orders placed since
-		JsonElement orderIds = !copy || a.store.state().v1() == null ? null : a.store.state().v1().get(V1Sync.ALIASES);
-		try
-		{
-			stopPlaying(a, options.now());
-			catchUp(a);
-			if (backup(a, "before-unclaim") == null)
-			{
-				throw new IllegalStateException("What you have now couldn't be backed up, so nothing changed. Is the disk full?");
-			}
-			engine.flush().join();
-			V1BackupFile.Content file = new V1BackupFile.Content(V1Archive.fullSource(root, hash, linked));
-			Set<Long> dead = ledgerStore().dead(hash);
-			folderOperation(a, true, () ->
-			{
-				facts.clear();
-				choices.clear();
-				a.store.loadAll(e ->
-				{
-					LedgerRecord rec = e.getRecord();
-					if (dead.contains(e.getPosition()))
-					{
-						return;
-					}
-					String trade = rec instanceof TradeRecord ? ((TradeRecord) rec).getId()
-						: rec instanceof com.flippingutilities.v2.model.FillRecord ? ((com.flippingutilities.v2.model.FillRecord) rec).getTradeId() : null;
-					if (trade != null && file.has(trade))
-					{
-						return; // it goes back with the file
-					}
-					if (e.getArrivedAt() >= at && (trade != null || rec instanceof com.flippingutilities.v2.model.MovementRecord))
-					{
-						facts.add(StoredRecord.of(e.getArrivedAt(), e.getItems(), rec));
-					}
-					else if (e.getArrivedAt() >= at && (rec instanceof PolicyRecord
-						|| rec instanceof DecisionRecord && ((DecisionRecord) rec).getOrigin() != Origin.MIGRATION))
-					{
-						choices.add(rec);
-					}
-				});
-				a.close();
-				profile.closeAccount(hash);
-				movePendingOut(dir, hash);
-				// until it is gone again, a start takes the claim for the account's history (claimAgain)
-				AtomicFiles.write(dir, Claims.UNDOING, undoing.toString().getBytes(StandardCharsets.UTF_8), options.isFsync());
-				Dirs.move(dir, undone);
-				if (was != null)
-				{
-					Dirs.move(was, dir);
-					carrySession(undone, dir);
-				}
-			});
-			moved = true;
-		}
-		catch (IOException e)
-		{
-			log.warn("{} couldn't be taken from account {} again; nothing changed", claimed, hash, e);
-			if (!dir.exists() && undone.exists())
-			{
-				Dirs.move(undone, dir);
-			}
-			dir.joinSegment(Claims.UNDOING).deleteIfExists();
-			throw new IllegalStateException(folderOperationFailed(e), e);
-		}
-		finally
-		{
-			if (!moved)
-			{
-				reopenWriter(a, wasPlaying);
-			}
-		}
-		accounts.remove(hash);
-		dropStatuses(hash, linked);
-		giveBack(hash, claimed, linked, copy, compressed);
-		Carry carry = b ->
-		{
-			if (orderIds != null && b.store.state().v1() != null)
-			{
-				b.store.state().v1().add(V1Sync.ALIASES, orderIds);
-				b.store.saveState();
-			}
-			carryFacts(b, facts);
-			for (LedgerRecord x : choices)
-			{
-				try
-				{
-					engine.apply(hash, x).join();
-				}
-				catch (RuntimeException e)
-				{
-					log.debug("choice {} doesn't apply without the file's history", x, e);
-				}
-			}
-			engine.flush().join();
-		};
-		if (was != null)
-		{
-			openAgain(hash, carry);
-		}
-		else
-		{
-			engine.open().join();
-			if (!facts.isEmpty() || hash.equals(loggedIn))
-			{
-				openNew(hash, name, carry);
-			}
-		}
-		Claims.remember(profile, claimed, hash, true);
-		undone.joinSegment(Claims.UNDOING).delete(); // from here on it is done
-		for (String f : asides(hash))
-		{
-			java.util.regex.Matcher m = ASIDE.matcher(f);
-			if (!m.matches() || asideOrder(m)[0] < at)
-			{
-				continue;
-			}
-			// also what a rebuild or a restore set aside since the claim: no history to put back in this account's place
-			try
-			{
-				String stale = hash + ".stale-" + options.now();
-				Filepath to = profile.accountsDir().joinSegment(stale);
-				for (int i = 2; to.exists(); i++)
-				{
-					to = profile.accountsDir().joinSegment(stale + "-" + i);
-				}
-				Dirs.move(profile.accountsDir().joinSegment(f), to);
-			}
-			catch (IOException e)
-			{
-				log.info("{} stays for now", f, e);
-			}
-		}
-		scanFiles();
-		bumpSeq();
-		changed();
-		log.info("account {} gave {} back; {} lines since are kept", hash, claimed, facts.size());
-	}
-
-	/** The file is again where 1.x left it, and its copy goes. */
-	private void giveBack(String hash, String claimed, String linked, boolean copy, boolean compressed) throws IOException
-	{
-		Filepath root = profile.gameRoot();
-		if (copy)
-		{
-			standNoMore(hash);
-			unskipV1(claimed);
-		}
-		else if (compressed)
-		{
-			V1Archive.writeOut(root, hash, root.joinSegment(claimed), options);
-		}
-		else if (!linked.equals(claimed))
-		{
-			Dirs.move(root.joinSegment(linked), root.joinSegment(claimed));
-		}
-	}
-
-	/**
-	 * At a start: taking a file from an account again was cut off. The account has it still, with everything traded since, and what it
-	 * had before is set aside again: it can be undone again.
-	 */
-	private void claimAgain(String hash, Filepath undone, Filepath dir) throws IOException
-	{
-		JsonObject c = Claims.parse(undone.joinSegment(Claims.UNDOING));
-		String claimed = c.get("file").getAsString();
-		String linked = c.get("linked").getAsString();
-		Filepath root = profile.gameRoot();
-		Filepath file = root.joinSegment(claimed);
-		boolean compressed = c.get("compressed").getAsBoolean();
-		if (c.has("copy") || compressed)
-		{
-			if (file.exists() && !V1Archive.standsIn(root, hash))
-			{
-				V1Archive.standFor(root, hash, file, options);
-			}
-			if (compressed && V1Archive.isCopied(root, hash, file))
-			{
-				file.delete();
-			}
-			else if (!compressed && file.exists())
-			{
-				skipV1(claimed);
-			}
-		}
-		else if (!linked.equals(claimed) && file.exists() && !root.joinSegment(linked).exists())
-		{
-			Dirs.move(file, root.joinSegment(linked));
-		}
-		Filepath meanwhile = null;
-		if (dir.exists())
-		{
-			Filepath was = c.has("was") ? profile.accountsDir().joinSegment(c.get("was").getAsString()) : null;
-			if (was != null && !was.exists())
-			{
-				Dirs.move(dir, was);
-				meanwhile = was;
-			}
-			else
-			{
-				meanwhile = Migrator.setAside(profile, hash, "failed");
-			}
-		}
-		Dirs.move(undone, dir);
-		if (meanwhile != null)
-		{
-			Replaced.carry(meanwhile, dir);
-		}
-		dir.joinSegment(Claims.UNDOING).deleteIfExists();
-		log.info("account {}: {} is its again; taking it back was interrupted", hash, claimed);
 	}
 
 	/**
@@ -6835,8 +6664,10 @@ public final class V2Runtime implements AutoCloseable
 	 */
 	static List<StoredRecord> missingParts(TradeRecord c, long qty, long spent, List<StoredRecord> parts, int seq, StoredRecord at)
 	{
-		List<StoredRecord> byNumber = new ArrayList<>(parts);
-		byNumber.sort(java.util.Comparator.comparingInt(s -> ((FillRecord) s.getRecord()).getSeq()));
+		// (after a kill a journal can have the same line twice)
+		Map<Integer, StoredRecord> once = new java.util.TreeMap<>();
+		parts.forEach(s -> once.putIfAbsent(((FillRecord) s.getRecord()).getSeq(), s));
+		List<StoredRecord> byNumber = new ArrayList<>(once.values());
 		java.util.LinkedList<StoredRecord> last = new java.util.LinkedList<>();
 		long units = qty;
 		long paid = spent;
@@ -7649,6 +7480,9 @@ public final class V2Runtime implements AutoCloseable
 			Filepath dir = profile.accountsDir().joinSegment(id);
 			Filepath to = deleted.joinSegment(id + "-" + stamp);
 			boolean hasV1 = v1File != null && !anothers && profile.gameRoot().joinSegment(v1File).exists();
+			String taken = a.store.state().claim() == null ? null : a.store.state().claim().get("file").getAsString();
+			// a file it took over that stayed under its old name: this account's too
+			boolean hasTaken = taken != null && !taken.equals(v1File) && profile.gameRoot().joinSegment(taken).exists();
 			boolean moved = false;
 			try
 			{
@@ -7656,6 +7490,10 @@ public final class V2Runtime implements AutoCloseable
 				{
 					// before the folder goes: whatever happens next, the account is never upgraded from this file again
 					skipV1(v1File);
+				}
+				if (hasTaken)
+				{
+					skipV1(taken);
 				}
 				folderOperation(a, () ->
 				{
@@ -7681,6 +7519,10 @@ public final class V2Runtime implements AutoCloseable
 					if (hasV1)
 					{
 						unskipV1(v1File);
+					}
+					if (hasTaken)
+					{
+						unskipV1(taken);
 					}
 				}
 			}
@@ -7789,36 +7631,16 @@ public final class V2Runtime implements AutoCloseable
 	/** An account whose folder came back: opened as {@link #start} opens it. */
 	private void openAgain(String hash) throws IOException
 	{
-		openAgain(hash, null);
-	}
-
-	/** What an account that opens gets before it records anything: what it knew of an order counts for the order's next units. */
-	private interface Carry
-	{
-		void into(AccountRuntime a) throws IOException;
-	}
-
-	/** @param carry what the account gets before its 1.x file is read: an order both have is one then. Null: nothing */
-	private void openAgain(String hash, Carry carry) throws IOException
-	{
 		profile.closeAccount(hash);
 		AccountRuntime a = open(hash);
 		accounts.put(hash, a);
 		a.takeWriterLease();
 		freeze(a);
-		if (carry == null)
-		{
-			catchUpBeforeOpen(a);
-		}
+		catchUpBeforeOpen(a);
 		a.store.poll();
 		// the whole ledger: groups and transfers name the other accounts too
 		engine.open().join();
 		a.attach(engine);
-		if (carry != null)
-		{
-			carry.into(a);
-			catchUp(a);
-		}
 		publishUpgraded(a);
 		pullAgain(a); // what the site got since it was set aside
 		if (hash.equals(loggedIn))

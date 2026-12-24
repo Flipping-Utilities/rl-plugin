@@ -384,6 +384,8 @@ public class DataScreen extends Screen
 				return "the upgrade";
 			case "before-rebuild":
 				return "a new upgrade";
+			case "before-claim":
+				return "an old 1.x history was added";
 			case "before-deletions":
 				return "deleting trades";
 			default:

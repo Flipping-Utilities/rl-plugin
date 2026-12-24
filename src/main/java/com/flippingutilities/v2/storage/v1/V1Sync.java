@@ -1539,7 +1539,7 @@ public final class V1Sync
 			Set<String> imported = idSet(v1, IMPORTED);
 			for (String id : offers.keySet())
 			{
-				// known from elsewhere (recorded in 2.0, or carried over when a claim was undone), and new in this file all the same
+				// known from elsewhere (recorded in 2.0, or sent by another PC), and new in this file all the same
 				Known k = known.get(id);
 				if (k != null && k.state != null && !imported.contains(id) && !fromFile.contains(k.position)
 					&& !(mirrored != null && mirrored(mirrored, k.position)))

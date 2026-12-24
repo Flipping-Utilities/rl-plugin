@@ -167,7 +167,7 @@ public class RandomPlayTest extends RecordingFixture
 	private void count()
 	{
 		for (String what : new String[]{"doesn't answer", "brought back", "during the wait", "upgraded from 1.x", "nothing filled in 1.x", "the same item again", "rebuild", "goes on in 1.x", "place in 1.x", "shown", ", removed", "half a line", "ends on another PC", "ends in 1.x",
-			"again at once", "(claimed)", "claim undone", "crash", "hop", "another client", "login at", "SOLD", "BOUGHT", "CANCELLED"})
+			"again at once", "(claimed)", "saved again", "crash", "hop", "another client", "login at", "SOLD", "BOUGHT", "CANCELLED"})
 		{
 			int n = 0;
 			for (int i = log.indexOf(what); i >= 0; i = log.indexOf(what, i + 1))
@@ -229,7 +229,6 @@ public class RandomPlayTest extends RecordingFixture
 		oldFile = null;
 		claimed = false;
 		ofOldFile = null;
-		removedMeanwhile.clear();
 		claims = new Random(seed * 31);
 		if (seed % 4 == 2 || seed % 4 == 1)
 		{
@@ -274,7 +273,7 @@ public class RandomPlayTest extends RecordingFixture
 			}
 			if (oldFile != null && claims.nextInt(12) == 0)
 			{
-				claimOrUndo();
+				claim();
 			}
 		}
 		pause();
@@ -620,9 +619,6 @@ public class RandomPlayTest extends RecordingFixture
 	private Map<String, Long> ofOldFile;
 	private byte[] oldBytes;
 	private com.flippingutilities.v2.storage.v1.V1BackupFile.Content inOldFile;
-	/** Recorded when the account got it, and what of that was removed in 1.x since: asked about once the claim is undone. */
-	private java.util.Set<String> hadAtClaim = new java.util.HashSet<>();
-	private final java.util.Set<String> removedMeanwhile = new java.util.TreeSet<>();
 
 	private void oldFile() throws Exception
 	{
@@ -639,7 +635,6 @@ public class RandomPlayTest extends RecordingFixture
 			new com.flippingutilities.v2.storage.v1.V1Source(oldFile, net.runelite.client.util.Filepath.Unchecked.getRooted(f)));
 	}
 
-	/** The account gets the history under the old name, or it is taken from it again: what was played stays either way. */
 	private static java.util.Set<String> running(V2Runtime rt)
 	{
 		java.util.Set<String> out = new java.util.HashSet<>();
@@ -665,7 +660,8 @@ public class RandomPlayTest extends RecordingFixture
 		return out;
 	}
 
-	private void claimOrUndo() throws Exception
+	/** The account gets the history under the old name: what was played stays. */
+	private void claim() throws Exception
 	{
 		if (!removed.isEmpty() || in && live().size() > 1)
 		{
@@ -673,45 +669,44 @@ public class RandomPlayTest extends RecordingFixture
 		}
 		pause();
 		V2Runtime rt = writer().rt;
-		rt.folderOpWaitMs = live().size() > 1 ? V2Runtime.FOLDER_OP_WAIT_MS : 0;
-		Path linked = root.resolve(rt.read(() -> rt.accountRuntime(A) == null ? "" : String.valueOf(rt.accountRuntime(A).v1.fileName())).join());
-		if (claimed && !standsIn() && !java.util.Arrays.equals(oldBytes, Files.readAllBytes(linked)))
-		{
-			return; // 1.x played on in that file: those trades would go away with it
-		}
-		log.append(claimed ? " (claim undone)" : " (claimed)");
 		if (claimed)
 		{
-			rt.unclaim(A).join();
-			removedMeanwhile.retainAll(hadAtClaim);
-			removed.addAll(removedMeanwhile);
-			removedMeanwhile.clear();
-		}
-		else
-		{
+			// a 1.x client that had it open all the time saves its copy: nobody else is offered it, and nothing counts twice
+			log.append(" (the old file is saved again)");
+			Path f = root.resolve(oldFile);
+			if (!oldFile.equals(rt.read(() -> rt.accountRuntime(A).v1.fileName()).join()))
+			{
+				Files.write(f, oldBytes);
+				Files.setLastModifiedTime(f, java.nio.file.attribute.FileTime.fromMillis(now.get()));
+				v1MayChange(f);
+			}
+			now.addAndGet(60_000);
 			rt.tickNow().join();
-			await("offered", () -> rt.claimable().stream().anyMatch(x -> x.getFile().equals(oldFile) && x.getOrders() != null));
-			Map<String, Long> had = filled(rt, A);
-			java.util.Set<String> running = running(rt);
-			rt.claim(oldFile, A).join();
 			settle();
-			Map<String, Long> now = filled(rt, A);
-			Map<String, Long> kept = new java.util.TreeMap<>(now);
-			kept.keySet().retainAll(had.keySet());
-			// up to an hour of a running order's units are kept back before they are journaled: a claim does that at once
-			kept.replaceAll((id, units) -> running.contains(id) && units > had.get(id) ? had.get(id) : units);
-			assertEquals("claimed, had, " + log, new java.util.TreeMap<>(had), kept);
-			now.keySet().removeIf(id -> !inOldFile.has(id));
-			hadAtClaim = new java.util.HashSet<>(had.keySet());
-			assertTrue("claimed, " + now.size() + " trades, " + log, now.size() > 15);
-			assertTrue("claimed again, " + ofOldFile + " now " + now + ", " + log, ofOldFile == null || ofOldFile.equals(now));
-			ofOldFile = now;
+			assertEquals(log.toString(), 0, rt.claimable().size());
+			return;
 		}
-		claimed = !claimed;
+		rt.folderOpWaitMs = live().size() > 1 ? V2Runtime.FOLDER_OP_WAIT_MS : 0;
+		log.append(" (claimed)");
+		rt.tickNow().join();
+		await("offered", () -> rt.claimable().stream().anyMatch(x -> x.getFile().equals(oldFile) && x.getOrders() != null));
+		Map<String, Long> had = filled(rt, A);
+		java.util.Set<String> running = running(rt);
+		rt.claim(oldFile, A).join();
 		settle();
+		Map<String, Long> now = filled(rt, A);
+		Map<String, Long> kept = new java.util.TreeMap<>(now);
+		kept.keySet().retainAll(had.keySet());
+		// up to an hour of a running order's units are kept back before they are journaled: a claim does that at once
+		kept.replaceAll((id, units) -> running.contains(id) && units > had.get(id) ? had.get(id) : units);
+		assertEquals("claimed, had, " + log, new java.util.TreeMap<>(had), kept);
+		now.keySet().removeIf(id -> !inOldFile.has(id));
+		assertTrue("claimed, " + now.size() + " trades, " + log, now.size() > 15);
+		ofOldFile = now;
+		claimed = true;
 	}
 
-	/** The account has a 1.x file of its own, and the claimed one stands in as a copy: what its own lacks was never deleted. */
+	/** The account has a 1.x file of its own, and the claimed one stands in as a copy: what its own lacks isn't asked about. */
 	private boolean standsIn()
 	{
 		return com.flippingutilities.v2.storage.v1.V1Archive.standsIn(net.runelite.client.util.Filepath.Unchecked.getRooted(root), A);
@@ -928,7 +923,10 @@ public class RandomPlayTest extends RecordingFixture
 		{
 			String uuid = new ArrayList<>(there.keySet()).get(rnd.nextInt(there.size()));
 			x.delete(uuid);
-			(claimed && standsIn() ? removedMeanwhile : removed).add(there.get(uuid));
+			if (!claimed || !standsIn())
+			{
+				removed.add(there.get(uuid));
+			}
 			log.append(", removed ").append(there.get(uuid));
 		}
 	}

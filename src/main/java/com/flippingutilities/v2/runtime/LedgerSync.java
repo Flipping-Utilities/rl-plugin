@@ -502,27 +502,6 @@ public final class LedgerSync implements SyncLedger
 	/** One slice of {@link #pending}: true when there is more to scan. Ledger thread. */
 	private boolean slice(Scan scan, Map<String, Set<Long>> flying, int max, List<Outgoing> out) throws IOException
 	{
-		int before = out.size();
-		boolean more = scanSlice(scan, flying, max, out);
-		Set<String> leaving = new HashSet<>();
-		for (Outgoing g : out.subList(before, out.size()))
-		{
-			LedgerRecord r = g.getRecord();
-			if (!(r instanceof AccountRecord) || ((AccountRecord) r).getFrozenBefore() != null)
-			{
-				leaving.add(g.getAccount());
-			}
-		}
-		for (String hash : leaving)
-		{
-			// in the task that hands them out: taking a 1.x file back runs on this thread too (V2Runtime.unclaim)
-			Claims.there(runtime.accountRuntime(hash).store);
-		}
-		return more;
-	}
-
-	private boolean scanSlice(Scan scan, Map<String, Set<Long>> flying, int max, List<Outgoing> out) throws IOException
-	{
 		long deadline = deadline();
 		long now = runtime.options().now();
 		if (scan.accounts == null)
@@ -1744,11 +1723,6 @@ public final class LedgerSync implements SyncLedger
 						{
 							openOrders.add(e.getKey());
 						}
-					}
-					else if (r.getRecord() instanceof FillRecord
-						&& ((FillRecord) r.getRecord()).getQuality() == com.flippingutilities.v2.model.Quality.LEGACY)
-					{
-						Claims.there(a.store); // the site has this 1.x history: another PC sent it
 					}
 				}
 				out.put(e.getKey(), lines);

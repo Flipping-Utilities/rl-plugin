@@ -178,6 +178,28 @@ public final class V1BackupFile
 		}
 	}
 
+	/** The two have a finished order in common. */
+	public static boolean share(V1Source a, V1Source b) throws IOException
+	{
+		Content one = new Content(a);
+		boolean[] any = {false};
+		try (InputStream in = b.open())
+		{
+			V1Reader.read(in, (itemId, name, by, offers) ->
+			{
+				for (V1Offer o : offers)
+				{
+					any[0] |= o.isComplete() && o.filled > 0 && one.has(V1Mapping.tradeId(o, itemId), itemId, o.buy, o.time, o.filled, o.price);
+				}
+			});
+		}
+		catch (RuntimeException e)
+		{
+			throw new IOException(b.getFile().getFileName() + " can't be read", e);
+		}
+		return any[0];
+	}
+
 	/** @throws IOException when one of the two can't be read */
 	static Missing missing(V1Source older, V1Source file) throws IOException
 	{
