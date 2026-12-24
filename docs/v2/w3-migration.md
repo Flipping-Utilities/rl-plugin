@@ -313,17 +313,46 @@ read). Files that belong to another account, `accountwide.json`, backups and "(e
   and stops at every step.
 - **Nobody else is offered the file** while the account has it: not after 1.x saved it again without changes, nor while the claim runs
   (`V1Files.Candidate.takenBy`; the claim has the file's size and time). A file somebody else starts under that name later is theirs.
-- **Taking a claim back** comes in a change of its own. Everything it needs is kept from the first claim on, and goes along when the
-  account is deleted: the claim in `account.json` (`claim`: `file`, `at`, `original`, `was`, `copy`), the folder from before (`was`), the
-  backup `before-claim`, and the file byte for byte as it was (`original`: `.1x/claimed-<hash>-<ms>.json.gz`). That copy gets its name
-  right before the claim is saved. A crash in between leaves one nothing names, which does no harm.
+- **Orders another account of this profile has** are left out of it (`heldElsewhere`, saved as `claim.leftOut`): they would count twice
+  here, and osrs.cloud keeps a trade under one account. `leftOutOfClaim(hash)` says how many. When it is every order of the file,
+  nobody can claim it, and the message says who has them.
+- **What the way back needs** is kept from the first claim on, and goes along when the account is deleted: the claim in `account.json`
+  (`claim`: `file`, `at`, `original`, `was`, `copy`), the folder from before (`was`), the backup `before-claim`, and the file byte for
+  byte as it was (`original`: `.1x/claimed-<hash>-<ms>.json.gz`). That copy gets its name right before the claim is saved. A crash in
+  between leaves one nothing names, which does no harm.
 - **By hand**, for support, with RuneLite closed on every PC (`ClaimTest.putBackByHand`): move `accounts/<hash>` out of the way, rename
   `accounts/<hash>.before-claim-<ms>` to `<hash>`, delete `accounts/.1x/<hash>.json.gz`, and give the 1.x file its old name back if it
   got the account's, or unpack `original` under it when 1.x saved over the file. The file waits again then. Trades recorded since the claim are in the folder that was moved away. What
   osrs.cloud has of the file stays there under the account, and comes back with the next pull: with sync on this helps only before
   the first upload.
 - **A restore** changes the history, not whose file it is: a backup made since the claim can be restored, and the claim stays. One
-  from before it is refused with a sentence, and nothing changes: the file would only be imported into it again.
+  from before it is refused with a sentence, and nothing changes: the file would only be imported into it again. So is one with a
+  claimed file in it that the account gave back since.
+
+### Giving a claimed file back
+
+`V2Runtime.unclaim(hash)` takes the file's trades out of an account again, at any time, also after they reached osrs.cloud. It works for
+a claim any 2.0 made. `unclaimPreview(hash)` says how many trades go and stay, and how many of the player's choices are about those
+that go.
+
+- **What goes and what stays** (`GivenBack`). The file's trades go. What the account had before the claim stays, also when it is in the
+  file too, and so does everything recorded since. An order of the file that got more units in 2.0 stays whole: `LeftOut.KEPT` has its
+  id, so a later claim of the file by another account leaves it out.
+- **It is a rebuild** without the file's trades: from the account's own 1.x file if it has one, else an empty history plus what 2.0
+  recorded. The same single step decides as for a claim, and the same holds before and after it. Before it, the account's history is
+  backed up (`before-unclaim`, required) and its folder moved aside (`<hash>.before-unclaim-<ms>`), so support can put the claim back
+  by hand. `UnclaimStepsTest` makes every step fail, and stops at every step.
+- **The file** gets its old name back and is what it was, byte for byte: moved back, or written from `original` when something saved over
+  it. This is done after the deciding step and tried again every minute and at every start (`settleGivenBack`). It is offered again
+  then. `Claimable.notOf` names the accounts that gave it back; they can still claim it.
+- **The player's choices** about trades that go end. Those of another account, linked to this one, that are about such units have no
+  effect any more; that account is calculated again and its player told (`CHOICES_LOST`).
+- **Accounts stay linked** after a transfer between them is taken back. When the other one gets the file, the trades are in both
+  journals, and only the copy that isn't given back counts (`ComponentBuilder.withoutGivenBack`).
+- **Other PCs and osrs.cloud** hear it from one trade line per trade with `gb` ([sync.md](sync.md), "Trades given back").
+
+Known limits: a note edited on another PC later than the undo keeps that trade in the account. The preview doesn't see units a
+running client hasn't recorded yet. An order of the file that ended in 2.0 without more units goes back with the file.
 
 ### A damaged 1.x file
 

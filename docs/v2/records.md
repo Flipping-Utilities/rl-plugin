@@ -99,6 +99,7 @@ The sync contract's trade, short keys. `f`/`sp` are cumulative and never decreas
 | `tk` | ticksToFirstFill | null when unknown (offline first fill) |
 | `src` | source | `plugin` `site` `import` |
 | `n`, `x`, `del` | note, excluded, deleted | an excluded/deleted trade's fills are ignored (voids what used them) |
+| `gb` | givenBack | always with `del`: the trade came with a 1.x file this account gave back. No choice brings it back here, and another account can have it ([sync.md](sync.md), "Trades given back") |
 | `pl` | pool | per-trade pool tag (beats every policy), null = default |
 | `mt` | modifiedAt | |
 

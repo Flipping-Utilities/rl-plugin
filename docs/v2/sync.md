@@ -453,6 +453,25 @@ complete pull reconciles them as above (`V2Runtime.mergeInto`). Its account reco
 this PC's newer cutover would freeze the other PC's 2.0 results), and the engine stops writing the account until the
 reconcile is done (N2).
 
+## Trades given back
+
+An account can give back a 1.x file it claimed ([w3-migration.md](w3-migration.md), "Giving a claimed file back"). The site keeps a
+trade id under one account, so it has to hear of that before another account can have the trades:
+
+- Each of them goes up once more as a deleted trade with `gb`. The site lets go of it, and takes it from the next account that sends
+  it. A deleted trade without `gb` stays under its account for good. A PC that pulls such a line takes the trade out too.
+- **Only a site that names `trade-moves` in its hello gets these lines.** An older one would delete the trades for good. Until then the
+  account's section keeps `givesBack`, and nothing of the account goes up.
+- **Order of upload.** An account here that took over the same file waits until the one that gave it back has sent everything
+  (`isGivenBackFirst`).
+- **Trades the site has under another account** (`isElsewhere`: the other PC hasn't sent its lines yet): they are tried again, up to
+  once a day, never given up, and don't count as repairs.
+- **A PC that was away** pulls the trades under their new account and never sees the `gb` line, since the site sends each trade's last
+  version only. The account that had them on the site gives them back here too (`leaveMoved`).
+
+Known limits: when two PCs both sent the file's trades for the same account, giving it back on one takes them out on both. A trade the
+player deleted on the site before can't move to another account.
+
 ## Stop
 
 `SyncV2Wiring.close()` runs on the stop thread before the runtime closes. It detaches from the `OsrsCloudSession`,
@@ -500,7 +519,8 @@ Checked against prices.osrs.cloud `origin/main` (2026-12-22): v2-only clients ne
   An account with a new folder: `restored*`, `deleted*`, `rebuiltWithSyncOn`, `choicesStayAfterARebuild`, `anOrderInPartsStaysAfterARebuild`,
   `anOrder1xFilledFurtherCountsOnce`,
   `aRecipeOf1xTakenApartStaysApart`, `deletedOnTwoPcsAndRebuilt`, `crashBetweenTheRestoreAndThePull`,
-  `aSwapTriedAgainOrUndoneIsPulledAgain`,
+  `aSwapTriedAgainOrUndoneIsPulledAgain`, `aFileIsGivenBack`, `aFileIsGivenBackAndTakenOnAnotherPc`, `theSiteCannotMoveTradesYet`,
+  `whateverFailsWhenAFileIsGivenBack`, `aMoveOfUnitsOfAFileThatIsGivenBack`,
   `aDeletedAccountStaysDeleted`, `aDeletedAccountFrom1xStaysDeleted`, `deletedWhileItsLinesArrive`,
   `aBackupFromBeforeItsLinesWentUp`, `aLargeHistoryIsPulledAgain` (prints time, requests, memory), and in `SyncV2EngineTest` the
   failing, capped and lost pulls.
