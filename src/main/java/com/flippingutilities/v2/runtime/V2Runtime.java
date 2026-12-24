@@ -5710,10 +5710,11 @@ public final class V2Runtime implements AutoCloseable
 		if (r.claims != null)
 		{
 			nameClaimed(a, r.claims, r.name);
-			if (r.claimsCopy)
-			{
-				catchUp(a); // its own file is read as one 1.x started since: before the account records anything
-			}
+		}
+		if (r.claims != null ? r.claimsCopy : r.claimed != null)
+		{
+			// its own file is read as one 1.x started since: before the account records anything, which would wait for that
+			catchUp(a);
 		}
 		if (loggedIn != null && loggedInName != null)
 		{

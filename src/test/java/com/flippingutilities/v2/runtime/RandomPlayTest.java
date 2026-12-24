@@ -635,6 +635,31 @@ public class RandomPlayTest extends RecordingFixture
 	}
 
 	/** The account gets the history under the old name, or it is taken from it again: what was played stays either way. */
+	private static java.util.Set<String> running(V2Runtime rt)
+	{
+		java.util.Set<String> out = new java.util.HashSet<>();
+		rt.read(() ->
+		{
+			rt.profile().account(A).loadAll(e ->
+			{
+				if (e.getRecord() instanceof TradeRecord)
+				{
+					TradeRecord t = (TradeRecord) e.getRecord();
+					if (t.getState() == TradeState.ACTIVE)
+					{
+						out.add(t.getId());
+					}
+					else
+					{
+						out.remove(t.getId());
+					}
+				}
+			});
+			return null;
+		}).join();
+		return out;
+	}
+
 	private void claimOrUndo() throws Exception
 	{
 		if (!removed.isEmpty() || in && live().size() > 1)
@@ -662,11 +687,14 @@ public class RandomPlayTest extends RecordingFixture
 			rt.tickNow().join();
 			await("offered", () -> rt.claimable().stream().anyMatch(x -> x.getFile().equals(oldFile) && x.getOrders() != null));
 			Map<String, Long> had = filled(rt, A);
+			java.util.Set<String> running = running(rt);
 			rt.claim(oldFile, A).join();
 			settle();
 			Map<String, Long> now = filled(rt, A);
 			Map<String, Long> kept = new java.util.TreeMap<>(now);
 			kept.keySet().retainAll(had.keySet());
+			// up to an hour of a running order's units are kept back before they are journaled: a claim does that at once
+			kept.replaceAll((id, units) -> running.contains(id) && units > had.get(id) ? had.get(id) : units);
 			assertEquals("claimed, had, " + log, new java.util.TreeMap<>(had), kept);
 			now.keySet().removeIf(id -> !inOldFile.has(id));
 			hadAtClaim = new java.util.HashSet<>(had.keySet());
