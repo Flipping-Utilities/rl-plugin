@@ -6459,6 +6459,43 @@ public class MultiPcSyncTest
 		}
 	}
 
+	/** Alt's PC never played Main. It takes a move to Main back while nobody plays Main: Main's PC sees to it that the site follows. */
+	@Test
+	public void aMoveTakenBackByThePcThatNeverPlayedMain() throws Exception
+	{
+		int id = 3_700;
+		for (boolean restart : new boolean[]{false, true})
+		{
+			linkedPcs(id += 10, false);
+			one.login(main, "Name " + main);
+			other.login(alt, "Name " + alt);
+			other.offer(alt, WHIP, true, 5, 900);
+			String buy = other.lastTrade;
+			settle();
+			site.advance(10_000);
+			long before = site.now() - 1;
+			one.offer(main, WHIP, false, 2, 1_000);
+			settle();
+			DecisionRecord d = moved(alt, "f:" + buy + ":0", 2, main, before);
+			one.rt.engine().apply(alt, d, WHIP).join();
+			rounds(4, 20_000);
+			assertEquals("FLIP 160", siteResults(main));
+			one.logout(main);
+			if (restart)
+			{
+				one.stop();
+				one.restart();
+			}
+			rounds(2, LEASE_OVER_MS);
+			other.rt.engine().apply(alt, d.toBuilder().revertedAt(site.now()).modifiedAt(site.now()).build(), WHIP).join();
+			rounds(4, 20_000);
+			assertEquals(restart ? "after a restart" : "logged out", "", siteResults(main));
+			linkedAgree("taken back");
+			assertFalse("and lets go of it", one.engine.isWriter(main));
+			startOver();
+		}
+	}
+
 	/** Both PCs use the same units of Alt before either knows what the other did: the site and both PCs end with the same results. */
 	@Test
 	public void bothPcsUseTheSameUnits() throws Exception

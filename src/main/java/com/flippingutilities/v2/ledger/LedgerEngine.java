@@ -627,9 +627,14 @@ public final class LedgerEngine implements AutoCloseable
 					state.index.add((TransactionRecord) r, 0, +1);
 				}
 				graph.noteTie(r, s.getItems());
+				boolean fact = remote && !SyncRoles.derived(r) && !(r instanceof TransactionRecord);
 				for (int i : s.getItems())
 				{
 					tail.add(i);
+					if (fact)
+					{
+						sync.pulledFacts.add(i);
+					}
 				}
 			}
 			return done;

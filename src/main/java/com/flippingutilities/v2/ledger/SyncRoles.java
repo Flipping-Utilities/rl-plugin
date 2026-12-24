@@ -54,6 +54,8 @@ final class SyncRoles
 	/** Ledger thread: items of pulled lines not recalculated yet ({@link LedgerEngine#settleRemote}), per account. */
 	final Map<String, Set<Integer>> remoteTail = new LinkedHashMap<>();
 	final Set<String> remoteWide = new LinkedHashSet<>();
+	/** Ledger thread: items with pulled trades or choices, for the next settle ({@link #changedElsewhere}). */
+	final Set<Integer> pulledFacts = new HashSet<>();
 	/** Derived lines a follower account didn't journal (stats, tests). */
 	volatile long followerHeld;
 	/** Lines {@link Journal#journal} wrote while non-null (collects what a settle journaled). */
@@ -80,13 +82,33 @@ final class SyncRoles
 	/** {@link #waitFor} each account whose lease the account's results miss. */
 	void resultsWait(String account, int[] items)
 	{
+		resultsWait(account, items, false);
+	}
+
+	/** @param ask as {@link #changedElsewhere}: ask for their leases, though only pulled lines tell of it */
+	void resultsWait(String account, int[] items, boolean ask)
+	{
 		for (String a : graph.group(account))
 		{
 			if (!writes(a))
 			{
 				waitFor(a, items);
+				if (ask)
+				{
+					waitingAccounts.add(a);
+				}
 			}
 		}
+	}
+
+	/**
+	 * Whether the results of linked accounts change because of a trade or choice another PC made. That PC may never have played all of
+	 * them (it has Alt, and took back a move to Main), so it can't write what changed on the others, and they wouldn't be right on the
+	 * site before they are played again. A PC that plays them asks for their lease.
+	 */
+	boolean changedElsewhere(Collection<String> accts, Collection<Integer> items)
+	{
+		return state.inSettle && accts.size() > 1 && !Collections.disjoint(state.settle.facts, items);
 	}
 
 	/**

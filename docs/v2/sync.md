@@ -198,6 +198,9 @@ of the account's site lease (`POST lease`) once its pull reached the lease's `ac
   it writes (`Journal.ownLines`), the rest waits for its writer (`SyncRoles.resultsWait`; the lease is asked for if this PC
   played that account). The owner is read from the line, not from the known links: the first link is in the same batch. It waited
   for a PC with every lease before, and two PCs that each played one account never got them: the site missed those flips.
+  A PC can also change the results of a linked account it never played (it has Alt, and takes a move to Main back). It can't write
+  those, so a PC that did play Main asks for its lease when a *pulled* trade or choice touches linked accounts
+  (`SyncRoles.changedElsewhere`), also when nobody is logged in to Main. The site kept Main's old result until its next login before.
 - **Groups** share units, so their members' results are still written only by a PC that writes all of them
   (`SyncRoles.writesResults`). Groups aren't in 2.0's sync (`GROUPS_READY`), the engine's rule is held by
   `LinkedAccountsWriterTest.aGroupIsWrittenByOnePcOnly`.
@@ -507,8 +510,8 @@ Checked against prices.osrs.cloud `origin/main` (2026-12-22): v2-only clients ne
   offline uploads (`SyncV2EngineTest.neverLeasesAnAccountThisPcNeverPlayed` covers the guard over the stub).
   `SyncV2EngineTest` covers M1 and M3 over the stub, and no writer before a merge is reconciled (N2), no hourly flip of
   a foreign account, a stop after an incompatible round, and an offline stop's single release.
-  Accounts linked by a transfer: `eachPcPlaysOneOfTwoLinkedAccounts`, `theOtherAccountsPcIsOff`, `bothPcsUseTheSameUnits`,
-  `aRecipeChangesAfterItsPieceWasMoved`, `linkedWithSyncOffThenOn`, `madeOfflineForAnAccountWrittenElsewhere`, and
+  Accounts linked by a transfer: `eachPcPlaysOneOfTwoLinkedAccounts`, `theOtherAccountsPcIsOff`,
+  `aMoveTakenBackByThePcThatNeverPlayedMain`, `bothPcsUseTheSameUnits`, `aRecipeChangesAfterItsPieceWasMoved`, `linkedWithSyncOffThenOn`, `madeOfflineForAnAccountWrittenElsewhere`, and
   `randomPlayOfLinkedAccounts` (`-Dv2.linked.runs`, `-Dv2.linked.seed`).
   An account with a new folder: `restored*`, `deleted*`, `rebuiltWithSyncOn`, `crashBetweenTheRestoreAndThePull`,
   `aSwapTriedAgainOrUndoneIsPulledAgain`,

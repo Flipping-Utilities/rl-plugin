@@ -132,6 +132,33 @@ public class LinkedAccountsWriterTest
 		}
 	}
 
+	/**
+	 * Another PC, which plays B only, took the move back. It can't write what that changes for A, so a PC that plays A asks for A's
+	 * lease. A trade or choice another PC made for an account of its own is no reason to: that PC writes it.
+	 */
+	@Test
+	public void anotherPcChangedALinkedAccount() throws Exception
+	{
+		begin(true);
+		e.setSyncWriterAll(true).join();
+		trades();
+		e.apply(B, bought(null), WHIP).join();
+		e.setSyncWriterAll(false).join();
+		clock.addAndGet(H);
+		pull(A, trade(A, "sale2", 561, false, 2, 2_400_000, T + 3 * H).get(0), 561);
+		assertEquals("a sale of A alone", Collections.emptySet(), e.waitingForWriter());
+		pull(B, bought(clock.get()), WHIP);
+		assertEquals(new java.util.TreeSet<>(java.util.Arrays.asList(A, B)), e.waitingForWriter());
+		e.setSyncWriter(A, true).join();
+		assertEquals("A's flip is gone", Collections.emptyList(), in(A));
+	}
+
+	private void pull(String account, com.flippingutilities.v2.model.LedgerRecord r, int item)
+	{
+		e.appendRemote(account, Collections.singletonList(StoredRecord.of(clock.get(), new int[]{item}, r))).join();
+		e.settleRemote().join();
+	}
+
 	/** Groups aren't in 2.0's sync ({@code LatentFeatures.GROUPS_READY}), but the engine has them: the old rule holds for them. */
 	@Test
 	public void aGroupIsWrittenByOnePcOnly() throws Exception

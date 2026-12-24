@@ -578,6 +578,7 @@ final class ComponentBuilder
 	{
 		int[] items = c.items.stream().mapToInt(Integer::intValue).toArray();
 		Set<String> waiting = new HashSet<>();
+		boolean ask = sync.changedElsewhere(c.accounts, c.items);
 		java.util.function.Predicate<String> theirs = owner -> {
 			String a = owner != null ? owner : c.accounts.iterator().next();
 			if (sync.writesResults(a))
@@ -586,7 +587,7 @@ final class ComponentBuilder
 			}
 			if (waiting.add(a))
 			{
-				sync.resultsWait(a, items);
+				sync.resultsWait(a, items, ask);
 			}
 			return true;
 		};
