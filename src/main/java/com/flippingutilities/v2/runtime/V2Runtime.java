@@ -5549,6 +5549,10 @@ public final class V2Runtime implements AutoCloseable
 		{
 			throw new IllegalStateException(r.file + " is gone: there is nothing to rebuild from");
 		}
+		else
+		{
+			r.leftOut = LeftOut.of(a.store.state(), profile.gameRoot());
+		}
 		JsonObject m = a.store.state().section("migration");
 		r.cutover = m.has(Migrator.CUTOVER) ? m.get(Migrator.CUTOVER).getAsLong()
 			: m.has("convertedAt") ? m.get("convertedAt").getAsLong() : options.now();

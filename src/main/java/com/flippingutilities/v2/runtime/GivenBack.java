@@ -101,8 +101,8 @@ final class GivenBack
 		{
 			if (!isCopy && link.equals(file))
 			{
-				// whatever a 1.x client added to it since goes along with it
-				new V1Source(file, now).orders().forEach((id, units) -> b.inFile.merge(id, units, Math::max));
+				// it has the account's own name: nothing to put back but the file
+				b.named = null;
 			}
 			else if (!isCopy && V1Archive.isOriginal(root, original, now))
 			{
@@ -114,6 +114,11 @@ final class GivenBack
 				b.size = now.size();
 				b.mtime = now.getLastModifiedTime().toMillis();
 			}
+		}
+		if (!file.equals(b.own) && !V1Archive.isOriginal(root, original, root.joinSegment(file)) && holds(root, file, file, original))
+		{
+			// a 1.x client that had it open saved it again: whatever is new in it goes along with it
+			new V1Source(file, root.joinSegment(file)).orders().forEach((id, units) -> b.inFile.merge(id, units, Math::max));
 		}
 		if (was != null)
 		{
@@ -366,7 +371,13 @@ final class GivenBack
 			String named = g.has(LeftOut.NAMED) ? g.get(LeftOut.NAMED).getAsString() : null;
 			boolean move = named != null && !named.equals(file) && V1Archive.isOriginal(root, original, root.joinSegment(named));
 			String as = g.has(LeftOut.AS) ? g.get(LeftOut.AS).getAsString() : file;
-			if (move || !holds(root, as, file, original))
+			boolean there = holds(root, as, file, original);
+			if (there && move && new V1Source(as, root.joinSegment(as)).orders().keySet()
+				.containsAll(V1Archive.originalSource(root, file, original).orders().keySet()))
+			{
+				root.joinSegment(named).delete(); // saved again under its name meanwhile, with all of this one, which is kept in .1x too
+			}
+			else if (move || !there)
 			{
 				if (root.joinSegment(as).exists())
 				{
