@@ -396,8 +396,10 @@ public final class FillCoalescer
 		{
 			long a0 = p.bufMin == Long.MAX_VALUE ? t.getUpdatedAt() : p.bufMin;
 			long a1 = p.bufMax == Long.MIN_VALUE ? t.getUpdatedAt() : p.bufMax;
+			// (the money 1.x or another PC recorded can be an estimate, and more than the order has cost so far: a fill below 0
+			// is no record, and the order would never be recorded again)
 			fill = FillRecord.builder().tradeId(id).seq(p.nextSeq).account(t.getAccount()).itemId(t.getItemId())
-				.buy(t.isBuy()).qty(t.getFilledQty() - p.journaledQty).spent(t.getSpent() - p.journaledSpent)
+				.buy(t.isBuy()).qty(t.getFilledQty() - p.journaledQty).spent(Math.max(0, t.getSpent() - p.journaledSpent))
 				.atMin(Math.min(a0, a1)).atMax(a1).quality(p.bufQuality == null ? Quality.LIVE : p.bufQuality).build();
 		}
 		String line = RecordCodec.encode(t);
@@ -441,7 +443,7 @@ public final class FillCoalescer
 		}
 		p.retryAt = 0;
 		p.journaledQty = t.getFilledQty();
-		p.journaledSpent = t.getSpent();
+		p.journaledSpent = Math.max(p.journaledSpent, t.getSpent());
 		p.journaledLine = line;
 		p.bufMin = Long.MAX_VALUE;
 		p.bufMax = Long.MIN_VALUE;
