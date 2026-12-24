@@ -168,6 +168,20 @@ final class LatestEdits
 		return out;
 	}
 
+	/** The trades given back up to {@code until}, by that edit. */
+	List<Again> givenBack(long until)
+	{
+		List<Again> out = new ArrayList<>();
+		for (Edits e : all.values())
+		{
+			if (e.bestAt <= until && e.best instanceof TradeRecord && ((TradeRecord) e.best).isGivenBack())
+			{
+				out.add(new Again(e.best, e.items));
+			}
+		}
+		return out;
+	}
+
 	private static boolean sameMarks(TradeRecord a, TradeRecord b)
 	{
 		return a.isExcluded() == b.isExcluded() && a.isDeleted() == b.isDeleted() && a.isGivenBack() == b.isGivenBack() && Objects.equals(a.getPool(), b.getPool())

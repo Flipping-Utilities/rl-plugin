@@ -25,6 +25,7 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -220,12 +221,21 @@ final class GivenBack
 		{
 			Map<String, JournalEntry> numbers = new LinkedHashMap<>();
 			Set<String> voided = new HashSet<>();
+			// by trade: the line that knows most of the order, how much that is, and when any of them was marked last
+			Map<String, long[]> best = new HashMap<>();
 			s.loadAll(e ->
 			{
 				if (e.getRecord() instanceof TradeRecord && goes(((TradeRecord) e.getRecord()).getId()))
 				{
 					TradeRecord t = (TradeRecord) e.getRecord();
-					to.add(t.givenBack(Math.max(now, LatestEdits.markedAt(t) + 1)), e.getArrivedAt() + 1, e.getItems());
+					long[] b = best.computeIfAbsent(t.getId(), k -> new long[]{-1, -1, -1, 0});
+					if (t.getFilledQty() > b[1] || t.getFilledQty() == b[1] && t.getUpdatedAt() >= b[2])
+					{
+						b[0] = e.getPosition();
+						b[1] = t.getFilledQty();
+						b[2] = t.getUpdatedAt();
+					}
+					b[3] = Math.max(b[3], LatestEdits.markedAt(t));
 				}
 				else if (e.getRecord() instanceof VoidRecord)
 				{
@@ -238,6 +248,14 @@ final class GivenBack
 					{
 						numbers.put(x.getId(), e);
 					}
+				}
+			});
+			s.loadAll(e ->
+			{
+				long[] b = e.getRecord() instanceof TradeRecord ? best.get(((TradeRecord) e.getRecord()).getId()) : null;
+				if (b != null && b[0] == e.getPosition())
+				{
+					to.add(((TradeRecord) e.getRecord()).givenBack(Math.max(now, b[3] + 1)), e.getArrivedAt() + 1, e.getItems());
 				}
 			});
 			for (Map.Entry<String, JournalEntry> n : numbers.entrySet())

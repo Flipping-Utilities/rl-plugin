@@ -5636,8 +5636,7 @@ public final class V2Runtime implements AutoCloseable
 						|| !file.has(((com.flippingutilities.v2.model.FillRecord) rec).getTradeId()))
 						|| rec instanceof com.flippingutilities.v2.model.MovementRecord && (claims != null || e.getArrivedAt() > r.cutover))
 					{
-						r.facts.add(StoredRecord.of(e.getArrivedAt(), e.getItems(), claims != null && rec instanceof TradeRecord
-							&& ((TradeRecord) rec).isGivenBack() && file.has(((TradeRecord) rec).getId()) ? takenAgain((TradeRecord) rec) : rec));
+						r.facts.add(StoredRecord.of(e.getArrivedAt(), e.getItems(), rec));
 					}
 				});
 				if (back != null)
@@ -5646,6 +5645,7 @@ public final class V2Runtime implements AutoCloseable
 				}
 				if (claims != null)
 				{
+					takeAgain(r, file);
 					oneOrderEach(r);
 				}
 				noteFirstParts(a, r, dead);
@@ -5723,10 +5723,29 @@ public final class V2Runtime implements AutoCloseable
 		}
 	}
 
-	/** The account takes over a file it had given back: later than that, or the site and the other PCs would go by it. */
-	private TradeRecord takenAgain(TradeRecord t)
+	/** The account takes over a file it had given back: later than that, or the site and the other PCs would still go by it. */
+	private void takeAgain(Rebuild r, V1BackupFile.Content file)
 	{
-		return t.taken(Math.max(options.now(), LatestEdits.markedAt(t) + 1));
+		Map<String, StoredRecord> latest = new HashMap<>();
+		for (StoredRecord s : r.facts)
+		{
+			if (s.getRecord() instanceof TradeRecord && file.has(((TradeRecord) s.getRecord()).getId()))
+			{
+				latest.merge(((TradeRecord) s.getRecord()).getId(), s,
+					(x, y) -> LatestEdits.markedAt((TradeRecord) x.getRecord()) > LatestEdits.markedAt((TradeRecord) y.getRecord()) ? x : y);
+			}
+		}
+		latest.values().removeIf(s -> !((TradeRecord) s.getRecord()).isGivenBack());
+		if (latest.isEmpty())
+		{
+			return;
+		}
+		r.facts.removeIf(s -> s.getRecord() instanceof TradeRecord && latest.containsKey(((TradeRecord) s.getRecord()).getId()));
+		for (StoredRecord s : latest.values())
+		{
+			TradeRecord t = (TradeRecord) s.getRecord();
+			r.facts.add(StoredRecord.of(s.getArrivedAt(), s.getItems(), t.taken(Math.max(options.now(), LatestEdits.markedAt(t) + 1))));
+		}
 	}
 
 	/** Before anything moves: a full disk, or a file that can't be read, is known then. */
@@ -6732,22 +6751,25 @@ public final class V2Runtime implements AutoCloseable
 			return Collections.emptySet();
 		}
 		Set<String> out = new HashSet<>();
+		String has = null;
 		for (String other : onLedger(() -> new ArrayList<>(accounts.keySet())))
 		{
 			if (other.equals(hash))
 			{
 				continue;
 			}
-			Set<String> live = new HashSet<>();
+			LiveTrades live = new LiveTrades();
 			eachMonth(other, e ->
 			{
 				if (e.getRecord() instanceof TradeRecord && orders.contains(((TradeRecord) e.getRecord()).getId()))
 				{
-					TradeRecord t = (TradeRecord) e.getRecord();
-					boolean gone = t.isDeleted() ? live.remove(t.getId()) : live.add(t.getId());
+					live.add((TradeRecord) e.getRecord());
 				}
 			});
-			out.addAll(live);
+			if (out.addAll(live.ids()) && has == null)
+			{
+				has = onLedger(() -> accounts.containsKey(other) ? accounts.get(other).displayName() : null);
+			}
 			for (com.google.gson.JsonElement g : onLedger(() -> accounts.containsKey(other) ? accounts.get(other).store.state().gaveBack().deepCopy()
 				: new com.google.gson.JsonArray()))
 			{
@@ -6757,11 +6779,47 @@ public final class V2Runtime implements AutoCloseable
 				out.addAll(kept);
 			}
 		}
+		if (!out.isEmpty())
+		{
+			log.info("{}: {} of its {} orders are another account's here", file, out.size(), orders.size());
+		}
 		if (!orders.isEmpty() && out.containsAll(orders))
 		{
-			throw new IllegalStateException("Every trade of " + withoutJson(file) + " is in the history of another account here already");
+			String name = has == null ? "another account" : V1Files.withoutEarlier(has);
+			throw new IllegalStateException("Every trade of " + withoutJson(file) + " is in the history of " + name + " already. If that is wrong,"
+				+ " take them out of " + (has == null ? "it" : name) + " first, on the computer where they were added");
 		}
 		return out;
+	}
+
+	/** The trades of a history that aren't deleted, by their latest edit. */
+	private static final class LiveTrades
+	{
+		/** By trade: when it was marked last, and 1 when it is deleted since. */
+		private final Map<String, long[]> marks = new HashMap<>();
+
+		void add(TradeRecord t)
+		{
+			long[] m = marks.computeIfAbsent(t.getId(), k -> new long[]{-1, 0});
+			if (LatestEdits.markedAt(t) >= m[0])
+			{
+				m[0] = LatestEdits.markedAt(t);
+				m[1] = t.isDeleted() ? 1 : 0;
+			}
+		}
+
+		Set<String> ids()
+		{
+			Set<String> out = new HashSet<>();
+			marks.forEach((id, m) ->
+			{
+				if (m[1] == 0)
+				{
+					out.add(id);
+				}
+			});
+			return out;
+		}
 	}
 
 	/** An account's journal, a month at a time: trades are recorded meanwhile. Not on the ledger thread. */
@@ -6818,7 +6876,7 @@ public final class V2Runtime implements AutoCloseable
 		return onMigrationThread(hash, () ->
 		{
 			GivenBack back = readGivenBack(hash);
-			Set<String> live = new HashSet<>();
+			LiveTrades trades = new LiveTrades();
 			Map<String, LedgerRecord> choices = new HashMap<>();
 			eachMonth(hash, e ->
 			{
@@ -6827,13 +6885,14 @@ public final class V2Runtime implements AutoCloseable
 				{
 					TradeRecord t = (TradeRecord) rec;
 					back.stays(t);
-					boolean known = t.isDeleted() ? live.remove(t.getId()) : live.add(t.getId());
+					trades.add(t);
 				}
 				else if (rec instanceof DecisionRecord && CarriedChoices.isPlayers((DecisionRecord) rec))
 				{
 					choices.put(((DecisionRecord) rec).getId(), rec);
 				}
 			});
+			Set<String> live = trades.ids();
 			int go = (int) live.stream().filter(back::goes).count();
 			return new Claims.Back(withoutJson(back.claim.get("file").getAsString()), go, live.size() - go,
 				(int) choices.values().stream().filter(c -> ((DecisionRecord) c).isActive() && back.isAbout(c)).count());

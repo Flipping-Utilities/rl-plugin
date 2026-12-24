@@ -371,7 +371,7 @@ public class UnclaimTest extends ClaimFixture
 		v1MayChange(root.resolve("Third.json"));
 		looksAgain(w);
 		await("offered", () -> offered(w).contains("Third.json"));
-		assertTrue(refused(w.rt.claim("Third.json", A, NEW)).startsWith("Every trade of Third is in the history of another account here"));
+		assertTrue(refused(w.rt.claim("Third.json", A, NEW)).startsWith("Every trade of Third is in the history of Another already"));
 	}
 
 	/** A backup from the time of the claim has the file's trades in it: restored, they would count for two accounts. */

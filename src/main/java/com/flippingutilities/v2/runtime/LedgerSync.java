@@ -28,6 +28,7 @@ import com.flippingutilities.v2.sync.SyncResult;
 import com.flippingutilities.v2.sync.SyncWire;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
+import com.flippingutilities.v2.storage.v1.LeftOut;
 import com.google.gson.JsonObject;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -2263,6 +2264,7 @@ public final class LedgerSync implements SyncLedger
 		{
 			return;
 		}
+		takeAgain(hash);
 		List<StoredRecord> voids = new ArrayList<>();
 		List<StoredRecord> again = runtime.read(() ->
 		{
@@ -2314,6 +2316,55 @@ public final class LedgerSync implements SyncLedger
 				again.size());
 		}
 		setFlag(hash, EDITS, 1);
+	}
+
+	/**
+	 * The account took over a 1.x file here that it had given back on another PC, which this one didn't know then: the claim is later, so
+	 * the trades are its own again. Sync thread.
+	 */
+	private void takeAgain(String hash)
+	{
+		JsonObject[] claim = {null};
+		List<LatestEdits.Again> back = runtime.read(() ->
+		{
+			AccountRuntime a = writable(hash);
+			claim[0] = a == null || a.store.state().claim() == null ? null : a.store.state().claim().deepCopy();
+			return claim[0] == null ? Collections.<LatestEdits.Again>emptyList()
+				: hashesOf(hash, a, Long.MAX_VALUE).edits.givenBack(claim[0].get("at").getAsLong());
+		}).join();
+		if (back.isEmpty())
+		{
+			return;
+		}
+		Set<String> file;
+		try
+		{
+			file = new HashSet<>(com.flippingutilities.v2.storage.v1.V1Archive.originalSource(runtime.profile().gameRoot(),
+				claim[0].get("file").getAsString(), claim[0].get("original").getAsString()).orders().keySet());
+		}
+		catch (IOException e)
+		{
+			log.warn("sync v2: {}: the 1.x file it took over can't be read", hash, e);
+			return;
+		}
+		if (claim[0].has(LeftOut.IDS))
+		{
+			file.removeAll(LeftOut.ids(claim[0].getAsJsonArray(LeftOut.IDS)));
+		}
+		List<LatestEdits.Again> taken = new ArrayList<>();
+		for (LatestEdits.Again x : back)
+		{
+			TradeRecord t = (TradeRecord) x.record;
+			if (file.contains(t.getId()))
+			{
+				taken.add(new LatestEdits.Again(t.taken(LatestEdits.markedAt(t) + 1), x.items));
+			}
+		}
+		if (!taken.isEmpty())
+		{
+			runtime.engine().appendImported(hash, lines(taken)).join();
+			log.info("sync v2: {}: {} trades of the 1.x file it took over had been given back before", hash, taken.size());
+		}
 	}
 
 	private List<StoredRecord> lines(List<LatestEdits.Again> again)

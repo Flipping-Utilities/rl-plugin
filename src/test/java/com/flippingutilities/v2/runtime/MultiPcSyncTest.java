@@ -3014,14 +3014,25 @@ public class MultiPcSyncTest
 			b.start();
 			settle();
 			readsTheFile(b);
+			b.net.offline = when.equals("offline");
 			claimsWrongly(a);
 			later();
-			hasTheFile(when, wrong);
-			if (when.equals("before") || when.equals("offline"))
+			if (when.equals("before"))
 			{
 				a.net.offline = true;
 				a.rt.unclaim(wrong).join();
-				b.net.offline = when.equals("offline");
+				later();
+				String said = b.rt.claim(oldFile, right, "Right").handle((v, x) -> String.valueOf(x)).join();
+				assertTrue(said, said.contains("is in the history of Wrong already"));
+				assertEquals(plus(rightHad, false), counted(b.rt, right));
+				a.net.offline = false;
+				later();
+				hasTheFile(when, null);
+				b.rt.claim(oldFile, right, "Right").join();
+			}
+			else if (when.equals("offline"))
+			{
+				// it never heard that the wrong one had it
 				b.rt.claim(oldFile, right, "Right").join();
 				later();
 				b.net.offline = false;
@@ -3031,7 +3042,7 @@ public class MultiPcSyncTest
 					assertFalse("the site has them under the wrong one still", refusals.isEmpty());
 					refusals.clear();
 				}
-				a.net.offline = false;
+				a.rt.unclaim(wrong).join();
 				later();
 				days(2);
 				synchronized (refusals)
@@ -3334,6 +3345,7 @@ public class MultiPcSyncTest
 		Set<String> othersTxns = new HashSet<>();
 		Map<String, TransactionRecord> txns = new TreeMap<>();
 		Map<String, FillRecord> fills = new TreeMap<>();
+		Set<String> given = new HashSet<>();
 		long cursor = 0;
 		try
 		{
@@ -3354,6 +3366,10 @@ public class MultiPcSyncTest
 					if (rec instanceof TransactionRecord)
 					{
 						txns.put(((TransactionRecord) rec).getId(), (TransactionRecord) rec);
+					}
+					else if (rec instanceof TradeRecord && ((TradeRecord) rec).isGivenBack())
+					{
+						given.add(((TradeRecord) rec).getId());
 					}
 					else if (rec instanceof VoidRecord)
 					{
@@ -3380,6 +3396,7 @@ public class MultiPcSyncTest
 			throw new IOException(e);
 		}
 		s.voided.removeAll(othersTxns); // a void doesn't name its account
+		fills.values().removeIf(f -> given.contains(f.getTradeId()));
 		fills.values().forEach(f -> s.fills.merge(f.getTradeId(), f.getQty(), Long::sum));
 		txns.forEach((id, x) ->
 		{
@@ -6385,9 +6402,24 @@ public class MultiPcSyncTest
 					{
 						continue;
 					}
+					// (fills of a trade it gave back stay in its journal: another account has the trade, and fills of the same name)
+					Map<String, TradeRecord> trades = new java.util.HashMap<>();
+					rt.ledgerStore().loadAll(a, (StoredRecord r) ->
+					{
+						if (r.getRecord() instanceof TradeRecord)
+						{
+							trades.merge(((TradeRecord) r.getRecord()).getId(), (TradeRecord) r.getRecord(),
+								(x, y) -> LatestEdits.markedAt(x) > LatestEdits.markedAt(y) ? x : y);
+						}
+					});
 					rt.ledgerStore().loadAll(a, (StoredRecord r) ->
 					{
 						LedgerRecord rec = r.getRecord();
+						if (rec instanceof FillRecord && trades.containsKey(((FillRecord) rec).getTradeId())
+							&& trades.get(((FillRecord) rec).getTradeId()).isGivenBack())
+						{
+							return;
+						}
 						if (rec instanceof TransactionRecord)
 						{
 							txns.put(((TransactionRecord) rec).getId(), (TransactionRecord) rec);
