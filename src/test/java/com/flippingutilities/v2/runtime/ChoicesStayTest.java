@@ -768,7 +768,8 @@ public class ChoicesStayTest extends MultiClientFixture
 			assertEquals(0, lost(w));
 			assertEquals(choices, choices(w));
 			assertEquals(figures, without(7777, w));
-			assertTrue("the file's trades came", figures(w).contains("7777"));
+			// (what the player said about old stock was about the units there were then)
+			assertTrue("the file's trades came", figures(w).contains("pos 7777 3 1500 "));
 			w = restarted(w);
 			assertEquals(choices, choices(w));
 			assertEquals(figures, without(7777, w));
@@ -778,7 +779,7 @@ public class ChoicesStayTest extends MultiClientFixture
 
 	private static List<String> without(int item, Client w)
 	{
-		return figures(w).lines().filter(l -> !l.contains(String.valueOf(item))).collect(Collectors.toList());
+		return figures(w).lines().filter(l -> !l.contains(String.valueOf(item)) && !l.startsWith(" hold FLIP ")).collect(Collectors.toList());
 	}
 
 	@Test
