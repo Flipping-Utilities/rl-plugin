@@ -600,7 +600,7 @@ final class FirstRunCards
 			case CHOICES_LOST:
 				return UiFormat.qty(n.getCount()) + " of your choices for " + who + (n.getCount() == 1 ? " doesn't" : " don't")
 					+ " fit the history as it is calculated now: a deleted trade, a matched sale or an answer. "
-					+ (n.getCount() == 1 ? "It counts" : "They count") + " again if you change back.";
+					+ (n.getCount() == 1 ? "It is" : "They are") + " kept, and can count again when it is calculated another way.";
 			default:
 				return UiFormat.qty(n.getCount()) + " trade" + (n.getCount() == 1 ? " was" : "s were") + " removed from "
 					+ (n.getDetail() == null ? who + "'s 1.x file" : n.getDetail()) + " outside 2.0 (1.x, or the file"

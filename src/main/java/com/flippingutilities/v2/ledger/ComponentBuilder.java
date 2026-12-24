@@ -419,13 +419,26 @@ final class ComponentBuilder
 		{
 			return;
 		}
+		// (two versions of a choice can have the same arrival: the last one tells)
+		Map<String, LedgerRecord> last = new java.util.HashMap<>();
+		run.forEach(r -> last.put(((DecisionRecord) r).getId(), anyAccount(r)));
 		l.applyAll(account, run, at, (r, e) -> {
 			// refused before it changed anything: the line is skipped
 			skipped[0]++;
-			refused.put(((DecisionRecord) r).getId(), e.getMessage());
+			String id = ((DecisionRecord) r).getId();
+			if (anyAccount(r).equals(last.get(id)))
+			{
+				refused.put(id, e.getMessage());
+			}
 			log.debug("choice no longer applies: {}", e.getMessage());
 		});
 		run.clear();
+	}
+
+	/** (the ledger fills in the account a line lacks) */
+	private static DecisionRecord anyAccount(LedgerRecord r)
+	{
+		return ((DecisionRecord) r).toBuilder().account(null).build();
 	}
 
 	private static boolean relevant(EngineState.Held h, Set<String> accts, Set<Integer> items)

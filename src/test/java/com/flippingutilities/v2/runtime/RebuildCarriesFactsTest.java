@@ -1,5 +1,6 @@
 package com.flippingutilities.v2.runtime;
 
+import com.flippingutilities.v2.ledger.StoredRecord;
 import com.flippingutilities.v2.migration.MigrationMode;
 import com.flippingutilities.v2.migration.MigrationStatus;
 import com.flippingutilities.v2.model.ApplyTo;
@@ -185,106 +186,6 @@ public class RebuildCarriesFactsTest extends MultiClientFixture
 	static String withoutTxIds(String view)
 	{
 		return view.replaceAll("(?m)^ tx \\S+ ", " tx ");
-	}
-
-	/**
-	 * A sale that was open in the 1.x file goes on for days in 2.0. After a rebuild its units are still on their days, under the
-	 * same numbers: osrs.cloud has them like that.
-	 */
-	@Test
-	public void eachPartOfARunningOrderStays() throws Exception
-	{
-		String name = seed(71, 12, A);
-		V1ClientSim hub = new V1ClientSim("hub", V1ClientSim.Flavour.RELEASED, root, GSON);
-		hub.login(name);
-		V1ClientSim.Order o = hub.found(3, 1333, false, 100, 9_000, 0);
-		hub.snapshot(o, 40, now.addAndGet(60_000));
-		hub.logout();
-		Client w = client();
-		w.rt.onLogin(A, name, now.get());
-		await("upgraded", () -> w.rt.upgraded(A));
-		String[] found = {null};
-		w.rt.read(() ->
-		{
-			w.rt.profile().account(A).loadAll(e ->
-			{
-				if (e.getRecord() instanceof TradeRecord && ((TradeRecord) e.getRecord()).getItemId() == 1333
-					&& ((TradeRecord) e.getRecord()).getState() == TradeState.ACTIVE)
-				{
-					found[0] = ((TradeRecord) e.getRecord()).getId();
-				}
-			});
-			return null;
-		}).join();
-		String id = found[0];
-		int filled = 40;
-		for (int part : new int[]{5, 10, 15})
-		{
-			now.addAndGet(26 * 3_600_000L);
-			filled += part;
-			w.rt.observe(A, trade(id, false, 100, 100 * 9_000, now.get()).toBuilder().slot(3).filledQty(filled).spent(filled * 9_000)
-				.state(TradeState.ACTIVE).build(), now.get(), now.get(), Quality.LIVE).join();
-			now.addAndGet(60_000);
-			settle();
-		}
-		List<String> before = fills(w, id);
-		assertEquals(before.toString(), 4, before.size());
-		assertTrue(w.rt.rebuild(A, MigrationMode.RECALC, null, null).join());
-		settle();
-		assertEquals(before, fills(w, id));
-	}
-
-	/** The file has some of the units already: the first of the parts is cut, and they keep adding up. */
-	@Test
-	public void partsTheFileHasSomeOf()
-	{
-		TradeRecord c = trade("t", false, 100, 1_000, 9).toBuilder().filledQty(70).spent(700).build();
-		List<com.flippingutilities.v2.ledger.StoredRecord> parts = new ArrayList<>();
-		int seq = 1;
-		for (int qty : new int[]{5, 10, 15})
-		{
-			parts.add(com.flippingutilities.v2.ledger.StoredRecord.of(100 + seq, null, FillRecord.builder().tradeId("t").seq(seq).itemId(1333)
-				.buy(false).qty(qty).spent(qty * 10L).atMin(seq).atMax(seq).quality(Quality.LIVE).build()));
-			seq++;
-		}
-		com.flippingutilities.v2.ledger.StoredRecord at = com.flippingutilities.v2.ledger.StoredRecord.of(500, null, c);
-		assertEquals("all", "[1:5/50@1-1 101, 2:10/100@2-2 102, 3:15/150@3-3 103]", text(V2Runtime.missingParts(c, 30, 300, parts, 1, at)));
-		assertEquals("the last", "[1:15/150@3-3 103]", text(V2Runtime.missingParts(c, 15, 150, parts, 1, at)));
-		assertEquals("cut", "[1:3/29@2-2 102, 2:15/150@3-3 103]", text(V2Runtime.missingParts(c, 18, 179, parts, 1, at)));
-		assertEquals("more than they have", "[1:31/310@1-3 500]", text(V2Runtime.missingParts(c, 31, 310, parts, 1, at)));
-		assertEquals("paid less than they say", "[1:18/140@1-3 500]", text(V2Runtime.missingParts(c, 18, 140, parts, 1, at)));
-		assertEquals("none", "[4:2/20@9-9 500]", text(V2Runtime.missingParts(c, 2, 20, Collections.emptyList(), 4, at)));
-	}
-
-	private static String text(List<com.flippingutilities.v2.ledger.StoredRecord> lines)
-	{
-		List<String> out = new ArrayList<>();
-		for (com.flippingutilities.v2.ledger.StoredRecord s : lines)
-		{
-			FillRecord f = (FillRecord) s.getRecord();
-			out.add(f.getSeq() + ":" + f.getQty() + "/" + f.getSpent() + "@" + f.getAtMin() + "-" + f.getAtMax() + " " + s.getArrivedAt());
-		}
-		return out.toString();
-	}
-
-	private static List<String> fills(Client w, String id)
-	{
-		List<String> out = new ArrayList<>();
-		w.rt.read(() ->
-		{
-			w.rt.profile().account(A).loadAll(e ->
-			{
-				if (e.getRecord() instanceof FillRecord && ((FillRecord) e.getRecord()).getTradeId().equals(id))
-				{
-					FillRecord f = (FillRecord) e.getRecord();
-					out.add("#" + f.getSeq() + " " + f.getQty() + " for " + f.getSpent() + " " + f.getAtMin() + "-" + f.getAtMax()
-						+ (f.getSeq() == 0 ? "" : " arrived " + e.getArrivedAt()));
-				}
-			});
-			return null;
-		}).join();
-		Collections.sort(out);
-		return out;
 	}
 
 	/** An order placed in 2.0 and finished in 1.x has another id in the 1.x file: one order, after a rebuild too, and again. */
@@ -504,5 +405,107 @@ public class RebuildCarriesFactsTest extends MultiClientFixture
 		Client again = client();
 		again.rt.read(() -> null).join();
 		assertEquals("after a restart", before, view(again.rt));
+	}
+
+	/**
+	 * A sale that was open in the 1.x file goes on for days in 2.0. After a rebuild its units are still on their days, under the
+	 * same numbers: osrs.cloud has them like that.
+	 */
+	@Test
+	public void eachPartOfARunningOrderStays() throws Exception
+	{
+		String name = seed(71, 12, A);
+		V1ClientSim hub = new V1ClientSim("hub", V1ClientSim.Flavour.RELEASED, root, GSON);
+		hub.login(name);
+		V1ClientSim.Order o = hub.found(3, 1333, false, 100, 9_000, 0);
+		hub.snapshot(o, 40, now.addAndGet(60_000));
+		hub.logout();
+		Client w = client();
+		w.rt.onLogin(A, name, now.get());
+		await("upgraded", () -> w.rt.upgraded(A));
+		String[] found = {null};
+		w.rt.read(() ->
+		{
+			w.rt.profile().account(A).loadAll(e ->
+			{
+				if (e.getRecord() instanceof TradeRecord && ((TradeRecord) e.getRecord()).getItemId() == 1333
+					&& ((TradeRecord) e.getRecord()).getState() == TradeState.ACTIVE)
+				{
+					found[0] = ((TradeRecord) e.getRecord()).getId();
+				}
+			});
+			return null;
+		}).join();
+		String id = found[0];
+		int filled = 40;
+		for (int part : new int[]{5, 10, 15})
+		{
+			now.addAndGet(26 * 3_600_000L);
+			filled += part;
+			w.rt.observe(A, trade(id, false, 100, 100 * 9_000, now.get()).toBuilder().slot(3).filledQty(filled).spent(filled * 9_000)
+				.state(TradeState.ACTIVE).build(), now.get(), now.get(), Quality.LIVE).join();
+			now.addAndGet(60_000);
+			settle();
+		}
+		List<String> before = fills(w, id);
+		assertEquals(before.toString(), 4, before.size());
+		assertTrue(w.rt.rebuild(A, MigrationMode.RECALC, null, null).join());
+		settle();
+		assertEquals(before, fills(w, id));
+	}
+
+	/** The file has some of the units already: the first of the parts is cut, and they keep adding up. */
+	@Test
+	public void partsTheFileHasSomeOf()
+	{
+		TradeRecord c = trade("t", false, 100, 1_000, 9).toBuilder().filledQty(70).spent(700).build();
+		List<StoredRecord> parts = new ArrayList<>();
+		int seq = 1;
+		for (int qty : new int[]{5, 10, 15})
+		{
+			parts.add(StoredRecord.of(100 + seq, null, FillRecord.builder().tradeId("t").seq(seq).itemId(1333)
+				.buy(false).qty(qty).spent(qty * 10L).atMin(seq).atMax(seq).quality(Quality.LIVE).build()));
+			seq++;
+		}
+		StoredRecord at = StoredRecord.of(500, null, c); // the order's line
+		assertEquals("all", "[1:5/50@1-1 101, 2:10/100@2-2 102, 3:15/150@3-3 103]", text(V2Runtime.missingParts(at, 30, 300, parts, 4)));
+		assertEquals("the last", "[3:15/150@3-3 103]", text(V2Runtime.missingParts(at, 15, 150, parts, 4)));
+		assertEquals("cut", "[4:3/29@2-2 102, 3:15/150@3-3 103]", text(V2Runtime.missingParts(at, 18, 179, parts, 4)));
+		assertEquals("more than they have", "[4:31/310@1-3 103]", text(V2Runtime.missingParts(at, 31, 310, parts, 4)));
+		assertEquals("paid less than they say", "[4:18/140@1-3 103]", text(V2Runtime.missingParts(at, 18, 140, parts, 4)));
+		parts.add(parts.get(1));
+		assertEquals("a line written twice", "[4:8/80@2-2 102, 3:15/150@3-3 103]", text(V2Runtime.missingParts(at, 23, 230, parts, 4)));
+		assertEquals("none", "[4:2/20@9-9 500]", text(V2Runtime.missingParts(at, 2, 20, Collections.emptyList(), 4)));
+	}
+
+	private static String text(List<StoredRecord> lines)
+	{
+		List<String> out = new ArrayList<>();
+		for (StoredRecord s : lines)
+		{
+			FillRecord f = (FillRecord) s.getRecord();
+			out.add(f.getSeq() + ":" + f.getQty() + "/" + f.getSpent() + "@" + f.getAtMin() + "-" + f.getAtMax() + " " + s.getArrivedAt());
+		}
+		return out.toString();
+	}
+
+	private static List<String> fills(Client w, String id)
+	{
+		List<String> out = new ArrayList<>();
+		w.rt.read(() ->
+		{
+			w.rt.profile().account(A).loadAll(e ->
+			{
+				if (e.getRecord() instanceof FillRecord && ((FillRecord) e.getRecord()).getTradeId().equals(id))
+				{
+					FillRecord f = (FillRecord) e.getRecord();
+					out.add("#" + f.getSeq() + " " + f.getQty() + " for " + f.getSpent() + " " + f.getAtMin() + "-" + f.getAtMax()
+						+ (f.getSeq() == 0 ? "" : " arrived " + e.getArrivedAt()));
+				}
+			});
+			return null;
+		}).join();
+		Collections.sort(out);
+		return out;
 	}
 }
