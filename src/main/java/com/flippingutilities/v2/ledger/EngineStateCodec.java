@@ -33,12 +33,18 @@ final class EngineStateCodec
 		final List<int[]> ties = new ArrayList<>();
 		/** The accounts here that the account was linked with when its state was saved. */
 		final Set<String> linked = new HashSet<>();
+		/** {@link SyncRoles#saveWaiting}, when there was something. */
+		JsonObject waits;
 	}
 
 	private static final String LINKED = "with";
 
-	/** State of the given books, restricted to one account's shorts and open trades (null = every account). */
-	static String encode(Ledger l, Set<String> bookKeys, String account, List<int[]> ties, Set<String> linked)
+	/**
+	 * State of the given books, restricted to one account's shorts and open trades (null = every account).
+	 *
+	 * @param waits {@link SyncRoles#saveWaiting}, or null
+	 */
+	static String encode(Ledger l, Set<String> bookKeys, String account, List<int[]> ties, Set<String> linked, JsonObject waits)
 	{
 		JsonObject o = new JsonObject();
 		o.addProperty("v", 1);
@@ -112,6 +118,10 @@ final class EngineStateCodec
 			ts.add(a);
 		}
 		o.add("ties", ts);
+		if (waits != null)
+		{
+			o.add("waits", waits);
+		}
 		return o.toString();
 	}
 
@@ -167,6 +177,10 @@ final class EngineStateCodec
 		if (o.has(LINKED))
 		{
 			o.getAsJsonArray(LINKED).forEach(e -> out.linked.add(e.getAsString()));
+		}
+		if (o.has("waits"))
+		{
+			out.waits = o.getAsJsonObject("waits");
 		}
 		return out;
 	}
