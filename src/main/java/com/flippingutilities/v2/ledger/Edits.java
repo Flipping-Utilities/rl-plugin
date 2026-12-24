@@ -108,7 +108,7 @@ public final class Edits
 	 * The order of choices: by their last edit, then by the arrival their line carries (the upgrade dates all of its choices at one
 	 * moment, and had them in that order), then by id. The same on every PC.
 	 */
-	static int compare(LedgerRecord a, long aArrived, String aId, LedgerRecord b, long bArrived, String bId)
+	public static int compare(LedgerRecord a, long aArrived, String aId, LedgerRecord b, long bArrived, String bId)
 	{
 		int c = Long.compare(changedAt(a), changedAt(b));
 		if (c == 0)

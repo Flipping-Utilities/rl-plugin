@@ -1153,6 +1153,17 @@ public final class LedgerSync implements SyncLedger
 		}
 	}
 
+	private boolean hasResult(String hash, int[] items, String id) throws IOException
+	{
+		boolean[] here = {false};
+		for (int item : items == null ? new int[0] : items)
+		{
+			runtime.ledgerStore().loadItem(hash, item, l -> here[0] |= l.getRecord() instanceof TransactionRecord
+				&& id.equals(((TransactionRecord) l.getRecord()).getId()));
+		}
+		return here[0];
+	}
+
 	/** Lines that die with the answers being gone through: no read returns them any more, and they are saved with the rest. Ledger thread. */
 	private final Map<String, Set<Long>> dying = new TreeMap<>();
 
@@ -1380,16 +1391,16 @@ public final class LedgerSync implements SyncLedger
 			// 1.x's closing of old stock has no numbers to keep: it closes what the other result left of its units
 			TransactionRecord x = hasNumbers((TransactionRecord) rec) ? numbersOnly((TransactionRecord) rec, ".n")
 				: withoutTaken((TransactionRecord) rec, taken, ".n");
-			runtime.ledgerStore().markDead(hash, Collections.singleton(p));
-			s.retry.remove(p);
-			s.dirty = true;
-			hashes.remove(hash);
-			if (x != null)
+			if (x != null && !hasResult(hash, g.getItems(), x.getId()))
 			{
-				// on the ledger thread: journaled in the same task the refused line dies in (a stop between them can't lose it)
+				// before the refused line dies: a client killed between them has both, and gets this answer again
 				runtime.engine().appendImported(hash, Collections.singletonList(StoredRecord.of(g.getArrivedAt(), g.getItems(), x)))
 					.join();
 			}
+			dies(hash, p);
+			s.retry.remove(p);
+			s.dirty = true;
+			hashes.remove(hash);
 			reloadItems(reload, hash, g.getItems());
 			mergeCount(a, "legacyNumbersOnly", 1);
 			return;
@@ -2509,9 +2520,9 @@ public final class LedgerSync implements SyncLedger
 		boolean again = toVerify.remove(hash);
 		LiveTransactions<long[]> live = new LiveTransactions<>();
 		Map<String, Long> sold = new HashMap<>();
-		// the last word on each sale: when it was marked, and 1 when it doesn't count; by choice, the sale it deletes
+		// the last word on each sale: when it was marked, and 1 when it doesn't count; the choices that delete it or let it count again
 		Map<String, long[]> marks = new HashMap<>();
-		Map<String, DecisionRecord> deletions = new HashMap<>();
+		Map<String, JournalEntry> toggles = new HashMap<>();
 		List<String> journals = new ArrayList<>();
 		int[] journal = {0};
 		int[] month = {0};
@@ -2592,9 +2603,10 @@ public final class LedgerSync implements SyncLedger
 							marks.put(t.getId(), new long[]{at, t.isExcluded() || t.isDeleted() ? 1 : 0});
 						}
 					}
-					else if (r instanceof DecisionRecord && ((DecisionRecord) r).getOp() == DecisionOp.DELETE_TRADE)
+					else if (r instanceof DecisionRecord && (((DecisionRecord) r).getOp() == DecisionOp.DELETE_TRADE
+						|| ((DecisionRecord) r).getOp() == DecisionOp.INCLUDE_TRADE))
 					{
-						deletions.merge(((DecisionRecord) r).getId(), (DecisionRecord) r, (x, y) -> Edits.changedAt(x) > Edits.changedAt(y) ? x : y);
+						toggles.merge(((DecisionRecord) r).getId(), en, (x, y) -> Edits.changedAt(x.getRecord()) > Edits.changedAt(y.getRecord()) ? x : y);
 					}
 				});
 				if (stoppedAt[0] >= 0)
@@ -2617,10 +2629,13 @@ public final class LedgerSync implements SyncLedger
 			profit += x[0];
 			covered += x[1];
 		}
-		deletions.values().stream().filter(DecisionRecord::isActive).forEach(d -> sold.remove(d.getTradeId()));
+		Map<String, Boolean> chosen = new HashMap<>(); // as Policies.tradeUsable: the last one that wasn't taken back
+		toggles.values().stream().filter(x -> ((DecisionRecord) x.getRecord()).isActive()).sorted((x, y) -> Edits.compare(x.getRecord(),
+			x.getArrivedAt(), ((DecisionRecord) x.getRecord()).getId(), y.getRecord(), y.getArrivedAt(), ((DecisionRecord) y.getRecord()).getId()))
+			.forEach(x -> chosen.put(((DecisionRecord) x.getRecord()).getTradeId(), ((DecisionRecord) x.getRecord()).getOp() == DecisionOp.INCLUDE_TRADE));
 		for (Map.Entry<String, Long> e : sold.entrySet())
 		{
-			units += marks.containsKey(e.getKey()) && marks.get(e.getKey())[1] == 1 ? 0 : e.getValue();
+			units += chosen.getOrDefault(e.getKey(), !marks.containsKey(e.getKey()) || marks.get(e.getKey())[1] == 0) ? e.getValue() : 0;
 		}
 		long shown = runtime.engine().totals(0, Long.MAX_VALUE, Collections.singleton(hash)).join().getTotal().getProfit();
 		long[] missing = runtime.engine().snapshot().getUnresolved().get(hash);

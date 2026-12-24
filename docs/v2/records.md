@@ -323,9 +323,12 @@ needs `orderTime(re-buy) > orderTime(sale)`. `user` and `legacy` transactions ar
    newest line, its marks those set last). Of two versions of one moment the line that arrived last; `LatestEdits` sees to it that this
    is the site's. A version written again counts from the arrival of its first line, as on a PC that only has that one.
 2. Trades with their last marks go first: what is excluded or deleted never counted, whenever that was decided.
-3. Fills and movements by arrival (`@a`), those of one millisecond by their own time.
+3. Fills and movements by arrival (`@a`), those of one millisecond by their own time. A result of 1.x waits for the last of the units it
+   names: another PC's upgrade can have had one of those fills later.
 4. Choices in the order of their last edit (`mt`, else the arrival their line carries, then id), but not before the fills and
-   movements they name: another PC's clock can be behind. The latest one on a unit wins; the earliest one gets a shared buy.
+   movements they name: another PC's clock can be behind. The latest one on a unit wins; the earliest one gets a shared buy. An answer
+   the upgrade gave by itself (old stock used up, a pool) doesn't count on units with a choice of the player's own, whichever came
+   first (`Edits.yields`).
 5. A choice that can't apply stays stored and waits. It is tried again after every choice that follows, and after a fill or movement
    that comes late for it or for its item (`ComponentBuilder.tryAgain`), and counts from there on. Not at the end: a sale that comes
    later would take its units then, but only in a recalculation. A recipe is tried only when something it can use changed

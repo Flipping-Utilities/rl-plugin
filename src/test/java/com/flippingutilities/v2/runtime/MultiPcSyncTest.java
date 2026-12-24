@@ -7864,12 +7864,134 @@ public class MultiPcSyncTest
 		folderSuffix = suffix;
 	}
 
+	/**
+	 * The site refuses a result while this PC can't write: the account's state, which says that the result is dropped, or the line that is
+	 * calculated instead. Once it can write again the account is whole, here and on the site.
+	 */
+	@Test
+	public void refusedWhileNothingCanBeWritten() throws Exception
+	{
+		Assume.assumeTrue("the site refuses a result", isFake());
+		String suffix = folderSuffix;
+		for (String what : new String[]{"the state", "the journal"})
+		{
+			newAccount(2_620);
+			String hash = h(NEW_FOLDER);
+			one.flip(hash, LOGS, 100, 140, 150);
+			settle();
+			one.flip(hash, LOGS, 50, 141, 151);
+			String before = numbers(one, hash);
+			Path dir = one.root.resolve("accounts").resolve(hash), backup = dir.resolve("account.json.bak"), kept = dir.resolve("kept");
+			List<Path> journals;
+			try (java.util.stream.Stream<Path> files = Files.list(dir))
+			{
+				journals = files.filter(f -> f.toString().endsWith(".jsonl")).collect(java.util.stream.Collectors.toList());
+			}
+			fake().refuseResults = 1;
+			java.util.concurrent.atomic.AtomicBoolean full = new java.util.concurrent.atomic.AtomicBoolean();
+			one.net.afterPush = () ->
+			{
+				// from the moment the refusal is here
+				if (fake().refuseResults > 0 || !full.compareAndSet(false, true))
+				{
+					return;
+				}
+				try
+				{
+					if (what.equals("the state"))
+					{
+						// (the backup is written first: a folder in its place stops the save)
+						Files.move(backup, kept);
+						Files.createDirectory(backup);
+						Files.createFile(backup.resolve("x"));
+					}
+					else
+					{
+						journals.forEach(f -> assertTrue(f.toFile().setWritable(false)));
+					}
+				}
+				catch (IOException e)
+				{
+					throw new java.io.UncheckedIOException(e);
+				}
+			};
+			for (int i = 0, after = 0; i < 9 && after < 3; i++, after += full.get() ? 1 : 0)
+			{
+				try
+				{
+					one.tick();
+				}
+				catch (Exception | AssertionError e)
+				{
+					// the round failed
+				}
+				site.advance(120_000);
+			}
+			one.net.afterPush = null;
+			assertTrue(what + ": refused", full.get());
+			if (what.equals("the state"))
+			{
+				Files.delete(backup.resolve("x"));
+				Files.delete(backup);
+				Files.move(kept, backup);
+			}
+			else
+			{
+				journals.forEach(f -> assertTrue(f.toFile().setWritable(true)));
+			}
+			site.advance(3_600_000);
+			settle();
+			refusals.clear();
+			assertEquals(what, before, numbers(one, hash));
+			check(what);
+			one.stop();
+			one.restart();
+			one.login(hash, player);
+			settle();
+			assertEquals(what + ", after a restart", before, numbers(one, hash));
+			check(what + ", after a restart");
+			startOver();
+		}
+		folderSuffix = suffix;
+	}
+
+	/** The history is made again, and once more before it was back from the site: refused, and it says what to wait for. */
+	@Test
+	public void madeAgainBeforeItIsBack() throws Exception
+	{
+		String suffix = folderSuffix;
+		newAccount(2_640);
+		String hash = h(NEW_FOLDER);
+		settle();
+		// (the other PC's own 1.x file has nothing: all of it came from the site)
+		String before = numbers(other, hash);
+		other.net.offline = true;
+		assertTrue(other.rt.rebuild(hash, MigrationMode.RECALC, null, null).join());
+		try
+		{
+			other.rt.rebuild(hash, MigrationMode.RECALC, null, null).join();
+			fail("the history isn't here");
+		}
+		catch (java.util.concurrent.CompletionException e)
+		{
+			assertEquals(V2Runtime.STILL_COMING, e.getCause().getMessage());
+		}
+		other.net.offline = false;
+		settle();
+		assertEquals(before, numbers(other, hash));
+		assertTrue("now it can", other.rt.rebuild(hash, MigrationMode.RECALC, null, null).join());
+		settle();
+		assertEquals(before, numbers(other, hash));
+		check("made again twice");
+		folderSuffix = suffix;
+	}
+
 	/** Deleted sales, and sales that were hidden and shown again, are no reason to calculate a healthy account again. */
 	@Test
 	public void aHealthyAccountIsNotCalculatedAgain() throws Exception
 	{
 		String suffix = folderSuffix;
-		for (String what : new String[]{"a sale deleted", "a sale deleted and brought back", "a sale hidden", "a sale hidden and shown again"})
+		for (String what : new String[]{"a sale deleted", "a sale deleted and brought back", "a sale deleted, then counted again", "a sale hidden", "a sale hidden and shown again"})
 		{
 			newAccount(2_400);
 			String hash = h(NEW_FOLDER);
@@ -7884,6 +8006,11 @@ public class MultiPcSyncTest
 				if (what.contains("back"))
 				{
 					set(one, hash, d.getId(), false);
+				}
+				else if (what.contains("counted"))
+				{
+					// ("The trade counts again" is a choice of its own)
+					one.rt.engine().apply(hash, delete(one, hash, sale.getId()).toBuilder().op(DecisionOp.INCLUDE_TRADE).build()).join();
 				}
 			}
 			else

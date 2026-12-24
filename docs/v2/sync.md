@@ -175,7 +175,10 @@ changing those. Rules (`LatestEdits`, `LedgerSync.keepLatestEdits`, before the p
   trades, fills and choices alone (records.md §7, "Replay"), whoever writes next. A PC whose plugin has an older engine version can
   bring its own results back when it writes.
 - **A kill in between.** What is still to do about pulled lines is in the folder before they are (`look`): the marks to look over, and
-  the check after voids or after a refused result was dropped. The next start goes on with it.
+  the check after voids. The check after a refused result is in the same save as the refused line that dies (`LedgerSync.acknowledged`):
+  the folder has both or neither. The next round or start goes on with it. If the state can't be saved (a full disk), the plugin still
+  knows both, and the next save has them. If the lines calculated after that can't be written, the account is calculated whole in the
+  next round (`RemoteSettler.endSettle`).
 
 **Recipes with several products** (a set taken apart: `co`, records.md 6.3) need record format 2 on the site (`schema` of its hello). An
 older site cuts them out of the choice and refuses the result. Until the hello says 2, the choice, its result, the lots it makes and
