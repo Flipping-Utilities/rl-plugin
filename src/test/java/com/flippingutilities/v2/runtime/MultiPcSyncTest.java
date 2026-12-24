@@ -580,9 +580,17 @@ public class MultiPcSyncTest
 		System.out.printf("[e2e %s] %s: upload %d ms (%d requests, %d records pushed); new PC pull %d ms, %d requests,"
 				+ " %d records, heap peak %d MB (%d MB over the baseline, whole JVM)%n", kind, name, upload, up[0], up[1], pull,
 			down[0], down[2], peak >> 20, (peak - base) >> 20);
+		System.out.printf("[e2e %s] %s: the site takes %s for a push, %s for a pull%n", kind, name, times(a.net.pushMs), times(c.net.pullMs));
 		System.out.printf("[e2e %s] %s: what a trade waits for the ledger thread: upload %s; pull %s%n", kind, name, upHold, downHold);
 		settle();
 		check("the new PC has the history");
+	}
+
+	private static String times(List<Long> ms)
+	{
+		List<Long> x = new ArrayList<>(ms);
+		Collections.sort(x);
+		return x.isEmpty() ? "nothing" : x.get(x.size() / 2) + " ms (longest " + x.get(x.size() - 1) + " of " + x.size() + ")";
 	}
 
 	/** A large account restored, then deleted and opened again: each pulls the whole history once. Time, requests and memory. */
@@ -1384,6 +1392,12 @@ public class MultiPcSyncTest
 		long profit;
 	}
 
+	/**
+	 * A sale that found its purchases in two steps is two results where that happened, and one or two where the account was calculated in
+	 * one go: until the PC that writes calculates it again, another can count one result more or fewer. The units and profit are the same.
+	 */
+	private boolean countsMayDiffer;
+
 	private void check(String when) throws Exception
 	{
 		synchronized (refusals)
@@ -1434,6 +1448,10 @@ public class MultiPcSyncTest
 			}
 			assertEquals(when + ": " + p + " voids", s.voided, l.voided);
 			String v = p.view(s.accounts);
+			if (countsMayDiffer)
+			{
+				v = v.replaceAll("(count|notFlips)=[0-9]+", "");
+			}
 			if (first == null)
 			{
 				first = v;
@@ -3007,11 +3025,6 @@ public class MultiPcSyncTest
 		return b.append(shown(p.rt.engine().totals(0, Long.MAX_VALUE, Collections.singleton(hash)).join().getTotal())).toString();
 	}
 
-	private static String withoutCount(String calculated)
-	{
-		return calculated.replaceAll("[0-9]+ flips, ", "");
-	}
-
 	/** A sale that found its purchases in two steps is two results and one flip. */
 	private static String shown(PeriodTotals.Row t)
 	{
@@ -3082,13 +3095,166 @@ public class MultiPcSyncTest
 			{
 				throw new AssertionError(story + ": " + e.getMessage(), e);
 			}
-			for (Pc p : pcs)
+			startOver();
+		}
+		folderSuffix = suffix;
+	}
+
+	/** Another user with new PCs. */
+	private void startOver() throws Exception
+	{
+		for (Pc p : pcs)
+		{
+			p.dispose();
+		}
+		pcs.clear();
+		refusals.clear();
+		user = "e2e-" + UUID.randomUUID().toString().substring(0, 8);
+	}
+
+	/** The lots recipes made that are there now, as this PC has them. */
+	private static Map<String, String> lots(Pc p, String hash)
+	{
+		Map<String, String> out = new TreeMap<>();
+		p.rt.read(() ->
+		{
+			p.rt.ledgerStore().loadAll(hash, l ->
 			{
-				p.dispose();
+				if (l.getRecord() instanceof MovementRecord && ((MovementRecord) l.getRecord()).getOrigin() == Origin.ENGINE)
+				{
+					MovementRecord m = (MovementRecord) l.getRecord();
+					out.put(m.getId(), m.isDeleted() ? "" : HttpSyncTransport.encode(new SyncLedger.Outgoing(hash,
+						m.toBuilder().account(hash).modifiedAt(null).build(), 0, 0, new int[0])).toString());
+				}
+			});
+			return null;
+		}).join();
+		out.values().removeIf(String::isEmpty);
+		return out;
+	}
+
+	/**
+	 * A set is taken apart, and that recipe changes before any of it is on the site. The push arrives there, its answer gets lost, and
+	 * the pull brings the last version of each lot only. The versions before it never go up alone: the site keeps what came last.
+	 */
+	@Test
+	public void theLastVersionOfALotStandsAfterALostAnswer() throws Exception
+	{
+		if (schema() < 2)
+		{
+			return; // these recipes don't go up
+		}
+		String suffix = folderSuffix;
+		for (String what : new String[]{"cheaper", "undone", "cheaper, then a restart", "undone, then a restart", "undone on the other PC"})
+		{
+			folderSuffix = String.valueOf(folderRun++);
+			onePlaysTwoHaveIt(1_330 + folderRun);
+			one.waitsForOthers = false;
+			other.waitsForOthers = false;
+			String hash = h(NEW_FOLDER);
+			long early = site.now() - 60_000;
+			one.net.offline = true;
+			trades(one, hash, SET, true, 1, 1_000_000, site.now());
+			DecisionRecord d = takeApart(one, hash, trades(one, hash, PIECE_1, false, 1, 700_000, site.now()), 1);
+			assertEquals(what, 2, lots(one, hash).size());
+			if (what.startsWith("cheaper"))
+			{
+				String was = lots(one, hash).toString();
+				trades(one, hash, SET, true, 1, 600_000, early);
+				org.junit.Assert.assertNotEquals(was, lots(one, hash).toString());
 			}
-			pcs.clear();
-			refusals.clear();
-			user = "e2e-" + UUID.randomUUID().toString().substring(0, 8);
+			else if (!what.contains("other"))
+			{
+				one.rt.engine().apply(hash, d.toBuilder().revertedAt(site.now()).modifiedAt(site.now()).build()).join();
+				assertEquals(what, Collections.emptyMap(), lots(one, hash));
+			}
+			site.advanceQuietly(60_000);
+			one.net.offline = false;
+			one.net.loseDerivedAnswer = true;
+			for (int i = 0; i < 5 && !one.net.offline; i++)
+			{
+				one.tick();
+				site.advanceQuietly(20_000);
+			}
+			assertTrue(what + ": the answer was lost", one.net.offline);
+			one.net.loseDerivedAnswer = false;
+			if (what.contains("restart"))
+			{
+				one.stop();
+				one.restart();
+				one.login(hash, player);
+			}
+			if (what.contains("other"))
+			{
+				one.logout(hash);
+				site.advance(3_600_000);
+				other.login(hash, player);
+				settle(other);
+				assertEquals(what, 2, lots(other, hash).size());
+				other.rt.engine().apply(hash, d.toBuilder().revertedAt(site.now()).modifiedAt(site.now()).build()).join();
+				settle(other);
+				other.logout(hash);
+				settle(other);
+				one.login(hash, player);
+			}
+			one.net.offline = false;
+			settle();
+			site.advance(3_700_000);
+			settle();
+			check(what);
+			Pc third = pc("C");
+			third.start();
+			settle();
+			assertEquals(what, what.startsWith("cheaper") ? 2 : 0, lots(one, hash).size());
+			for (Pc p : Arrays.asList(other, third))
+			{
+				assertEquals(what + ", the lots of " + p, lots(one, hash), lots(p, hash));
+				assertEquals(what + ", " + p, calculated(one, hash), calculated(p, hash));
+			}
+			startOver();
+		}
+		folderSuffix = suffix;
+	}
+
+	/**
+	 * A recipe whose ingredient is made too, in a batch that leaves some over, is chosen on the PC that doesn't write the account. The
+	 * one that does makes the result from the pulled choice, and sends what was left over before the result that names it.
+	 */
+	@Test
+	public void aRecipeWithALeftoverChosenOnTheOtherPc() throws Exception
+	{
+		final int part = 1539, ore = 440;
+		String suffix = folderSuffix;
+		for (boolean away : new boolean[]{false, true})
+		{
+			String what = away ? "the writer was away" : "both there";
+			folderSuffix = String.valueOf(folderRun++);
+			onePlaysTwoHaveIt(1_340 + folderRun);
+			String hash = h(NEW_FOLDER);
+			trades(one, hash, SET, true, 1, 1_000, site.now());
+			trades(one, hash, ore, true, 2, 30, site.now());
+			String sale = trades(one, hash, PIECE_1, false, 1, 2_000, site.now());
+			settle();
+			assertTrue(what, one.engine.isWriter(hash) && !other.engine.isWriter(hash));
+			one.net.offline = away;
+			String id = UUID.randomUUID().toString();
+			RecipeNode tree = RecipeNode.builder().itemId(PIECE_1).qty(1).child(RecipeNode.builder().itemId(SET).qty(1).build())
+				.child(RecipeNode.builder().itemId(part).qty(1).produced(3).leftover("m:" + id + ".l")
+					.child(RecipeNode.builder().itemId(ore).qty(2).build()).build()).build();
+			other.rt.engine().apply(hash, decision(hash, DecisionOp.RECIPE).id(id).ref("f:" + sale + ":0").from(0L).to(1L).tree(tree).build()).join();
+			settle(other);
+			one.net.offline = false;
+			settle();
+			check(what);
+			assertEquals(what, 1, lots(one, hash).size());
+			assertEquals(what, lots(one, hash), lots(other, hash));
+			trades(one, hash, part, false, 2, 50, site.now());
+			settle();
+			check(what + ", the rest sold");
+			assertEquals(what, 1, siteState().live.values().stream().filter(x -> x.getInputs().stream().anyMatch(l -> l.getRef().equals("m:" + id + ".l"))).count());
+			assertEquals(what, calculated(one, hash), calculated(other, hash));
+			assertNull(what + ": no repair", one.rt.read(() -> one.rt.profile().account(hash).state().section("sync").get("repairs")).join());
+			startOver();
 		}
 		folderSuffix = suffix;
 	}
@@ -3155,10 +3321,44 @@ public class MultiPcSyncTest
 				other(p).tick();
 				story.append(" tick");
 			}
-			else if (op < 94)
+			else if (op < 91)
 			{
 				p.net.offline = !p.net.offline;
 				story.append(p.net.offline ? " offline" : " online");
+			}
+			else if (op < 94)
+			{
+				if (rnd.nextBoolean())
+				{
+					p.net.loseNextPushAnswer = true;
+				}
+				else
+				{
+					p.net.loseDerivedAnswer = true;
+				}
+				p.tick();
+				story.append(" lost-answer");
+				if (rnd.nextInt(3) == 0)
+				{
+					p.stop();
+					p.restart();
+					p.login(hash, player);
+					story.append(" restart");
+				}
+			}
+			else if (op < 97)
+			{
+				// its lease runs out while it is away, with what it hasn't sent
+				p.net.offline = true;
+				p.logout(hash);
+				site.advance(3_600_000);
+				Pc away = p;
+				p = other(p);
+				p.net.offline = false;
+				p.login(hash, player);
+				settle(p);
+				away.net.offline = false;
+				story.append(" away-").append(away.name);
 			}
 			else
 			{
@@ -3172,23 +3372,51 @@ public class MultiPcSyncTest
 				story.append(" pc-").append(p.name);
 			}
 		}
-		p.net.offline = false;
+		for (Pc q : Arrays.asList(one, other))
+		{
+			q.net.offline = false;
+			q.net.loseNextPushAnswer = false;
+			q.net.loseDerivedAnswer = false;
+		}
 		settle();
 		site.advance(3_700_000);
 		settle();
 		refusals.clear();
+		countsMayDiffer = true;
 		check("in the end");
+		countsMayDiffer = false;
+		// each PC writes the account in turn and calculates all of it again: they agree at once, and nobody undoes the other's results
+		Map<String, String> settled = null;
+		for (int i = 0; i < 4; i++)
+		{
+			p.logout(hash);
+			settle();
+			site.advance(1_000);
+			p = other(p);
+			p.login(hash, player);
+			settle();
+			assertTrue(p + " writes", p.engine.isWriter(hash));
+			p.rt.engine().reloadLater(hash, Collections.emptySet(), true).join();
+			p.rt.engine().settleRemote().join();
+			p.engine.requestSync();
+			settle();
+			if (settled == null)
+			{
+				settled = siteState().liveJson;
+			}
+			assertEquals("calculated again on " + p + ", turn " + i, settled, siteState().liveJson);
+		}
+		check("calculated again in turn");
 		Pc third = pc("C");
 		third.start();
 		settle();
-		// it gets the last version of a choice only. A sale that found its purchases in two steps, before and after an undone choice,
-		// is two results on the site and one in its own calculation: the same units, profit and lots, one flip fewer in the count
-		assertEquals("a new PC", withoutCount(calculated(one, hash)), withoutCount(calculated(third, hash)));
+		// it gets the last version of a choice only
+		assertEquals("a new PC", calculated(one, hash), calculated(third, hash));
+		assertEquals("a new PC's lots", lots(one, hash), lots(third, hash));
 		assertEquals("a new PC has the site's results", siteState().liveJson, third.localState(Collections.singleton(hash)).liveJson);
 		for (Pc q : pcs)
 		{
-			assertEquals(q + " as calculated fresh", q == third ? withoutCount(calculatedFresh(q, hash)) : calculatedFresh(q, hash),
-				q == third ? withoutCount(calculated(q, hash)) : calculated(q, hash));
+			assertEquals(q + " as calculated fresh", calculatedFresh(q, hash), calculated(q, hash));
 			assertNull(q + " needed no repair", q.rt.read(() -> q.rt.profile().account(hash).state().section("sync").get("repairs")).join());
 		}
 	}
@@ -4151,6 +4379,9 @@ public class MultiPcSyncTest
 	{
 		private final SyncTransport inner;
 		private final Pc pc;
+		/** How long the site took for each push and pull. */
+		final List<Long> pushMs = Collections.synchronizedList(new ArrayList<>());
+		final List<Long> pullMs = Collections.synchronizedList(new ArrayList<>());
 		volatile boolean offline;
 		volatile boolean loseNextPushAnswer;
 		volatile boolean failPushes;
@@ -4240,7 +4471,9 @@ public class MultiPcSyncTest
 					resultsSent.add(((TransactionRecord) o.getRecord()).getId());
 				}
 			}
+			long t0 = System.nanoTime();
 			SyncWire.PushResponse r = inner.push(game, deviceId, since, seen, records);
+			pushMs.add((System.nanoTime() - t0) / 1_000_000);
 			for (int i = 0; i < r.getResults().size(); i++)
 			{
 				SyncResult x = r.getResults().get(i);
@@ -4258,7 +4491,7 @@ public class MultiPcSyncTest
 					refusals.add(pc + " " + x.code() + " " + HttpSyncTransport.encode(records.get(i)));
 				}
 			}
-			if (loseDerivedAnswer && records.stream().anyMatch(o -> o.getRecord() instanceof TransactionRecord))
+			if (loseDerivedAnswer && records.stream().anyMatch(o -> LedgerSync.derived(o.getRecord())))
 			{
 				loseDerivedAnswer = false;
 				offline = true;
@@ -4292,7 +4525,10 @@ public class MultiPcSyncTest
 					throw new IOException(e);
 				}
 			}
-			return inner.pull(game, since, Math.min(limit, pageLimit));
+			long t0 = System.nanoTime();
+			SyncWire.PullPage page = inner.pull(game, since, Math.min(limit, pageLimit));
+			pullMs.add((System.nanoTime() - t0) / 1_000_000);
+			return page;
 		}
 	}
 
