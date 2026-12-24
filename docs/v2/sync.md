@@ -193,6 +193,19 @@ of the account's site lease (`POST lease`) once its pull reached the lease's `ac
 - Remote lines (`appendRemote`) are journaled verbatim, marked `@s` (pulled: never pushed back), at their original
   arrival time. Legacy v1 results are kept (L2). `settleRemote` then recalculates the components they touch. So a
   follower's book equals a clean open of the same journal, and equals the writer's.
+- **Linked accounts.** After a transfer ("Bought on another account") the results of each account are written by the PC that writes
+  *that* account, in that account's journal. A transfer gives the receiver a lot of its own, so no automatic result uses
+  another account's units, and the site checks only the lease of the result's own account. So Main can be played on one PC and Alt
+  on another at the same time. A trade or choice of one account can change the other's results: this PC journals the part of the accounts
+  it writes (`Journal.ownLines`), the rest waits for its writer (`SyncRoles.resultsWait`; the lease is asked for if this PC
+  played that account). The owner is read from the line, not from the known links: the first link is in the same batch. It waited
+  for a PC with every lease before, and two PCs that each played one account never got them: the site missed those flips.
+  A PC can also change the results of a linked account it never played (it has Alt, and takes a move to Main back). It can't write
+  those, so a PC that did play Main asks for its lease when a *pulled* trade or choice touches linked accounts
+  (`SyncRoles.changedElsewhere`), also when nobody is logged in to Main. The site kept Main's old result until its next login before.
+- **Groups** share units, so their members' results are still written only by a PC that writes all of them
+  (`SyncRoles.writesResults`). Groups aren't in 2.0's sync (`GROUPS_READY`), the engine's rule is held by
+  `LinkedAccountsWriterTest.aGroupIsWrittenByOnePcOnly`.
 - The lease is wanted for accounts played on this PC (`V2Runtime.playedAccounts`), and for accounts that have work
   waiting for a writer (after a rebuild: whatever the new folder has and the site lacks). Others are released, and `logout()`
   releases everything.
@@ -353,6 +366,10 @@ A page went to the month of its first line before, and item reads that start at 
 
 - `ok` / `merged` / `unchanged`: out of the outbox.
 - `LEASE_NOT_HELD` / `PULL_REQUIRED`: the writer flag goes off and the lease is checked again.
+- `LEASE_NOT_HELD` for a result of *another* account in this journal (made without sync, where a choice's results all go into the
+  journal it was made in), when this PC doesn't write that account: the line is marked dead and its items wait for that
+  account's writer, maybe this PC later (`LedgerSync.leaveToItsWriter`). It was sent and refused every round before. Never a line
+  the site has: it answers `unchanged` for that one before it looks at leases.
 - `ACCOUNT_OWNED_BY_OTHER_USER`: the account belongs to another site user (below).
 - `UNKNOWN_TRANSACTION` on a void, whose transaction never reached the site (dead, refused, or never pushed): settled
   here (M4). Both sides agree it doesn't count.
@@ -497,6 +514,9 @@ Checked against prices.osrs.cloud `origin/main` (2026-12-22): v2-only clients ne
   offline uploads (`SyncV2EngineTest.neverLeasesAnAccountThisPcNeverPlayed` covers the guard over the stub).
   `SyncV2EngineTest` covers M1 and M3 over the stub, and no writer before a merge is reconciled (N2), no hourly flip of
   a foreign account, a stop after an incompatible round, and an offline stop's single release.
+  Accounts linked by a transfer: `eachPcPlaysOneOfTwoLinkedAccounts`, `theOtherAccountsPcIsOff`,
+  `aMoveTakenBackByThePcThatNeverPlayedMain`, `bothPcsUseTheSameUnits`, `aRecipeChangesAfterItsPieceWasMoved`, `linkedWithSyncOffThenOn`, `madeOfflineForAnAccountWrittenElsewhere`, and
+  `randomPlayOfLinkedAccounts` (`-Dv2.linked.runs`, `-Dv2.linked.seed`).
   An account with a new folder: `restored*`, `deleted*`, `rebuiltWithSyncOn`, `choicesStayAfterARebuild`, `anOrderInPartsStaysAfterARebuild`,
   `anOrder1xFilledFurtherCountsOnce`,
   `aRecipeOf1xTakenApartStaysApart`, `deletedOnTwoPcsAndRebuilt`, `crashBetweenTheRestoreAndThePull`,
