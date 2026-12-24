@@ -3377,15 +3377,135 @@ public class MultiPcSyncTest
 				hasTheFile(what + ", played on", right);
 				playsBoth(a);
 				hasTheFile(what + ", played on", right);
-				for (Pc p : pcs)
-				{
-					p.dispose();
-				}
-				pcs.clear();
-				user = "e2e-" + UUID.randomUUID().toString().substring(0, 8);
-				run = String.valueOf(100_000_000 + new Random().nextInt(800_000_000));
+				anotherUser();
 			}
 		}
+	}
+
+	private void anotherUser() throws Exception
+	{
+		for (Pc p : pcs)
+		{
+			p.dispose();
+		}
+		pcs.clear();
+		user = "e2e-" + UUID.randomUUID().toString().substring(0, 8);
+		run = String.valueOf(100_000_000 + new Random().nextInt(800_000_000));
+	}
+
+	/** The account it was taken from was the right one after all: at once, or after another one had it too. */
+	@Test
+	public void aFileGivenBackToTheFirstAccount() throws Exception
+	{
+		for (boolean another : new boolean[]{false, true})
+		{
+			for (boolean between : new boolean[]{true, false})
+			{
+				String what = (another ? "another had it" : "at once") + (between ? "" : ", no round in between");
+				Pc a = withAnOldName(91 + pcs.size());
+				Pc b = brandNew();
+				claimsWrongly(a);
+				String claimedView = a.view(new TreeSet<>(Arrays.asList(wrong, right)));
+				a.rt.unclaim(wrong).join();
+				if (between)
+				{
+					settle();
+				}
+				if (another)
+				{
+					a.rt.claim(oldFile, right, "Right").join();
+					if (between)
+					{
+						settle();
+						hasTheFile(what + ", the other one", right);
+					}
+					a.rt.unclaim(right).join();
+					if (between)
+					{
+						settle();
+						hasTheFile(what + ", undone twice", null);
+					}
+				}
+				a.rt.claim(oldFile, wrong, "Wrong").join();
+				settle();
+				hasTheFile(what, wrong);
+				assertEquals(what, "", lineDiff(claimedView, a.view(new TreeSet<>(Arrays.asList(wrong, right)))));
+				brandNew();
+				hasTheFile(what + ", a new PC", wrong);
+				playsBoth(b);
+				hasTheFile(what + ", played on", wrong);
+				anotherUser();
+			}
+		}
+	}
+
+	/** A site from before {@code trade-moves}: the file's trades stay here, new ones sync, and nothing is pulled again and again. */
+	@Test
+	public void aSiteThatKeepsATradeWithItsAccount() throws Exception
+	{
+		Assume.assumeTrue("needs the fake site's switch or its refusals", site instanceof Fake);
+		((Fake) site).server.moves = false;
+		Pc a = withAnOldName(95);
+		Pc b = brandNew();
+		claimsWrongly(a);
+		a.rt.unclaim(wrong).join();
+		settle();
+		hasTheFile("undone", null);
+		a.rt.claim(oldFile, right, "Right").join();
+		settle();
+		for (int day = 0; day < 3; day++)
+		{
+			playsBoth(day == 1 ? b : a);
+			for (int hour = 0; hour < 8; hour++)
+			{
+				site.advance(3_600_000);
+				settle();
+			}
+			assertEquals(plus(rightHad, true), counted(a.rt, right));
+			assertEquals(wrongHad, counted(a.rt, wrong));
+			assertEquals("they aren't there yet, the new ones are", rightHad, counted(b.rt, right));
+			assertEquals(wrongHad, counted(b.rt, wrong));
+			assertEquals(0, repairs(a) + repairs(b));
+			assertEquals(0, a.ledger.refusedForGood());
+		}
+		refusals.removeIf(r -> r.contains(" cannot change") || r.contains("IMMUTABLE") || r.contains("UNKNOWN_"));
+		assertEquals(Collections.emptyList(), refusals);
+		a.restart();
+		((Fake) site).server.moves = true;
+		site.advance(3_700_000);
+		settle();
+		hasTheFile("the site can", right);
+		brandNew();
+		hasTheFile("a new PC", right);
+	}
+
+	/** Another PC has the same file, and gives it to the right account while the site has it under the wrong one still. */
+	@Test
+	public void theRightAccountGetsItBeforeItIsUndone() throws Exception
+	{
+		Assume.assumeTrue("needs the fake site's switch or its refusals", site instanceof Fake);
+		Pc a = withAnOldName(97);
+		byte[] file = Files.readAllBytes(a.root.resolve(oldFile));
+		claimsWrongly(a);
+		Pc b = pc("B");
+		b.waitsForOthers = true;
+		Files.write(b.root.resolve(oldFile), file);
+		b.start();
+		settle();
+		b.rt.claim(oldFile, right, "Right").join();
+		settle();
+		site.advance(LEASE_OVER_MS);
+		settle();
+		assertEquals("nothing is lost on it", plus(rightHad, true), counted(b.rt, right));
+		assertEquals(0, repairs(a) + repairs(b));
+		a.rt.unclaim(wrong).join();
+		settle();
+		site.advance(3_700_000);
+		settle();
+		refusals.removeIf(r -> r.contains(" cannot change") || r.contains("IMMUTABLE") || r.contains("UNKNOWN_"));
+		hasTheFile("undone on the other PC", right);
+		brandNew();
+		hasTheFile("a new PC", right);
 	}
 
 	// ================================================================== settling

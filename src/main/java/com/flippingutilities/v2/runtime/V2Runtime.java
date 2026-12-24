@@ -6326,11 +6326,13 @@ public final class V2Runtime implements AutoCloseable
 		}
 		boolean wasPlaying = a.player != null;
 		boolean moved = false;
+		AccountRecord had;
 		Filepath dir = profile.accountsDir().joinSegment(hash);
 		Filepath undone = profile.accountsDir().joinSegment(hash + Claims.UNDONE + options.now());
 		List<StoredRecord> facts = new ArrayList<>();
 		List<LedgerRecord> choices = new ArrayList<>();
 		Map<String, TradeRecord> fromFile = new LinkedHashMap<>();
+		Map<String, StoredRecord> madeFromIt = new LinkedHashMap<>();
 		boolean synced = a.store.state().json().has(LedgerSync.SECTION);
 		JsonObject undoing = c.deepCopy();
 		undoing.addProperty("linked", linked);
@@ -6344,6 +6346,7 @@ public final class V2Runtime implements AutoCloseable
 				throw new IllegalStateException("What you have now couldn't be backed up, so nothing changed. Is the disk full?");
 			}
 			engine.flush().join();
+			had = engine.account(hash).join();
 			V1BackupFile.Content file = new V1BackupFile.Content(V1Archive.fullSource(root, hash, linked));
 			Set<Long> dead = ledgerStore().dead(hash);
 			folderOperation(a, true, () ->
@@ -6351,12 +6354,22 @@ public final class V2Runtime implements AutoCloseable
 				facts.clear();
 				choices.clear();
 				fromFile.clear();
+				madeFromIt.clear();
 				a.store.loadAll(e ->
 				{
 					LedgerRecord rec = e.getRecord();
 					if (dead.contains(e.getPosition()))
 					{
 						return;
+					}
+					if (withoutTrades(rec))
+					{
+						madeFromIt.put(rec.kind() + idOf(rec), StoredRecord.of(e.getArrivedAt(), e.getItems(), rec));
+					}
+					else if (rec instanceof com.flippingutilities.v2.model.VoidRecord)
+					{
+						madeFromIt.remove(com.flippingutilities.v2.model.Kinds.TRANSACTION
+							+ ((com.flippingutilities.v2.model.VoidRecord) rec).getTransactionId());
 					}
 					String trade = rec instanceof TradeRecord ? ((TradeRecord) rec).getId()
 						: rec instanceof com.flippingutilities.v2.model.FillRecord ? ((com.flippingutilities.v2.model.FillRecord) rec).getTradeId() : null;
@@ -6427,7 +6440,7 @@ public final class V2Runtime implements AutoCloseable
 			}
 			if (synced)
 			{
-				deleteThere(b, fromFile);
+				deleteThere(b, fromFile, madeFromIt.values(), had);
 			}
 			engine.flush().join();
 		};
@@ -6547,15 +6560,42 @@ public final class V2Runtime implements AutoCloseable
 		log.info("account {}: {} is its again; taking it back was interrupted", hash, claimed);
 	}
 
-	/** The site may have the trades that came with the file: they are deleted, or the next pull would bring them back. */
-	private void deleteThere(AccountRuntime a, Map<String, TradeRecord> fromFile) throws IOException
+	/** What an upgrade writes that names no trade of the file, so that it stays when those are deleted: a result of 1.x's numbers, a choice. */
+	private static boolean withoutTrades(LedgerRecord r)
+	{
+		if (r instanceof com.flippingutilities.v2.model.TransactionRecord)
+		{
+			com.flippingutilities.v2.model.TransactionRecord x = (com.flippingutilities.v2.model.TransactionRecord) r;
+			return x.getMethod() == com.flippingutilities.v2.model.Method.LEGACY && x.getInputs().isEmpty() && x.getOutputs().isEmpty();
+		}
+		return r instanceof DecisionRecord && ((DecisionRecord) r).getOrigin() == Origin.MIGRATION;
+	}
+
+	private static String idOf(LedgerRecord r)
+	{
+		return r instanceof DecisionRecord ? ((DecisionRecord) r).getId() : ((com.flippingutilities.v2.model.TransactionRecord) r).getId();
+	}
+
+	/**
+	 * The site may have what came with the file: it is deleted, or the next pull would bring it back.
+	 *
+	 * @param made what else the upgrade wrote ({@link #withoutTrades})
+	 * @param had  the account's record with the file: if it kept results as 1.x had them, the account's own cutover counts again, or none
+	 */
+	private void deleteThere(AccountRuntime a, Map<String, TradeRecord> fromFile, java.util.Collection<StoredRecord> made, AccountRecord had)
+		throws IOException
 	{
 		Set<String> own = new HashSet<>();
 		a.store.loadAll(e ->
 		{
-			if (e.getRecord() instanceof TradeRecord)
+			LedgerRecord r = e.getRecord();
+			if (r instanceof TradeRecord)
 			{
-				own.add(((TradeRecord) e.getRecord()).getId());
+				own.add(((TradeRecord) r).getId());
+			}
+			else if (withoutTrades(r))
+			{
+				own.add(r.kind() + idOf(r));
 			}
 		});
 		long now = options.now();
@@ -6567,8 +6607,28 @@ public final class V2Runtime implements AutoCloseable
 				out.add(StoredRecord.of(now, new int[]{t.getItemId()}, Claims.givenBack(t, now)));
 			}
 		}
+		for (StoredRecord s : made)
+		{
+			LedgerRecord r = s.getRecord();
+			if (!own.contains(r.kind() + idOf(r)))
+			{
+				out.add(StoredRecord.of(now, s.getItems(), r instanceof DecisionRecord
+					? ((DecisionRecord) r).toBuilder().revertedAt(now).modifiedAt(now).build()
+					: com.flippingutilities.v2.model.VoidRecord.builder().transactionId(idOf(r)).at(now).reason("delete").build()));
+			}
+		}
+		AccountRecord was = engine.account(a.hash).join();
+		if (had != null && had.getFrozenBefore() != null)
+		{
+			// 0: not frozen (left out, the site keeps the cutover it has)
+			out.add(StoredRecord.of(now, null, (was == null ? had : was).toBuilder()
+				.frozenBefore(was == null || was.getFrozenBefore() == null ? (Long) 0L : was.getFrozenBefore()).modifiedAt(now).build()));
+		}
 		if (!out.isEmpty())
 		{
+			// the new account's lines wait until these have arrived (LedgerSync#waitsForDeletions)
+			a.store.state().section(LedgerSync.SECTION).addProperty(LedgerSync.LEAVING, true);
+			a.store.saveState();
 			engine.appendImported(a.hash, out).join();
 			engine.settleRemote().join();
 		}
