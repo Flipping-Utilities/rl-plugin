@@ -243,6 +243,7 @@ public class ChoicesStayTest extends MultiClientFixture
 		Client w = client();
 		w.rt.onLogin(A, NAME, now.addAndGet(60_000));
 		awaitUpgraded(w, NAME);
+		await("the other one", () -> w.rt.upgraded(B));
 		long at = now.addAndGet(600_000);
 		w.rt.observe(A, trade(id, true, 10, 90_000, at).toBuilder().itemId(1333).slot(o.slot).createdAt(o.started.toEpochMilli()).build(), at, at,
 			Quality.LIVE).join();
@@ -284,6 +285,7 @@ public class ChoicesStayTest extends MultiClientFixture
 			Client w = client();
 			w.rt.onLogin(A, NAME, now.addAndGet(60_000));
 			awaitUpgraded(w, NAME);
+			await("the other one", () -> w.rt.upgraded(B));
 			long at = now.addAndGet(600_000);
 			w.rt.observe(A, trade(id, true, 40, 360_000, at).toBuilder().slot(o.slot).createdAt(o.started.toEpochMilli()).build(), at, at, Quality.LIVE).join();
 			w.rt.observe(A, trade("dear", true, 40, 40 * 20_000, now.addAndGet(60_000)), now.get(), now.get(), Quality.LIVE).join();
@@ -465,6 +467,7 @@ public class ChoicesStayTest extends MultiClientFixture
 		Client w = client();
 		w.rt.onLogin(A, NAME, now.addAndGet(60_000));
 		awaitUpgraded(w, NAME);
+		await("the other one", () -> w.rt.upgraded(B));
 		w.rt.onLogout(A);
 		String open = figures(w);
 		assertTrue(w.rt.rebuild(A, MigrationMode.RECALC, null, OldStock.Answer.USED).join());
@@ -509,6 +512,7 @@ public class ChoicesStayTest extends MultiClientFixture
 			Client w = client();
 			w.rt.onLogin(A, NAME, now.addAndGet(60_000));
 			awaitUpgraded(w, NAME);
+			await("the other one", () -> w.rt.upgraded(B));
 			w.rt.onLogout(A);
 			settle();
 			if (savedMore)
