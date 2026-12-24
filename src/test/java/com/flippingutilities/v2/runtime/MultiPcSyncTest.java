@@ -2172,6 +2172,44 @@ public class MultiPcSyncTest
 		check("M2-b");
 	}
 
+	/** The same, and the disk fails right after the moved results were written: they are moved once, and none is lost. */
+	@Test
+	public void aWriteFailsWhileResultsMove() throws Exception
+	{
+		Assume.assumeTrue("corpus not found", Files.isRegularFile(RuntimeFixture.corpus().resolve("TakinaInoue.json")));
+		Pc a = pc("A");
+		Pc b = pc("B");
+		probeFiles(a, b);
+		carryProbe = true;
+		hybrid(a);
+		settle();
+		a.offer(h("9911"), PROBE_ITEM, false, 3, 1_300);
+		settle();
+		site.advance(60_000);
+		b.net.offline = true;
+		hybrid(b);
+		int[] failed = {0};
+		b.rt.ledgerStore().onJournaled((hash, lines) ->
+		{
+			if (lines.stream().anyMatch(s -> s.getRecord() instanceof TransactionRecord && ((TransactionRecord) s.getRecord()).getId().endsWith(".m"))
+				&& ++failed[0] == 1)
+			{
+				throw new IllegalStateException("disk full (test)");
+			}
+			b.rt.noteBuys(hash, lines);
+		});
+		b.net.offline = false;
+		settle();
+		site.advance(24 * 3_600_000L);
+		settle();
+		assertEquals("failed once, then moved", 2, failed[0]);
+		assertTrue("B's 1.x sale still counts", siteState().live.values().stream().anyMatch(t -> t.getClosedAt() == 1_796_992_000_000L));
+		Pc c = pc("C");
+		c.start();
+		settle(c);
+		check("moved after a failed write");
+	}
+
 	/** Shared base stock on both PCs' 1.x files, then a sale of it on each (different offers). */
 	private void divergedOffers(Pc a, Pc b, String name) throws IOException
 	{

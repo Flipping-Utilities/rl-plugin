@@ -1895,10 +1895,16 @@ public final class LedgerSync implements SyncLedger
 		if (sv.remoteAcct)
 		{
 			drop.addAll(sv.ownAcct);
+			Set<String> ids = new HashSet<>();
+			sv.ownLegacy.values().forEach(e -> ids.add(((TransactionRecord) e.getRecord()).getId()));
 			for (Map.Entry<Long, JournalEntry> e : sv.ownLegacy.entrySet())
 			{
 				TransactionRecord x = (TransactionRecord) e.getValue().getRecord();
-				if (sv.siteFz == null || x.getClosedAt() >= sv.siteFz || sv.remoteTxIds.contains(x.getId()))
+				if (x.getId().endsWith(".m") && ids.contains(x.getId().substring(0, x.getId().length() - 2)))
+				{
+					drop.add(e.getKey()); // moved, and stopped before the one it was moved from died: once more
+				}
+				else if (sv.siteFz == null || x.getClosedAt() >= sv.siteFz || sv.remoteTxIds.contains(x.getId()))
 				{
 					drop.add(e.getKey());
 				}
@@ -1955,6 +1961,11 @@ public final class LedgerSync implements SyncLedger
 			}
 			if (!drop.isEmpty())
 			{
+				if (!moved.isEmpty())
+				{
+					// in the task the old lines die in, and before them: a failed write, or a stop in between, can't lose a result
+					runtime.engine().appendImported(hash, moved).join();
+				}
 				runtime.ledgerStore().markDead(hash, drop);
 				hashes.remove(hash);
 				acct(hash, a).acctLine = null;
@@ -1985,10 +1996,6 @@ public final class LedgerSync implements SyncLedger
 			dropped += counts[0];
 			log.info("sync v2: {} was on osrs.cloud already: {} lines of this PC's upgrade replaced ({} 1.x results moved onto"
 				+ " free units, {} of them on no lot)", hash, counts[0], moved.size(), noLots);
-			if (!moved.isEmpty())
-			{
-				journal(hash, moved, false);
-			}
 			reload(hash, Collections.emptySet());
 		}
 		if (isWriter(hash))

@@ -2279,7 +2279,7 @@ public final class V2Runtime implements AutoCloseable
 	}
 
 	/** Lines written to an account's journal here, or followed from another client's writes. Ledger thread. */
-	private void noteBuys(String hash, List<com.flippingutilities.v2.ledger.StoredRecord> lines)
+	void noteBuys(String hash, List<com.flippingutilities.v2.ledger.StoredRecord> lines)
 	{
 		olderPrices.journaled(hash, lines, engine.hotStart());
 		AccountRuntime a = accounts.get(hash);
