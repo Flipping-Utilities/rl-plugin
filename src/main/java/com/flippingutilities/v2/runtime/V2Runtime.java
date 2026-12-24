@@ -126,8 +126,8 @@ public final class V2Runtime implements AutoCloseable
 		SelfCheckMetrics metrics();
 
 		/**
-		 * The characters RuneLite knows on this computer: name (as {@link V2Runtime#nameKey}) to account hashes. Asked for on the
-		 * ledger thread.
+		 * The characters RuneLite knows on this computer: name (as {@link V2Runtime#nameKey}) to account hashes. Asked for on any
+		 * thread but the client's.
 		 */
 		default Map<String, Set<String>> characters()
 		{
@@ -3109,8 +3109,8 @@ public final class V2Runtime implements AutoCloseable
 		return name.replace('\u00A0', ' ').toLowerCase(java.util.Locale.ROOT);
 	}
 
-	/** The one character RuneLite knows by this name, unless a login said that somebody else has it now. Ledger thread. */
-	private String characterNamed(String name)
+	/** The one character RuneLite knows by this name, unless a login said that somebody else has it now. Any thread. */
+	private synchronized String characterNamed(String name)
 	{
 		long now = System.currentTimeMillis();
 		if (now - charactersAt > CHARACTERS_MS || now < charactersAt)
@@ -3206,7 +3206,7 @@ public final class V2Runtime implements AutoCloseable
 	}
 
 	/** RuneLite's list is read again at the next look (tests change it). */
-	void forgetCharactersForTest()
+	synchronized void forgetCharactersForTest()
 	{
 		charactersAt = 0;
 	}
