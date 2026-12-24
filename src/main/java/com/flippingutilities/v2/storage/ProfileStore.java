@@ -132,6 +132,12 @@ public final class ProfileStore implements AutoCloseable
 		return s;
 	}
 
+	/** Whether the account has a folder here ({@link #account} makes one). */
+	public synchronized boolean has(String accountHash)
+	{
+		return open.containsKey(accountHash) || accountsDir.joinSegment(accountHash).exists();
+	}
+
 	/** Closes and forgets a cached store (before replacing its folder: restore, attach). */
 	public synchronized void closeAccount(String accountHash)
 	{

@@ -68,23 +68,40 @@ final class ComponentGraph
 		}
 	}
 
-	/** Accounts that were grouped with these (transitively) at some point and aren't now: empty unless a group shrank. */
-	Set<String> formerMembers(Set<String> accts)
+	/**
+	 * The accounts whose journals may hold these accounts' transactions, or voids of them: these, and all they were linked with
+	 * at some point, by a group or a transfer, over other accounts too. What follows from an account's trade or choice is
+	 * written in that account's journal, also for the others it was linked with then, and stays there when the link goes.
+	 * Whoever reads an account's transactions reads them all ({@link LiveTransactions}).
+	 */
+	Set<String> everLinked(Collection<String> accts)
 	{
 		Set<String> out = new LinkedHashSet<>(accts);
-		List<String> todo = new ArrayList<>(accts);
-		while (!todo.isEmpty())
+		boolean grew = true;
+		while (grew)
 		{
-			for (String m : groupedOnce.getOrDefault(todo.remove(todo.size() - 1), Collections.emptySet()))
+			List<String> todo = new ArrayList<>(out);
+			while (!todo.isEmpty())
 			{
-				if (out.add(m))
+				for (String m : groupedOnce.getOrDefault(todo.remove(todo.size() - 1), Collections.emptySet()))
 				{
-					todo.add(m);
+					if (out.add(m))
+					{
+						todo.add(m);
+					}
 				}
 			}
+			grew = addTransfers(out); // (a transfer's line stays when it is taken back)
 		}
+		out.removeIf(a -> !accts.contains(a) && !state.accounts.contains(a));
+		return out;
+	}
+
+	/** Accounts that were linked with these (transitively) at some point and aren't now: empty unless a group shrank. */
+	Set<String> formerlyLinked(Set<String> accts)
+	{
+		Set<String> out = everLinked(accts);
 		out.removeAll(accts);
-		out.retainAll(state.accounts);
 		return out;
 	}
 
@@ -138,23 +155,31 @@ final class ComponentGraph
 					}
 				}
 			}
-			for (EngineState.Held h : state.tying)
+			grew |= addTransfers(out);
+		}
+		return out;
+	}
+
+	/** Adds the other account of every transfer from or to one of these; true when there were new ones. */
+	private boolean addTransfers(Set<String> out)
+	{
+		boolean grew = false;
+		for (EngineState.Held h : state.tying)
+		{
+			LedgerRecord r = h.line.getRecord();
+			if (r instanceof DecisionRecord && ((DecisionRecord) r).getOp() == DecisionOp.TRANSFER
+				&& ((DecisionRecord) r).getToAccount() != null)
 			{
-				LedgerRecord r = h.line.getRecord();
-				if (r instanceof DecisionRecord && ((DecisionRecord) r).getOp() == DecisionOp.TRANSFER
-					&& ((DecisionRecord) r).getToAccount() != null)
+				String from = ((DecisionRecord) r).getAccount() != null ? ((DecisionRecord) r).getAccount() : h.account;
+				String to = ((DecisionRecord) r).getToAccount();
+				if (out.contains(from) || out.contains(to))
 				{
-					String from = ((DecisionRecord) r).getAccount() != null ? ((DecisionRecord) r).getAccount() : h.account;
-					String to = ((DecisionRecord) r).getToAccount();
-					if (out.contains(from) || out.contains(to))
-					{
-						grew |= out.add(from);
-						grew |= out.add(to);
-					}
+					grew |= out.add(from);
+					grew |= out.add(to);
 				}
 			}
 		}
-		return out;
+		return grew;
 	}
 
 	/** The accounts that share their lots with this one: its groups' members now, itself included. */

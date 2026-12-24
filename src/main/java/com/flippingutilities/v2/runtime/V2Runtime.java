@@ -382,6 +382,7 @@ public final class V2Runtime implements AutoCloseable
 			.thenApply(h -> com.flippingutilities.v2.ledger.LastPrices.of(account, item, h)));
 		this.store.onJournaled(this::noteBuys);
 		this.store.setAway(this::folderAway);
+		this.store.setFoldersMade();
 		this.buyWaits = new BuyWaits(scheduler, this::changed);
 		this.migrationThread = Executors.newSingleThreadExecutor(r ->
 		{
@@ -2076,6 +2077,10 @@ public final class V2Runtime implements AutoCloseable
 		}
 		for (String hash : suspended.keySet())
 		{
+			if (deletedMeanwhile(hash, onDisk))
+			{
+				continue; // it doesn't come back by itself: the others are read again without it
+			}
 			if (!accounts.containsKey(hash) && (!onDisk.contains(hash) || Migrator.unfinishedOrAway(profile, hash)))
 			{
 				// a rebuild converts the account's folder again: everything waits until the writer is done with it (the
@@ -2086,7 +2091,7 @@ public final class V2Runtime implements AutoCloseable
 		}
 		for (String hash : suspended.keySet())
 		{
-			if (accounts.containsKey(hash))
+			if (accounts.containsKey(hash) || deletedMeanwhile(hash, onDisk))
 			{
 				continue;
 			}
@@ -2138,6 +2143,19 @@ public final class V2Runtime implements AutoCloseable
 		changed();
 	}
 
+	/** The folder operation another client did was a delete. */
+	private boolean deletedMeanwhile(String hash, List<String> onDisk)
+	{
+		try
+		{
+			return !onDisk.contains(hash) && DeletedAccounts.isDeleted(profile, hash);
+		}
+		catch (IOException e)
+		{
+			return false; // looked at again
+		}
+	}
+
 	/**
 	 * The folder operations are over (or this client became the writer). An account whose folder didn't come back (a
 	 * rebuild moved it aside) stays closed here: its offers wait in .pending, and it is followed as a new account once
@@ -2147,7 +2165,7 @@ public final class V2Runtime implements AutoCloseable
 	{
 		for (String hash : suspended.keySet())
 		{
-			if (!onDisk.contains(hash))
+			if (!onDisk.contains(hash) && !deletedMeanwhile(hash, onDisk))
 			{
 				log.info("account {} is being rebuilt by another RuneLite client; its offers wait until it is back", hash);
 			}
@@ -2244,10 +2262,11 @@ public final class V2Runtime implements AutoCloseable
 	 */
 	private AccountRuntime reopenWriter(AccountRuntime old, boolean wasPlaying)
 	{
-		return reopen(old.hash, wasPlaying);
+		return reopen(old.hash, wasPlaying, Collections.emptySet());
 	}
 
-	private AccountRuntime reopen(String hash, boolean wasPlaying)
+	/** @param linked the accounts it was linked with, when another history can have come into its place ({@link #calculateLinked}) */
+	private AccountRuntime reopen(String hash, boolean wasPlaying, Set<String> linked)
 	{
 		try
 		{
@@ -2258,6 +2277,10 @@ public final class V2Runtime implements AutoCloseable
 			b.store.poll();
 			catchUpBeforeOpen(b);
 			engine.rebuild(hash).join();
+			if (!linked.isEmpty())
+			{
+				calculateLinked(hash, linked);
+			}
 			b.attach(engine);
 			publishUpgraded(b);
 			pullAgain(b);
@@ -2810,6 +2833,7 @@ public final class V2Runtime implements AutoCloseable
 			}
 			boolean wasPlaying = a.player != null;
 			stopPlaying(a, options.now());
+			Set<String> linked = engine.journalsOf(hash);
 			Filepath[] before = {null};
 			com.flippingutilities.v2.storage.export.BackupService.Summary[] s = {null};
 			try
@@ -2861,7 +2885,7 @@ public final class V2Runtime implements AutoCloseable
 				{
 					// restored or not (a failed restore puts the old folder back), the account is opened again, still
 					// written here (review N2: no other client can take it meanwhile, only the writer holds account leases)
-					reopenWriter(a, wasPlaying);
+					reopen(hash, wasPlaying, linked);
 				}
 			}
 			cleanUpLater();
@@ -2895,21 +2919,15 @@ public final class V2Runtime implements AutoCloseable
 			Map<String, Long> profit = new HashMap<>();
 			if (!trades.isEmpty())
 			{
-				Map<String, com.flippingutilities.v2.model.TransactionRecord> txs = new LinkedHashMap<>();
-				a.store.loadAll(e ->
+				// (another account's sale can use one of these buys)
+				com.flippingutilities.v2.ledger.LiveTransactions<com.flippingutilities.v2.model.TransactionRecord> txs =
+					new com.flippingutilities.v2.ledger.LiveTransactions<>();
+				for (String journal : engine.journalsOf(hash))
 				{
-					LedgerRecord r = e.getRecord();
-					if (r instanceof com.flippingutilities.v2.model.TransactionRecord)
-					{
-						txs.put(((com.flippingutilities.v2.model.TransactionRecord) r).getId(),
-							(com.flippingutilities.v2.model.TransactionRecord) r);
-					}
-					else if (r instanceof com.flippingutilities.v2.model.VoidRecord)
-					{
-						txs.remove(((com.flippingutilities.v2.model.VoidRecord) r).getTransactionId());
-					}
-				});
-				for (com.flippingutilities.v2.model.TransactionRecord x : txs.values())
+					ledgerStore().loadAll(journal, e -> txs.add(e.getRecord(), e.getRecord() instanceof com.flippingutilities.v2.model.TransactionRecord
+						? (com.flippingutilities.v2.model.TransactionRecord) e.getRecord() : null));
+				}
+				for (com.flippingutilities.v2.model.TransactionRecord x : txs.all())
 				{
 					java.util.Set<String> mine = new java.util.HashSet<>();
 					for (List<com.flippingutilities.v2.model.Leg> legs : java.util.Arrays.asList(x.getInputs(), x.getOutputs()))
@@ -5423,6 +5441,8 @@ public final class V2Runtime implements AutoCloseable
 		String name;
 		long cutover;
 		boolean wasPlaying;
+		/** The accounts whose journals hold something of this one, or the other way round, before its folder went. */
+		Set<String> linked = Collections.emptySet();
 		boolean wasConfirmed;
 		/** When the user did, 0: only 2.0 noted it. */
 		long confirmedByUserAt;
@@ -5533,6 +5553,7 @@ public final class V2Runtime implements AutoCloseable
 			}
 		}
 		r.wasPlaying = a.player != null;
+		r.linked = engine.journalsOf(hash);
 		r.dir = profile.accountsDir().joinSegment(hash);
 		r.aside = profile.accountsDir().joinSegment(hash + REBUILD_ASIDE + options.now());
 		for (int i = 2; r.aside.exists(); i++)
@@ -5791,6 +5812,7 @@ public final class V2Runtime implements AutoCloseable
 				log.debug("choice {} doesn't apply after the rebuild", c, e);
 			}
 		}
+		calculateLinked(r.hash, r.linked);
 		freeze(a);
 		if (reviewed || r.wasConfirmed)
 		{
@@ -5968,7 +5990,7 @@ public final class V2Runtime implements AutoCloseable
 			Replaced.carry(failed, r.dir);
 		}
 		converting.remove(r.hash);
-		reopen(r.hash, r.wasPlaying);
+		reopen(r.hash, r.wasPlaying, r.linked);
 	}
 
 	/**
@@ -7229,7 +7251,7 @@ public final class V2Runtime implements AutoCloseable
 			}
 			accounts.remove(id);
 			forgetCrashedLogins(id);
-			engine.open().join();
+			engine.open().join(); // (calculates those that were linked with it, too)
 			// the account is deleted from here on: what can't go along with it stays, and is never upgraded again
 			if (hasV1 && alsoV1File)
 			{
@@ -7329,6 +7351,25 @@ public final class V2Runtime implements AutoCloseable
 		}
 	}
 
+	/**
+	 * An account's folder went or came back, and with it what of the accounts linked with it is written there (flips of units
+	 * bought on it, {@link LedgerEngine#journalsOf}): their saved figures are of the journals as they were. Ledger thread.
+	 *
+	 * @param before the accounts it was linked with; those it is linked with now are added
+	 */
+	private void calculateLinked(String hash, Set<String> before)
+	{
+		Set<String> linked = new java.util.LinkedHashSet<>(before);
+		linked.addAll(engine.journalsOf(hash));
+		for (String other : linked)
+		{
+			if (!other.equals(hash) && accounts.containsKey(other))
+			{
+				engine.rebuild(other).join();
+			}
+		}
+	}
+
 	/** An account whose folder came back: opened as {@link #start} opens it. */
 	private void openAgain(String hash) throws IOException
 	{
@@ -7339,7 +7380,7 @@ public final class V2Runtime implements AutoCloseable
 		freeze(a);
 		catchUpBeforeOpen(a);
 		a.store.poll();
-		// the whole ledger: groups and transfers name the other accounts too
+		// the whole ledger: groups and transfers name the other accounts too, and those are calculated again with it
 		engine.open().join();
 		a.attach(engine);
 		publishUpgraded(a);
@@ -7461,7 +7502,7 @@ public final class V2Runtime implements AutoCloseable
 	}
 
 	/**
-	 * CSV export of an account open here ({@link com.flippingutilities.v2.storage.export.CsvExporter}), written to
+	 * CSV export of what is an account's own, of one open here ({@link com.flippingutilities.v2.storage.export.CsvExporter}), written to
 	 * {@code out} on the ledger thread after the buffered fills are journaled.
 	 */
 	public CompletableFuture<Integer> exportCsv(String hash, com.flippingutilities.v2.storage.export.CsvExporter.Kind kind,
@@ -7478,7 +7519,8 @@ public final class V2Runtime implements AutoCloseable
 			{
 				a.player.coalescer.flushAll();
 			}
-			return com.flippingutilities.v2.storage.export.CsvExporter.export(a.store, kind, fromMs, toMs, false, extra, out);
+			return com.flippingutilities.v2.storage.export.CsvExporter.export(ledgerStore(), hash, engine.journalsOf(hash), kind, fromMs, toMs,
+				false, extra, out);
 		});
 	}
 
