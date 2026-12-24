@@ -579,15 +579,13 @@ public final class FillCoalescer
 	}
 
 	/**
-	 * The order the last login took for over because its slot looked empty, when the slot shows it after all: an offer nobody saw
-	 * start in front of the client was there at the login, and only came late. Else null.
-	 *
-	 * @param loginAt the last login whose slots were read
+	 * The order a login a moment ago took for over because its slot looked empty, when the slot shows it after all: an offer nobody
+	 * saw start in front of the client was there at the login, and only came late, or at the next login. Else null.
 	 */
-	public TradeRecord endedByLogin(OfferSeen seen, List<TradeRecord> slots, long loginAt) throws IOException
+	public TradeRecord endedByLogin(OfferSeen seen, List<TradeRecord> slots) throws IOException
 	{
 		TradeRecord s = seen.getTrade();
-		if (loginAt <= 0 || seen.getAtMax() < loginAt || seen.getStart() != OfferSeen.Start.RUNNING || seen.placedAt() != null)
+		if (seen.getStart() != OfferSeen.Start.RUNNING || seen.placedAt() != null)
 		{
 			return null;
 		}
@@ -596,7 +594,10 @@ public final class FillCoalescer
 			if (s.getSlot().equals(t.getSlot()) && SameOrder.fits(SameOrder.of(t), SameOrder.of(s)))
 			{
 				TradeRecord now = journaled(t.getId(), t.getItemId()).trade;
-				if (now != null && !now.isDeleted() && unobserved(now) && now.getUpdatedAt() == loginAt && SameOrder.fits(SameOrder.of(now), SameOrder.of(s)))
+				// (ended unseen: updated at the login that found the slot without it)
+				if (now != null && !now.isDeleted() && unobserved(now) && SameOrder.cameLate(now.getUpdatedAt(), seen.getAtMax())
+					&& SameOrder.fits(SameOrder.of(now), SameOrder.of(s))
+					&& after(now, seen, slots, false) == null)
 				{
 					return now;
 				}

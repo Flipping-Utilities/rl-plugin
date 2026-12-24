@@ -1,6 +1,7 @@
 package com.flippingutilities.v2.live;
 
 import com.flippingutilities.v2.model.Quality;
+import com.flippingutilities.v2.model.SameOrder;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TradeState;
 import com.flippingutilities.v2.storage.fills.OfferSeen;
@@ -83,6 +84,7 @@ public final class GeOfferTracker
 	private final TrackedSlot[] slots = new TrackedSlot[8];
 	/** The order an empty event (or the login read) last cleared from each slot, until the slot's next order. */
 	private final TrackedSlot[] cleared = new TrackedSlot[8];
+	private final long[] clearedAt = new long[8];
 	private long sessionStart;
 	private long sessionMs;
 	/** Since when the session is counting time (an offer active while logged in), or null. */
@@ -148,16 +150,18 @@ public final class GeOfferTracker
 				return null;
 			}
 			cleared[i] = t;
+			clearedAt[i] = now;
 			slots[i] = null;
 			dirty = true;
 			return Result.nothing(null);
 		}
 		TrackedSlot gone = cleared[i];
 		cleared[i] = null;
-		if (t == null && gone != null && (gone.sameAs(e) || (!gone.isDone() && gone.continuedBy(e, beforeLogin))))
+		if (t == null && gone != null && SameOrder.cameLate(clearedAt[i], now)
+			&& (gone.sameAs(e) || (!gone.isDone() && gone.continuedBy(e, beforeLogin))))
 		{
 			// the slot was cleared by an empty the game sends around a world hop (or a login read too early), not by a
-			// collect: the order sent again is the same one (a new order would start with nothing filled)
+			// collect: the order sent again is the same one (a new order would start with nothing filled, or comes later)
 			t = gone;
 			slots[i] = gone;
 			dirty = true;
@@ -336,6 +340,7 @@ public final class GeOfferTracker
 			if (emptyNow[i] && slots[i] != null)
 			{
 				cleared[i] = slots[i];
+				clearedAt[i] = clock.getAsLong();
 				slots[i] = null;
 				dropped = true;
 			}

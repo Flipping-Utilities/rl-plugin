@@ -418,8 +418,6 @@ final class AccountRuntime
 		List<SlotSnapshot> loginSlots;
 		long loginSlotsAt;
 		int loginSlotsIndex;
-		/** The last login whose slots ended what they didn't show, 0: none here. */
-		private long slotsReadAt;
 		/** The live tracker's latest state not written yet (no lease yet, or the last write failed), or null. */
 		SessionState live;
 
@@ -714,7 +712,7 @@ final class AccountRuntime
 			TradeRecord open = coalescer.openOrder(offer, elsewhere, waited);
 			if (open == null && !ended)
 			{
-				open = coalescer.endedByLogin(offer, elsewhere, slotsReadAt);
+				open = coalescer.endedByLogin(offer, elsewhere);
 			}
 			if (open != null)
 			{
@@ -792,7 +790,6 @@ final class AccountRuntime
 			}
 			long since = offlineSince();
 			coalescer.reconcileLogin(slots, elsewhere, since > 0 ? since : loginAt, loginAt);
-			slotsReadAt = loginAt;
 		}
 
 		private Map<String, String> aliases;

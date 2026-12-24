@@ -10,7 +10,9 @@ import com.flippingutilities.v2.runtime.GameSim.Order;
 import com.flippingutilities.v2.storage.StoreOptions;
 import com.flippingutilities.v2.storage.fills.OfferSeen;
 import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import net.runelite.api.GameState;
 import net.runelite.api.GrandExchangeOfferState;
@@ -781,6 +783,131 @@ public class SameOrderTest extends RecordingFixture
 			clients.clear();
 			setUpClients();
 		}
+	}
+
+	/** An order with 4 of 10 recorded, by 2.0 or by a 1.x client; two more fill while nobody watches. */
+	private Order runs(int seed, boolean own) throws Exception
+	{
+		if (own)
+		{
+			begin(seed);
+			login();
+			game.place(0, V1_ITEM, false, 10, 90);
+			game.fill(0, 4);
+			rest();
+			logout();
+			now.addAndGet(600_000);
+			game.fill(0, 2);
+			game.place(5, 555, true, 10, 50);
+		}
+		else
+		{
+			runsFrom1x(seed, true);
+		}
+		Order o = game.slots[0];
+		game.slots[0] = null;
+		return o;
+	}
+
+	/**
+	 * An offer whose first event has units, some time after the login that found its slot empty: soon after, it only came late; two
+	 * hours after, the first one had ended on mobile, and this one was placed since and filled at once.
+	 */
+	@Test
+	public void anOfferLongAfterTheLoginIsAnotherOne() throws Exception
+	{
+		for (int i = 0; i < 4; i++)
+		{
+			boolean own = i % 2 == 0;
+			boolean late = i < 2;
+			runs(200 + i, own);
+			login();
+			now.addAndGet(late ? 60_000 : 7_200_000);
+			c.rt.tickNow().join();
+			Order o = new Order(V1_ITEM, false, 10, 90);
+			o.filled = 6;
+			o.spent = 540;
+			game.slots[0] = o;
+			game.send(0);
+			rest();
+			game.fill(0, 4);
+			rest();
+			logout();
+			String what = (own ? "2.0's" : "1.x's") + (late ? ", a minute later" : ", two hours later");
+			assertUnits(what, late ? 10 : 14, V1_ITEM);
+			assertEquals(what, late ? 1 : 2, trades(c, V1_ITEM).size());
+			tearDownClients();
+			clients.clear();
+			setUpClients();
+		}
+	}
+
+	/** Its offer didn't come at all, and the player logs out and in again. */
+	@Test
+	public void anOfferThatComesAtTheNextLogin() throws Exception
+	{
+		for (boolean own : new boolean[]{false, true})
+		{
+			Order o = runs(own ? 204 : 205, own);
+			login();
+			logout();
+			now.addAndGet(20_000);
+			game.slots[0] = o;
+			login();
+			game.fill(0, 4);
+			rest();
+			logout();
+			assertUnits("own " + own, 10, V1_ITEM);
+			assertEquals("own " + own, 1, trades(c, V1_ITEM).size());
+			tearDownClients();
+			clients.clear();
+			setUpClients();
+		}
+	}
+
+	/**
+	 * What filled while logged out did by the login. The last logout can seem later than that (the clock was set back): it says
+	 * nothing then, also when the next fill is recorded together with those.
+	 */
+	@Test
+	public void aLogoutLaterThanTheLoginDatesNoFill() throws Exception
+	{
+		begin(206);
+		login();
+		game.place(0, ITEM, true, 10, 50);
+		game.fill(0, 2);
+		rest();
+		logout();
+		now.addAndGet(-3_600_000);
+		game.fill(0, 5);
+		game.login(name, true);
+		c.rt.read(() -> null).join();
+		long in = now.get();
+		now.addAndGet(1000);
+		game.fill(0, 1);
+		logout();
+		List<FillRecord> fills = fills(ITEM);
+		assertEquals(2, fills.size());
+		assertEquals(6, fills.get(1).getQty());
+		assertTrue("one record, with the fill after the login", fills.get(1).getAtMax() > in);
+		assertTrue("by the login: " + fills.get(1), fills.get(1).getAtMin() <= in);
+	}
+
+	private List<FillRecord> fills(int item) throws Exception
+	{
+		List<FillRecord> out = new ArrayList<>();
+		c.rt.read(() ->
+		{
+			c.rt.profile().account(A).loadItem(item, e ->
+			{
+				if (e.getRecord() instanceof FillRecord)
+				{
+					out.add((FillRecord) e.getRecord());
+				}
+			});
+			return null;
+		}).join();
+		return out;
 	}
 
 	/** The same, and the player leaves before any offer came: the order goes on in 1.x. */

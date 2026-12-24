@@ -391,6 +391,26 @@ public class OtherPcsTest extends RecordingFixture
 		assertUnits("once", 400, ITEM);
 	}
 
+	/** The other PC's order comes late here: a login finds its slot empty, the next one, right after it, shows it. */
+	@Test
+	public void theirOrderComesAtTheNextLogin() throws Exception
+	{
+		start(207);
+		game.slots[5] = new Order(555, true, 10, 50);
+		login();
+		linesComeIn("pc-b-1", 0, 300);
+		answer();
+		assertEquals("not in the GE", TradeState.CANCELLED, trades(c, ITEM).get(0).getState());
+		logout();
+		now.addAndGet(20_000);
+		runs(0, 500);
+		login();
+		answer();
+		logout();
+		assertUnits("once", 500, ITEM);
+		assertEquals(1, trades(c, ITEM).size());
+	}
+
 	/** What moved while logged out keeps the time range it has from the last logout, however long it waits. */
 	@Test
 	public void theWaitDoesntMoveTheFills() throws Exception
