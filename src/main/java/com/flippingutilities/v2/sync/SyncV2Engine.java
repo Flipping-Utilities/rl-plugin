@@ -511,7 +511,7 @@ public class SyncV2Engine
 			helloAgain = false;
 			long before = requests;
 			syncRound(now, news, counts);
-			if (helloAgain || siteWentBack)
+			if (helloAgain || siteWentBack || ledger.schemaInDoubt())
 			{
 				hello = null;
 				again = true;
@@ -808,6 +808,7 @@ public class SyncV2Engine
 				ledger.resendAll();
 			}
 			hello = h;
+			ledger.siteSchema(h.getSchema());
 			if (h.isSeen() && h.getCursor() != null)
 			{
 				learned(h.getCursor());

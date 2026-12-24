@@ -74,7 +74,7 @@ import lombok.extern.slf4j.Slf4j;
  * <li><b>A fill the site has otherwise</b> ({@link #overtaken}): this PC recorded units of an order without knowing what another
  * PC, or itself before a restore, had sent of it. The site's fills stand, and what this PC saw beyond them is one more fill.</li>
  * <li><b>The player's word</b> ({@link LatestEdits}): marks and choices of the site that are older than this PC's, or cut short,
- * don't replace them ({@link #keepLatestEdits}).</li>
+ * don't replace them ({@link #keepLatestEdits}). What the site's format can't hold stays here until it can ({@link #siteSchema}).</li>
  * <li><b>Writer flag</b> goes to the engine ({@link LedgerEngine#setSyncWriter}).</li>
  * <li><b>Dropped derived lines</b> ({@link #dropDerived}): marked dead in the store, then their items are rebuilt.</li>
  * </ul>
@@ -117,8 +117,14 @@ public final class LedgerSync implements SyncLedger
 	private static final String WHOLE = "whole";
 	/** {@code {<trade id>: what this PC had seen of the order}} until the pull is complete ({@link #settleOvertaken}). */
 	static final String OVERTAKEN = "overtaken";
+	/** Lines that wait for a site that reads their format ({@link #needsProducts}). */
+	static final String LATER = "later";
+	/** The site's format when this folder's lines were last looked over for it ({@link #siteSchema}). */
+	static final String SCHEMA = "schema";
 	/** The journal was looked over for marks and choices an older line of the site had replaced ({@link #keepLatestEdits}). */
 	static final String EDITS = "edits";
+	/** The format that knows recipes with several products. */
+	static final int PRODUCTS_SCHEMA = 2;
 	/** Counts of what reconcile and refusals dropped (status, support). */
 	static final String MERGE = "merge";
 	/** Retries of a rejected line: after 30 s, then doubling up to an hour. */
@@ -169,6 +175,14 @@ public final class LedgerSync implements SyncLedger
 	private final Set<String> overtaken = ConcurrentHashMap.newKeySet();
 	/** Accounts whose journals got pulled lines since the last {@link #pullDone}. */
 	private final Set<String> pulledInto = ConcurrentHashMap.newKeySet();
+	/** What the last hello said; 1 again once an answer contradicts it, until the next hello ({@link #oldSiteAnswered}). */
+	private volatile int siteSchema = 1;
+	/** When to ask for another hello because of that, 0: no need. */
+	private volatile long askSchemaAt;
+	/** How often that happened. A site that keeps answering so is left alone until the next start: the lines wait, they aren't given up. */
+	private volatile int schemaDoubts;
+	private static final int SCHEMA_DOUBTS_MAX = 8;
+	private static final long ASK_SCHEMA_FIRST_MS = 30_000;
 	private volatile long adopted;
 	private volatile long skipped;
 	private volatile long dropped;
@@ -193,6 +207,7 @@ public final class LedgerSync implements SyncLedger
 		/** Rejected lines: when each may go again, and how many times it went (positions saved). */
 		final Map<Long, long[]> retry = new HashMap<>();
 		final Set<Long> refused = new HashSet<>();
+		final Set<Long> later = new HashSet<>();
 		final Set<Long> keepSet = new HashSet<>();
 		final Set<Long> keepNot = new HashSet<>();
 		/**
@@ -228,6 +243,7 @@ public final class LedgerSync implements SyncLedger
 		JsonObject section = a.store.state().section(SECTION);
 		readPositions(section, ACKED, s.acked);
 		readPositions(section, REFUSED, s.refused);
+		readPositions(section, LATER, s.later);
 		readPositions(section, KEEP_SET, s.keepSet);
 		readPositions(section, KEEP_NOT, s.keepNot);
 		if (section.has(REPAIRS) && section.get(REPAIRS).isJsonObject())
@@ -305,6 +321,7 @@ public final class LedgerSync implements SyncLedger
 		section.add(ACKED, positions(s.acked));
 		section.add(RETRY, positions(s.retry.keySet()));
 		section.add(REFUSED, positions(s.refused));
+		putOrRemove(section, LATER, s.later);
 		pruneKeep(section, s);
 		putOrRemove(section, KEEP_SET, s.keepSet);
 		putOrRemove(section, KEEP_NOT, s.keepNot);
@@ -620,14 +637,14 @@ public final class LedgerSync implements SyncLedger
 				boolean d = derived(r);
 				if (d != scan.derivedPhase)
 				{
-					if (d && off >= derivedCursor && !s.acked.contains(p) && !s.refused.contains(p))
+					if (d && off >= derivedCursor && !s.acked.contains(p) && !s.refused.contains(p) && !s.later.contains(p))
 					{
 						// derived lines wait for a writer (or to be dropped)
 						s.derivedWaiting = true;
 					}
 					return;
 				}
-				if (done.contains(p) || s.retry.containsKey(p) || s.refused.contains(p)
+				if (done.contains(p) || s.retry.containsKey(p) || s.refused.contains(p) || s.later.contains(p)
 					|| (!d && s.onSite != null && s.onSite.contains(hash(r))))
 				{
 					return;
@@ -644,6 +661,12 @@ public final class LedgerSync implements SyncLedger
 					// made and voided before it went up: it would only be in the way of what came after it. The void goes, in case an
 					// answer was lost and the site has it
 					gone.add(p);
+					return;
+				}
+				if (siteSchema < PRODUCTS_SCHEMA && needsProducts(r))
+				{
+					s.later.add(p);
+					s.dirty = true;
 					return;
 				}
 				if (scan.blocked < 0)
@@ -872,6 +895,37 @@ public final class LedgerSync implements SyncLedger
 		return new Outgoing(hash, LatestEdits.dated(en.getRecord()), en.getPosition(), en.getArrivedAt(), en.getItems());
 	}
 
+	/** A recipe that makes several items: a site of an older format cuts them out of the choice, and refuses its result. */
+	static boolean needsProducts(LedgerRecord r)
+	{
+		return r instanceof DecisionRecord ? products(((DecisionRecord) r).getTree())
+			: r instanceof MovementRecord ? ((MovementRecord) r).getOrigin() == Origin.ENGINE && PRODUCT_LOT.matcher(((MovementRecord) r).getId()).matches()
+			: r instanceof TransactionRecord && products(((TransactionRecord) r).getTree());
+	}
+
+	/** Ids of the lots {@code co} makes ({@code RecipeCatalog}, {@code MigrationBuild}). */
+	private static final java.util.regex.Pattern PRODUCT_LOT = java.util.regex.Pattern.compile(".*\\.co\\d+");
+
+	private static boolean products(com.flippingutilities.v2.model.RecipeNode n)
+	{
+		if (n == null)
+		{
+			return false;
+		}
+		if (!n.getCoProducts().isEmpty())
+		{
+			return true;
+		}
+		for (com.flippingutilities.v2.model.RecipeNode c : n.getChildren())
+		{
+			if (products(c))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
 	/** An account this client may sync now (open, written by this client, not read-only), or null. Ledger thread. */
 	private AccountRuntime writable(String hash) throws IOException
 	{
@@ -1054,6 +1108,20 @@ public final class LedgerSync implements SyncLedger
 			settledVoids++;
 			return;
 		}
+		boolean ofProducts = needsProducts(rec)
+			|| (!s.later.isEmpty() && r.getReason() != null && r.getReason().startsWith("UNKNOWN_REF m:"));
+		if (ofProducts && siteSchema >= PRODUCTS_SCHEMA && "INVALID".equals(code))
+		{
+			oldSiteAnswered(a, r.getReason());
+		}
+		if (ofProducts && siteSchema < PRODUCTS_SCHEMA)
+		{
+			// a recipe with several products, or the sale of one of them: counted here, sent once the site reads their format
+			s.retry.remove(p);
+			s.later.add(p);
+			s.dirty = true;
+			return;
+		}
 		// (IMMUTABLE: the site has the result, so its void still has to go there)
 		long voidedAt = rec instanceof TransactionRecord && derived(rec) && !SyncResult.IMMUTABLE.equals(code) ? ownVoid(hash, a, ((TransactionRecord) rec).getId()) : -1;
 		if (voidedAt >= 0)
@@ -1179,6 +1247,34 @@ public final class LedgerSync implements SyncLedger
 		s.dirty = true;
 	}
 
+	/**
+	 * The hello said the site reads recipes with several products, and this answer is one of a site that doesn't: during a deploy a
+	 * request can still reach the old one. What it cut or refused goes up again after the next hello. Ledger thread.
+	 */
+	private void oldSiteAnswered(AccountRuntime a, String what) throws IOException
+	{
+		if (siteSchema >= PRODUCTS_SCHEMA)
+		{
+			schemaDoubts++;
+			log.info("sync v2: the site said it reads format {}, but answered like an older one ({}); asked again", siteSchema, what);
+			siteSchema = 1;
+			askSchemaAt = schemaDoubts >= SCHEMA_DOUBTS_MAX ? 0 : runtime.options().now() + (ASK_SCHEMA_FIRST_MS << (schemaDoubts - 1));
+		}
+		a.store.state().section(SECTION).remove(SCHEMA);
+		a.store.saveState();
+	}
+
+	@Override
+	public boolean schemaInDoubt()
+	{
+		if (askSchemaAt == 0 || runtime.options().now() < askSchemaAt)
+		{
+			return false;
+		}
+		askSchemaAt = 0;
+		return true;
+	}
+
 	/** Whether a 1.x result says something without its lots: the closing of old stock doesn't (no proceeds, profit 0). */
 	private static boolean hasNumbers(TransactionRecord x)
 	{
@@ -1266,7 +1362,7 @@ public final class LedgerSync implements SyncLedger
 		{
 			return true; // pulled: the site has it
 		}
-		return !runtime.ledgerStore().dead(hash).contains(p) && !s.refused.contains(p);
+		return !runtime.ledgerStore().dead(hash).contains(p) && !s.refused.contains(p) && !s.later.contains(p);
 	}
 
 	private boolean allVoidedHere(String hash, AccountRuntime a, List<String> txIds) throws IOException
@@ -1381,6 +1477,7 @@ public final class LedgerSync implements SyncLedger
 				s.answered.clear();
 				s.retry.clear();
 				s.refused.clear();
+				s.later.clear();
 				s.acctLine = null;
 				s.derivedWaiting = null;
 				section.remove(PUSHED);
@@ -1884,7 +1981,12 @@ public final class LedgerSync implements SyncLedger
 				}
 			}
 			h.siteVoids.clear();
-			return lines(h.edits.overruled());
+			List<LatestEdits.Again> over = h.edits.overruled();
+			if (a.store.state().section(SECTION).has(SCHEMA) && over.stream().anyMatch(x -> needsProducts(x.record)))
+			{
+				oldSiteAnswered(a, "a recipe came back cut");
+			}
+			return lines(over);
 		}).join();
 		if (!voids.isEmpty())
 		{
@@ -1919,6 +2021,81 @@ public final class LedgerSync implements SyncLedger
 			out.add(StoredRecord.of(now, x.items, x.record));
 		}
 		return out;
+	}
+
+	@Override
+	public void siteSchema(int schema)
+	{
+		siteSchema = schemaDoubts >= SCHEMA_DOUBTS_MAX ? 1 : Math.max(1, schema);
+		if (siteSchema < PRODUCTS_SCHEMA)
+		{
+			return;
+		}
+		for (String hash : runtime.read(() -> withoutFlag(SCHEMA)).join())
+		{
+			sendForProducts(hash);
+		}
+	}
+
+	/**
+	 * The site reads recipes with several products now. What waited for that goes up, and so does what an older plugin had sent:
+	 * the choices once more, as edited now (the site has them cut), and the results it refused. Once per folder. Sync thread.
+	 */
+	private void sendForProducts(String hash)
+	{
+		sliced(() ->
+		{
+			AccountRuntime a = writable(hash);
+			return a != null && !hashesOf(hash, a, deadline()).complete;
+		});
+		List<StoredRecord> choices = runtime.read(() ->
+		{
+			AccountRuntime a = writable(hash);
+			if (a == null)
+			{
+				return null;
+			}
+			Acct s = acct(hash, a);
+			JsonObject section = a.store.state().section(SECTION);
+			List<LatestEdits.Again> out = new ArrayList<>();
+			if (!s.later.isEmpty() || cursors(section, PUSHED).size() > 0)
+			{
+				Hashes h = hashesOf(hash, a, Long.MAX_VALUE);
+				for (LatestEdits.Again x : h.edits.choices(LedgerSync::needsProducts))
+				{
+					out.add(new LatestEdits.Again(((DecisionRecord) x.record).toBuilder()
+						.modifiedAt(LatestEdits.changedAt(x.record) + 1).build(), x.items));
+				}
+				Set<Long> results = new HashSet<>(s.refused);
+				results.addAll(s.later);
+				results.addAll(h.ownProducts);
+				Set<Long> dead = runtime.ledgerStore().dead(hash);
+				for (long p : results)
+				{
+					if (!dead.contains(p) && !h.ownChoices.contains(p) && !s.acked.contains(p))
+					{
+						s.retry.put(p, new long[]{0, 0, 1});
+					}
+				}
+				s.refused.clear();
+				s.later.clear();
+				s.repairCount = 0;
+				s.dirty = true;
+				save(a, s);
+			}
+			return lines(out);
+		}).join();
+		if (choices == null)
+		{
+			return;
+		}
+		if (!choices.isEmpty())
+		{
+			runtime.engine().appendImported(hash, choices).join();
+			runtime.engine().settleRemote().join();
+			log.info("sync v2: {}: {} recipes with several products go to osrs.cloud, which reads them now", hash, choices.size());
+		}
+		setFlag(hash, SCHEMA, PRODUCTS_SCHEMA);
 	}
 
 	@Override
@@ -2054,7 +2231,7 @@ public final class LedgerSync implements SyncLedger
 	{
 		JsonObject out = section.deepCopy();
 		for (String key : new String[]{PULL, OVERTAKEN, PUSHED, PUSHED_DERIVED, ACKED, RETRY, REFUSED, KEEP, KEEP_SET, KEEP_NOT, PLAYED_SCAN,
-			REPAIRS, EDITS,
+			REPAIRS, LATER, SCHEMA, EDITS,
 			JournalLedgerStore.DEAD})
 		{
 			out.remove(key);
@@ -2533,6 +2710,10 @@ public final class LedgerSync implements SyncLedger
 					{
 						hh.add(hash(sent)); // it comes back as it was sent
 					}
+					if (needsProducts(r))
+					{
+						(r instanceof DecisionRecord ? hh.ownChoices : hh.ownProducts).add(p);
+					}
 				}
 				if (r instanceof FillRecord && !en.isRemote() && ((FillRecord) r).getQuality() != com.flippingutilities.v2.model.Quality.LEGACY
 					&& (JournalLines.offsetOf(p) >= factCursor || s.retry.containsKey(p) || s.refused.contains(p)))
@@ -2606,6 +2787,9 @@ public final class LedgerSync implements SyncLedger
 		final Map<Long, int[]> severalItems = new HashMap<>();
 		/** Voids the site made, until they were looked at ({@link #keepLatestEdits}). */
 		final List<StoredRecord> siteVoids = new ArrayList<>();
+		/** This PC's choices, and results and lots, of recipes with several products ({@link LedgerSync#needsProducts}). */
+		final Set<Long> ownChoices = new HashSet<>();
+		final Set<Long> ownProducts = new HashSet<>();
 		boolean complete;
 
 		Hashes(AccountStore store)
