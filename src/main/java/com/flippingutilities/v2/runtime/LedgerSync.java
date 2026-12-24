@@ -1205,6 +1205,13 @@ public final class LedgerSync implements SyncLedger
 		}
 		if (isElsewhere(s, rec, r))
 		{
+			if (rec instanceof TradeRecord && ((TradeRecord) rec).isGivenBack())
+			{
+				// another account has it already: that it left this one is no news
+				s.answered.add(p);
+				s.dirty |= s.retry.remove(p) != null;
+				return;
+			}
 			// it goes up once the other account's trades are given back there. No repair, and never given up
 			long[] tried = s.retry.get(p);
 			long attempts = tried == null ? 0 : tried[1];

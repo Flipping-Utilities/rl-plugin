@@ -5619,8 +5619,19 @@ public final class V2Runtime implements AutoCloseable
 				r.kept = v1.get(V1Sync.KEPT);
 				r.remirror = v1.get(V1Sync.REMIRROR);
 				r.lastOffers = v1.get(V1LastOffers.KEY);
+				Map<String, StoredRecord> marks = new HashMap<>();
+				Set<String> gone = new HashSet<>();
 				collect(a, r, dead, (rec, e) ->
 				{
+					if (!all && back == null && rec instanceof TradeRecord && LatestEdits.markedAt((TradeRecord) rec) > 0)
+					{
+						marks.merge(((TradeRecord) rec).getId(), StoredRecord.of(e.getArrivedAt(), e.getItems(), rec),
+							(x, y) -> LatestEdits.markedAt((TradeRecord) x.getRecord()) > LatestEdits.markedAt((TradeRecord) y.getRecord()) ? x : y);
+						if (((TradeRecord) rec).isGivenBack())
+						{
+							gone.add(((TradeRecord) rec).getId());
+						}
+					}
 					if ((rec instanceof DecisionRecord && CarriedChoices.isPlayers((DecisionRecord) rec))
 						|| rec instanceof PolicyRecord
 						|| (rec instanceof GroupRecord && com.flippingutilities.v2.sync.LatentFeatures.GROUPS_READY))
@@ -5639,6 +5650,15 @@ public final class V2Runtime implements AutoCloseable
 						r.facts.add(StoredRecord.of(e.getArrivedAt(), e.getItems(), rec));
 					}
 				});
+				// trades of its file that were given back on another PC: the site can have them under another account by now, and tells
+				// this one nothing any more (before the other facts: what was recorded since counts more)
+				gone.forEach(id -> r.facts.add(0, marks.get(id)));
+				gone.removeIf(id -> !((TradeRecord) marks.get(id).getRecord()).isGivenBack()); // (taken again)
+				if (!gone.isEmpty())
+				{
+					gone.addAll(r.leftOut);
+					r.leftOut = gone;
+				}
 				if (back != null)
 				{
 					r.gaveBack = back.entry(r.gaveBack, r.aside, options.now());

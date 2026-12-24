@@ -3150,7 +3150,8 @@ public class MultiPcSyncTest
 			b.stop();
 			b.restart();
 			later();
-			assertTrue(b.rt.rebuild(wrong, MigrationMode.RECALC, null, null).join());
+			// (without a 1.x file there is nothing to rebuild it from)
+			assertEquals(!how.equals("given back there too"), b.rt.rebuild(wrong, MigrationMode.RECALC, null, null).join());
 			later();
 			hasTheFile(how + ", played on", owner);
 			brandNew();
@@ -6912,6 +6913,10 @@ public class MultiPcSyncTest
 					&& !resultsSent.contains(((VoidRecord) records.get(i).getRecord()).getTransactionId()))
 				{
 					continue; // of a result made and voided before it went up: asked in case an answer was lost
+				}
+				if (records.get(i).getRecord() instanceof TradeRecord && ((TradeRecord) records.get(i).getRecord()).isGivenBack())
+				{
+					continue; // said once more after a rebuild, and another account has the trade by now
 				}
 				if (!x.isAccepted() && !LEASE_CODES.contains(x.code()))
 				{
