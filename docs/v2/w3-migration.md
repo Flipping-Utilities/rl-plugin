@@ -297,11 +297,35 @@ read). Files that belong to another account, `accountwide.json`, backups and "(e
 - **`unclaim(hash)`** takes it back, whoever gave it: the user or the automatic match. The account gets the folder it had before
   (`<hash>.before-claim-<ms>`, never cleaned up), with everything recorded since the claim. The file gets its old name back and
   waits again; it is written from its copy when it was compressed meanwhile. A trade the file has is the file's: 1.x's trades
-  since the claim are in it. With sync on, the trades that came from the file are deleted on the site.
-  `Claimable.getNotOf()` names the accounts a file was taken from, so a match doesn't choose them again.
+  since the claim are in it. `Claimable.getNotOf()` names the accounts a file was taken from, so a match doesn't choose them
+  again.
+- **What an undo does to the user's own changes.** Choices and trades recorded since the claim stay with the account. What the user
+  changed on the file's own trades (a price, a sale taken as a gift) goes with the claimed history, whose folder is kept
+  30 days. A sale of units the file bought stays, and is a sale without a buy again.
+- **Once osrs.cloud may have something of the file, it can't be taken back.** The site keeps a trade with its account; a deletion
+  there would be the user's own, for good, and the right account's copy would be refused too. `claimStays(hash)` gives the
+  sentence to show, or null, and `unclaim` looks again and refuses with the same one, changing nothing. "May have" is a mark in
+  the claim (`Claims.THERE`), set before the first line of the account but its plain record goes into a push, whatever becomes of
+  that push (`LedgerSync.slice`, in the same ledger task: an undo runs on that thread too); when a pull brings a 1.x trade this PC
+  has already (another PC sent the file); and at the claim when the site had sent the file's trades before. A rebuild and a
+  restore keep it, and signing out doesn't clear it. So with sync on, a claim can be undone for the few seconds until the first round,
+  and with sync off for as long as nothing was sent. Moving a file between two accounts on the site comes later.
 - **A stop in between** leaves the account as before the claim, or claimed. `unclaim` keeps `being-unclaimed.json` in the
   folder it takes away until it is done; a start that finds it puts the claim back whole.
-- **A restore** changes the history, not whose file it is: the claim stays, and can be undone.
+- **A restore** changes the history, not whose file it is: the claim stays, and can be undone as before.
+
+### A damaged 1.x file
+
+A power cut can leave the 1.x file cut off or full of zeros. 1.x starts from its own `<name>.backup.json` then, and 2.0 does the
+same (`V1BackupFile.insteadOf`): when the file can be read byte by byte but isn't a 1.x file any more, and its backup is one.
+
+- The backup becomes the copy that stands in (`.1x/<hash>.json.gz`, storage.md "The 1.x file, compressed"), as if 1.x had
+  started the damaged file since. So nothing the file lacks counts as deleted, a rebuild reads the backup, and what 1.x saves into the
+  file later is imported. Both files stay where they are.
+- The review says "Its backup from <date> was loaded instead" (`migration.fromBackup`): what 1.x recorded after that date was only in the
+  damaged file.
+- No backup, or a damaged one: the upgrade fails and says so, as before. A file another program holds open isn't damaged: it is tried again.
+- A damaged file under an old name can't be claimed as it is. The message says which file to rename.
 
 ## 4. Keeping the sidebar fast on a converted account
 
