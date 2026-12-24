@@ -200,6 +200,19 @@ final class EngineState
 		answersSeen = 0;
 	}
 
+	/**
+	 * Before a choice of an account: one that was deleted meanwhile (an answer taken back later) gets no folder for it, or its
+	 * history couldn't come back.
+	 */
+	void requireHere(String account)
+	{
+		if (!store.takesChoices(account))
+		{
+			throw new LedgerException(store.isAway(account) ? "the history of its account is being made again, try again in a moment"
+				: "its account isn't here any more, bring it back first");
+		}
+	}
+
 	/** Before a command that journals: a read-only engine asks the gate (which may make this client the writer). */
 	void ensureWritable() throws IOException
 	{

@@ -116,7 +116,7 @@ public final class ItemScenes extends MultiClientFixture implements LedgerSideba
 	}
 
 	/** An upgraded account that never traded. */
-	private void account(String name, String hash) throws IOException
+	void account(String name, String hash) throws IOException
 	{
 		Path from = root.resolve(seed(Long.parseLong(hash), 1, hash) + ".json");
 		JsonObject file = new JsonParser().parse(new String(Files.readAllBytes(from), StandardCharsets.UTF_8)).getAsJsonObject();

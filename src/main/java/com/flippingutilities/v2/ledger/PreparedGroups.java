@@ -261,6 +261,7 @@ final class PreparedGroups
 	private boolean setUp(LedgerEngine.Group g)
 	{
 		assert state.onLedgerThread() : EngineState.LEDGER_THREAD_ONLY;
+		state.requireHere(g.account);
 		Set<String> accts = accountsOf(g);
 		Set<Integer> items = new TreeSet<>();
 		boolean anyWide = false;
@@ -409,6 +410,7 @@ final class PreparedGroups
 	private void commitNeutral(LedgerEngine.Group g) throws IOException
 	{
 		assert state.onLedgerThread() : EngineState.LEDGER_THREAD_ONLY;
+		state.requireHere(g.account);
 		long at = state.now();
 		List<StoredRecord> lines = new ArrayList<>();
 		for (LedgerRecord r : g.records)
