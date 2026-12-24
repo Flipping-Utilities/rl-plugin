@@ -297,6 +297,8 @@ public final class Detectors
 		List<String> parts = new ArrayList<>();
 		List<String> bought = new ArrayList<>();
 		boolean costKnown = true;
+		// whole batches there is enough for
+		long made = batches;
 		long staleSince = Long.MAX_VALUE;
 		int staleItem = 0;
 		for (Component c : t.getComponents())
@@ -319,6 +321,7 @@ public final class Detectors
 			else
 			{
 				costKnown = false;
+				made = Math.min(made, fifo[0] / c.getQty());
 			}
 			claims.add(new Suggestion.Claim(account, c.getItemId(), need, null));
 			parts.add(shortName(c.getItemId()));
@@ -337,7 +340,10 @@ public final class Detectors
 		}
 		long unitCost = before + com.flippingutilities.v2.model.Shares.share(cost - before, 0, qty - (batches - 1) * t.getMakes(),
 			t.getMakes());
-		Long newProfit = costKnown ? proceeds - tax - unitCost : null;
+		// enough for some of the batches: the ledger counts those, and not the rest
+		long counted = costKnown ? qty : made * t.getMakes();
+		Long newProfit = counted == 0 ? null : costKnown ? Long.valueOf(proceeds - tax - unitCost)
+			: Long.valueOf(netOf(runs, counted) - costOf(account, t, inputs, at, made));
 		Long current = old ? currentProfit(runs) : null;
 		Long effect = newProfit == null ? null : old ? (current == null ? null : newProfit - current) : newProfit;
 		String key = SuggestionRecord.key(det, item, Collections.singletonList(tradeId));
@@ -359,7 +365,9 @@ public final class Detectors
 		{
 			// the inputs in Flip stock don't cover the batch: the recipe's profit would be unknown (review M19)
 			confidence = Confidence.LIKELY;
-			saw.append(" But there aren't enough of them left in Flip stock to make it, so its cost isn't known.");
+			saw.append(counted == 0 ? " But there aren't enough of them left in Flip stock to make it, so its cost isn't known."
+				: " But what is left of them in Flip stock is enough for " + UiFormat.qty(counted) + " of the " + UiFormat.qty(qty)
+					+ ". The profit is of those; the cost of the rest isn't known.");
 		}
 		if (staleItem != 0)
 		{
@@ -368,7 +376,7 @@ public final class Detectors
 			saw.append(" But older ").append(names.apply(staleItem)).append(" (from ").append(UiFormat.duration(at - staleSince))
 				.append(" before) are still in Flip stock and would be used first; sort out what's held a long time first.");
 		}
-		Choice accept = Choice.builder().id(Det.RECIPE).label(guess)
+		Choice accept = Choice.builder().id(Det.RECIPE).label(guess).effect(counted == 0 ? null : part(counted, qty))
 			.profitDelta(effect).account(account).records(recs)
 			.items(itemsOf(item, t)).build();
 		Suggestion.SuggestionBuilder b = base(det, item, at)
@@ -383,6 +391,36 @@ public final class Detectors
 		b.choice(old ? leave(account, item, det, "It was a regular flip", "keeps the profit as it is") : leave(account, item, det));
 		return b.record(record(det, key, account, item, tradeId, null, effect, confidence, runs.get(0).sale.legacy(), at,
 			(DecisionRecord) recs.get(0))).build();
+	}
+
+	/** What the first {@code units} of a sale brought in, after tax. */
+	private static long netOf(List<ItemFacts.Run> runs, long units)
+	{
+		long out = 0;
+		for (ItemFacts.Run r : runs)
+		{
+			long n = Math.min(units, r.qty());
+			ItemFacts.Run part = new ItemFacts.Run(r.sale, r.from, r.from + n, r.tx);
+			out += part.proceeds() - part.tax();
+			units -= n;
+		}
+		return out;
+	}
+
+	/** What whole batches cost that there are enough ingredients for: this product's share, where a batch makes other items too. */
+	private static long costOf(String account, Template t, Map<Integer, ItemFacts> inputs, long at, long batches)
+	{
+		long cost = Math.multiplyExact(t.getOtherCost(), batches);
+		for (Component c : t.getComponents())
+		{
+			cost = Math.addExact(cost, inputs.get(c.getItemId()).fifoAt(account, at, Math.multiplyExact(c.getQty(), batches))[1]);
+		}
+		long total = t.getWeight();
+		for (com.flippingutilities.v2.ledger.RecipeCatalog.CoProduct co : t.getCoProducts())
+		{
+			total = Math.addExact(total, co.getWeight());
+		}
+		return t.getCoProducts().isEmpty() ? cost : com.flippingutilities.v2.model.Shares.share(cost, 0, t.getWeight(), total);
 	}
 
 	private static int[] itemsOf(int item, Template t)

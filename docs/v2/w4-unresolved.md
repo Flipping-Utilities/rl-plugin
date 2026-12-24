@@ -68,6 +68,8 @@ Each sale is claimed by the first detector that explains it, so later detectors 
    least 0.5, closest to 1, ties go to more inputs; a recipe whose integer batch fits in the sale wins first). Guess: a
    `recipe` decision from the catalog template: sure, or likely when the engine's FIFO would use stock older than the
    7-day window (see below).
+   Where Flip stock has enough for only some of the batches, the guess is likely, says for how many units, and its figure is
+   the profit of those (`Detectors.costOf`): what the ledger books, the rest being without a cost.
    A multi-output recipe (a set break, a dismantle) makes the sold item and the other outputs as co-products (records.md
    §6.3), splitting the batch cost by the outputs' latest wiki prices, rounded to 8 steps per doubling (`PriceBuckets`,
    within ±4.5%), or by units when one has no price; coins are `otherCost`. The rounding keeps a guess's estimate (and

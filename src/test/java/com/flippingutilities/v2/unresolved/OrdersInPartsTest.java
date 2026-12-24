@@ -225,6 +225,42 @@ public class OrdersInPartsTest
 		assertEquals("one at a time", decant(4, 3), decant(4, 1, 1, 1));
 	}
 
+	/** Too few ingredients for all of it: the question says for how many there are enough, and its figure is what the answer books. */
+	@Test
+	public void aDecantWithTooFewIngredients()
+	{
+		for (long[] parts : new long[][]{{75}, {10, 13, 20, 32}, {30, 45}, {74, 1}})
+		{
+			int partly = 0;
+			for (long bought = 1; bought <= 100; bought++)
+			{
+				UnresolvedKit k = new UnresolvedKit();
+				k.buy(A, 6687, 25, 5_500L, T - H);
+				k.sell(A, 6687, 25, 5_600L, T - H + 1); // (an older lot, used up)
+				k.buy(A, 6687, (bought + 1) / 2, 6_000L, T);
+				k.buy(A, 6687, bought / 2 + 1, 6_300L, T + 1000);
+				order(k, "sale", 6685, false, 9_000L, T + 5 * H, parts);
+				k.scan();
+				List<Suggestion> asked = k.service.view().getSuggestions();
+				if (asked.isEmpty() || !asked.get(0).getDetector().equals(Det.DECANT))
+				{
+					continue; // too few to guess it
+				}
+				Suggestion s = asked.get(0);
+				String what = bought + " bought, " + s.getWhatWeSaw();
+				long before = k.engine.totals(0, Long.MAX_VALUE, null).join().getTotal().getProfit();
+				long batches = Math.min(25, (bought + 1) / 4); // one more than bought says, over the two lots
+				partly += batches < 25 ? 1 : 0;
+				assertEquals(what, batches < 25, s.getWhatWeSaw().endsWith("enough for " + 3 * batches
+					+ " of the 75. The profit is of those; the cost of the rest isn't known."));
+				assertEquals(what, batches < 25 ? "covers " + 3 * batches + " of 75" : null, s.guess().getEffect());
+				k.service.accept(s.getKey(), s.getGuessChoice(), null, false, false);
+				assertEquals(what, Long.valueOf(k.engine.totals(0, Long.MAX_VALUE, null).join().getTotal().getProfit() - before), s.getRecord().getGp());
+			}
+			assertTrue("some with too few: " + partly, partly > 5);
+		}
+	}
+
 	/** Answered while it sells: what sells after the answer is asked about too, whatever the answer was. */
 	@Test
 	public void whatSellsAfterTheAnswerIsAskedAbout()
