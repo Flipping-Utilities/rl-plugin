@@ -298,7 +298,7 @@ public class WaitingBuyTest extends RecordingFixture
 		game.place(1, ITEM, false, 10, SELL);
 		game.fill(1, 3);
 		now.addAndGet(3_700_000);
-		c.rt.tickNow().join();
+		c.rt.syncNow().join();
 		assertUnits("the first 3", 13, ITEM);
 		game.fill(1, 2);
 		c.rt.read(() -> null).join();
