@@ -470,14 +470,15 @@ public class OtherPcsTest extends RecordingFixture
 
 	/**
 	 * A 1.x client found the order running and recorded nothing of it. It was over when 2.0 looked, and that look waited: the
-	 * client stopped before the other PCs answered. The next session says nothing about what was known then (seed 90083).
+	 * client stopped before the other PCs answered, or a minute passed. Neither the next session nor that minute says anything about
+	 * what was known then (seed 90083).
 	 */
 	@Test
-	public void whatA1xClientFoundRunningIsKnownAfterTheClientStoppedToo() throws Exception
+	public void whatA1xClientFoundRunningIsKnownAfterTheWaitToo() throws Exception
 	{
-		for (boolean crash : new boolean[]{false, true})
+		for (String meanwhile : new String[]{"closed", "crashed", "a minute"})
 		{
-			start(crash ? 83 : 84);
+			start(83 + meanwhile.length());
 			game.place(0, ITEM, true, 10, 50);
 			game.fill(0, 4);
 			V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
@@ -489,24 +490,31 @@ public class OtherPcsTest extends RecordingFixture
 			now.addAndGet(600_000);
 			game.fill(0, 6);
 			login();
-			game.close();
-			if (crash)
+			now.addAndGet(60_000);
+			if (meanwhile.equals("a minute"))
 			{
-				crash(c);
+				c.rt.tickNow().join();
 			}
 			else
 			{
-				close(c);
+				game.close();
+				if (meanwhile.equals("crashed"))
+				{
+					crash(c);
+				}
+				else
+				{
+					close(c);
+				}
+				c = client();
+				sync(c);
+				plugIn(c);
+				login();
 			}
-			now.addAndGet(60_000);
-			c = client();
-			sync(c);
-			plugIn(c);
-			login();
 			assertUnits("waits", 0, ITEM);
 			answer();
 			logout();
-			assertUnits("it was seen running", 10, ITEM);
+			assertUnits(meanwhile + ": it was seen running", 10, ITEM);
 			assertEquals(1, trades(c, ITEM).size());
 			tearDownClients();
 			clients.clear();
