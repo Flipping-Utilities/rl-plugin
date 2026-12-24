@@ -50,6 +50,7 @@ import com.flippingutilities.v2.storage.v1.V1Files;
 import com.flippingutilities.v2.storage.v1.V1Source;
 import com.flippingutilities.v2.storage.v1.V1Sync;
 import com.google.gson.Gson;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import java.io.IOException;
 import java.io.PrintWriter;
@@ -6488,6 +6489,8 @@ public final class V2Runtime implements AutoCloseable
 		JsonObject undoing = c.deepCopy();
 		undoing.addProperty("linked", linked);
 		undoing.addProperty("compressed", compressed);
+		// orders its own file has under other ids: only the claimed history knows those of orders placed since
+		JsonElement orderIds = !copy || a.store.state().v1() == null ? null : a.store.state().v1().get(V1Sync.ALIASES);
 		try
 		{
 			stopPlaying(a, options.now());
@@ -6562,6 +6565,11 @@ public final class V2Runtime implements AutoCloseable
 		giveBack(hash, claimed, linked, copy, compressed);
 		Carry carry = b ->
 		{
+			if (orderIds != null && b.store.state().v1() != null)
+			{
+				b.store.state().v1().add(V1Sync.ALIASES, orderIds);
+				b.store.saveState();
+			}
 			carryFacts(b, facts);
 			for (LedgerRecord x : choices)
 			{
@@ -7719,7 +7727,7 @@ public final class V2Runtime implements AutoCloseable
 	/** An account whose folder came back: opened as {@link #start} opens it. */
 	private void openAgain(String hash) throws IOException
 	{
-		openAgain(hash, a -> { });
+		openAgain(hash, null);
 	}
 
 	/** What an account that opens gets before it records anything: what it knew of an order counts for the order's next units. */
@@ -7728,6 +7736,7 @@ public final class V2Runtime implements AutoCloseable
 		void into(AccountRuntime a) throws IOException;
 	}
 
+	/** @param carry what the account gets before its 1.x file is read: an order both have is one then. Null: nothing */
 	private void openAgain(String hash, Carry carry) throws IOException
 	{
 		profile.closeAccount(hash);
@@ -7735,12 +7744,19 @@ public final class V2Runtime implements AutoCloseable
 		accounts.put(hash, a);
 		a.takeWriterLease();
 		freeze(a);
-		catchUpBeforeOpen(a);
+		if (carry == null)
+		{
+			catchUpBeforeOpen(a);
+		}
 		a.store.poll();
 		// the whole ledger: groups and transfers name the other accounts too
 		engine.open().join();
 		a.attach(engine);
-		carry.into(a);
+		if (carry != null)
+		{
+			carry.into(a);
+			catchUp(a);
+		}
 		publishUpgraded(a);
 		pullAgain(a); // what the site got since it was set aside
 		if (hash.equals(loggedIn))
