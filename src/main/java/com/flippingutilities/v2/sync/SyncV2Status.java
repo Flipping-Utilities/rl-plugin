@@ -77,6 +77,8 @@ public class SyncV2Status
 		OTHER_USER,
 		/** The player removed it on the site: nothing of it is synced here until it is allowed there again. */
 		REMOVED,
+		/** The site had it and doesn't know it any more: nothing of it is synced here until it is sent again ({@link SyncV2Engine#sendAgain}). */
+		VANISHED,
 		/** Its history is being pulled (again) before this PC may write it. */
 		CATCHING_UP,
 		/** Not on the site yet: its account record goes first. */

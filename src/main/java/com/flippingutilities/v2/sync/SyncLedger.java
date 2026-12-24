@@ -93,6 +93,17 @@ public interface SyncLedger
 	{
 	}
 
+	/** Those of {@link #removedAccounts} that the site just doesn't know any more (status). */
+	default Set<String> vanishedAccounts()
+	{
+		return java.util.Collections.emptySet();
+	}
+
+	/** The site doesn't know this account. It never did, as long as its record hasn't gone up; or it was deleted there. */
+	default void notRegistered(String account)
+	{
+	}
+
 	/** Lines the site refused for good (never sent again): they don't reach the site (status). */
 	default int refusedForGood()
 	{

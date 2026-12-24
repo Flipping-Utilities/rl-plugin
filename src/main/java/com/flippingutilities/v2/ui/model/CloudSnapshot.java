@@ -79,6 +79,9 @@ public class CloudSnapshot
 	/** Accounts the player removed on the site: they aren't synced until they are allowed there again. */
 	@Builder.Default
 	List<String> removedAccounts = Collections.emptyList();
+	/** Accounts that were on the site and aren't any more, for whatever reason: they aren't synced until they are sent again. */
+	@Builder.Default
+	List<String> vanishedAccounts = Collections.emptyList();
 	boolean syncTrades;
 	/** The player switched it off: signing in leaves it off. */
 	boolean tradesTurnedOff;

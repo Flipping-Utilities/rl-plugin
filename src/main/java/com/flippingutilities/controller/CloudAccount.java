@@ -99,7 +99,7 @@ final class CloudAccount implements CloudSource
 		if (s != null)
 		{
 			b.syncedAt(s.getSyncedAt()).nextAt(s.getNextAttemptAt()).othersAccounts(accounts(s, SyncV2Status.AccountState.OTHER_USER))
-				.removedAccounts(accounts(s, SyncV2Status.AccountState.REMOVED));
+				.removedAccounts(accounts(s, SyncV2Status.AccountState.REMOVED)).vanishedAccounts(accounts(s, SyncV2Status.AccountState.VANISHED));
 		}
 	}
 

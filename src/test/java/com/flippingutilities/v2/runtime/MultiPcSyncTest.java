@@ -618,6 +618,138 @@ public class MultiPcSyncTest
 		folderSuffix = suffix;
 	}
 
+	/**
+	 * Played and synced here, then deleted from the site's database by hand: no PC puts it back by itself, whatever happens to it here,
+	 * and the other accounts sync on.
+	 */
+	@Test
+	public void anAccountDeletedOnTheSiteByHand() throws Exception
+	{
+		Assume.assumeTrue("the test server can't delete", isFake());
+		Pc a = pc("A");
+		String gone = h("3175"), kept = h("3176");
+		String name = a.seedFuzz(375, 30, gone), other = a.seedFuzz(376, 30, kept);
+		a.start();
+		a.awaitUpgraded(name);
+		a.awaitUpgraded(other);
+		a.login(gone, name);
+		a.flip(gone, 561, 100, 120, 130);
+		settle();
+		Pc b = pc("B");
+		b.start();
+		settle();
+		check("both are there");
+		fake().delete(user, gone);
+		assertEquals(Set.of(kept), siteState().accounts);
+		for (int i = 0; i < 4; i++)
+		{
+			a.flip(gone, 561, 100, 120, 130);
+			settle();
+			site.advance(24 * 3_600_000L);
+		}
+		assertEquals("played on", Set.of(kept), siteState().accounts);
+		a.logout(gone);
+		a.login(gone, name + "2");
+		settle();
+		assertEquals("renamed", Set.of(kept), siteState().accounts);
+		a.stop();
+		a.restart();
+		settle();
+		site.advance(24 * 3_600_000L);
+		a.login(gone, name + "2");
+		a.flip(gone, 561, 100, 120, 130);
+		settle();
+		assertEquals("restarted", Set.of(kept), siteState().accounts);
+		a.logout(gone);
+		a.login(kept, other);
+		a.flip(kept, 561, 100, 120, 130);
+		String last = a.lastTrade;
+		settle();
+		assertTrue("the other one syncs on", siteState().fills.containsKey(last));
+		assertEquals(Set.of(kept), siteState().accounts);
+		assertEquals(com.flippingutilities.v2.sync.SyncV2Status.AccountState.VANISHED, a.engine.status().getAccounts().get(gone));
+		a.engine.sendAgain(gone);
+		settle();
+		site.advance(LEASE_OVER_MS);
+		settle();
+		assertEquals(Set.of(gone, kept), siteState().accounts);
+		refusals.clear(); // the first push after it was deleted
+		check("sent again");
+		sameOnANewPc("a new PC", a, gone);
+		// a rebuild, with its pull from the start, doesn't put it back either
+		fake().delete(user, gone);
+		a.logout(kept);
+		a.login(gone, name + "2");
+		a.flip(gone, 561, 100, 120, 130);
+		settle();
+		assertTrue(a.rt.rebuild(gone, MigrationMode.RECALC, null, null).join());
+		settle();
+		site.advance(24 * 3_600_000L);
+		settle();
+		assertEquals("rebuilt", Set.of(kept), siteState().accounts);
+	}
+
+	/**
+	 * The site lost its data, which isn't a delete: everything goes up again. Also when the session that heard of it sent nothing, and for
+	 * an account that wasn't open then.
+	 */
+	@Test
+	public void theSiteLostItsData() throws Exception
+	{
+		Assume.assumeTrue("the test server can't forget", isFake());
+		String suffix = folderSuffix;
+		for (String how : new String[]{"at once", "the first session sends nothing", "one account isn't open"})
+		{
+			folderSuffix = String.valueOf(folderRun++);
+			String x = h(NEW_FOLDER), y = h("8" + NEW_FOLDER + folderSuffix);
+			Pc a = pc("A");
+			String name = a.seedFuzz(2_400 + folderRun, 25, x), other = a.seedFuzz(2_450 + folderRun, 25, y);
+			a.start();
+			a.awaitUpgraded(name);
+			a.awaitUpgraded(other);
+			a.login(x, name);
+			a.flip(x, 4151, 1, 1_500, 1_560);
+			settle();
+			check(how);
+			a.stop();
+			fake().forget(user);
+			a.net.failPushes = how.contains("sends nothing");
+			a.restart();
+			settle();
+			if (how.contains("sends nothing"))
+			{
+				assertEquals(Set.of(), siteState().accounts);
+				a.stop();
+				a.net.failPushes = false;
+				a.restart();
+				settle();
+			}
+			if (how.contains("isn't open"))
+			{
+				// as if it had been away (a rebuild, a restore) while the others were put back: it still says that the site has it
+				fake().delete(user, y);
+				a.rt.read(() -> a.rt.accountRuntime(y).store.state().section(LedgerSync.SECTION)).join().addProperty(LedgerSync.REGISTERED, true);
+				a.logout(x);
+				a.login(y, other);
+				a.flip(y, 4151, 1, 1_500, 1_560);
+				settle();
+				a.logout(y);
+				refusals.clear(); // the first push heard of it
+			}
+			a.login(x, name);
+			a.flip(x, 4151, 1, 1_500, 1_560);
+			for (int i = 0; i < 3; i++)
+			{
+				settle();
+				site.advance(3_600_000);
+			}
+			assertEquals(how, Set.of(x, y), siteState().accounts);
+			check(how + ", all of it is back");
+			startOver();
+		}
+		folderSuffix = suffix;
+	}
+
 	/** "Send again": nothing waits for the daily try, and of an account the site has already nothing counts twice. */
 	@Test
 	public void everythingIsSentAgain() throws Exception

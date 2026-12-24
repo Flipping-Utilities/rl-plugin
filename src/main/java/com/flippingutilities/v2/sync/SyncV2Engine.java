@@ -652,13 +652,15 @@ public class SyncV2Engine
 		Set<String> foreign = foreign();
 		all.addAll(foreign);
 		Set<String> removed = ledger.removedAccounts();
+		Set<String> vanished = ledger.vanishedAccounts();
 		Set<String> merging = ledger.unreconciled();
 		Set<String> stopped = ledger.repairsStopped();
 		all.addAll(stopped);
 		for (String a : all)
 		{
 			LeaseState s = leases.get(a);
-			out.put(a, removed.contains(a) ? SyncV2Status.AccountState.REMOVED
+			out.put(a, vanished.contains(a) ? SyncV2Status.AccountState.VANISHED
+				: removed.contains(a) ? SyncV2Status.AccountState.REMOVED
 				: foreign.contains(a) ? SyncV2Status.AccountState.OTHER_USER
 				: stopped.contains(a) ? SyncV2Status.AccountState.REPAIRS_STOPPED
 				: held != null && held.containsKey(a) ? SyncV2Status.AccountState.CATCHING_UP
@@ -811,6 +813,7 @@ public class SyncV2Engine
 				log.info("sync v2: the site had less than this client saw (rev {}, now {}), sending everything again",
 					known, h.getCursor());
 				siteWentBack = false;
+				ledger.resendAll(); // before the cursor: cut off in between, the next start is told again
 				saveCursor(0);
 				known = 0;
 				held.clear();
@@ -821,7 +824,6 @@ public class SyncV2Engine
 					unreadable = null;
 					host.saveUnreadable(game, null);
 				}
-				ledger.resendAll();
 			}
 			hello = h;
 			ledger.siteSchema(h.getSchema());
@@ -1233,6 +1235,10 @@ public class SyncV2Engine
 			if (e.isRemoved())
 			{
 				ledger.removedThere(account);
+			}
+			else
+			{
+				ledger.notRegistered(account); // (records go up in this thread too: the answer is no older than the mark)
 			}
 			// the ledger has not pushed the account record yet: follower until it has
 			log.debug("sync v2: {} is not registered on the site yet", account);

@@ -105,6 +105,8 @@ public final class LedgerSync implements SyncLedger
 	static final String REGISTERED = "registered";
 	/** The player removed the account on the site: only its acct record is sent, now and then, until the site takes that ({@link #removed}). */
 	static final String REMOVED = "removedThere";
+	/** The site had the account and doesn't know it any more: not even its acct record is sent ({@link #vanished}). */
+	static final String VANISHED = "vanishedThere";
 	/** The first complete pull of the account was compared with this PC's own upgrade ({@link #reconcile}). */
 	static final String RECONCILED = "reconciled";
 	/**
@@ -168,6 +170,10 @@ public final class LedgerSync implements SyncLedger
 	private final Set<String> foreign = ConcurrentHashMap.newKeySet();
 	/** Accounts the player removed on the site ({@link #REMOVED}). */
 	private final Set<String> removed = ConcurrentHashMap.newKeySet();
+	/** Those of them that somebody deleted on the site by hand ({@link #VANISHED}): it would take their acct record as a new account's. */
+	private final Set<String> vanished = ConcurrentHashMap.newKeySet();
+	/** The site lost data in this session: an account it doesn't know goes up again. */
+	private volatile boolean siteLostData;
 	/** Accounts not reconciled yet (they wait for a complete pull). */
 	private final Set<String> unreconciled = ConcurrentHashMap.newKeySet();
 	/** Accounts this PC plays ({@link #playedHere}; only ever added). */
@@ -293,6 +299,10 @@ public final class LedgerSync implements SyncLedger
 		if (section.has(REMOVED))
 		{
 			removed.add(hash);
+		}
+		if (section.has(VANISHED))
+		{
+			vanished.add(hash);
 		}
 		if (section.has(OVERTAKEN))
 		{
@@ -826,6 +836,10 @@ public final class LedgerSync implements SyncLedger
 	private void registerFirst(String hash, AccountRuntime a, Acct s, Set<Long> fly, long now, int max, List<Outgoing> out)
 		throws IOException
 	{
+		if (vanished.contains(hash))
+		{
+			return;
+		}
 		if (s.acctLine == null || s.acctLine < 0 && runtime.engine().account(hash).join() != null) // it got one since
 		{
 			s.acctLine = findAcctLine(hash, a);
@@ -925,9 +939,11 @@ public final class LedgerSync implements SyncLedger
 		{
 			section.addProperty(REGISTERED, true);
 			section.remove(REMOVED);
+			section.remove(VANISHED);
 			a.store.saveState();
 		}
 		foreign.remove(a.hash);
+		vanished.remove(a.hash);
 		if (removed.remove(a.hash))
 		{
 			log.info("sync v2: account {} is allowed on osrs.cloud again: everything that waited goes up", a.hash);
@@ -946,6 +962,46 @@ public final class LedgerSync implements SyncLedger
 			acct(hash, a).acctLine = null;
 			a.store.saveState();
 		}
+	}
+
+	/**
+	 * The site answered that it doesn't know an account it had. After it lost data everything goes up again. Otherwise somebody deleted the
+	 * account there, and it stays away until the player asks for it ({@link #resend(String)}). Ledger thread.
+	 */
+	private void notThere(String hash, AccountRuntime a) throws IOException
+	{
+		if (siteLostData)
+		{
+			resend(hash, a); // it wasn't open when the others were put back
+			return;
+		}
+		if (vanished.add(hash))
+		{
+			log.warn("sync v2: account {} isn't on osrs.cloud any more; nothing of it is sent until the player asks for it", hash);
+			a.store.state().section(SECTION).addProperty(VANISHED, true);
+			a.store.saveState();
+		}
+		setRemoved(hash, a);
+	}
+
+	@Override
+	public void notRegistered(String account)
+	{
+		runtime.read(() ->
+		{
+			AccountRuntime a = writable(account);
+			if (a != null && registered(a.store.state().section(SECTION)))
+			{
+				notThere(account, a);
+			}
+			return null;
+		}).join();
+	}
+
+	@Override
+	public Set<String> vanishedAccounts()
+	{
+		return new HashSet<>(vanished);
 	}
 
 	@Override
@@ -1096,6 +1152,17 @@ public final class LedgerSync implements SyncLedger
 		{
 			long now = runtime.options().now();
 			Map<String, AccountRuntime> touched = new LinkedHashMap<>();
+			// (not those this very push registered)
+			Set<String> had = new HashSet<>();
+			Set<String> notThere = new TreeSet<>();
+			for (Outgoing g : sent)
+			{
+				AccountRuntime a = writable(g.getAccount());
+				if (a != null && registered(a.store.state().section(SECTION)))
+				{
+					had.add(g.getAccount());
+				}
+			}
 			for (int i = 0; i < sent.size(); i++)
 			{
 				Outgoing g = sent.get(i);
@@ -1131,12 +1198,25 @@ public final class LedgerSync implements SyncLedger
 				else if (!r.isLeaseProblem())
 				{
 					rejected++;
+					if ("ACCOUNT_NOT_REGISTERED".equals(r.code()) && had.contains(g.getAccount()))
+					{
+						notThere.add(g.getAccount());
+						// (it goes as soon as the site has the account again)
+						long[] before = s.retry.get(p);
+						s.retry.put(p, new long[]{now, before == null ? 0 : before[1], derived(g.getRecord()) ? 1 : 0});
+						s.dirty = true;
+						continue;
+					}
 					refusedLine(g.getAccount(), a, s, g, r, now, reload);
 				}
 			}
 			for (Map.Entry<String, AccountRuntime> e : touched.entrySet())
 			{
 				save(e.getValue(), acct(e.getKey(), e.getValue()));
+			}
+			for (String hash : notThere)
+			{
+				notThere(hash, touched.get(hash));
 			}
 			return null;
 		})).join();
@@ -1557,6 +1637,7 @@ public final class LedgerSync implements SyncLedger
 	@Override
 	public void resendAll()
 	{
+		siteLostData = true;
 		synchronized (inflight)
 		{
 			inflight.clear();
@@ -1619,7 +1700,9 @@ public final class LedgerSync implements SyncLedger
 		section.remove(PUSHED_DERIVED);
 		section.remove(REGISTERED);
 		section.remove(REMOVED);
+		section.remove(VANISHED);
 		removed.remove(hash);
+		vanished.remove(hash);
 		foreign.remove(hash);
 		s.dirty = true;
 		save(a, s);

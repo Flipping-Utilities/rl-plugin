@@ -393,7 +393,7 @@ A lease or push answered `409 ACCOUNT_OWNED_BY_OTHER_USER` concerns one account:
 first. That account is written locally on this PC (as in local mode), its lease is asked again after an hour, and its
 lines aren't counted as rejected. Every other account syncs on. An account's first line is its account record, alone,
 until the site has it, so a foreign account costs one refused line, not its whole history. The status lists each
-account's state (`SyncV2Status.accounts`: `WRITER`, `FOLLOWER`, `OTHER_USER`, `REMOVED`, `CATCHING_UP`, `REGISTERING`, `MERGING`,
+account's state (`SyncV2Status.accounts`: `WRITER`, `FOLLOWER`, `OTHER_USER`, `REMOVED`, `VANISHED`, `CATCHING_UP`, `REGISTERING`, `MERGING`,
 `REPAIRS_STOPPED`). It stays written here across its hourly lease check (it flipped to follower and back every hour,
 m-new-6). Pulled voids of transactions this PC doesn't have are ignored and counted (`SyncV2Status.orphanVoids`, m4).
 
@@ -417,10 +417,21 @@ with 404, `ACCOUNT_NOT_REGISTERED` and `removed: true`. Its history here stays, 
     first upload.
   - Still removed on the site: one refused record, and the account waits as before.
   - It isn't kept over a restart. A start tries the record anyway.
-  - The result shows in `SyncV2Status.accounts`: `REMOVED`, then `REGISTERING`, then `WRITER` or `FOLLOWER`.
+  - The result shows in `SyncV2Status.accounts`: `REMOVED` or `VANISHED`, then `REGISTERING`, then `WRITER` or `FOLLOWER`.
+
+**Deleted there by hand** (its rows are gone, nobody "removed" it). The site then answers `ACCOUNT_NOT_REGISTERED` for an account it had
+(`registered` is true here), to a lease or a push:
+
+- The account is treated as removed, and its record isn't sent either (`vanishedThere`, `AccountState.VANISHED`). The site would take that
+  as a new account's: a rename would bring the account back. It waits for "Send again", or until another PC sends it.
+- After a `resync` (the site lost data) it goes up again. `resendAll` clears `registered` in every folder before the cursor is saved,
+  so a session that ends in between is told `resync` again. An account that wasn't open then is put back when the site doesn't know it.
+- An account that never went up isn't meant: `registered` is false. Neither is one that the same push registers.
+- Another PC that had pulled the account keeps what it has. If the account is recalculated before it is sent again, that PC has the old
+  results as well until it writes the account or calculates it again.
 
 Tests: `aRemovedAccountIsAllowedAgain` (never sent, sent before, only pulled before; for 1, 12 and 60 hours; restarted or not),
-`everythingIsSentAgain`.
+`everythingIsSentAgain`, `anAccountDeletedOnTheSiteByHand`, `theSiteLostItsData`.
 
 ## Results no writer wrote yet
 
