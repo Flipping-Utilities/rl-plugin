@@ -286,6 +286,53 @@ public class ClaimTest extends MultiClientFixture
 		assertEquals(Collections.singleton("other-pc"), trades);
 	}
 
+	/** Placed in 2.0 after the claim, and gone on in the account's own 1.x file: still one order when the claim is undone. */
+	@Test
+	public void anOrderThatWentOnInItsOwn1xFile() throws Exception
+	{
+		file(9003);
+		expected();
+		V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+		x.startEmpty(NEW);
+		x.place(1333, true, 4, 9_000, 4, now.addAndGet(60_000));
+		x.logout();
+		Client w = waiting();
+		trade2(w, "before", NEW);
+		Map<String, Long> own = filled(w.rt, A);
+		w.rt.claim(old + ".json", A).join();
+		w.rt.onLogin(A, NEW, now.addAndGet(60_000));
+		long placed = now.addAndGet(60_000);
+		w.rt.observe(A, running(40, TradeState.ACTIVE, placed), now.get(), now.get(), Quality.LIVE).join();
+		w.rt.onLogout(A);
+		settle();
+		x.login(NEW);
+		x.snapshot(x.found(3, 1333, true, 100, 9_000, 40), 30, now.addAndGet(60_000));
+		x.logout();
+		w.rt.checkV1Soon();
+		settle();
+		own.put("running", 70L);
+		assertEquals(plus(own, fromFile), filled(w.rt, A));
+
+		w.rt.unclaim(A).join();
+		settle();
+		w.rt.checkV1Soon();
+		settle();
+		assertEquals("undone", own, filled(w.rt, A));
+		w.rt.onLogin(A, NEW, now.addAndGet(60_000));
+		w.rt.observe(A, running(100, TradeState.COMPLETE, placed), now.get(), now.get(), Quality.LIVE).join();
+		w.rt.onLogout(A);
+		settle();
+		own.put("running", 100L);
+		assertEquals("and goes on", own, filled(w.rt, A));
+	}
+
+	private static Map<String, Long> plus(Map<String, Long> a, Map<String, Long> b)
+	{
+		Map<String, Long> all = new HashMap<>(a);
+		all.putAll(b);
+		return all;
+	}
+
 	private static FillRecord fill(TradeRecord t)
 	{
 		return FillRecord.builder().tradeId(t.getId()).seq(0).itemId(t.getItemId()).buy(t.isBuy()).qty(t.getFilledQty()).spent(t.getSpent())
