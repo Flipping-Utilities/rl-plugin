@@ -28,6 +28,8 @@ import static org.junit.Assert.assertTrue;
 public class ClaimStepsTest extends ClaimFixture
 {
 	private static final String[] ACCOUNTS = {"new", "traded in 2.0", "traded in 2.0, logged in", "own file", "own file, logged in"};
+	/** Otherwise each step is tried with one kind of account, in turn: {@code -Dfu.claimSteps=all} takes hours on Windows. */
+	private static final boolean ALL = "all".equals(System.getProperty("fu.claimSteps"));
 	private final StringBuilder bad = new StringBuilder();
 	private int runs;
 
@@ -174,12 +176,17 @@ public class ClaimStepsTest extends ClaimFixture
 	@Test
 	public void eachStepOfAClaimFails() throws Exception
 	{
-		for (String how : ACCOUNTS)
+		for (int kind = 0; kind < ACCOUNTS.length; kind++)
 		{
+			String how = ACCOUNTS[kind];
 			for (boolean forGood : new boolean[]{false, true})
 			{
 				for (int n = 0; ; n++)
 				{
+					if (!ALL && (n + kind) % ACCOUNTS.length != 0)
+					{
+						continue;
+					}
 					Client w = ready(how);
 					Steps s = Steps.fail(n, forGood);
 					String said;
@@ -219,8 +226,9 @@ public class ClaimStepsTest extends ClaimFixture
 	@Test
 	public void aCrashBeforeEachStepOfAClaim() throws Exception
 	{
-		for (String how : ACCOUNTS)
+		for (int kind = 0; kind < ACCOUNTS.length; kind++)
 		{
+			String how = ACCOUNTS[kind];
 			Client w = ready(how);
 			Steps s = Steps.copies(this::copyProfile);
 			try (DirFaults d = s.on())
@@ -235,6 +243,10 @@ public class ClaimStepsTest extends ClaimFixture
 			boolean any = false;
 			for (int i = 0; i < s.left.size(); i++)
 			{
+				if (!ALL && (i + kind) % ACCOUNTS.length != 0 && i < s.left.size() - 1)
+				{
+					continue;
+				}
 				again();
 				root = s.left.get(i);
 				own = new HashMap<>(own0);
@@ -329,6 +341,10 @@ public class ClaimStepsTest extends ClaimFixture
 			{
 				for (int n = -2; ; n++)
 				{
+					if (!ALL && n >= 0 && (n % 2 == 0) == forGood)
+					{
+						continue;
+					}
 					String name = seed(301, 20, x);
 					Client w = client();
 					awaitUpgraded(w, name);
