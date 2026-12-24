@@ -4,11 +4,15 @@ import com.flippingutilities.v2.migration.MigrationMode;
 import com.flippingutilities.v2.migration.Migrator;
 import com.flippingutilities.v2.model.AccountRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
+import com.flippingutilities.v2.model.Method;
 import com.flippingutilities.v2.model.TradeRecord;
+import com.flippingutilities.v2.model.TransactionRecord;
+import com.flippingutilities.v2.model.VoidRecord;
 import com.flippingutilities.v2.storage.AccountState;
 import com.flippingutilities.v2.storage.AccountStore;
 import com.flippingutilities.v2.storage.Dirs;
 import com.flippingutilities.v2.storage.JournalBuilder;
+import com.flippingutilities.v2.storage.JournalEntry;
 import com.flippingutilities.v2.storage.ProfileStore;
 import com.flippingutilities.v2.storage.v1.LeftOut;
 import com.flippingutilities.v2.storage.v1.V1Archive;
@@ -22,6 +26,7 @@ import com.google.gson.JsonObject;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -45,6 +50,8 @@ final class GivenBack
 	private final Map<String, Long> inFile;
 	/** The trades the account had before it took the file over. */
 	private final Set<String> before = new HashSet<>();
+	/** 1.x's results it had before, without what a move on osrs.cloud added to their ids. */
+	private final Set<String> resultsBefore = new HashSet<>();
 	/** Orders of the file that went on in 2.0. */
 	private final Set<String> wentOn = new HashSet<>();
 	/** The file's ids of orders 2.0 had begun under its own ({@code V1Sync.orderIds}): those trades stay. */
@@ -117,6 +124,10 @@ final class GivenBack
 					if (e.getRecord() instanceof TradeRecord)
 					{
 						b.before.add(((TradeRecord) e.getRecord()).getId());
+					}
+					else if (e.getRecord() instanceof TransactionRecord && ((TransactionRecord) e.getRecord()).getMethod() == Method.LEGACY)
+					{
+						b.resultsBefore.add(unmoved(((TransactionRecord) e.getRecord()).getId()));
 					}
 				});
 				JsonObject m = s.state().section("migration");
@@ -193,7 +204,8 @@ final class GivenBack
 
 	/**
 	 * The trades that go, for the site and the player's other PCs: deleted, and free for another account. Each line comes right after
-	 * the one it is about, in the same month: the months opened at a start stay as small as they are.
+	 * the one it is about, in the same month: the months opened at a start stay as small as they are. The site voids the results that
+	 * use these trades. What 1.x counted without any units names none, so those are voided here.
 	 *
 	 * @param folder the account's, moved aside
 	 */
@@ -201,6 +213,8 @@ final class GivenBack
 	{
 		try (AccountStore s = AccountStore.open(profile.accountsDir(), folder.getFileName(), profile.options()))
 		{
+			Map<String, JournalEntry> numbers = new LinkedHashMap<>();
+			Set<String> voided = new HashSet<>();
 			s.loadAll(e ->
 			{
 				if (e.getRecord() instanceof TradeRecord && goes(((TradeRecord) e.getRecord()).getId()))
@@ -208,8 +222,34 @@ final class GivenBack
 					TradeRecord t = (TradeRecord) e.getRecord();
 					to.add(t.givenBack(Math.max(now, LatestEdits.markedAt(t) + 1)), e.getArrivedAt() + 1, e.getItems());
 				}
+				else if (e.getRecord() instanceof VoidRecord)
+				{
+					voided.add(((VoidRecord) e.getRecord()).getTransactionId());
+				}
+				else if (e.getRecord() instanceof TransactionRecord)
+				{
+					TransactionRecord x = (TransactionRecord) e.getRecord();
+					if (x.getMethod() == Method.LEGACY && x.getInputs().isEmpty() && x.getOutputs().isEmpty() && !resultsBefore.contains(unmoved(x.getId())))
+					{
+						numbers.put(x.getId(), e);
+					}
+				}
 			});
+			for (Map.Entry<String, JournalEntry> n : numbers.entrySet())
+			{
+				if (!voided.contains(n.getKey()))
+				{
+					to.add(VoidRecord.builder().transactionId(n.getKey()).at(now).reason("delete").build(), n.getValue().getArrivedAt() + 1,
+						n.getValue().getItems());
+				}
+			}
 		}
+	}
+
+	/** {@code LedgerSync.numbersOnly} and its like: {@code <id>.m}, {@code <id>.n}. */
+	private static String unmoved(String id)
+	{
+		return id.endsWith(".m") || id.endsWith(".n") ? id.substring(0, id.length() - 2) : id;
 	}
 
 	/**

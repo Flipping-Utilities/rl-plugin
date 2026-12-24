@@ -155,8 +155,9 @@ final class LatestEdits
 				if (markedAt(last) < e.bestAt && !sameMarks(best, last))
 				{
 					// (the facts of the later line: what the offer did doesn't depend on who marked it)
-					out.add(new Again(last.toBuilder().excluded(best.isExcluded()).deleted(best.isDeleted()).pool(best.getPool())
-						.note(best.getNote()).modifiedAt(e.bestAt).build(), e.items));
+					TradeRecord again = last.toBuilder().excluded(best.isExcluded()).deleted(best.isDeleted()).pool(best.getPool())
+						.note(best.getNote()).modifiedAt(e.bestAt).build();
+					out.add(new Again(best.isGivenBack() ? again.givenBack(e.bestAt) : again.notGivenBack(), e.items));
 				}
 			}
 			else if (!RecordCodec.toJson(e.best).equals(RecordCodec.toJson(e.last)))
@@ -169,7 +170,7 @@ final class LatestEdits
 
 	private static boolean sameMarks(TradeRecord a, TradeRecord b)
 	{
-		return a.isExcluded() == b.isExcluded() && a.isDeleted() == b.isDeleted() && Objects.equals(a.getPool(), b.getPool())
+		return a.isExcluded() == b.isExcluded() && a.isDeleted() == b.isDeleted() && a.isGivenBack() == b.isGivenBack() && Objects.equals(a.getPool(), b.getPool())
 			&& Objects.equals(a.getNote(), b.getNote());
 	}
 

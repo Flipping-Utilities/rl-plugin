@@ -808,6 +808,7 @@ public class SyncV2Engine
 				ledger.resendAll();
 			}
 			hello = h;
+			ledger.tradeMoves(h.isTradeMoves());
 			ledger.siteSchema(h.getSchema());
 			if (h.isSeen() && h.getCursor() != null)
 			{

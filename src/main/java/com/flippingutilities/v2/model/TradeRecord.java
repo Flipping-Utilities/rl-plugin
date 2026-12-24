@@ -59,6 +59,11 @@ public class TradeRecord implements LedgerRecord
 		return toBuilder().deleted(false).modifiedAt(at).extra(gb(0)).build();
 	}
 
+	public TradeRecord notGivenBack()
+	{
+		return extra == null || !extra.contains("\"" + GIVEN_BACK + "\":") ? this : toBuilder().extra(gb(0)).build();
+	}
+
 	private String gb(long at)
 	{
 		com.google.gson.JsonObject o = extra == null ? new com.google.gson.JsonObject()

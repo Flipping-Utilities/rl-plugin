@@ -58,6 +58,8 @@ public final class SyncWire
 		 * there. Without it the client pulls every round.
 		 */
 		boolean seen;
+		/** Feature {@code trade-moves} ({@link SyncLedger#tradeMoves}). */
+		boolean tradeMoves;
 		Long cursor;
 		boolean resync;
 

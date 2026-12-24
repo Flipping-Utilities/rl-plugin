@@ -57,6 +57,8 @@ public final class FakeSyncServer
 	public volatile boolean old;
 	/** The record format it reads: 1 cuts the other products out of a recipe, and refuses the results of one. */
 	public volatile int schema = 2;
+	/** Feature {@code trade-moves}: a trade given back ({@code gb}) can go to another account. */
+	public volatile boolean tradeMoves = true;
 	/** The format its hello says instead, 0: {@link #schema} (a deploy: the hello and a push can reach different versions). */
 	public volatile int saysSchema;
 	/** It refuses every plugin that doesn't speak this protocol (426), 0: none. */
@@ -83,7 +85,7 @@ public final class FakeSyncServer
 					long rev = data(user).rev;
 					return SyncWire.Hello.builder().protocol(2).schema(saysSchema != 0 ? saysSchema : schema).taxVersion(1).minClient("2.0.0")
 						.maxPushRecords(10_000).maxPull(10_000).leaseTtlMs(old ? 120_000 : TTL_MS)
-						.leaseRenewMs(old ? 30_000 : RENEW_MS).seen(!old)
+						.leaseRenewMs(old ? 30_000 : RENEW_MS).seen(!old).tradeMoves(tradeMoves && !old)
 						.cursor(rev).resync(since != null && since > rev).build();
 				}
 			}
@@ -732,7 +734,25 @@ public final class FakeSyncServer
 		TradeRecord old = (TradeRecord) prev.record;
 		if (!java.util.Objects.equals(old.getAccount(), t.getAccount()))
 		{
-			return SyncResult.rejected("t", t.getId(), "accountId and game of a trade cannot change", null);
+			if (!tradeMoves || !old.isGivenBack() || t.isDeleted() || old.getItemId() != t.getItemId() || old.isBuy() != t.isBuy()
+				|| "site".equals(old.getSource()))
+			{
+				return SyncResult.rejected("t", t.getId(), "accountId and game of a trade cannot change", null);
+			}
+			// given back: the new account sends its own fills
+			Set<String> refs = new HashSet<>();
+			for (FillRecord f : d.fillsOf.getOrDefault(t.getId(), Collections.emptyList()))
+			{
+				refs.add(f.ref());
+				d.madeUp.remove(f.ref());
+				d.fills.remove(f.ref());
+				d.records.remove("f:" + f.ref());
+			}
+			d.fillsOf.remove(t.getId());
+			voidUsersOf(d, refs, "delete", sideVoids);
+			d.trades.put(t.getId(), t);
+			store(d, "t:" + t.getId(), t, pushing);
+			return SyncResult.ok("t", t.getId(), d.rev);
 		}
 		if (old.getItemId() != t.getItemId() || old.isBuy() != t.isBuy())
 		{
@@ -747,6 +767,12 @@ public final class FakeSyncServer
 		boolean user = (b.has("mt") ? editedAt(b) : 0) > (a.has("mt") ? editedAt(a) : 0);
 		pick(out, user ? b : a, null, false, "n", "x", "del", "pl", "mt");
 		pick(out, a, b, true, "src");
+		out.remove("gb");
+		com.google.gson.JsonObject said = user ? b : a;
+		if (tradeMoves && said.has("gb") && said.has("del") && (!old.isDeleted() || old.isGivenBack()))
+		{
+			out.add("gb", said.get("gb"));
+		}
 		out.addProperty("c", Math.min(old.getCreatedAt(), t.getCreatedAt()));
 		if (out.equals(a))
 		{
