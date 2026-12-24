@@ -7,6 +7,7 @@ import com.flippingutilities.v2.ledger.StoredRecord;
 import com.flippingutilities.v2.model.DecisionOp;
 import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.DecisionType;
+import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.Leg;
 import com.flippingutilities.v2.model.Method;
 import com.flippingutilities.v2.model.Origin;
@@ -41,7 +42,8 @@ import lombok.extern.slf4j.Slf4j;
 /**
  * The rows of an item's history that no transaction stands for (sales without a known buy, deleted trades), and what the item
  * page can take back: one trade ("Delete this trade…"), or a recipe. Each is a decision: nothing is erased, a
- * deleted trade stays in the item's history as "deleted" and can be brought back from there at any time, on any PC.
+ * deleted trade stays in the item's history as "deleted" and can be brought back from there at any time, on any PC. One that was
+ * deleted elsewhere (a 1.x client with sync, the site) says so in its own record.
  * <p>
  * Threading: the sidebar's worker thread (each call waits for the ledger thread).
  */
@@ -68,6 +70,8 @@ final class TradeEdits
 		private final Map<String, TradeRecord> trades = new LinkedHashMap<>();
 		/** The delete / bring back decision of each trade that counts: the latest active one, as {@code Policies} has it. */
 		private final Map<String, DecisionRecord> toggles = new LinkedHashMap<>();
+		/** Every delete of a trade in force: two PCs can each have one. */
+		private final Map<String, List<DecisionRecord>> deletes = new HashMap<>();
 		private final Map<String, DecisionRecord> recipes = new LinkedHashMap<>();
 		/** Trades with units in a result kept as 1.x had it: such a result never changes, so neither can they. */
 		private final Set<String> kept = new HashSet<>();
@@ -111,6 +115,10 @@ final class TradeEdits
 				if (d.getOp() == DecisionOp.DELETE_TRADE || d.getOp() == DecisionOp.INCLUDE_TRADE)
 				{
 					toggles.put(d.getTradeId(), d);
+					if (d.getOp() == DecisionOp.DELETE_TRADE)
+					{
+						deletes.computeIfAbsent(d.getTradeId(), k -> new ArrayList<>()).add(d);
+					}
 				}
 				else if (d.getOp() == DecisionOp.RECIPE && d.getRef() != null)
 				{
@@ -347,9 +355,16 @@ final class TradeEdits
 			.madeAt(now()).origin(Origin.USER).build();
 	}
 
+	/** The latest edit stands on every PC: one made here is later than what it changes, also when the other PC's clock is ahead. */
+	private long after(long edited)
+	{
+		return Math.max(now(), edited + 1);
+	}
+
 	private DecisionRecord reverted(DecisionRecord d)
 	{
-		return d.toBuilder().revertedAt(now()).modifiedAt(now()).build();
+		long at = after(LatestEdits.changedAt(d));
+		return d.toBuilder().revertedAt(at).modifiedAt(at).build();
 	}
 
 	private long now()
@@ -436,12 +451,37 @@ final class TradeEdits
 			: "Not a recipe any more");
 	}
 
-	/** @param historyKey a {@link #DELETED} row */
+	/**
+	 * Takes back what deleted the trade: the choices made here, and the mark in its own record. The site goes by the record alone, and
+	 * refuses every result with units of a trade that has the mark, whatever a choice says.
+	 *
+	 * @param historyKey a {@link #DELETED} row
+	 */
 	ActionResult bringBack(int itemId, String historyKey)
 	{
 		String key = historyKey.substring(DELETED.length());
 		String account = accountOf(key);
-		return apply(account, itemId, toggle(account, key.substring(account.length() + 1), DecisionOp.INCLUDE_TRADE), "The trade counts again");
+		Item item = read(account, itemId);
+		TradeRecord t = item.trade(key.substring(account.length() + 1));
+		if (t == null || !item.deleted(t))
+		{
+			return ActionResult.failed("That changed meanwhile");
+		}
+		List<LedgerRecord> back = new ArrayList<>();
+		for (DecisionRecord d : item.deletes.getOrDefault(t.getId(), Collections.emptyList()))
+		{
+			back.add(reverted(d));
+		}
+		if (t.isDeleted())
+		{
+			back.add(marked(t, false));
+		}
+		return applyAll(account, back, "The trade counts again", itemId);
+	}
+
+	private TradeRecord marked(TradeRecord t, boolean deleted)
+	{
+		return t.toBuilder().deleted(deleted).modifiedAt(after(LatestEdits.markedAt(t))).build();
 	}
 
 	private ActionResult apply(String account, int itemId, DecisionRecord d, String message)
@@ -449,21 +489,33 @@ final class TradeEdits
 		return applyAll(account, Collections.singletonList(d), message, itemId);
 	}
 
-	/** Applies choices together, all or none, with one undo for them all. */
-	ActionResult applyAll(String account, List<DecisionRecord> ds, String message, int... items)
+	/** What undoes a change made here. A trade's facts can have moved on since: only its mark goes back. */
+	private LedgerRecord undone(String account, int item, LedgerRecord r)
+	{
+		if (r instanceof DecisionRecord)
+		{
+			DecisionRecord d = (DecisionRecord) r;
+			return d.isActive() ? reverted(d) : d.toBuilder().revertedAt(null).modifiedAt(after(d.getRevertedAt())).build();
+		}
+		TradeRecord t = (TradeRecord) r, latest = read(account, item).trade(t.getId());
+		return marked(latest == null ? t : latest, !t.isDeleted());
+	}
+
+	/** Applies changes together, all or none, with one undo for them all. */
+	ActionResult applyAll(String account, List<? extends LedgerRecord> changes, String message, int... items)
 	{
 		try
 		{
 			LedgerEngine engine = runtimes.get().engine();
-			long delta = engine.applyAll(account, ds, items).join().getProfitDelta();
+			long delta = engine.applyAll(account, changes, items).join().getProfitDelta();
 			return ActionResult.done(message + (delta == 0 ? "" : UiFormat.DOT + UiFormat.signedGp(delta)), () ->
 			{
 				try
 				{
-					List<DecisionRecord> undo = new ArrayList<>();
-					for (DecisionRecord d : ds)
+					List<LedgerRecord> undo = new ArrayList<>();
+					for (LedgerRecord r : changes)
 					{
-						undo.add(0, d.isActive() ? reverted(d) : d.toBuilder().revertedAt(null).modifiedAt(now()).build());
+						undo.add(0, undone(account, items[0], r));
 					}
 					engine.applyAll(account, undo, items).join();
 				}
