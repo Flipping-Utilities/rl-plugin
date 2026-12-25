@@ -405,7 +405,8 @@ final class ComponentBuilder
 		final Map<String, JournalLine> choiceLines = new HashMap<>();
 		/**
 		 * Results of 1.x that ended, though nothing else changes them: voided, or one of their trades was deleted (1.x removed it, and the
-		 * player had it removed here too; or the site's trade editor). The site has none of a deleted trade either.
+		 * player had it removed here too; or the site's trade editor). The site has none of a deleted trade either. Or a choice stands for it
+		 * ({@link Edits#takesOver}).
 		 */
 		final Set<String> gone = new HashSet<>();
 
@@ -433,6 +434,14 @@ final class ComponentBuilder
 					movements.merge(Edits.idOf(r), o, LastVersions::later);
 				}
 			}
+			Map<String, List<DecisionRecord>> players = new HashMap<>();
+			for (JournalLine o : choiceLines.values())
+			{
+				if (o.line.getRecord() instanceof DecisionRecord && Edits.canTakeOver((DecisionRecord) o.line.getRecord()))
+				{
+					players.computeIfAbsent(((DecisionRecord) o.line.getRecord()).getRef(), k -> new ArrayList<>()).add((DecisionRecord) o.line.getRecord());
+				}
+			}
 			for (JournalLine o : lines)
 			{
 				LedgerRecord r = o.line.getRecord();
@@ -440,7 +449,7 @@ final class ComponentBuilder
 				{
 					gone.add(((VoidRecord) r).getTransactionId());
 				}
-				else if (ItemTags.isLegacy(r) && hasADeletedTrade((TransactionRecord) r))
+				else if (ItemTags.isLegacy(r) && (hasADeletedTrade((TransactionRecord) r) || Edits.takesOver(players, (TransactionRecord) r)))
 				{
 					gone.add(((TransactionRecord) r).getId());
 				}
@@ -668,6 +677,7 @@ final class ComponentBuilder
 		}
 		KeptSales old = new KeptSales(l.state::freezeOf);
 		v.trades.values().forEach(o -> old.add(o.account, o.line.getRecord()));
+		v.choiceLines.values().forEach(o -> old.add(o.account, o.line.getRecord()));
 		for (JournalLine o : lines)
 		{
 			LedgerRecord r = o.line.getRecord();

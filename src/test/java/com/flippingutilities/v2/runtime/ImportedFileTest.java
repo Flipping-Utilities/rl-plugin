@@ -4,9 +4,11 @@ import com.flippingutilities.v2.migration.MigrationMode;
 import com.flippingutilities.v2.model.FillRecord;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
@@ -318,6 +320,62 @@ public class ImportedFileTest extends ClaimFixture
 		assertIts("back", w);
 		oneMore(5);
 		assertIts("back, and saved again", w);
+	}
+
+	/** Two accounts had the name, one after the other, and both are deleted. The file there now is the second one's. */
+	@Test
+	public void bothHoldersAreDeleted() throws Exception
+	{
+		Client w = imported();
+		Files.delete(root.resolve(FILE));
+		String theirs = trade(true, 7);
+		looksAgain(w);
+		login(w, B, NEW);
+		assertEquals(Collections.singletonMap(theirs, 7L), filled(w.rt, B));
+		String second = w.rt.deleteAccount(B, false).join();
+		String first = w.rt.deleteAccount(A, false).join();
+		w.rt.bringBack(first).join();
+		assertIts("the first one is back: the file isn't its own, and its account is deleted", w);
+		login(w, A, NEW);
+		assertIts("it logs in under that name again", w);
+		w.rt.bringBack(second).join();
+		assertIts("both are back", w);
+		assertEquals(Collections.singletonMap(theirs, 7L), filled(w.rt, B));
+	}
+
+	/** The first holder has the name again, and the second one's account is deleted: the file is still that one's. */
+	@Test
+	public void theFirstHolderHasTheNameAgain() throws Exception
+	{
+		Client w = imported();
+		Files.delete(root.resolve(FILE));
+		String theirs = trade(true, 7);
+		looksAgain(w);
+		login(w, B, NEW);
+		String second = w.rt.deleteAccount(B, false).join();
+		login(w, A, NEW);
+		assertIts("logged in", w);
+		w.rt.bringBack(second).join();
+		assertIts("both are here", w);
+		assertEquals(Collections.singletonMap(theirs, 7L), filled(w.rt, B));
+	}
+
+	/** Another program holds the file for a moment, just when the login would read it. */
+	@Test
+	public void theFileIsHeldAtTheLogin() throws Exception
+	{
+		Client w = imported();
+		oneMore(5);
+		try (FileChannel held = FileChannel.open(root.resolve(FILE), StandardOpenOption.READ, StandardOpenOption.WRITE))
+		{
+			held.lock(); // (on Windows nobody else can read it then)
+			w.rt.onLogin(A, NEW, now.addAndGet(60_000));
+			settle();
+		}
+		assertIts("a minute later", w);
+		w.rt.onLogout(A);
+		settle();
+		assertIts("logged out", w);
 	}
 
 	/** account.json is from before the import (its backup copy was read): the file waits for a login once more, and is in once. */

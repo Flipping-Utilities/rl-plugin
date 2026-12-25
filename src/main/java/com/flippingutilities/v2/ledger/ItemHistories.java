@@ -35,7 +35,7 @@ final class ItemHistories
 		final List<StoredRecord> lines = new ArrayList<>();
 		final LiveTransactions<TransactionRecord> tx = new LiveTransactions<>();
 		/** All results of 1.x, also those that ended. */
-		final List<TransactionRecord> of1x = new ArrayList<>();
+		final List<StoredRecord> of1x = new ArrayList<>();
 	}
 
 	/** One month of one account (every month at once when the store doesn't list them). */
@@ -160,7 +160,7 @@ final class ItemHistories
 			}
 			else if (x != null && ItemTags.isLegacy(x))
 			{
-				o.of1x.add(x);
+				o.of1x.add(s);
 			}
 		}
 	}
@@ -180,8 +180,8 @@ final class ItemHistories
 			o.lines.forEach(s -> old.add(null, s.getRecord()));
 			Set<String> there = new HashSet<>();
 			live.forEach(x -> there.add(x.getId()));
-			o.of1x.stream().filter(x -> !there.contains(x.getId())).forEach(old::ended);
-			out.put(item, new LedgerEngine.ItemHistory(o.lines, live, old.kept()));
+			o.of1x.stream().map(s -> (TransactionRecord) s.getRecord()).filter(x -> !there.contains(x.getId())).forEach(old::ended);
+			out.put(item, new LedgerEngine.ItemHistory(o.lines, live, old.kept(), o.of1x));
 		});
 		return out;
 	}

@@ -113,6 +113,19 @@ stale and refused their choices.
   before the upgrade is deleted, in 1.x or in 2.0, the 1.x result made with it goes, and its sales count like any later sale: they are matched
   with what is in stock from before them, and "To review" asks about the rest. The same goes for the other sales of that item that 1.x had
   no purchase for.
+- **A deleted trade that is brought back.** Its 1.x flips don't return: the sales are matched the 2.0 way, which gives what 1.x had unless the
+  item had other purchases then. For a recipe flip nothing would say what was made of what. So "Bring it back" also makes a choice, as if the
+  player had said it in 2.0: this sale was made from these purchases (`Recipes1x`, from the ended result's units; a cost in coins is kept).
+  The profit is what 1.x had.
+  - When several trades of a flip were deleted, the last one that comes back makes the choice. When its units have a recipe choice already,
+    none is made.
+  - The choice takes its units, also those 2.0 sold meanwhile: "To review" asks about that sale.
+  - Stock the upgrade had closed as older than 2.0 gets a choice that closes it again, for the units nobody used since. A rebuild in "The
+    2.0 way" leaves that one out, as it closes nothing of 1.x's.
+  - Undo takes the choices back with the trade. "Not a recipe" takes a recipe apart like any other.
+  - The choice needs the ended result. A PC that never had it (new, or without this account until then) only brings the trade back, and so
+    does taking the mark off in the site's editor. The trades are matched as usual then.
+  - A rebuild makes the 1.x result again from the file, and it ends at once: its trade is still deleted, or the choice stands for it.
 - **Review and rebuild.** "Compare with 1.x" (or the Backup and data page's) recomputes the wizard's numbers from the
   frozen file (`V2Runtime.review`, status `REVIEW`); Apply calls `rebuild(hash, mode, carry, oldStock)`, which replaces
   1.x-era Redo: a backup, the folder moved aside (`<hash>.rebuild-<ms>`, gone once the rebuild finished and that backup
@@ -319,10 +332,17 @@ read). Files that belong to another account, `accountwide.json`, backups and "(e
     id, or by what it holds when old versions wrote none. An item with such an offer has one list then, the own file's offers first, and
     1.x's result of it is that of the list. Every other item is the sum of its two lists. A recipe flip in both counts once.
   - What an upgrade made of the own file keeps its ids. The old stock of the other file is closed by records of its own.
-  - When the own file was deleted before the claim, the copy 2.0 made of it at the upgrade is used. Without one that can be read,
-    1.x's results can't be made again: for an account that shows them the claim is refused, before anything changed, and says where
-    the file has to be put back; one that is recalculated stays so (counted as 1.x showed it later, it has the
-    results of the old file only). An account osrs.cloud has gets them back from there.
+  - The own file can lack trades 2.0 has from it (1.x started it anew, or offers were removed there and 2.0 still asks about them, or
+    keeps them), be damaged, open in another program, or gone. Then the copy with most of those trades is used (`ownHistory`): 2.0's
+    own ones, which the upgrade made, and 1.x's `.backup.json`. What 1.x added to the file after such a copy is in the journal and is
+    carried over. Trades that were removed in 2.0 too aren't missing.
+  - Without a copy that has them all, 1.x's results can't be made again, and the claim is refused before anything changed. For a file
+    that lacks trades it says how many, and what helps ("Add my 2.0 trades to it", or first the question about removed trades). For
+    one that is gone or damaged it says where it has to be put back. An account that is recalculated doesn't need a file that is gone
+    or damaged, and stays so (counted as 1.x showed it later, it has the results of the old file only). An account osrs.cloud has
+    gets its results back from there.
+- **What the player still had** (ticked in the window after the account's own upgrade) stays open: `StillHeld` finds the units in the
+  journal, purchase by purchase, as what no 1.x result and no close has. Nothing of the claimed file stays open: nobody was asked.
 - **Its file.** An account without a 1.x file gets this one, renamed to the account's name when no other file has it. An account
   with a file of its own keeps it: a compressed copy of the claimed one stands in (`.1x/`), as if 1.x had started its file since,
   and the claimed file stays where it is. While the claim stands, an offer the user removes in 1.x isn't asked about then: what the
@@ -342,6 +362,12 @@ read). Files that belong to another account, `accountwide.json`, backups and "(e
   first sees at a login the start of the one before it in the slot. Else it is the first in that slot after the last look. An order that
   was running when 1.x first saw it has no start: a file with only such orders is the account's when all of them are in it, as far or
   further, and none of them got a start.
+- **On the screen.** The player adds a history in one place, for good: Backup and data > "1.x history of an old name"
+  (`Nav.openOldName(accountId)`). 2.0 never claims by itself. The first-start card of an account names the old name, also when the
+  player had pressed "Got it" before the claim: that was about another history. `takenOver(hash)` gives the file and the old name.
+  A file whose name another account here has now goes to that one at its login. The others can still add it, because one of them may
+  have had the name first and nothing in the file tells: it is last in their list and says whose name it is. For a damaged file the
+  question says which backup to rename first. While a history is added, the page and the Trade tab say so.
 - **Taking a claim back** comes in a change of its own. Everything it needs is kept from the first claim on, and goes along when the
   account is deleted: the claim in `account.json` (`claim`: `file`, `at`, `original`, `was`, `copy`, `own`, `recalculated`), the folder from before
   (`was`), the backup `before-claim`, and the file byte for byte as it was (`original`: `.1x/claimed-<hash>-<ms>.json.gz`). That copy gets its name
