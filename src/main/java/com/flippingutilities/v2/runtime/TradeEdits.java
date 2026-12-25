@@ -1,5 +1,6 @@
 package com.flippingutilities.v2.runtime;
 
+import com.flippingutilities.v2.ledger.Edits;
 import com.flippingutilities.v2.ledger.LedgerEngine;
 import com.flippingutilities.v2.ledger.LedgerPosition;
 import com.flippingutilities.v2.ledger.Preview;
@@ -370,7 +371,7 @@ final class TradeEdits
 
 	private DecisionRecord reverted(DecisionRecord d)
 	{
-		long at = after(LatestEdits.changedAt(d));
+		long at = after(Edits.changedAt(d));
 		return d.toBuilder().revertedAt(at).modifiedAt(at).build();
 	}
 
@@ -488,7 +489,7 @@ final class TradeEdits
 
 	private TradeRecord marked(TradeRecord t, boolean deleted, boolean excluded)
 	{
-		return t.toBuilder().deleted(deleted).excluded(excluded).modifiedAt(after(LatestEdits.markedAt(t))).build();
+		return t.toBuilder().deleted(deleted).excluded(excluded).modifiedAt(after(Edits.markedAt(t))).build();
 	}
 
 	private ActionResult apply(String account, int itemId, DecisionRecord d, String message)
