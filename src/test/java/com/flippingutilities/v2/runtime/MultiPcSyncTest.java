@@ -4249,14 +4249,14 @@ public class MultiPcSyncTest
 		{
 			if (!y.contains(l) && n++ < 15)
 			{
-				out.append("  - ").append(l, 0, Math.min(l.length(), 600)).append(NL);
+				out.append("  - ").append(l, 0, Math.min(l.length(), 4000)).append(NL);
 			}
 		}
 		for (String l : y)
 		{
 			if (!x.contains(l) && n++ < 30)
 			{
-				out.append("  + ").append(l, 0, Math.min(l.length(), 600)).append(NL);
+				out.append("  + ").append(l, 0, Math.min(l.length(), 4000)).append(NL);
 			}
 		}
 		return out.toString();
@@ -7502,6 +7502,93 @@ public class MultiPcSyncTest
 					}
 					sameOnANewPc(msg, a, x);
 				}
+				startOver();
+			}
+		}
+		folderSuffix = suffix;
+		assertEquals("", bad.toString());
+	}
+
+	/**
+	 * What 1.x showed at the upgrade stays when it changes an order of the file later: it dropped a running one as the next took its slot, sold
+	 * the rest of a recipe's product for more, or saved more of an order with a time from before the upgrade.
+	 */
+	@Test
+	public void ordersThat1xChangedSinceKeepTheirResults() throws Exception
+	{
+		String suffix = folderSuffix;
+		long day = 86_400_000L;
+		StringBuilder bad = new StringBuilder();
+		for (boolean synced : new boolean[]{false, true})
+		{
+			for (String what : new String[]{"dropped", "dropped, the item too", "a recipe's product went on", "saved late"})
+			{
+				folderSuffix = String.valueOf(folderRun++);
+				String msg = (synced ? "synced" : "never synced") + ", " + what + ": ";
+				String x = h(NEW_FOLDER), name = "Since" + folderSuffix;
+				Pc a = pc("A");
+				a.signedIn = synced;
+				long t = 1_690_000_000_000L, now = site.now(), later = now + day;
+				String b1 = offerOf("b1", 4151, true, 10, 10, 1_000, t, 1), s2 = offerOf("s2", 4151, false, 2, 2, 2_500, later + 60_000, 2);
+				String p1 = offerOf("p1", 4161, true, 5, 5, 1_000, t, 3), recipe = "";
+				Object[] before, after;
+				if (what.startsWith("dropped"))
+				{
+					// (the item of the other one has nothing else)
+					String c1 = offerOf("c1", 561, true, 40, 100, 10, now - 700_000, 5);
+					before = new Object[]{4151, b1 + "," + offerOf("s1", 4151, false, 4, 8, 2_000, now - 600_000, 2), 561, c1};
+					after = what.endsWith("too") ? new Object[]{4151, b1 + "," + s2} : new Object[]{4151, b1 + "," + s2, 561, c1};
+				}
+				else if (what.startsWith("a recipe"))
+				{
+					recipe = recipeOf(t + 3 * day, "p1", 4161, "m1", 4163);
+					before = new Object[]{4161, p1, 4163, offerOf("m1", 4163, false, 3, 5, 9_000, t + 2 * day, 4)};
+					after = new Object[]{4161, p1, 4163, offerOf("m1", 4163, false, 5, 5, 9_500, later, 4)};
+				}
+				else
+				{
+					String s1 = offerOf("s1", 4151, false, 4, 4, 2_000, now - 600_000, 2);
+					before = new Object[]{4151, offerOf("b1", 4151, true, 4, 8, 1_000, now - 900_000, 1) + "," + s1};
+					after = new Object[]{4151, offerOf("b1", 4151, true, 8, 8, 1_000, now - 300_000, 1) + "," + s1 + "," + offerOf("s2", 4151, false, 4, 4, 2_100, now - 60_000, 2)};
+				}
+				file(a, name, x, recipe, before);
+				upgradedAs(a, x, name, MigrationMode.HYBRID);
+				rounds();
+				long shown = totalOf(a, x);
+				site.advance(2 * day);
+				file(a, name, x, recipe, after);
+				a.rt.checkV1Soon();
+				a.rt.syncNow().join();
+				rounds();
+				long all = totalOf(a, x), held = held(a, x);
+				assertTrue(msg, shown > 0 && all >= shown);
+				State there = siteState();
+				if (synced)
+				{
+					check(msg);
+					a.stop();
+					a.signedIn = false;
+					a.restart();
+				}
+				for (MigrationMode mode : new MigrationMode[]{MigrationMode.HYBRID, MigrationMode.RECALC, MigrationMode.HYBRID, MigrationMode.HYBRID})
+				{
+					assertTrue(a.rt.rebuild(x, mode, null, null).join());
+					if (mode == MigrationMode.HYBRID && (totalOf(a, x) != all || held(a, x) != held))
+					{
+						bad.append(msg).append(totalOf(a, x)).append(" not ").append(all).append(", held ").append(held(a, x)).append(" not ").append(held).append(NL);
+					}
+				}
+				a.stop();
+				a.signedIn = true;
+				a.restart();
+				rounds();
+				rounds();
+				check(msg + "synced");
+				if (siteState().profit != all || synced && siteState().liveJson.size() != there.liveJson.size())
+				{
+					bad.append(msg).append("the site ").append(siteState().profit).append(" not ").append(all).append(NL);
+				}
+				sameOnANewPc(msg, a, x);
 				startOver();
 			}
 		}

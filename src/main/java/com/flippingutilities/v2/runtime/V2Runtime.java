@@ -5665,6 +5665,8 @@ public final class V2Runtime implements AutoCloseable
 		catchUp(a);
 		V1BackupFile.Content file = new V1BackupFile.Content(claims != null ? V1Source.file(profile, claims)
 			: Claims.history(profile.gameRoot(), hash, r.file, a.v1.orderIds(), a.store.state().claim()));
+		V1BackupFile.Content own = claims == null || r.ownFile == null ? file
+			: new V1BackupFile.Content(new V1Source(r.file, r.ownFile).withOrderIds(a.v1.orderIds()));
 		// a history the site has too comes back from there (and holds trades that never were in this file)
 		// (nor does an account that took its file over hold only what came from it)
 		r.claimed = a.store.state().claim();
@@ -5749,7 +5751,7 @@ public final class V2Runtime implements AutoCloseable
 				}
 				if (claims == null || r.ownFile != null)
 				{
-					noteThen(a, r, dead); // (else no upgrade read any of its orders here)
+					noteThen(a, r, id -> file.has(id) || own.has(id), dead); // (else no upgrade read any of its orders here)
 				}
 				noteExact(a, r, file, dead);
 				noteFirstParts(a, r, dead);
@@ -5910,7 +5912,7 @@ public final class V2Runtime implements AutoCloseable
 	 * The lines the upgrade made of the orders that went on since ({@link Rebuild#then}), for those the file has; and the orders from before
 	 * the upgrade that 1.x only saved after it. A rebuild can give those their own time in the journal, so their ids are kept.
 	 */
-	private static void noteThen(AccountRuntime a, Rebuild r, Set<Long> dead) throws IOException
+	private static void noteThen(AccountRuntime a, Rebuild r, java.util.function.Predicate<String> has, Set<Long> dead) throws IOException
 	{
 		JsonElement before = a.store.state().section("migration").get(Migrator.CAME_LATER);
 		if (before != null && before.isJsonArray())
@@ -5969,7 +5971,8 @@ public final class V2Runtime implements AutoCloseable
 				List<StoredRecord> since = new ArrayList<>(parts.getOrDefault(id, Collections.emptyMap()).values());
 				since.removeIf(s -> f != null && ((FillRecord) s.getRecord()).getSeq() == 0);
 				since.add(last.get(id));
-				r.then.put(id, new MigrationBuild.Then(t, f, since));
+				r.then.put(id, new MigrationBuild.Then(t, f, since, f != null && f.getQuality() == Quality.LEGACY && t.getState() == TradeState.ACTIVE
+					&& !has.test(id) && !((TradeRecord) last.get(id).getRecord()).isDeleted()));
 			}
 		});
 		for (StoredRecord s : r.facts)
@@ -6017,7 +6020,7 @@ public final class V2Runtime implements AutoCloseable
 			long spent = parts.stream().mapToLong(s -> ((FillRecord) s.getRecord()).getSpent()).sum();
 			if (units == t.getFilledQty() && spent == t.getSpent() && ((FillRecord) parts.get(0).getRecord()).getSeq() == 0)
 			{
-				r.exact.put(id, new MigrationBuild.Then(t, (FillRecord) parts.get(0).getRecord(), new ArrayList<>(parts.subList(1, parts.size()))));
+				r.exact.put(id, new MigrationBuild.Then(t, (FillRecord) parts.get(0).getRecord(), new ArrayList<>(parts.subList(1, parts.size())), false));
 			}
 		});
 	}
