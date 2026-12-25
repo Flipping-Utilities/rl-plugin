@@ -1,6 +1,7 @@
 package com.flippingutilities.v2.storage;
 
 import java.io.IOException;
+import java.nio.channels.ClosedChannelException;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.channels.OverlappingFileLockException;
@@ -26,6 +27,9 @@ import net.runelite.client.util.Filepath;
  * </ul>
  * Java refuses two overlapping locks on one file inside one JVM, so there is one instance per folder per JVM
  * ({@link #acquire}), with an in-process read/write lock in front of the guard.
+ *
+ * <p>Java closes a file when a thread that is interrupted locks it, for every other thread too, and its locks go. 2.0 interrupts its
+ * background work when it stops, and then saves: so the file is opened again, and the leases are taken again ({@link #channel()}).</p>
  */
 @Slf4j
 public final class AccountLock implements AutoCloseable
@@ -35,7 +39,9 @@ public final class AccountLock implements AutoCloseable
 	private static final Map<String, AccountLock> OPEN = new HashMap<>();
 
 	private final String key;
-	private final FileChannel channel;
+	private final Filepath file;
+	private FileChannel channel;
+	private boolean closed;
 	private final ReentrantReadWriteLock guard = new ReentrantReadWriteLock(true);
 	private int refs;
 	private FileLock lease;
@@ -49,10 +55,54 @@ public final class AccountLock implements AutoCloseable
 	private FileLock sharedGuard;
 	private int sharedHolders;
 
-	private AccountLock(String key, FileChannel channel)
+	private AccountLock(String key, Filepath file) throws IOException
 	{
 		this.key = key;
-		this.channel = channel;
+		this.file = file;
+		this.channel = open(file);
+	}
+
+	private static FileChannel open(Filepath file) throws IOException
+	{
+		return file.openFileChannel(StandardOpenOption.CREATE, StandardOpenOption.READ, StandardOpenOption.WRITE);
+	}
+
+	/** The open file. One that an interrupted thread closed is opened again, with the leases that nobody took in between. */
+	private synchronized FileChannel channel() throws IOException
+	{
+		if (!channel.isOpen() && !closed)
+		{
+			channel = open(file);
+			lease = lease == null ? null : tryLock(0);
+			leaseOwner = lease == null ? null : leaseOwner;
+			player = player == null ? null : tryLock(PLAYER_BYTE);
+			playerOwner = player == null ? null : playerOwner;
+		}
+		return channel;
+	}
+
+	private FileLock tryLock(int at) throws IOException
+	{
+		try
+		{
+			return channel().tryLock(at, 1, false);
+		}
+		catch (OverlappingFileLockException e)
+		{
+			return null;
+		}
+	}
+
+	private static void release(FileLock l) throws IOException
+	{
+		try
+		{
+			l.release();
+		}
+		catch (ClosedChannelException e)
+		{
+			// gone with its file
+		}
 	}
 
 	/** The lock object of an account folder; {@link #close} once per call. */
@@ -70,9 +120,7 @@ public final class AccountLock implements AutoCloseable
 			AccountLock lock = OPEN.get(key);
 			if (lock == null)
 			{
-				FileChannel ch = accountDir.joinSegment(fileName).openFileChannel(StandardOpenOption.CREATE,
-					StandardOpenOption.READ, StandardOpenOption.WRITE);
-				lock = new AccountLock(key, ch);
+				lock = new AccountLock(key, accountDir.joinSegment(fileName));
 				OPEN.put(key, lock);
 			}
 			lock.refs++;
@@ -86,30 +134,18 @@ public final class AccountLock implements AutoCloseable
 	 */
 	public synchronized boolean tryLease(Object owner) throws IOException
 	{
-		if (lease != null)
+		channel();
+		if (lease == null)
 		{
-			return leaseOwner == owner;
+			lease = tryLock(0);
+			leaseOwner = lease == null ? null : owner;
 		}
-		try
-		{
-			FileLock l = channel.tryLock(0, 1, false);
-			if (l == null)
-			{
-				return false;
-			}
-			lease = l;
-			leaseOwner = owner;
-			return true;
-		}
-		catch (OverlappingFileLockException e)
-		{
-			return false;
-		}
+		return leaseOwner == owner;
 	}
 
 	public synchronized boolean holdsLease(Object owner)
 	{
-		return lease != null && leaseOwner == owner;
+		return lease != null && leaseOwner == owner && held() && lease != null;
 	}
 
 	public synchronized void releaseLease(Object owner)
@@ -135,25 +171,13 @@ public final class AccountLock implements AutoCloseable
 	 */
 	public synchronized boolean tryPlayer(Object owner) throws IOException
 	{
-		if (player != null)
+		channel();
+		if (player == null)
 		{
-			return playerOwner == owner;
+			player = tryLock(PLAYER_BYTE);
+			playerOwner = player == null ? null : owner;
 		}
-		try
-		{
-			FileLock l = channel.tryLock(PLAYER_BYTE, 1, false);
-			if (l == null)
-			{
-				return false;
-			}
-			player = l;
-			playerOwner = owner;
-			return true;
-		}
-		catch (OverlappingFileLockException e)
-		{
-			return false;
-		}
+		return playerOwner == owner;
 	}
 
 	/**
@@ -168,7 +192,7 @@ public final class AccountLock implements AutoCloseable
 		}
 		try
 		{
-			FileLock l = channel.tryLock(PLAYER_BYTE, 1, false);
+			FileLock l = tryLock(PLAYER_BYTE);
 			if (l == null)
 			{
 				return false;
@@ -176,7 +200,7 @@ public final class AccountLock implements AutoCloseable
 			l.release();
 			return true;
 		}
-		catch (OverlappingFileLockException | IOException e)
+		catch (IOException e)
 		{
 			return false;
 		}
@@ -184,7 +208,22 @@ public final class AccountLock implements AutoCloseable
 
 	public synchronized boolean holdsPlayer(Object owner)
 	{
-		return player != null && playerOwner == owner;
+		return player != null && playerOwner == owner && held() && player != null;
+	}
+
+	/** Whether the leases still are what they say, or could be taken again. */
+	private boolean held()
+	{
+		try
+		{
+			channel();
+			return true;
+		}
+		catch (IOException e)
+		{
+			log.debug("couldn't open {} again", file, e);
+			return false;
+		}
 	}
 
 	public synchronized void releasePlayer(Object owner)
@@ -238,7 +277,7 @@ public final class AccountLock implements AutoCloseable
 			{
 				if (sharedHolders == 0)
 				{
-					sharedGuard = channel.lock(1, 1, true);
+					sharedGuard = channel().lock(1, 1, true);
 				}
 				sharedHolders++;
 			}
@@ -257,7 +296,7 @@ public final class AccountLock implements AutoCloseable
 				{
 					try
 					{
-						sharedGuard.release();
+						release(sharedGuard);
 					}
 					finally
 					{
@@ -276,7 +315,7 @@ public final class AccountLock implements AutoCloseable
 		FileLock l;
 		try
 		{
-			l = channel.lock(1, 1, false);
+			l = channel().lock(1, 1, false);
 		}
 		catch (IOException | RuntimeException e)
 		{
@@ -287,7 +326,7 @@ public final class AccountLock implements AutoCloseable
 		{
 			try
 			{
-				l.release();
+				release(l);
 			}
 			finally
 			{
@@ -307,13 +346,17 @@ public final class AccountLock implements AutoCloseable
 			}
 			OPEN.remove(key);
 		}
-		try
+		synchronized (this)
 		{
-			channel.close();
-		}
-		catch (IOException e)
-		{
-			log.debug("couldn't close {}", FILE, e);
+			closed = true;
+			try
+			{
+				channel.close();
+			}
+			catch (IOException e)
+			{
+				log.debug("couldn't close {}", FILE, e);
+			}
 		}
 	}
 

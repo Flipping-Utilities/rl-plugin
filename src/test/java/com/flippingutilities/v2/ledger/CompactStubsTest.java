@@ -77,7 +77,7 @@ public class CompactStubsTest
 		Ledger l = new Ledger(Ledger.DAY_MS, IdSource.sequential(ids), PriceSource.NONE);
 		for (TradeRecord t : from.trades().values())
 		{
-			l.restoreChoice(t);
+			l.restoreChoice(t, 0);
 		}
 		l.seedLots(from.exportLots(null));
 		for (Ledger.ShortState s : from.exportShorts(null))

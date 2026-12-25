@@ -2,11 +2,16 @@ package com.flippingutilities.v2.unresolved;
 
 import com.flippingutilities.v2.ledger.LedgerPosition;
 import com.flippingutilities.v2.ledger.Preview;
+import com.flippingutilities.v2.ledger.StoredRecord;
 import com.flippingutilities.v2.model.Confidence;
+import com.flippingutilities.v2.model.DecisionOp;
+import com.flippingutilities.v2.model.DecisionRecord;
+import com.flippingutilities.v2.model.DecisionType;
 import com.flippingutilities.v2.model.Origin;
 import com.flippingutilities.v2.model.Pool;
 import com.flippingutilities.v2.ui.model.AccountScope;
 import com.flippingutilities.v2.ui.model.UnresolvedKind;
+import org.junit.Test;
 import java.util.Collections;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -16,6 +21,7 @@ import static com.flippingutilities.v2.unresolved.UnresolvedKit.D;
 import static com.flippingutilities.v2.unresolved.UnresolvedKit.H;
 import static com.flippingutilities.v2.unresolved.UnresolvedKit.T;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
@@ -296,5 +302,34 @@ public class UnresolvedServiceTest
 		assertEquals(1_800_000L - 36_000L - 1_650_000L, p.getProfitDelta());
 		k.service.accept(s.getKey(), Det.REVERSE, null, false, false);
 		assertEquals(0, k.unresolvedValue(A));
+	}
+
+	/**
+	 * A choice that isn't in effect is listed, however old, and says so. The guess for its sale isn't among the sure ones that are accepted
+	 * at once: it would take the choice's place without a look.
+	 */
+	@Test
+	public void aChoiceWithoutEffectIsListedAndNotOverwritten()
+	{
+		UnresolvedKit k = new UnresolvedKit();
+		k.buy(A, 6687, 8, 6_000L, T);
+		String sale = k.sell(A, 6685, 3, 9_000L, T + H);
+		// (the player said what it was made from, and this PC has nothing of that)
+		DecisionRecord mine = DecisionRecord.builder().id("mine").account(A).type(DecisionType.EDIT).op(DecisionOp.SWAP_REVERSE).ref("f:" + sale + ":0")
+			.from(0L).to(3L).refs(Collections.singletonList("f:gone:0")).madeAt(T + 2 * H).origin(Origin.USER).build();
+		k.engine.appendImported(A, Collections.singletonList(StoredRecord.of(T + 2 * H, new int[]{6685}, mine))).join();
+		k.engine.settleRemote().join();
+		assertEquals(1, k.engine.snapshot().getNotApplied().size());
+		k.buy(A, 6687, 8, 6_000L, T + 2 * D);
+		String later = k.sell(A, 6685, 3, 9_100L, T + 2 * D + H);
+		k.scan();
+		List<Suggestion> sure = k.service.sure(AccountScope.ALL, true);
+		assertEquals("the other sale is still answered: " + sure, 1, sure.size());
+		assertTrue(sure.get(0).getAnchors().contains(later));
+		k.clock.set(T + 40 * D);
+		List<UnresolvedService.Resolved> l = k.service.recentAnswers(AccountScope.ALL);
+		assertEquals("listed after more than 30 days", 1, l.size());
+		assertFalse(l.get(0).isInEffect());
+		assertEquals("mine", l.get(0).getDecisions().get(0).getId());
 	}
 }

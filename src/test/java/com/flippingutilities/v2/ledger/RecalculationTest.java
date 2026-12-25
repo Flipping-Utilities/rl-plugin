@@ -89,16 +89,26 @@ public class RecalculationTest
 
 	// ------------------------------------------------------------------ the reference: every decision, one after the other
 
-	/** What each decision in force reserves, worked out for all of them in journal order. */
+	/** What each decision in force reserves, worked out for all of them in the order of their last edit. */
 	private static Map<String, List<Seg>> reference(Ledger l)
 	{
 		LedgerState state = l.state;
 		Map<String, List<Seg>> out = new LinkedHashMap<>();
 		Map<Src, List<long[]>> taken = new IdentityHashMap<>();
-		for (DecisionRecord d : state.decisions.values())
+		for (DecisionRecord d : state.inOrder())
 		{
 			Src target = l.decisionIndex.effective(d) ? l.sources.src(d.getRef()) : null;
 			List<Seg> res = new ArrayList<>();
+			if (target != null && !DecisionIndex.isEventOp(d.getOp()))
+			{
+				// a choice reserves nothing when its sale is hidden or later choices have all of its units
+				boolean any = false;
+				for (long u = d.getFrom(); target.usable && u < d.getTo(); u++)
+				{
+					any |= l.decisionIndex.decisionAt(target, u) == d;
+				}
+				target = any ? target : null;
+			}
 			if (target != null && (d.getOp() == DecisionOp.WRITEOFF || d.getOp() == DecisionOp.TRANSFER))
 			{
 				res.add(new Seg(target, d.getFrom(), d.getTo(), null, 0));
@@ -125,7 +135,7 @@ public class RecalculationTest
 					{
 						need = cap != null ? cap[0] : Long.MAX_VALUE;
 					}
-					for (long u = 0; s != null && s.inflow && u < s.qty && need > 0; u++)
+					for (long u = 0; s != null && s.inflow && s.usable && u < s.qty && need > 0; u++)
 					{
 						long unit = u;
 						if (taken.getOrDefault(s, Collections.emptyList()).stream().anyMatch(t -> t[0] <= unit && unit < t[1])

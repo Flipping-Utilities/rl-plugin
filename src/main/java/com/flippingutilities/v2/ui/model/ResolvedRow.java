@@ -17,4 +17,6 @@ public class ResolvedRow
 	String accountName;
 	/** The answers of a bulk answer, each of which can be taken back alone; empty for one answer. */
 	List<ResolvedRow> parts;
+	/** False: it can't apply now, and counts again once it can. */
+	boolean inEffect;
 }

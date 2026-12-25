@@ -30,12 +30,14 @@ final class Matcher
 	private final DecisionIndex decisionIndex;
 	private final Policies policies;
 	private final Transactions txs;
+	private final LegacyFreeze legacy;
 	/** Recipe decisions match through this matcher (their nodes take lots by causal FIFO). */
 	final RecipeMatcher recipes;
 
 	Matcher(LedgerState state, LotIndex lots, Sources sources, DecisionIndex decisionIndex, Policies policies,
-		Transactions txs)
+		Transactions txs, LegacyFreeze legacy)
 	{
+		this.legacy = legacy;
 		this.state = state;
 		this.lots = lots;
 		this.sources = sources;
@@ -178,6 +180,7 @@ final class Matcher
 
 	void onOutflow(Src s)
 	{
+		state.wanting.remove(s);
 		// ranges not yet covered, split by the decisions that target them (latest decision per unit wins)
 		for (long[] r : uncoveredRanges(s))
 		{
@@ -265,7 +268,7 @@ final class Matcher
 				}
 			}
 		}
-		return out;
+		return legacy.unclaimed(s, out);
 	}
 
 	/** Regular matching of units [a, b) of an outflow: merch_next, then the sell pools by causal FIFO; then produced. */
@@ -527,6 +530,7 @@ final class Matcher
 		}
 		for (Tx.L l : legs)
 		{
+			state.touch(l.src);
 			for (Seg g : l.src.cut(l.from, l.to))
 			{
 				g.reservedBy = null;

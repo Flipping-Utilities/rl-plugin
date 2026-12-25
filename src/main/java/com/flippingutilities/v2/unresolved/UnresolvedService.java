@@ -639,6 +639,8 @@ public final class UnresolvedService implements AutoCloseable
 		boolean bulk;
 		/** What it wrote, and the standing rule made with it. */
 		List<DecisionRecord> decisions;
+		/** False: what it names isn't here now, or is used otherwise ({@link LedgerSnapshot#getNotApplied}). */
+		boolean inEffect;
 	}
 
 	/** The answers given in the last {@link ResolvedHistory#RECENT} (30 days), newest first. */

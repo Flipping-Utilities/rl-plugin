@@ -8,6 +8,7 @@ import com.flippingutilities.v2.model.Confidence;
 import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.Origin;
+import com.flippingutilities.v2.model.Refs;
 import com.flippingutilities.v2.ui.model.AccountScope;
 import com.flippingutilities.v2.unresolved.GuessVerifier.Check;
 import com.flippingutilities.v2.unresolved.GuessVerifier.Checked;
@@ -105,13 +106,26 @@ final class BulkAnswers
 		return bulkThread != null && n > opt.getBackgroundBulk();
 	}
 
-	/** The sure guesses ("Accept N sure guesses"): engine-checked recipe and decant guesses only, live or pre-2.0. */
+	/**
+	 * The sure guesses ("Accept N sure guesses"): engine-checked recipe and decant guesses only, live or pre-2.0. Not about a sale the
+	 * player chose something for that doesn't count at the moment ({@link LedgerSnapshot#getNotApplied}): the guess would take its place
+	 * without having been looked at.
+	 */
 	public List<Suggestion> sure(AccountScope scope, boolean live)
 	{
 		List<Suggestion> out = new ArrayList<>();
+		Set<String> chosen = new HashSet<>();
+		for (DecisionRecord d : engine.snapshot().getNotApplied().keySet())
+		{
+			if (d.getRef() != null && Refs.isFill(d.getRef()))
+			{
+				chosen.add(Refs.id(d.getRef()));
+			}
+		}
 		for (Suggestion s : suggestions.suggestions(scope, live))
 		{
-			if (Det.bulkSure(s.getDetector()) && s.getConfidence() == Confidence.SURE && s.hasGuess())
+			if (Det.bulkSure(s.getDetector()) && s.getConfidence() == Confidence.SURE && s.hasGuess()
+				&& (chosen.isEmpty() || Collections.disjoint(chosen, s.getAnchors())))
 			{
 				out.add(s);
 			}

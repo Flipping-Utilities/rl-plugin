@@ -7,6 +7,7 @@ import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.GroupRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.MovementRecord;
+import com.flippingutilities.v2.model.PolicyRecord;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -110,6 +111,11 @@ final class ComponentGraph
 	{
 		state.choices.add(h);
 		LedgerRecord r = h.line.getRecord();
+		String id = r instanceof AccountRecord ? null : Edits.idOf(r);
+		if (id != null)
+		{
+			state.latestChoices.merge(id, h, (a, b) -> Edits.changedAt(a.line.getRecord()) > Edits.changedAt(b.line.getRecord()) ? a : b);
+		}
 		int[] its = h.line.getItems();
 		if (r instanceof AccountRecord || its.length == 0)
 		{

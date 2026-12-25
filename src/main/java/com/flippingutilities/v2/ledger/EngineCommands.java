@@ -9,6 +9,7 @@ import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.GroupRecord;
 import com.flippingutilities.v2.model.HeaderRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
+import com.flippingutilities.v2.model.MovementRecord;
 import com.flippingutilities.v2.model.PolicyRecord;
 import com.flippingutilities.v2.model.SuggestionRecord;
 import com.flippingutilities.v2.model.TradeRecord;
@@ -44,6 +45,7 @@ final class EngineCommands
 	private final SnapshotPublisher publisher;
 	private final Rebuilds rebuilds;
 	private final RemoteSettler settler;
+	private final EditTimes times;
 
 	EngineCommands(EngineState state, ComponentGraph graph, ComponentBuilder builder, Journal journal,
 		SnapshotPublisher publisher, Rebuilds rebuilds, RemoteSettler settler)
@@ -55,6 +57,7 @@ final class EngineCommands
 		this.publisher = publisher;
 		this.rebuilds = rebuilds;
 		this.settler = settler;
+		this.times = new EditTimes(state);
 	}
 
 	List<StoredRecord> doAppend(String account, List<? extends LedgerRecord> records, List<Long> arrivals)
@@ -112,7 +115,7 @@ final class EngineCommands
 				affected.addAll(((GroupRecord) r).getMembers());
 				Set<String> before = graph.cluster(affected);
 				graph.noteGroup((GroupRecord) r);
-				state.hot.restoreChoice(r);
+				state.hot.restoreChoice(r, at);
 				before.addAll(graph.cluster(affected));
 				rebuilds.rebuildCluster(before);
 				continue;
@@ -121,7 +124,7 @@ final class EngineCommands
 			{
 				AccountRecord old = state.hot.accounts().get(((AccountRecord) r).getId());
 				Long before = old == null ? null : old.getFrozenBefore();
-				state.hot.restoreChoice(r);
+				state.hot.restoreChoice(r, at);
 				pending.add(StoredRecord.of(at, new int[0], r));
 				AccountRecord now = state.hot.accounts().get(((AccountRecord) r).getId());
 				if (!java.util.Objects.equals(before, now == null ? null : now.getFrozenBefore()))
@@ -133,8 +136,12 @@ final class EngineCommands
 				}
 				continue;
 			}
+			if (r instanceof TradeRecord && state.hot.trades().containsKey(((TradeRecord) r).getId()))
+			{
+				r = EditTimes.after(r, state.hot.trades().get(((TradeRecord) r).getId()));
+			}
 			boolean recalc = r instanceof DecisionRecord || r instanceof PolicyRecord || state.hot.needsRecalculation(account, r)
-				|| soldBeforeTheHotWindow(r);
+				|| soldBeforeTheHotWindow(r) || canHelpAChoice(r);
 			if (!recalc)
 			{
 				try
@@ -216,6 +223,13 @@ final class EngineCommands
 		return out;
 	}
 
+	/** Whether a fact comes late for a choice that can't apply: that one is tried again with it, as in every recalculation. */
+	private boolean canHelpAChoice(LedgerRecord r)
+	{
+		return !state.notApplied.isEmpty() && (r instanceof FillRecord || r instanceof MovementRecord)
+			&& state.notApplied.values().stream().anyMatch(n -> ComponentBuilder.comesLate(r, n.at));
+	}
+
 	/**
 	 * Whether a fill goes on with a sale whose results so far aren't in memory: an order placed months ago. The months count a sale
 	 * once, so its item is read.
@@ -253,55 +267,6 @@ final class EngineCommands
 	}
 
 	/**
-	 * Moves, write-offs and transfers are replayed by the time they were made ({@link DecisionIndex#decisionKey}), on every PC. A
-	 * new one on units an earlier one has comes after that one, also within the same millisecond and when the PC's clock was set
-	 * back meanwhile: its time is moved behind it. A changed one (undone, redone) keeps its time. Only the user's own edits, which
-	 * mean "from now on": an answer about a sale is dated before that sale on purpose.
-	 */
-	private List<LedgerRecord> afterWhatTheySaw(List<? extends LedgerRecord> rs)
-	{
-		List<LedgerRecord> out = new ArrayList<>(rs.size());
-		for (LedgerRecord r : rs)
-		{
-			if (!(r instanceof DecisionRecord) || ((DecisionRecord) r).getType() != DecisionType.EDIT || !onUnits((DecisionRecord) r))
-			{
-				out.add(r);
-				continue;
-			}
-			DecisionRecord d = (DecisionRecord) r;
-			Map<String, DecisionRecord> known = new LinkedHashMap<>();
-			for (int item : ItemTags.itemsOf(d, state.hot, null))
-			{
-				for (EngineState.Held h : state.choicesByItem.getOrDefault(item, Collections.emptyList()))
-				{
-					noteOnSameUnits(known, h.line.getRecord(), d);
-				}
-			}
-			out.forEach(x -> noteOnSameUnits(known, x, d));
-			DecisionRecord same = known.remove(d.getId());
-			long at = same != null ? same.getMadeAt() : known.values().stream().filter(DecisionRecord::isActive)
-				.mapToLong(DecisionRecord::getMadeAt).filter(t -> t >= d.getMadeAt()).max().orElse(d.getMadeAt() - 1) + 1;
-			out.add(at == d.getMadeAt() ? d : d.toBuilder().madeAt(at).build());
-		}
-		return out;
-	}
-
-	private static boolean onUnits(DecisionRecord d)
-	{
-		return DecisionIndex.isEventOp(d.getOp()) && d.getRef() != null && d.getFrom() != null && d.getTo() != null;
-	}
-
-	/** The latest version of each choice on units of {@code d}. */
-	private static void noteOnSameUnits(Map<String, DecisionRecord> known, LedgerRecord r, DecisionRecord d)
-	{
-		if (r instanceof DecisionRecord && onUnits((DecisionRecord) r) && ((DecisionRecord) r).getRef().equals(d.getRef())
-			&& ((DecisionRecord) r).getFrom() < d.getTo() && d.getFrom() < ((DecisionRecord) r).getTo())
-		{
-			known.put(((DecisionRecord) r).getId(), (DecisionRecord) r);
-		}
-	}
-
-	/**
 	 * Runs choices (or one fact) on component ledgers.
 	 * <ul>
 	 *   <li>Facts and item-scoped choices: one component ledger holding all their items; the choices and what they derive
@@ -318,7 +283,7 @@ final class EngineCommands
 	{
 		assert state.onLedgerThread() : EngineState.LEDGER_THREAD_ONLY;
 		state.requireHere(account);
-		rs = afterWhatTheySaw(rs);
+		rs = times.after(rs);
 		Set<String> accts = graph.cluster(Collections.singleton(account));
 		Set<Integer> items = new TreeSet<>();
 		List<int[]> recItems = new ArrayList<>(rs.size());
@@ -394,7 +359,12 @@ final class EngineCommands
 			for (Set<Integer> comp : comps)
 			{
 				allItems.addAll(comp);
-				Comp c = builder.buildComponent(accts, comp);
+				ComponentBuilder.Gathered lines = builder.gather(accts, comp, null);
+				if (!wide)
+				{
+					rs = EditTimes.after(rs, lines.lines);
+				}
+				Comp c = builder.replay(lines);
 				load += c.loadMicros;
 				replay += c.replayMicros;
 				if (commit)
@@ -413,10 +383,12 @@ final class EngineCommands
 					mine.add(rs.get(k));
 				}
 				// the batch's choices in order, as one command: decisions that can share a recalculation share it
-				List<LedgerRecord> out = c.l.applyAll(account, mine, at, null);
+				ComponentBuilder.Applied did = ComponentBuilder.apply(c, lines.lines, account, mine, at, state.opt);
+				c = did.c;
+				List<LedgerRecord> out = did.out;
 				// items of every transaction the batch voided, including one an earlier record of the same batch created: a
 				// void journaled without its items is invisible to per-item loads
-				Map<String, int[]> voided = ItemTags.voidedItems(c.l);
+				Map<String, int[]> voided = did.voided;
 				for (int k = 0; k < rs.size(); k++)
 				{
 					LedgerRecord x = rs.get(k);
@@ -431,7 +403,7 @@ final class EngineCommands
 						choiceLines[k] = StoredRecord.of(at, recItems.get(k).length == 0 ? new int[0] : ItemTags.itemsOf(x, c.l, null), x);
 					}
 				}
-				State after = State.of(c.l);
+				State after = did.after;
 				apply += (System.nanoTime() - t0) / 1000;
 				records.addAll(out);
 				long[] sums = {profit, uq, uv};
@@ -467,7 +439,7 @@ final class EngineCommands
 		}
 		if (commit)
 		{
-			builder.restoreChoices(rs);
+			builder.restoreChoices(rs, at);
 			journal.lastJournaled = journaled;
 		}
 		return new Preview(records, added, removed, profit, uq, uv, new ArrayList<>(lots.values()),
