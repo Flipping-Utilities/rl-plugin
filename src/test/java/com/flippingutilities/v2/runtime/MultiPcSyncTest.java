@@ -7603,6 +7603,69 @@ public class MultiPcSyncTest
 	}
 
 	/**
+	 * A trade deleted in 1.x after the upgrade takes 1.x's result of it along, on this PC like on the site. The PC kept the result once: it
+	 * showed a sale's profit for good that was on no other PC.
+	 */
+	@Test
+	public void aTradeDeletedIn1xTakesItsResultAlong() throws Exception
+	{
+		String suffix = folderSuffix;
+		long day = 86_400_000L;
+		for (boolean synced : new boolean[]{false, true})
+		{
+			for (boolean sale : new boolean[]{true, false})
+			{
+				folderSuffix = String.valueOf(folderRun++);
+				String msg = (synced ? "synced" : "never synced") + ", a " + (sale ? "sale: " : "purchase: ");
+				String x = h(NEW_FOLDER), name = "Del" + folderSuffix;
+				Pc a = pc("A");
+				a.signedIn = synced;
+				long t = 1_690_000_000_000L;
+				String b1 = offerOf("b1", 4151, true, 10, 10, 1_000, t, 1), s1 = offerOf("s1", 4151, false, 4, 4, 2_000, t + day, 1);
+				String rest = offerOf("s2", 4151, false, 6, 6, 2_500, t + 2 * day, 1);
+				file(a, name, x, "", 4151, b1 + "," + s1 + "," + rest);
+				upgradedAs(a, x, name, MigrationMode.HYBRID);
+				rounds();
+				long left = 6 * (2_500 - 25 - 1_000);
+				assertEquals(msg, 4 * (2_000 - 20 - 1_000) + left, totalOf(a, x));
+				site.advance(2 * day);
+				file(a, name, x, "", 4151, sale ? b1 + "," + rest : s1 + "," + rest);
+				a.rt.checkV1Soon();
+				awaitTrue(msg + "the player is asked", () -> a.rt.resolvePendingDeletions(x, true).join() == 1);
+				a.rt.syncNow().join();
+				rounds();
+				long all = sale ? left : 0;
+				assertEquals(msg, all, totalOf(a, x));
+				assertEquals(msg, sale ? 4 : 0, held(a, x));
+				if (synced)
+				{
+					check(msg);
+				}
+				a.stop();
+				a.signedIn = false;
+				a.restart();
+				assertEquals(msg + "restarted", all, totalOf(a, x));
+				for (MigrationMode mode : new MigrationMode[]{MigrationMode.HYBRID, MigrationMode.RECALC, MigrationMode.HYBRID})
+				{
+					assertTrue(a.rt.rebuild(x, mode, null, null).join());
+					assertEquals(msg + mode, all, totalOf(a, x));
+				}
+				a.stop();
+				a.signedIn = true;
+				a.restart();
+				rounds();
+				rounds();
+				check(msg + "synced");
+				assertEquals(msg, all, siteState().profit);
+				assertEquals(msg, all, totalOf(a, x));
+				sameOnANewPc(msg, a, x);
+				startOver();
+			}
+		}
+		folderSuffix = suffix;
+	}
+
+	/**
 	 * 1.x saved a purchase days after the upgrade that is older than it. 1.x's results from before the upgrade don't change by it, whatever
 	 * the account is calculated as in between, and it stays in stock. A file taken over that has it too counted it, and still does.
 	 */

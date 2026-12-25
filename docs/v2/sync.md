@@ -172,6 +172,10 @@ changing those. Rules (`LatestEdits`, `LedgerSync.keepLatestEdits`, before the p
   one's was set back: else the result would go up without its lot, and the site refuses it.
 - **Made and voided before it went up.** Such a result isn't sent. Its void is, in case an answer was lost and the site has it. The site
   answers `UNKNOWN_TRANSACTION` when it never had the result, and the void is dropped: the plugin relies on that code.
+- **A trade of a 1.x result is deleted.** The result ends, on the PC like on the site (`LastVersions.gone`): a recalculation neither claims its
+  units nor makes it again from the journal. A sale from before the upgrade stays 1.x's, so when its purchase was deleted it isn't matched
+  with another one: the whole result is gone, and what else it had used is in stock again. An account that isn't on the site gets the
+  result 1.x would show now from "Recalculate".
 - **Which results stand.** Only the account's writer replaces results, and what it calculates follows from the last versions of the
   trades, fills and choices alone (records.md §7, "Replay"), whoever writes next. A PC whose plugin has an older engine version can
   bring its own results back when it writes.
