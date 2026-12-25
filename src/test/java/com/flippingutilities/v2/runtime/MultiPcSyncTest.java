@@ -8108,7 +8108,8 @@ public class MultiPcSyncTest
 							assertTrue(a.rt.rebuild(x, mode, null, null).join());
 							rounds();
 							assertEquals(msg + "back and rebuilt", all, totalOf(a, x));
-							assertEquals(msg + "back and rebuilt", in1x && mode == MigrationMode.RECALC ? "missing-buy:4151:s3 3, " : third, asked(a, x, null));
+							// (the site has the account as 1.x showed it: that counts again after the next pull, also what is asked about)
+							assertEquals(msg + "back and rebuilt", third, asked(a, x, null));
 						}
 						a.stop();
 						a.signedIn = true;
@@ -10327,6 +10328,7 @@ public class MultiPcSyncTest
 				}
 			};
 			rt = new V2Runtime(host, scheduler, StoreOptions.builder().fsync(false).clock(this::now).build());
+			rt.folderOpWaitMs = 0; // (no other client on this PC has to leave a folder)
 			if (signedIn)
 			{
 				// as V2Integration: follow mode from the start only when sync is on then
