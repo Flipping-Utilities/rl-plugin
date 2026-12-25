@@ -129,7 +129,7 @@ public final class InboxFactLog implements FactLog
 	private AccountStore.Sink live(AccountStore.Sink sink)
 	{
 		store.refreshState(); // another client can be the one that syncs
-		java.util.Set<Long> dead = JournalLedgerStore.deadIn(store.state());
+		java.util.Set<Long> dead = JournalLedgerStore.deadIn(store);
 		return dead.isEmpty() ? sink : e ->
 		{
 			if (!dead.contains(e.getPosition()))

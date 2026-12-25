@@ -228,7 +228,7 @@ of the account's site lease (`POST lease`) once its pull reached the lease's `ac
   failed (`LOCAL_AFTER_MS` until a hello gave the TTL): every account this PC plays is written here, as without sync (`LedgerEngine.setSyncWriterAll(true, played)`);
   one only pulled here stays a follower, and one that gets an offer recorded or a login meanwhile writes from then on. When back online, accounts follow until their leases say who
   writes. Derived lines made meanwhile are pushed if this PC gets the lease. If another device holds it, they are marked
-  dead (`JournalLedgerStore.markDead`, kept in `account.json`; reads skip them) and their items recalculated:
+  dead (`JournalLedgerStore.markDead`, storage.md "Dead lines"; reads skip them) and their items recalculated:
   the writer's results arrive with the pull.
 - **A result left to the writer isn't forgotten.** That writer can give the lease back before it pulls the trades of this PC, and a PC
   leaves what pulled trades need to whoever made them: the site then never got the result. So the PC that drops a result asks for the

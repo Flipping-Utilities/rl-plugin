@@ -116,7 +116,7 @@ public final class LedgerSync implements SyncLedger
 	/** Everything of the account is to go up again, and the site hasn't taken its acct record since ({@link #sendAgain}). */
 	static final String SEND_AGAIN = "sendAgain";
 	/** The first complete pull of the account was compared with this PC's own upgrade ({@link #reconcile}). */
-	static final String RECONCILED = "reconciled";
+	static final String RECONCILED = JournalLedgerStore.RECONCILED;
 	/**
 	 * This PC plays the account (logged in here, or an offer recorded here): only then may it hold the account's lease
 	 * and push its results ({@link #playedHere}). Set once, never cleared.
@@ -3150,7 +3150,7 @@ public final class LedgerSync implements SyncLedger
 		JsonObject out = section.deepCopy();
 		for (String key : new String[]{PULL, OVERTAKEN, PUSHED, PUSHED_DERIVED, ACKED, RETRY, REFUSED, KEEP, KEEP_SET, KEEP_NOT, PLAYED_SCAN,
 			REPAIRS, LATER, SCHEMA, EDITS, LOOK, VERIFIED,
-			JournalLedgerStore.DEAD})
+			JournalLedgerStore.DEAD, JournalLedgerStore.DEAD_FILE})
 		{
 			out.remove(key);
 		}
