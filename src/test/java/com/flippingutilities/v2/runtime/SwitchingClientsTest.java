@@ -329,7 +329,7 @@ public class SwitchingClientsTest extends RecordingFixture
 		}
 		for (int i = 0; i < cases.size(); i++)
 		{
-			cases.get(i).known2 |= v < 3 && x1.sawOpen(i);
+			cases.get(i).known2 |= v < 3 && x1.sawOpen(i, 0);
 		}
 		closed(x1);
 	}

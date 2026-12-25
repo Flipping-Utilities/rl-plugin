@@ -1,8 +1,15 @@
 package com.flippingutilities.v2.runtime;
 
+import com.flippingutilities.v2.migration.MigrationMode;
 import com.flippingutilities.v2.migration.MigrationStatus;
+import com.flippingutilities.v2.model.FillRecord;
+import com.flippingutilities.v2.model.Quality;
+import com.flippingutilities.v2.model.TradeRecord;
+import com.flippingutilities.v2.model.TradeState;
 import java.nio.file.Files;
+import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import org.junit.Test;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -18,6 +25,7 @@ import static org.junit.Assert.assertTrue;
 public class RenamedWhileAwayTest extends MultiClientFixture
 {
 	static final String A = "9401";
+	private static final int ITEM = 7_001;
 
 	String linked(V2Runtime r)
 	{
@@ -89,6 +97,150 @@ public class RenamedWhileAwayTest extends MultiClientFixture
 		assertEquals(1, w.rt.read(() -> w.rt.profile().accounts().size()).join().intValue());
 		assertNull(queuedOrWaiting(w.rt, "Renamed Two.json"));
 		assertTrue(w.rt.upgraded(A));
+	}
+
+	/** 1.x under the new name saw 3 of 10 units of an order that is open. */
+	private Client withAnOrderUnder(String file, long seed) throws Exception
+	{
+		String old = seed(seed, 10, A);
+		Client w = client();
+		awaitUpgraded(w, old);
+		V1ClientSim hub = new V1ClientSim("hub", V1ClientSim.Flavour.RELEASED, root, GSON);
+		hub.startEmpty(file);
+		hub.place(ITEM, true, 10, 50, 3, now.addAndGet(60_000));
+		hub.logout();
+		v1MayChange(root.resolve(file + ".json"));
+		now.addAndGet(60_000);
+		await("waits for its login", () ->
+		{
+			w.rt.tickNow().join();
+			w.rt.checkV1Soon();
+			return w.rt.statuses().containsKey(file + ".json") && w.rt.statuses().get(file + ".json").getState() == MigrationStatus.State.WAITING;
+		});
+		return w;
+	}
+
+	/** The login shows 5 of them: 2.0 first sees the order there. */
+	private void shown(Client w)
+	{
+		long at = now.addAndGet(60_000);
+		w.rt.observe(A, TradeRecord.builder().id("seen").account(A).itemId(ITEM).buy(true).slot(0).offerPrice(50L).totalQty(10).filledQty(5)
+			.spent(250).state(TradeState.ACTIVE).createdAt(at).updatedAt(at).source("plugin").build(), 0, at, Quality.OFFLINE).join();
+	}
+
+	private long units(Client w) throws Exception
+	{
+		Map<String, Long> out = new HashMap<>();
+		w.rt.read(() ->
+		{
+			w.rt.profile().account(A).loadItem(ITEM, e ->
+			{
+				if (e.getRecord() instanceof FillRecord)
+				{
+					out.put(((FillRecord) e.getRecord()).ref(), ((FillRecord) e.getRecord()).getQty());
+				}
+			});
+			return null;
+		}).join();
+		return out.values().stream().mapToLong(q -> q).sum();
+	}
+
+	/** What 1.x recorded of an open order is from before the login that brings its file in: imported after it, it counted twice. */
+	@Test
+	public void theFileGoesInFrontOfWhatItsLoginShows() throws Exception
+	{
+		for (String how : new String[]{"no sync", "sync", "the site doesn't answer"})
+		{
+			Client w = withAnOrderUnder("Renamed Three", 603);
+			CompletableFuture<Void> pull = new CompletableFuture<>();
+			if (!how.equals("no sync"))
+			{
+				w.rt.setOtherPcs(new V2Runtime.OtherPcs()
+				{
+					@Override
+					public CompletableFuture<?> pull()
+					{
+						return pull;
+					}
+
+					@Override
+					public void push()
+					{
+					}
+				});
+			}
+			w.rt.onLogin(A, "Renamed Three", now.get());
+			shown(w);
+			if (how.equals("sync"))
+			{
+				pull.complete(null);
+			}
+			else if (!how.equals("no sync"))
+			{
+				pull.completeExceptionally(new java.io.IOException("no answer"));
+			}
+			w.rt.read(() -> null).join();
+			w.rt.onLogout(A);
+			settle();
+			assertEquals(how, 5, units(w));
+			assertNull(how, w.rt.statuses().get("Renamed Three.json") == null ? null : queuedOrWaiting(w.rt, "Renamed Three.json"));
+			tearDownClients();
+			clients.clear();
+			setUpClients();
+		}
+	}
+
+	/** The login in another client is seen right before a rebuild: the file isn't taken for the history of an account 2.0 doesn't have. */
+	@Test
+	public void theLoginComesDuringARebuild() throws Exception
+	{
+		Client w = withAnOrderUnder("Renamed Four", 604);
+		int before = filled(w.rt, A).size();
+		Client other = client();
+		settle();
+		assertFalse(other.rt.isWriter());
+		CompletableFuture<Void> gate = new CompletableFuture<>();
+		w.rt.holdMigrationForTest(gate);
+		other.rt.onLogin(A, "Renamed Four", now.addAndGet(60_000));
+		other.rt.read(() -> null).join();
+		w.rt.tickNow().join();
+		assertNull("the login is seen, and the file is on its way", w.rt.statuses().get("Renamed Four.json").getError());
+		other.rt.onLogout(A);
+		close(other);
+		CompletableFuture<Boolean> rebuilt = w.rt.rebuild(A, MigrationMode.RECALC, null, null);
+		w.rt.read(() -> null).join();
+		gate.complete(null);
+		assertTrue(rebuilt.join());
+		settle();
+		w.rt.onLogin(A, "Renamed Four", now.addAndGet(60_000));
+		w.rt.read(() -> null).join();
+		w.rt.onLogout(A);
+		settle();
+		assertEquals("the old ones, and the new one", before + 1, filled(w.rt, A).size());
+		assertEquals(3, units(w));
+	}
+
+	/**
+	 * The same login comes in this client while the account is rebuilt, and shows an order that is open in both: the file goes in front of
+	 * the offers that waited for the rebuild, too.
+	 */
+	@Test
+	public void thePlayerLogsInHereDuringARebuild() throws Exception
+	{
+		Client w = withAnOrderUnder("Renamed Five", 605);
+		CompletableFuture<Void> gate = new CompletableFuture<>();
+		w.rt.holdMigrationForTest(gate);
+		CompletableFuture<Boolean> rebuilt = w.rt.rebuild(A, MigrationMode.RECALC, null, null);
+		w.rt.read(() -> null).join();
+		w.rt.onLogin(A, "Renamed Five", now.get());
+		shown(w);
+		gate.complete(null);
+		assertTrue(rebuilt.join());
+		w.rt.tickNow().join();
+		settle();
+		w.rt.onLogout(A);
+		settle();
+		assertEquals(5, units(w));
 	}
 
 	static MigrationStatus queuedOrWaiting(V2Runtime r, String file)

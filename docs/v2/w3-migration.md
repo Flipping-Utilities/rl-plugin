@@ -161,7 +161,7 @@ All v1 files in the background, one at a time, with progress (offers converted /
 
 | history | path |
 |---|---|
-| file without an account id | waits for that account's login (journals are keyed by account hash) |
+| file without an account id | waits for that account's login (journals are keyed by account hash). When the account is open here already (it was renamed), the file is imported in front of what that login shows (`AccountRuntime.fileAtLogin`), or an open order in both counts twice |
 | under 2,000 orders | recalculated silently → the card "Your 1.x history is here", with 1.x's total next to 2.0's when they differ |
 | 2,000+ orders | dry run on a throwaway copy (`accounts/.preview`); gap under 10% → recalculated silently, like a small one; otherwise kept (hybrid) silently. "Compare with 1.x" opens the window later |
 | broken file | "X's 1.x file didn't load. The file is still there, unchanged." · Try again · Get help (copies the details); the account records from an empty history meanwhile |
