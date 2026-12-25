@@ -49,6 +49,7 @@ import com.flippingutilities.v2.storage.v1.V1Converter;
 import com.flippingutilities.v2.storage.v1.V1Files;
 import com.flippingutilities.v2.storage.v1.V1Source;
 import com.flippingutilities.v2.storage.v1.V1Sync;
+import com.flippingutilities.v2.unresolved.Det;
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 import java.io.IOException;
@@ -4579,7 +4580,8 @@ public final class V2Runtime implements AutoCloseable
 					}
 				});
 				Map<Integer, Long> reserved = OldStock.reserved(missing, host.recipeCatalog());
-				return MigrationPreview.of(base, all, d90, d30, OldStock.summary(e.snapshot(), scratch, options.now(), reserved));
+				return MigrationPreview.of(base, all, d90, d30, OldStock.summary(e.snapshot(), scratch, options.now(), reserved))
+					.withLateTrades(lateTrades(e.snapshot(), scratch).size());
 			}
 			finally
 			{
@@ -5121,6 +5123,15 @@ public final class V2Runtime implements AutoCloseable
 			{
 				return true;
 			}
+			// as a rebuild now would count them; what the player had recalculated counts in order there
+			Map<String, Long> late = new HashMap<>();
+			Set<String> waiting = lateTrades(engine.snapshot(), hash);
+			if (!waiting.isEmpty())
+			{
+				noteLate(a, syncSection(a.store.state().json()), ledgerStore().dead(hash), late);
+				late.keySet().retainAll(waiting);
+			}
+			Map<String, String> orderIds = a.v1.orderIds();
 			publish(file, (cur == null ? MigrationStatus.queued(hash, a.displayName(), file).opened(true) : cur).running(-1, 0, 0));
 			Object asked = new Object();
 			reviewing.put(hash, asked);
@@ -5132,7 +5143,7 @@ public final class V2Runtime implements AutoCloseable
 				}
 				try
 				{
-					V1Source source = V1Archive.fullSource(profile.gameRoot(), hash, file);
+					V1Source source = V1Archive.fullSource(profile.gameRoot(), hash, file).withOrderIds(orderIds).withArrivals(late);
 					Migrator.Baseline base = load(source);
 					MigrationPreview p = preview(source, base);
 					onLedger(() ->
@@ -5300,8 +5311,7 @@ public final class V2Runtime implements AutoCloseable
 		r.confirmedByUserAt = a.v1.confirmedByUserAt();
 		r.preview = reviews.remove(hash);
 		JsonObject state = a.store.state().json();
-		r.sync = state.has(LedgerSync.SECTION) && state.get(LedgerSync.SECTION).isJsonObject()
-			? state.getAsJsonObject(LedgerSync.SECTION).deepCopy() : null;
+		r.sync = syncSection(state);
 		catchUp(a);
 		V1BackupFile.Content file = new V1BackupFile.Content(V1Archive.fullSource(profile.gameRoot(), hash, r.file).withOrderIds(a.v1.orderIds()));
 		// a history the site has too comes back from there (and holds trades that never were in this file)
@@ -5375,7 +5385,7 @@ public final class V2Runtime implements AutoCloseable
 					}
 				});
 				noteFirstParts(a, r, dead);
-				noteLate(a, r, dead);
+				noteLate(a, r.sync, dead, r.late);
 				if (!backedUp.equals(journalEnds(a)))
 				{
 					// another client flushed its fills meanwhile: the folder goes once a backup holds all of it
@@ -5441,10 +5451,23 @@ public final class V2Runtime implements AutoCloseable
 		});
 	}
 
-	/** {@link Rebuild#late}: orders with one fill, as the file has them (what else 2.0 recorded of an order is carried over as it is). */
-	private static void noteLate(AccountRuntime a, Rebuild r, Set<Long> dead) throws IOException
+	/** Trades that came too late to be matched in order, and that the player hasn't had recalculated. */
+	private static Set<String> lateTrades(LedgerSnapshot s, String hash)
 	{
-		if (r.sync == null || !r.sync.has(LedgerSync.REGISTERED))
+		Set<String> ids = new HashSet<>();
+		// (one of linked accounts names none of them)
+		s.getSuggestions().stream().filter(x -> Det.REMATCH.equals(x.getDetector()) && (x.getAccount() == null || hash.equals(x.getAccount())))
+			.forEach(x -> ids.addAll(x.getAnchors()));
+		return ids;
+	}
+
+	/**
+	 * {@link Rebuild#late}, with its time in {@code late}: orders with one fill, as the file has them (what else 2.0 recorded of an order is
+	 * carried over as it is).
+	 */
+	private static void noteLate(AccountRuntime a, JsonObject sync, Set<Long> dead, Map<String, Long> late) throws IOException
+	{
+		if (sync == null || !sync.has(LedgerSync.REGISTERED))
 		{
 			return;
 		}
@@ -5462,10 +5485,16 @@ public final class V2Runtime implements AutoCloseable
 			}
 			else if (e.getArrivedAt() > f.getAtMax())
 			{
-				r.late.putIfAbsent(f.getTradeId(), e.getArrivedAt());
+				late.putIfAbsent(f.getTradeId(), e.getArrivedAt());
 			}
 		});
-		r.late.keySet().removeAll(inParts);
+		late.keySet().removeAll(inParts);
+	}
+
+	private static JsonObject syncSection(JsonObject state)
+	{
+		return state.has(LedgerSync.SECTION) && state.get(LedgerSync.SECTION).isJsonObject()
+			? state.getAsJsonObject(LedgerSync.SECTION).deepCopy() : null;
 	}
 
 	/** How far each journal month reaches: a change means something was journaled since. */

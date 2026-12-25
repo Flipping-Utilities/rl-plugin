@@ -11,6 +11,7 @@ import com.flippingutilities.v2.ledger.LedgerPosition;
 import com.flippingutilities.v2.ledger.LedgerSnapshot;
 import com.flippingutilities.v2.ledger.StoredRecord;
 import com.flippingutilities.v2.migration.MigrationMode;
+import com.flippingutilities.v2.migration.MigrationPreview;
 import com.flippingutilities.v2.migration.MigrationStatus;
 import com.flippingutilities.v2.sync.SyncV2Status;
 import com.flippingutilities.v2.model.RecipeNode;
@@ -5820,7 +5821,10 @@ public class MultiPcSyncTest
 			a.net.offline = !onSite;
 			String name = withALatePurchase(a, onSite ? b : null, x, onSite ? 83 : 84);
 			long before = allTime(a, x);
+			MigrationPreview shown = reviewed(a, x, name);
+			assertEquals(when + "the window says it stays late", onSite ? 1 : 0, shown.getLateTrades());
 			assertTrue(a.rt.rebuild(x, MigrationMode.RECALC, null, null).join());
+			assertEquals(when + "the window showed what Apply gives", allTime(a, x), shown.getV2AllTime());
 			// what no other PC has yet can go where it belongs
 			assertEquals(when + "calculated again", before + (onSite ? 0 : LATE_GAINS), allTime(a, x));
 			if (!onSite)
@@ -5901,6 +5905,12 @@ public class MultiPcSyncTest
 			}
 			check(how);
 			assertTrue(how, oldSaleUsesTheLatePurchase());
+			if (how.contains("before"))
+			{
+				MigrationPreview shown = reviewed(a, x, name);
+				assertEquals(how + ": the window has none waiting", 0, shown.getLateTrades());
+				assertEquals(how + ": the window", allTime(a, x), shown.getV2AllTime());
+			}
 			long after = siteState().profit;
 			for (Pc p : new Pc[]{a, b})
 			{
@@ -5967,6 +5977,22 @@ public class MultiPcSyncTest
 			check("the purchase came");
 		}
 		return name;
+	}
+
+	/** What the window that calculates the past again shows before Apply. */
+	private static MigrationPreview reviewed(Pc p, String x, String name) throws Exception
+	{
+		assertTrue(p.rt.review(x).join());
+		for (int i = 0; i < 600; i++)
+		{
+			MigrationStatus s = p.rt.statuses().get(name + ".json");
+			if (s != null && s.getState() == MigrationStatus.State.REVIEW)
+			{
+				return s.getPreview();
+			}
+			Thread.sleep(50);
+		}
+		throw new AssertionError("no review of " + name);
 	}
 
 	/** Answers the suggestion as the player does. */
