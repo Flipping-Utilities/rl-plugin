@@ -5987,7 +5987,7 @@ public final class V2Runtime implements AutoCloseable
 				}
 				if (claims == null || r.ownFile != null)
 				{
-					noteThen(a, r, id -> file.has(id) || own.has(id), dead); // (else no upgrade read any of its orders here)
+					noteThen(a, r, id -> file != null && (file.has(id) || own.has(id)), dead); // (else no upgrade read any of its orders here)
 				}
 				if (file != null) // (the account that gives a file back can have no other)
 				{
