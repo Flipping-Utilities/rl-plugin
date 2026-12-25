@@ -103,6 +103,8 @@ are in nobody's stock until it is here (`LinkedAccountGoneTest`).
   again when its own journal line is replayed. In any later recalculation (late data took its inputs) it degrades: the
   unfunded part becomes a missing buy and the recipe's profit is never silently dropped.
 - **Sub-ranges of a tree scale** (M15): a recipe node that uses part of a batch scales its children and co-products.
+  When a later choice has some units of the sale, the recipe takes only its share of the purchases it names, and the others are in stock again
+  (`RecipeMatcher.explicitLotCaps`, `aChoiceAboutSomeUnitsFreesTheirPurchases`).
 - **Each transaction keeps its own item** after a reopen (M16), so multi-item transactions report per item.
 - **The late-data watermark (`Book.consumedTo`) is never lowered**, so a rebuild can't re-open consumed units.
 - **Rematch is reversible** (M18): what a rematch dropped is remembered (`droppedBy`) and its undo restores it exactly.
