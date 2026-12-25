@@ -15,8 +15,10 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Recipe decisions: a sale (or part of one) matched to a tree of crafts. Each node takes its inputs from the lots it
@@ -292,7 +294,12 @@ final class RecipeMatcher
 	private boolean tree(DecisionRecord d, Src sale, long a, long b)
 	{
 		RecipeBuild rb = new RecipeBuild(d, sale);
-		// explicit lots: every unit reserved for the decision, by ref
+		// a later decision covers part of the sale: the recipe makes only [a, b), so every quantity of the tree is
+		// its conserving share of that range (review M15)
+		RecipeNode tree = partOf(d, a, b);
+		// its own share of the purchases too: the rest is for the units it makes on the other side of that part
+		Map<Integer, long[]> caps = tree == d.getTree() ? Collections.emptyMap() : explicitLotCaps(d, tree);
+		// explicit lots: the units reserved for the decision, by ref
 		List<Seg> res = state.reservations.getOrDefault(d.getId(), Collections.emptyList());
 		for (int i = 0; i < d.getRefs().size(); i++)
 		{
@@ -310,9 +317,14 @@ final class RecipeMatcher
 			// the reserved units as the source holds them now (a reserved segment may have been cut since)
 			for (Seg g : held == null ? Collections.<Seg>emptyList() : held.segs)
 			{
-				if (g.owner == null && d.getId().equals(g.reservedBy))
+				long n = g.owner == null && d.getId().equals(g.reservedBy) ? Math.min(g.qty(), caps.containsKey(i) ? caps.get(i)[0] : g.qty()) : 0;
+				if (n > 0)
 				{
-					legs.add(new Tx.L(g.src, g.from, g.to));
+					legs.add(new Tx.L(g.src, g.from, g.from + n));
+					if (caps.containsKey(i))
+					{
+						caps.get(i)[0] -= n;
+					}
 				}
 			}
 			for (Tx.L l : legs)
@@ -325,14 +337,13 @@ final class RecipeMatcher
 			}
 			rb.refLegs.put(i, legs);
 		}
-		RecipeNode tree = d.getTree();
-		if (a != d.getFrom() || b != d.getTo())
-		{
-			// a later decision covers part of the sale: the recipe makes only [a, b), so every quantity of the tree is
-			// its conserving share of that range (review M15)
-			tree = scaleTree(tree, a - d.getFrom(), b - d.getFrom(), d.getTo() - d.getFrom());
-		}
 		return make(rb, tree.toBuilder().qty(b - a).build(), a, b);
+	}
+
+	private static RecipeNode partOf(DecisionRecord d, long a, long b)
+	{
+		return a == d.getFrom() && b == d.getTo() ? d.getTree()
+			: scaleTree(d.getTree(), a - d.getFrom(), b - d.getFrom(), d.getTo() - d.getFrom());
 	}
 
 	/** Makes the result for units {@code [a, b)} of the sale; false when there is nothing to make it from. */
@@ -697,19 +708,43 @@ final class RecipeMatcher
 	 * {@link RecipeNode#batch()} units, so its refs reserve only those instead of every free unit (a buy shared by
 	 * several recipes, or partly sold as a flip). Other refs (ingredient lots of a component batch) keep reserving the
 	 * whole free part of the ref.
+	 *
+	 * @param units the units of the sale it makes: a later choice can have the others
 	 */
-	Map<Integer, long[]> explicitLotCaps(DecisionRecord d)
+	Map<Integer, long[]> explicitLotCaps(DecisionRecord d, List<long[]> units)
 	{
 		if (d.getTree() == null)
 		{
 			return Collections.emptyMap();
 		}
-		Map<Integer, long[]> out = new HashMap<>();
-		explicitLotCaps(d, d.getTree(), out);
+		Map<Integer, long[]> out = explicitLotCaps(d, d.getTree());
+		if (units.size() == 1 && units.get(0)[0] == d.getFrom() && units.get(0)[1] == d.getTo())
+		{
+			return out;
+		}
+		out.values().forEach(cap -> cap[0] = 0);
+		for (long[] u : units)
+		{
+			Set<long[]> of = Collections.newSetFromMap(new IdentityHashMap<>()); // (the refs of a node share one)
+			explicitLotCaps(d, partOf(d, u[0], u[1])).forEach((i, cap) ->
+			{
+				if (of.add(cap))
+				{
+					out.get(i)[0] += cap[0];
+				}
+			});
+		}
 		return out;
 	}
 
-	void explicitLotCaps(DecisionRecord d, RecipeNode n, Map<Integer, long[]> out)
+	private Map<Integer, long[]> explicitLotCaps(DecisionRecord d, RecipeNode tree)
+	{
+		Map<Integer, long[]> out = new HashMap<>();
+		explicitLotCaps(d, tree, out);
+		return out;
+	}
+
+	private void explicitLotCaps(DecisionRecord d, RecipeNode n, Map<Integer, long[]> out)
 	{
 		if (explicitLots(d, n))
 		{

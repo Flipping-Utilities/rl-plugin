@@ -218,12 +218,35 @@ final class Reservations
 		return false;
 	}
 
+	/** The units of the sale that are this choice's, as {@link Matcher#onOutflow} goes through them. */
+	private List<long[]> decided(DecisionRecord d, Src sale)
+	{
+		List<long[]> out = new ArrayList<>(1);
+		for (long u = d.getFrom(), next; u < d.getTo(); u = next)
+		{
+			next = decisionIndex.nextBoundary(sale, u, d.getTo());
+			if (decisionIndex.decisionAt(sale, u) != d)
+			{
+				continue;
+			}
+			if (!out.isEmpty() && out.get(out.size() - 1)[1] == u)
+			{
+				out.get(out.size() - 1)[1] = next;
+			}
+			else
+			{
+				out.add(new long[]{u, next});
+			}
+		}
+		return out;
+	}
+
 	private void reserveRefs(int order, DecisionRecord d, Src target, List<Seg> res)
 	{
 		boolean recipe = d.getOp() == DecisionOp.RECIPE;
 		long need = recipe ? Long.MAX_VALUE : effectiveUnits(d, target);
 		// recipe nodes picking lots of their own item take only the units they use (explicit lots)
-		Map<Integer, long[]> caps = recipe ? recipes.explicitLotCaps(d) : Collections.emptyMap();
+		Map<Integer, long[]> caps = recipe ? recipes.explicitLotCaps(d, decided(d, target)) : Collections.emptyMap();
 		for (int ri = 0; ri < d.getRefs().size(); ri++)
 		{
 			Src s = sources.src(d.getRefs().get(ri));

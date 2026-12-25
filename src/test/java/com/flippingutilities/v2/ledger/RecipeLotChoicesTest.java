@@ -364,4 +364,47 @@ public class RecipeLotChoicesTest
 			return false;
 		}
 	}
+
+	/**
+	 * A recipe made from named purchases, and another choice about one unit in the middle of the sale: the units on both sides are made from
+	 * the named purchases still, and the ones they don't need are in stock again.
+	 */
+	@Test
+	public void aChoiceAboutSomeUnitsFreesTheirPurchases() throws Exception
+	{
+		trade(B, "named", PIECE_1, true, 8, 1_000, T);
+		trade(B, "other", PIECE_1, true, 4, 3_000, T + 1_000);
+		trade(B, "sale", SET, false, 3, 10_000, T + H);
+		apply(madeFrom("whole", "named", 0, 3));
+		assertEquals(3 * (10_000 - 200) - 6 * 1_000, profit());
+		assertEquals(2 + 4, units(PIECE_1));
+		DecisionRecord own = madeFrom("own", "other", 1, 2);
+		apply(own);
+		assertEquals(3 * (10_000 - 200) - 4 * 1_000 - 2 * 3_000, profit());
+		assertEquals(4 + 2, units(PIECE_1));
+		assertEquals(4 * 1_000 + 2 * 3_000, e.snapshot().position(B, PIECE_1).getCostTotal());
+		same("one unit made from another purchase");
+		apply(undone(own));
+		assertEquals(3 * (10_000 - 200) - 6 * 1_000, profit());
+		same("undone");
+		apply(choice("taken", DecisionOp.SWAP_REGULAR, "f:sale:0", 2, 3).build());
+		assertEquals(4 + 4, units(PIECE_1));
+		same("one unit without a recipe");
+	}
+
+	private DecisionRecord madeFrom(String id, String purchase, long from, long to)
+	{
+		return choice(id, DecisionOp.RECIPE, "f:sale:0", from, to).refs(Collections.singletonList("f:" + purchase + ":0")).tree(RecipeNode.builder().itemId(SET)
+			.qty(to - from).child(RecipeNode.builder().itemId(PIECE_1).qty(2 * (to - from)).leg(0).build()).build()).pinned(true).build();
+	}
+
+	private long profit() throws Exception
+	{
+		return EngineKit.journaled(store).values().stream().mapToLong(x -> x.getProfit() == null ? 0 : x.getProfit()).sum();
+	}
+
+	private long units(int item)
+	{
+		return e.snapshot().position(B, item).getHeldQty();
+	}
 }
