@@ -552,7 +552,14 @@ public class DataScreen extends Screen
 				.disabled(wait);
 			JPanel line = Ui.row(new Stack(0).with(Txt.regular(d.getName(), Theme.TEXT), Txt.small(when(d.getAt()), Theme.LIGHT)), null, back, 6);
 			line.setBorder(new EmptyBorder(4, 7, 4, 6));
-			deleted.add(Theme.opaque(line, Theme.CARD));
+			Stack card = new Stack(0).with(line);
+			if (d.getTwiceOf() != null)
+			{
+				WrapText why = WrapText.small("You didn't delete it: " + d.getTwiceOf() + " has the same history, so it counted twice.", Theme.LIGHT);
+				why.setBorder(new EmptyBorder(0, 7, 6, 6));
+				card.add(why);
+			}
+			deleted.add(Theme.opaque(card, Theme.CARD));
 		}
 	}
 

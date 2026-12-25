@@ -117,7 +117,7 @@ public final class SampleData implements DataSource
 		String name = name(accountId);
 		AccountRef gone = accounts.stream().filter(a -> a.getId().equals(accountId)).findFirst().orElseThrow(IllegalStateException::new);
 		accounts.remove(gone);
-		DataSnapshot.Deleted d = new DataSnapshot.Deleted("k-" + accountId, name, now);
+		DataSnapshot.Deleted d = new DataSnapshot.Deleted("k-" + accountId, name, now, null);
 		deleted.add(0, d);
 		return ActionResult.done(name + " deleted from this computer", () -> back(d, gone));
 	}

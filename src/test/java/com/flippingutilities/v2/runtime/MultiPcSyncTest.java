@@ -32,6 +32,7 @@ import com.flippingutilities.v2.model.TransactionRecord;
 import com.flippingutilities.v2.model.TxKind;
 import com.flippingutilities.v2.model.VoidRecord;
 import com.flippingutilities.v2.selfcheck.SelfCheckMetrics;
+import com.flippingutilities.v2.storage.DirFaults;
 import com.flippingutilities.v2.storage.StoreOptions;
 import com.flippingutilities.v2.sync.DeviceIdentity;
 import com.flippingutilities.v2.sync.FakeSyncServer;
@@ -5091,10 +5092,256 @@ public class MultiPcSyncTest
 					assertTrue(what + ": " + no, no.startsWith("Another account has the trades of "));
 				}
 				Map<String, Long> twice = same ? new TreeMap<>() : counted(b.rt, z);
-				assertTrue(what + ": counted twice on B, and synced", twice.isEmpty() || b.rt.leftOut().contains(z));
+				assertTrue(what + ": counted twice on B", twice.isEmpty());
 				ownFileToo = false;
 				anotherUser();
 			}
+		}
+	}
+
+	/** A second PC upgraded the file for its name before it hears of the claim: B, with the account it made, and that account. */
+	private Pc upgradedForItsName(int seed, String z, Step before) throws Exception
+	{
+		Pc a = withAnOldName(seed, true);
+		Pc b = pc("B");
+		b.waitsForOthers = true;
+		b.characters.put(V2Runtime.nameKey(oldFile.replace(".json", "")), ids(z));
+		Files.write(b.root.resolve(oldFile), oldBytes);
+		b.net.offline = true;
+		b.start();
+		b.awaitUpgraded(oldFile.replace(".json", ""));
+		assertFalse(counted(b.rt, z).isEmpty());
+		before.of(b);
+		claimsWrongly(a);
+		b.net.offline = false;
+		return b;
+	}
+
+	private interface Step
+	{
+		void of(Pc p) throws Exception;
+	}
+
+	private void countsOnce(String what, Pc b, String z) throws Exception
+	{
+		assertEquals(what, ids(wrong, right), new TreeSet<>(b.rt.ledgerStore().accounts()));
+		State s = siteState();
+		assertEquals(what, ids(wrong, right), s.accounts);
+		assertEquals(what, plus(wrongHad, true), counted(b.rt, wrong));
+		assertEquals(what, s.profit, b.rt.engine().totals(0, Long.MAX_VALUE, ids(wrong, right)).join().getTotal().getProfit());
+		assertFalse(what + ": it isn't switched off", b.rt.leftOut().contains(z));
+		assertEquals(what, Collections.emptyList(), b.rt.claimable());
+		List<DeletedAccounts.Deleted> kept = b.rt.deletedAccounts();
+		assertEquals(what, 1, kept.size());
+		assertEquals(what, wrong, kept.get(0).getTwiceOf());
+		assertEquals(what, z, kept.get(0).getHash());
+	}
+
+	/** The history counts twice then: the account that was made for the name is set aside by itself, and the player can have it back. */
+	@Test
+	public void aHistoryThatCountsTwiceIsSetAside() throws Exception
+	{
+		for (String then : new String[]{"brought back", "played", "1.x goes on"})
+		{
+			String z = h("9813");
+			Pc b = upgradedForItsName(212, z, p -> { });
+			settle();
+			awaitTrue(then, () -> !b.rt.ledgerStore().accounts().contains(z));
+			settle();
+			countsOnce(then, b, z);
+			b.stop();
+			b.restart();
+			readsTheFiles(b);
+			days(1);
+			countsOnce(then + ", restarted", b, z);
+			check(then);
+			if (then.equals("brought back"))
+			{
+				b.rt.bringBack(b.rt.deletedAccounts().get(0).getKey()).join();
+				settle();
+				b.stop();
+				b.restart();
+				days(1);
+				assertEquals(then, fromFile, counted(b.rt, z));
+				assertTrue(then, b.rt.leftOut().contains(z));
+				b.rt.keepHere(z, false).join();
+				days(1);
+				assertEquals("switched on: it stays here all the same", fromFile, counted(b.rt, z));
+				assertTrue(then, b.rt.leftOut().contains(z));
+				assertEquals(then, Collections.emptyList(), b.rt.deletedAccounts());
+				assertEquals(then, ids(wrong, right), siteState().accounts);
+			}
+			else if (then.equals("played"))
+			{
+				b.login(z, oldFile.replace(".json", ""));
+				settle();
+				b.flip(z, LOGS, 10, 100, 130);
+				settle();
+				assertEquals("a new account, that is synced", ids(wrong, right, z), siteState().accounts);
+				assertEquals(then, 2, counted(b.rt, z).size());
+				check(then + " there");
+				String no = b.rt.bringBack(b.rt.deletedAccounts().get(0).getKey()).handle((v, x) -> x == null ? "" : x.toString()).join();
+				assertTrue(no, no.contains("has a new history here"));
+				b.logout(z);
+			}
+			else
+			{
+				RuntimeFixture.addV1Offer(b.root.resolve(oldFile), UUID.randomUUID().toString(), 0, true, 10, 1_000, site.now() - 60_000);
+				b.rt.scanFilesForTest().join();
+				readsTheFiles(b);
+				days(1);
+				assertEquals("saved again: it waits, as nobody's", ids(wrong, right), new TreeSet<>(b.rt.ledgerStore().accounts()));
+				assertNull(then, b.rt.statuses().get(oldFile).getAccountHash());
+			}
+			synchronized (refusals)
+			{
+				assertEquals(then, Collections.emptyList(), refusals);
+			}
+			nothingDeleted(then);
+			anotherUser();
+		}
+	}
+
+	/** What only this PC has of it, or the player decided, isn't moved: the account stays, on this computer. */
+	@Test
+	public void aHistoryWithMoreInItStays() throws Exception
+	{
+		for (String more : new String[]{"played", "a trade left out", "1.x had more", "logged in at the look"})
+		{
+			String z = h("9813");
+			Pc b = upgradedForItsName(213, z, p ->
+			{
+				if (more.equals("played"))
+				{
+					p.login(z, oldFile.replace(".json", ""));
+					p.offer(z, LOGS, true, 5, 100);
+					p.logout(z);
+				}
+				else if (more.equals("a trade left out"))
+				{
+					TradeRecord[] some = new TradeRecord[1];
+					p.rt.read(() ->
+					{
+						p.rt.ledgerStore().loadAll(z, (StoredRecord r) -> some[0] = r.getRecord() instanceof TradeRecord ? (TradeRecord) r.getRecord() : some[0]);
+						return null;
+					}).join();
+					p.rt.engine().append(z, Collections.singletonList(some[0].toBuilder().excluded(true).modifiedAt(site.now()).build())).join();
+				}
+				else if (more.equals("1.x had more"))
+				{
+					RuntimeFixture.addV1Offer(p.root.resolve(oldFile), run + "-more", 0, true, 10, 1_000, 1_796_990_000_000L);
+					p.rt.checkV1Soon();
+					awaitTrue(more, () -> counted(p.rt, z).containsKey(run + "-more"));
+				}
+				else
+				{
+					p.login(z, oldFile.replace(".json", ""));
+				}
+			});
+			Map<String, Long> has = counted(b.rt, z);
+			settle();
+			days(1);
+			if (!more.equals("logged in at the look"))
+			{
+				awaitTrue(more, () -> b.rt.leftOut().contains(z));
+			}
+			b.stop();
+			b.restart();
+			days(1);
+			assertEquals(more, has, counted(b.rt, z));
+			assertEquals(more, Collections.emptyList(), b.rt.deletedAccounts());
+			assertEquals(more, ids(wrong, right), siteState().accounts);
+			nothingDeleted(more);
+			anotherUser();
+		}
+	}
+
+	/** The client is killed right before the folder is moved, and right after it, before anything else is noted: it counts once in the end. */
+	@Test
+	public void killedWhileAHistoryIsSetAside() throws Exception
+	{
+		for (boolean moved : new boolean[]{false, true})
+		{
+			String what = moved ? "right after the move" : "right before the move";
+			String z = h("9813");
+			Path copy = Files.createTempDirectory("e2e-pc-copy");
+			String[] key = new String[1];
+			Path[] of = new Path[1];
+			try (DirFaults f = DirFaults.refuse((from, to) ->
+			{
+				if (to.endsWith(DeletedAccounts.TWICE))
+				{
+					key[0] = to;
+					copyTree(of[0], copy);
+				}
+				return false;
+			}))
+			{
+				Pc b = upgradedForItsName(214, z, p -> of[0] = p.root);
+				settle();
+				awaitTrue(what, () -> key[0] != null && !b.rt.ledgerStore().accounts().contains(z));
+				settle();
+				b.stop();
+				assertTrue(Files.exists(copy.resolve("accounts").resolve(z)));
+				if (moved)
+				{
+					Files.createDirectories(copy.resolve("accounts").resolve(".deleted"));
+					Files.move(copy.resolve("accounts").resolve(z), copy.resolve("accounts").resolve(".deleted").resolve(key[0]));
+				}
+				clear(b.root);
+				copyTree(copy, b.root);
+				of[0] = b.root;
+				clear(copy);
+				b.restart();
+				readsTheFiles(b);
+				settle();
+				awaitTrue(what, () -> !b.rt.ledgerStore().accounts().contains(z));
+				days(1);
+				countsOnce(what, b, z);
+				b.rt.bringBack(b.rt.deletedAccounts().get(0).getKey()).join();
+				settle();
+				assertEquals(what + ", brought back", fromFile, counted(b.rt, z));
+				assertEquals(what, ids(wrong, right), siteState().accounts);
+			}
+			nothingDeleted(what);
+			anotherUser();
+		}
+	}
+
+	private static void copyTree(Path from, Path to)
+	{
+		try (java.util.stream.Stream<Path> all = Files.walk(from))
+		{
+			for (Path p : (Iterable<Path>) all::iterator)
+			{
+				Path t = to.resolve(from.relativize(p).toString());
+				if (Files.isDirectory(p))
+				{
+					Files.createDirectories(t);
+				}
+				else if (!p.getFileName().toString().endsWith("lock"))
+				{
+					Files.copy(p, t);
+				}
+			}
+		}
+		catch (IOException e)
+		{
+			throw new java.io.UncheckedIOException(e);
+		}
+	}
+
+	private static void clear(Path root) throws IOException
+	{
+		List<Path> all = new ArrayList<>();
+		try (java.util.stream.Stream<Path> s = Files.walk(root))
+		{
+			s.filter(p -> !p.equals(root)).forEach(all::add);
+		}
+		Collections.reverse(all);
+		for (Path p : all)
+		{
+			Files.delete(p);
 		}
 	}
 

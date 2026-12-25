@@ -264,6 +264,9 @@ public final class V2Runtime implements AutoCloseable
 	static final String BY_NAME = "byName";
 	/** {@code migration} key beside it: no other account has the file's trades ({@link #isItsOwn}). */
 	private static final String OWN = "own";
+	/** Accounts whose 1.x file another account took over on another PC, and that one ({@link #lookAtTwice}). */
+	private final Map<String, String> twice = new ConcurrentHashMap<>();
+	private final java.util.concurrent.atomic.AtomicBoolean twiceQueued = new java.util.concurrent.atomic.AtomicBoolean();
 	/** The accounts the player keeps on this computer. */
 	private final LeftOut leftOut;
 	/** Accounts whose history came from osrs.cloud alone: nothing of them is this computer's to send. */
@@ -1898,7 +1901,7 @@ public final class V2Runtime implements AutoCloseable
 		for (MigrationStatus m : new ArrayList<>(statuses.values()))
 		{
 			String gone = m.getAccountHash();
-			if (m.isUpgraded() && gone != null && !onDisk.contains(gone) && !accounts.containsKey(gone) && DeletedAccounts.isDeleted(profile, gone))
+			if (m.isUpgraded() && gone != null && !onDisk.contains(gone) && !accounts.containsKey(gone) && DeletedAccounts.isKept(profile, gone))
 			{
 				dropStatuses(gone, null);
 			}
@@ -2200,7 +2203,7 @@ public final class V2Runtime implements AutoCloseable
 	{
 		try
 		{
-			return !onDisk.contains(hash) && DeletedAccounts.isDeleted(profile, hash);
+			return !onDisk.contains(hash) && DeletedAccounts.isKept(profile, hash);
 		}
 		catch (IOException e)
 		{
@@ -3477,6 +3480,7 @@ public final class V2Runtime implements AutoCloseable
 				lastSeal = now;
 			}
 			bringBackAside();
+			lookAtTwice();
 			nameAccounts();
 			if (now - lastEngineFlush >= ENGINE_FLUSH_MS)
 			{
@@ -5021,7 +5025,7 @@ public final class V2Runtime implements AutoCloseable
 
 	/**
 	 * Before anything of an account goes up whose 1.x file is its own by name only: the same, for a claim that came from the site after the
-	 * upgrade. The account stays on this computer then. Ledger thread.
+	 * upgrade. The account is set aside then, as its history counts twice here, or it stays on this computer. Ledger thread.
 	 *
 	 * @return false: it doesn't go up
 	 */
@@ -5031,6 +5035,10 @@ public final class V2Runtime implements AutoCloseable
 		if (!m.has(BY_NAME) || m.has(OWN))
 		{
 			return true;
+		}
+		if (twice.containsKey(a.hash))
+		{
+			return false;
 		}
 		Map<String, Integer> some = new HashMap<>();
 		for (YearMonth month : a.store.months())
@@ -5059,8 +5067,113 @@ public final class V2Runtime implements AutoCloseable
 			return true;
 		}
 		log.info("account {}: account {} has the trades of its 1.x file, so it isn't synced", a.hash, has);
-		keepHere(a.hash, true);
+		if (wasSetAside(a) || !TwiceUpgraded.canGo(a, engine.journalsOf(a.hash)))
+		{
+			keepHere(a.hash, true);
+			return false;
+		}
+		twice.put(a.hash, has);
+		lookAtTwice();
 		return false;
+	}
+
+	/** It was set aside before, and is here again: the player's choice. (Not when the client died before its folder was moved.) */
+	private boolean wasSetAside(AccountRuntime a)
+	{
+		JsonObject m = a.store.state().section("migration");
+		JsonObject mark = m.has(TwiceUpgraded.MARK) ? m.getAsJsonObject(TwiceUpgraded.MARK) : null;
+		return mark != null && (mark.has(TwiceUpgraded.BACK)
+			|| profile.accountsDir().joinSegment(DELETED_DIR).joinSegment(mark.get("key").getAsString()).exists());
+	}
+
+	/** Sets the accounts of {@link #twice} aside, while nobody is logged in here: it takes the ledger a second or more. */
+	private void lookAtTwice()
+	{
+		if (twice.isEmpty() || loggedIn != null || closed || !twiceQueued.compareAndSet(false, true))
+		{
+			return;
+		}
+		try
+		{
+			migrationThread.execute(() ->
+			{
+				twiceQueued.set(false);
+				for (Map.Entry<String, String> t : new HashMap<>(twice).entrySet())
+				{
+					try
+					{
+						lookAt(t.getKey(), t.getValue());
+					}
+					catch (Exception e)
+					{
+						log.debug("account {} can't be set aside now: tried again in a minute", t.getKey(), e);
+					}
+				}
+			});
+		}
+		catch (java.util.concurrent.RejectedExecutionException e)
+		{
+			twiceQueued.set(false); // stopping: the next start does it
+		}
+	}
+
+	/** Sets an account aside that has nothing but a history the other one has too, else it stays, on this computer. Migration thread. */
+	private void lookAt(String hash, String other) throws Exception
+	{
+		TwiceUpgraded t = onLedger(() -> mayGo(hash, other) ? new TwiceUpgraded(accounts.get(hash), accounts.get(other)) : null);
+		if (t == null)
+		{
+			return;
+		}
+		boolean only = true;
+		for (YearMonth month : onLedger(() -> mayGo(hash, other) ? accounts.get(hash).store.months() : Collections.<YearMonth>emptyList()))
+		{
+			only = only && onLedger(() -> mayGo(hash, other) && t.readMonth(month));
+		}
+		boolean all = false;
+		for (YearMonth month : onLedger(() -> mayGo(hash, other) ? accounts.get(other).store.months() : Collections.<YearMonth>emptyList()))
+		{
+			all = all || only && onLedger(() -> mayGo(hash, other) && t.findIn(month));
+		}
+		boolean go = all;
+		onLedger(() ->
+		{
+			if (!mayGo(hash, other) || go && !t.isAsRead())
+			{
+				return null; // looked at again
+			}
+			AccountRuntime a = accounts.get(hash);
+			if (!go || !TwiceUpgraded.canGo(a, engine.journalsOf(hash)))
+			{
+				log.info("account {}: there is more in it than account {} has, so it stays here", hash, other);
+				twice.remove(hash);
+				keepHere(hash, true);
+				return null;
+			}
+			String key = hash + "-" + options.now() + DeletedAccounts.TWICE;
+			JsonObject mark = new JsonObject();
+			mark.addProperty("of", other);
+			mark.addProperty("key", key);
+			a.store.state().section("migration").add(TwiceUpgraded.MARK, mark);
+			a.store.saveState();
+			moveAway(a, false, key);
+			twice.remove(hash);
+			log.info("account {} was set aside: account {} has all of its history", hash, other);
+			return null;
+		});
+	}
+
+	/** Both are open here, and nobody plays. One that isn't here any more, or was switched off, is no question any more. */
+	private boolean mayGo(String hash, String other)
+	{
+		if (!accounts.containsKey(hash) || !accounts.containsKey(other) || leftOut.contains(hash))
+		{
+			twice.remove(hash);
+			return false;
+		}
+		AccountRuntime a = accounts.get(hash);
+		return primary && !closed && loggedIn == null && !converting.contains(hash) && !suspended.containsKey(hash) && a.store.holdsLease()
+			&& !a.store.isReadOnly() && a.store.playerFree();
 	}
 
 	private void waitForLogin(String file, String name)
@@ -8640,94 +8753,102 @@ public final class V2Runtime implements AutoCloseable
 			{
 				throw new IllegalStateException("This account is being rebuilt; try again in a moment");
 			}
-			String v1File = a.v1.fileName();
-			boolean anothers = v1File != null && a.v1.archived() && V1Files.isAnothers(profile, id, v1File);
-			// files it took in that stayed under their names: this account's too
-			List<String> taken = new ArrayList<>();
-			for (V1Files.Candidate c : V1Files.scan(profile))
+			return moveAway(a, alsoV1File, id + "-" + stamp);
+		});
+	}
+
+	/** The account's history goes to {@code accounts/.deleted}, under the name {@code key}. Ledger thread. */
+	private String moveAway(AccountRuntime a, boolean alsoV1File, String key) throws IOException
+	{
+		String id = a.hash;
+		Filepath deleted = profile.accountsDir().joinSegment(DELETED_DIR);
+		String v1File = a.v1.fileName();
+		boolean anothers = v1File != null && a.v1.archived() && V1Files.isAnothers(profile, id, v1File);
+		// files it took in that stayed under their names: this account's too
+		List<String> taken = new ArrayList<>();
+		for (V1Files.Candidate c : V1Files.scan(profile))
+		{
+			if (!c.getFile().equals(v1File) && (id.equals(c.getLinkedTo())
+				|| id.equals(c.getTakenBy()) && !somebodyElses.contains(attachKey(c.getFile()))))
 			{
-				if (!c.getFile().equals(v1File) && (id.equals(c.getLinkedTo())
-					|| id.equals(c.getTakenBy()) && !somebodyElses.contains(attachKey(c.getFile()))))
-				{
-					taken.add(c.getFile());
-				}
+				taken.add(c.getFile());
 			}
-			boolean wasPlaying = a.player != null;
-			stopPlaying(a, options.now());
-			backup(a, "before-delete");
-			engine.flush().join();
-			Filepath dir = profile.accountsDir().joinSegment(id);
-			Filepath to = deleted.joinSegment(id + "-" + stamp);
-			boolean hasV1 = v1File != null && !anothers && profile.gameRoot().joinSegment(v1File).exists();
-			boolean moved = false;
-			try
+		}
+		boolean wasPlaying = a.player != null;
+		stopPlaying(a, options.now());
+		backup(a, "before-delete");
+		engine.flush().join();
+		Filepath dir = profile.accountsDir().joinSegment(id);
+		Filepath to = deleted.joinSegment(key);
+		boolean hasV1 = v1File != null && !anothers && profile.gameRoot().joinSegment(v1File).exists();
+		boolean moved = false;
+		try
+		{
+			if (hasV1)
 			{
+				// before the folder goes: whatever happens next, the account is never upgraded from this file again
+				skipV1(v1File);
+			}
+			for (String file : taken)
+			{
+				skipV1(file);
+			}
+			folderOperation(a, () ->
+			{
+				a.close();
+				profile.closeAccount(id);
+				DeletedAccounts.noteAside(profile, id, asides(id), options.isFsync());
+				deleted.createDirectories();
+				Dirs.move(dir, to);
+			});
+			moved = true;
+		}
+		catch (IOException e)
+		{
+			log.warn("delete of {}: its folder couldn't be moved; nothing changed", id, e);
+			throw new IllegalStateException("Another program has a file of this account open; nothing changed. "
+				+ "Try again in a moment.", e);
+		}
+		finally
+		{
+			if (!moved)
+			{
+				reopenWriter(a, wasPlaying);
 				if (hasV1)
 				{
-					// before the folder goes: whatever happens next, the account is never upgraded from this file again
-					skipV1(v1File);
-				}
-				for (String file : taken)
-				{
-					skipV1(file);
-				}
-				folderOperation(a, () ->
-				{
-					a.close();
-					profile.closeAccount(id);
-					DeletedAccounts.noteAside(profile, id, asides(id), options.isFsync());
-					deleted.createDirectories();
-					Dirs.move(dir, to);
-				});
-				moved = true;
-			}
-			catch (IOException e)
-			{
-				log.warn("delete of {}: its folder couldn't be moved; nothing changed", id, e);
-				throw new IllegalStateException("Another program has a file of this account open; nothing changed. "
-					+ "Try again in a moment.", e);
-			}
-			finally
-			{
-				if (!moved)
-				{
-					reopenWriter(a, wasPlaying);
-					if (hasV1)
-					{
-						unskipV1(v1File);
-					}
-					taken.forEach(this::unskipV1);
-				}
-			}
-			accounts.remove(id);
-			forgetCrashedLogins(id);
-			engine.open().join(); // (calculates those that were linked with it, too)
-			// the account is deleted from here on: what can't go along with it stays, and is never upgraded again
-			if (hasV1 && alsoV1File)
-			{
-				try
-				{
-					moveV1Aside(v1File, to, "");
 					unskipV1(v1File);
 				}
-				catch (IOException e)
-				{
-					log.warn("delete of {}: its 1.x file couldn't go along and stays", id, e);
-				}
+				taken.forEach(this::unskipV1);
 			}
+		}
+		accounts.remove(id);
+		forgetCrashedLogins(id);
+		engine.open().join(); // (calculates those that were linked with it, too)
+		// the account is deleted from here on: what can't go along with it stays, and is never upgraded again
+		if (hasV1 && alsoV1File)
+		{
 			try
 			{
-				V1Archive.moveAll(profile.gameRoot(), id, to);
+				moveV1Aside(v1File, to, "");
+				unskipV1(v1File);
 			}
 			catch (IOException e)
 			{
-				log.warn("delete of {}: a copy of its 1.x file couldn't go along and stays", id, e);
+				log.warn("delete of {}: its 1.x file couldn't go along and stays", id, e);
 			}
-			dropStatuses(id, v1File);
-			log.info("account {} deleted: kept in {}", id, to.getFileName());
-			changed();
-			return to.getFileName();
-		});
+		}
+		try
+		{
+			V1Archive.moveAll(profile.gameRoot(), id, to);
+		}
+		catch (IOException e)
+		{
+			log.warn("delete of {}: a copy of its 1.x file couldn't go along and stays", id, e);
+		}
+		dropStatuses(id, v1File);
+		log.info("account {} deleted: kept in {}", id, to.getFileName());
+		changed();
+		return to.getFileName();
 	}
 
 	/** The accounts deleted on this computer that can come back, newest first. Any thread but the EDT. */
@@ -8768,6 +8889,10 @@ public final class V2Runtime implements AutoCloseable
 			}
 			try
 			{
+				if (d.getTwiceOf() != null)
+				{
+					DeletedAccounts.noteBack(profile, d);
+				}
 				DeletedAccounts.folderBack(profile, d);
 			}
 			catch (IOException e)
@@ -8775,6 +8900,10 @@ public final class V2Runtime implements AutoCloseable
 				log.warn("{} couldn't be brought back; nothing changed", d.getKey(), e);
 				throw new IllegalStateException("Another program has a file of this account open; nothing changed. "
 					+ "Try again in a moment.", e);
+			}
+			if (d.getTwiceOf() != null)
+			{
+				keepHere(hash, true); // its history counts twice from now on, as the player wants, but it isn't sent twice
 			}
 			finishReturn(hash);
 			if (d.getV1File() != null && V1Files.linkedToAnother(profile, hash, d.getV1File()) == null)

@@ -101,5 +101,7 @@ public class DataSnapshot
 		String key;
 		String name;
 		long at;
+		/** The player didn't delete it: the account that has the same history. Else null. */
+		String twiceOf;
 	}
 }

@@ -218,6 +218,13 @@ final class AccountRuntime
 		}
 	}
 
+	/** Nobody logged in to it on this computer since it is here: no client left anything of a login. */
+	boolean wasNeverPlayed()
+	{
+		return player == null && store.playerFree() && offlineSince() == 0 && !factsWait()
+			&& !store.directory().joinSegment(SESSION_FILE).exists();
+	}
+
 	/** When 1.x wrote the file that waits to be imported. */
 	private long v1SavedAt(String file) throws IOException
 	{

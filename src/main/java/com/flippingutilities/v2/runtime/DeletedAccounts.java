@@ -29,7 +29,9 @@ import net.runelite.client.util.Filepath;
 public final class DeletedAccounts
 {
 	static final String V1_SUFFIX = ".json.deleted";
-	private static final Pattern FOLDER = Pattern.compile("([A-Za-z0-9_]{1,64})-(\\d{10,})");
+	/** Ends the name of one the player didn't delete: another account has its history too ({@link TwiceUpgraded}). */
+	static final String TWICE = "-twice";
+	private static final Pattern FOLDER = Pattern.compile("([A-Za-z0-9_]{1,64})-(\\d{10,})(" + TWICE + ")?");
 	private static final Pattern V1_FILE = Pattern.compile("(.+)-(\\d{10,})" + Pattern.quote(V1_SUFFIX));
 
 	/** A deleted account that can come back. */
@@ -44,6 +46,8 @@ public final class DeletedAccounts
 		long at;
 		/** The 1.x file it was made from, or that is all there is; null without one. */
 		String v1File;
+		/** The player didn't delete it: the account that has the same history. Else null. */
+		String twiceOf;
 	}
 
 	private DeletedAccounts()
@@ -74,15 +78,29 @@ public final class DeletedAccounts
 			}
 			else if (v1.matches() && f.isFile())
 			{
-				out.add(new Deleted(key, null, v1.group(1), Long.parseLong(v1.group(2)), v1.group(1) + ".json"));
+				out.add(new Deleted(key, null, v1.group(1), Long.parseLong(v1.group(2)), v1.group(1) + ".json", null));
 			}
 		}
 		out.sort(Comparator.comparingLong(Deleted::getAt).reversed());
 		return out;
 	}
 
-	/** Whether an account that has no folder any more was deleted (and isn't being rebuilt). */
+	/**
+	 * Whether the player deleted an account that has no folder any more (and isn't being rebuilt). One that was set aside isn't: what is
+	 * played as that account elsewhere can come here.
+	 */
 	static boolean isDeleted(ProfileStore profile, String hash) throws IOException
+	{
+		return isKept(profile, hash, false);
+	}
+
+	/** The same, or it was set aside. */
+	static boolean isKept(ProfileStore profile, String hash) throws IOException
+	{
+		return isKept(profile, hash, true);
+	}
+
+	private static boolean isKept(ProfileStore profile, String hash, boolean alsoTwice) throws IOException
 	{
 		if (!dir(profile).exists())
 		{
@@ -92,7 +110,7 @@ public final class DeletedAccounts
 		for (Filepath f : listing(dir(profile)))
 		{
 			Matcher m = FOLDER.matcher(f.getFileName());
-			if (m.matches() && m.group(1).equals(hash) && f.isDirectory())
+			if (m.matches() && m.group(1).equals(hash) && (alsoTwice || m.group(3) == null) && f.isDirectory())
 			{
 				return true;
 			}
@@ -135,6 +153,7 @@ public final class DeletedAccounts
 	{
 		String name = null;
 		String v1File = null;
+		String twiceOf = null;
 		try
 		{
 			AccountState s = AccountState.parse(AtomicFiles.read(f.joinSegment(AccountStore.STATE_FILE)));
@@ -145,6 +164,8 @@ public final class DeletedAccounts
 			}
 			JsonObject v1 = s.v1();
 			v1File = v1 != null && v1.has("file") ? v1.get("file").getAsString() : null;
+			JsonObject m = s.section("migration");
+			twiceOf = f.getFileName().endsWith(TWICE) && m.has(TwiceUpgraded.MARK) ? m.getAsJsonObject(TwiceUpgraded.MARK).get("of").getAsString() : null;
 		}
 		catch (IOException | RuntimeException e)
 		{
@@ -154,7 +175,16 @@ public final class DeletedAccounts
 		{
 			name = v1File == null ? "Account " + hash : v1File.replaceFirst("\\.json$", "");
 		}
-		return new Deleted(f.getFileName(), hash, name, at, v1File);
+		return new Deleted(f.getFileName(), hash, name, at, v1File, twiceOf);
+	}
+
+	/** Before the folder of an account that was set aside goes back: it isn't set aside again. */
+	static void noteBack(ProfileStore profile, Deleted d) throws IOException
+	{
+		Filepath f = dir(profile).joinSegment(d.getKey());
+		AccountState s = AccountState.parse(AtomicFiles.read(f.joinSegment(AccountStore.STATE_FILE)));
+		s.section("migration").getAsJsonObject(TwiceUpgraded.MARK).addProperty(TwiceUpgraded.BACK, true);
+		AtomicFiles.write(f, AccountStore.STATE_FILE, s.toBytes());
 	}
 
 	/** The folder of a deleted account is its account folder again. The caller made sure there is none. */

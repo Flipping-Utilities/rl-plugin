@@ -133,13 +133,20 @@ public final class LedgerDataSource implements DataSource
 		}
 	}
 
-	private static List<DataSnapshot.Deleted> deleted(V2Runtime r)
+	/** The name of the account that has the same history, or null: the player deleted it. */
+	private String twiceOf(DeletedAccounts.Deleted d)
+	{
+		String name = d.getTwiceOf() == null ? null : name(d.getTwiceOf());
+		return d.getTwiceOf() != null && name == null ? "another account" : name;
+	}
+
+	private List<DataSnapshot.Deleted> deleted(V2Runtime r)
 	{
 		try
 		{
 			// an account that has a history here again can't come back over it: its backup is in that account's list
 			return r.deletedAccounts().stream().filter(d -> d.getHash() == null || !r.upgraded(d.getHash()))
-				.map(d -> new DataSnapshot.Deleted(d.getKey(), d.getName(), d.getAt())).collect(Collectors.toList());
+				.map(d -> new DataSnapshot.Deleted(d.getKey(), d.getName(), d.getAt(), twiceOf(d))).collect(Collectors.toList());
 		}
 		catch (IOException e)
 		{
