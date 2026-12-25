@@ -494,9 +494,8 @@ public class ChoicesStayTest extends MultiClientFixture
 	}
 
 	/**
-	 * Units of one of the parts of an order are the same units after a rebuild. 1.x having saved more of the order meanwhile, its file has
-	 * the first ones in one part: a choice about one of those has no effect, never another part's units instead, and the player is told
-	 * once, until he has seen it.
+	 * Units of one of the parts of an order are the same units after a rebuild, also when 1.x saved more of the order meanwhile: its file
+	 * then has the first ones in one part.
 	 */
 	@Test
 	public void aboutUnitsOfAPart() throws Exception
@@ -550,19 +549,8 @@ public class ChoicesStayTest extends MultiClientFixture
 				now.addAndGet(DAY);
 				assertTrue(w.rt.rebuild(A, MigrationMode.RECALC, null, null).join());
 				settle();
-				if (!savedMore)
-				{
-					assertEquals(figures, figures(w));
-					assertEquals(0, lost(w));
-					continue;
-				}
-				assertTrue(figures(w), figures(w).contains("hold PERSONAL [9, " + (9_000 + 8 * 7_000) + "]"));
-				assertEquals("rebuild " + i, i < 2 ? 1 : 0, lost(w));
-				if (i == 1)
-				{
-					w.rt.dismissV1Notice(A).join();
-					assertEquals(0, lost(w));
-				}
+				assertEquals(figures, figures(w));
+				assertEquals(0, lost(w));
 			}
 			startOver();
 		}
