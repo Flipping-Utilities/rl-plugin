@@ -249,6 +249,9 @@ abstract class MultiClientFixture
 		return client(com.flippingutilities.v2.model.Schema.VERSION, beforeStart);
 	}
 
+	/** Runs once, when an import of a 1.x file has failed and before 2.0 has noted that. */
+	volatile Runnable onFailedImport;
+
 	Client client(int schema, java.util.function.Consumer<V2Runtime> beforeStart)
 	{
 		Client c = new Client(clients.size());
@@ -277,6 +280,12 @@ abstract class MultiClientFixture
 			@Override
 			public SelfCheckMetrics metrics()
 			{
+				Runnable then = onFailedImport;
+				if (then != null && java.util.Arrays.stream(new Throwable().getStackTrace()).anyMatch(e -> e.getMethodName().equals("catchUpLogged")))
+				{
+					onFailedImport = null;
+					then.run();
+				}
 				return metrics;
 			}
 		};

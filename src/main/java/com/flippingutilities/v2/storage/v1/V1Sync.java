@@ -926,11 +926,33 @@ public final class V1Sync
 		Filepath file = name == null ? null : gameRoot.joinSegment(name);
 		if (file != null && file.exists())
 		{
-			JsonObject v1 = store.state().v1();
-			v1.addProperty("size", file.size());
-			v1.addProperty("mtime", file.getLastModifiedTime().toMillis());
-			store.saveState();
+			markSeen(file.size(), file.getLastModifiedTime().toMillis());
 		}
+	}
+
+	private void markSeen(long size, long mtime) throws IOException
+	{
+		JsonObject v1 = store.state().v1();
+		v1.addProperty("size", size);
+		v1.addProperty("mtime", mtime);
+		store.saveState();
+	}
+
+	/** Size and mtime of the file when {@link #checkForExternalChanges} began to read it. */
+	private long[] reading;
+
+	/**
+	 * The file couldn't be imported, and counts as read as it was then. Not as it is now: 1.x can have been writing it, and be done with it
+	 * by now.
+	 */
+	public void markFailed() throws IOException
+	{
+		if (reading == null)
+		{
+			markSeen();
+			return;
+		}
+		markSeen(reading[0], reading[1]);
 	}
 
 	/** Trades the escape hatch writes back besides the new ones (kept by the user, or missing from an older 1.x copy). */
@@ -1237,6 +1259,7 @@ public final class V1Sync
 		{
 			return null;
 		}
+		reading = new long[]{size, mtime};
 		if (archived() && names.anothers(fileName()))
 		{
 			// the account's own file is the copy; whoever has the name now started this one
@@ -1267,7 +1290,7 @@ public final class V1Sync
 			}
 			// its history came from the copy that stands in; the file is looked at again once 1.x has saved it
 			log.info("{} is damaged: nothing is imported from it", fileName());
-			markSeen();
+			markSeen(size, mtime);
 			return null;
 		}
 	}

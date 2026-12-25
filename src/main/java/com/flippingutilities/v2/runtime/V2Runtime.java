@@ -720,7 +720,7 @@ public final class V2Runtime implements AutoCloseable
 
 	/**
 	 * A catch-up that fails (an unreadable v1 file) doesn't keep the account from recording live trades: the journal
-	 * still takes them, the failure is logged and counted, and the file as it is now counts as read (a player waits
+	 * still takes them, the failure is logged and counted, and the file as it was then counts as read (a player waits
 	 * for the import of a changed file: a broken one mustn't keep it waiting).
 	 */
 	private void catchUpLogged(AccountRuntime a)
@@ -735,7 +735,7 @@ public final class V2Runtime implements AutoCloseable
 			host.metrics().invariant(M_CATCH_UP, false);
 			try
 			{
-				a.v1.markSeen();
+				a.v1.markFailed();
 			}
 			catch (IOException | RuntimeException x)
 			{

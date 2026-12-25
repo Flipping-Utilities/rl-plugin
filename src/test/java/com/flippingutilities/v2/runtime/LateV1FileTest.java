@@ -418,6 +418,34 @@ public class LateV1FileTest extends MultiClientFixture
 		assertStays(w, name, 8L, 8L, 5L);
 	}
 
+	/** 2.0 reads the file while 1.x writes it. By the time it has failed to, 1.x is done: that file isn't read yet. */
+	@Test
+	public void theFileIsReadWhileItIsWritten() throws Exception
+	{
+		String name = seed(610, 10, A);
+		Client w = client();
+		awaitUpgraded(w, name);
+		byte[] saved = unreadable(name, x -> x.place(item(0), true, 10, 50, 3, now.addAndGet(600)));
+		Path f = root.resolve(name + ".json");
+		onFailedImport = () ->
+		{
+			try
+			{
+				Files.write(f, saved);
+				v1MayChange(f);
+			}
+			catch (java.io.IOException e)
+			{
+				throw new java.io.UncheckedIOException(e);
+			}
+		};
+		Files.write(f, Arrays.copyOf(saved, saved.length / 2));
+		v1MayChange(f);
+		looks(w);
+		assertEquals("the import failed once", null, onFailedImport);
+		assertStays(w, name, 3L);
+	}
+
 	/** Known limit: 2.0 is shown the end of an order it knows nothing of. Its first units come in with the file, the last ones never. */
 	@Test
 	public void anOrderThatIsOverBeforeItsFileIsRead() throws Exception
