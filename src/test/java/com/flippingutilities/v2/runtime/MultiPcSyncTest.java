@@ -7676,6 +7676,45 @@ public class MultiPcSyncTest
 		return Leg.of(l.getRef(), l.getFrom(), l.getFrom() + l.qty() / 2);
 	}
 
+	/** RuneLite closes in the middle of a second PC's first pull: what its own upgrade made still gives way to what the site has. */
+	@Test
+	public void closedDuringASecondPcsFirstPull() throws Exception
+	{
+		int n = 0;
+		for (int pages : new int[]{1, 4})
+		{
+			String msg = "closed after " + pages + " pages: ";
+			Pc a = pc("A"), b = pc("B");
+			String x = h(String.valueOf(8064 + n));
+			String name = a.seedFuzz(90 + n++, 100, x);
+			Files.copy(a.root.resolve(name + ".json"), b.root.resolve(name + ".json"));
+			upgradedAs(a, x, name, MigrationMode.RECALC);
+			a.login(x, name);
+			a.flip(x, 561, 10, 119, 127);
+			a.logout(x);
+			rounds();
+			check(msg + "synced");
+			State was = siteState();
+			b.net.offline = true;
+			b.start();
+			b.awaitUpgraded(name);
+			b.net.pageLimit = 20;
+			b.net.pullBudget = pages;
+			b.net.offline = false;
+			b.tick();
+			b.stop();
+			b.restart();
+			b.net.pageLimit = Integer.MAX_VALUE;
+			b.net.pullBudget = Integer.MAX_VALUE;
+			b.login(x, name);
+			rounds();
+			check(msg + "started again");
+			assertEquals(msg + "the site's results", was.liveJson, siteState().liveJson);
+			sameOnANewPc(msg + "a new PC", a, x);
+			startOver();
+		}
+	}
+
 	/** Old trades deleted, one of them brought back, one kept: a rebuild changes nothing of that, here or on the site. */
 	@Test
 	public void choicesStayAfterARebuild() throws Exception

@@ -549,6 +549,9 @@ the engine match a sale after the cutover themselves.
 results: each rebuild, and each PC that upgraded the file, added them to the site once more. A 1.x client does the same and saves it.
 When 2.0 reads such a file again it knows the offers by what they hold (`V1Mapping.madeId`) and remembers 1.x's ids as `aliases`.
 
+A client that stops during that first pull does it at the next start: `reconciled` is false from the moment the site's account record
+is here. It was absent before, which reads as "from before there was a reconcile", so nothing was compared and this PC's upgrade went up.
+
 **What 2.0 calculated** has an id of its own on every PC and after every rebuild, so the site and this PC have the same flips under
 other ids. This PC keeps the site's and drops its own where they say the same (`result`: units, money and rule, without id, account
 and time of creation), so a rebuild that changes nothing sends no results. Where they differ this PC, once it holds the lease, voids
@@ -644,7 +647,7 @@ Checked against prices.osrs.cloud `origin/main` (2026-12-22): v2-only clients ne
   `anOrder1xFilledFurtherCountsOnce`, `onlyOnePcMakesTheHistoryAgain`,
   `aRecipeOf1xTakenApartStaysApart`, `deletedOnTwoPcsAndRebuilt`, `crashBetweenTheRestoreAndThePull`,
   `keptResultsStayAfterARebuild`, `twoPcsCountOnePastInTwoWays`, `oneXGaveTheOffersIdsAfterTheUpgrade`, `theSameResultsArentSentAgain`,
-  `aRebuildCorrectsAWrongResultOnTheSite`, `aSwapTriedAgainOrUndoneIsPulledAgain`,
+  `aRebuildCorrectsAWrongResultOnTheSite`, `closedDuringASecondPcsFirstPull`, `aSwapTriedAgainOrUndoneIsPulledAgain`,
   `aDeletedAccountStaysDeleted`, `aDeletedAccountFrom1xStaysDeleted`, `deletedWhileItsLinesArrive`,
   `aBackupFromBeforeItsLinesWentUp`, `aLargeHistoryIsPulledAgain` (prints time, requests, memory), and in `SyncV2EngineTest` the
   failing, capped and lost pulls.

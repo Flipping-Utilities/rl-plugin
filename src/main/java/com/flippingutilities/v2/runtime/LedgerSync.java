@@ -1056,6 +1056,10 @@ public final class LedgerSync implements SyncLedger
 			section.remove(REMOVED);
 			section.remove(VANISHED);
 			section.remove(SEND_AGAIN);
+			if (!section.has(RECONCILED))
+			{
+				section.addProperty(RECONCILED, false); // (a client that stops here isn't one from before there was a reconcile)
+			}
 			a.store.saveState();
 		}
 		foreign.remove(a.hash);
