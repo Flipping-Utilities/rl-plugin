@@ -6216,8 +6216,9 @@ public final class V2Runtime implements AutoCloseable
 		}
 		if (r.back != null && r.record != null)
 		{
-			// the claim's freeze cutover would keep the sales from before it out of 2.0's hands
-			Long frozen = r.record.getFrozenBefore() == null ? null : (Long) r.back.frozenBefore();
+			// the claim's freeze cutover would keep the sales from before it out of 2.0's hands, and without its own the account would lose
+			// 1.x's results (0: the site forgets the one it has)
+			Long frozen = r.back.frozenBefore() > 0 || r.record.getFrozenBefore() != null ? (Long) r.back.frozenBefore() : null;
 			engine.append(r.hash, Collections.singletonList(r.record.toBuilder().frozenBefore(frozen).modifiedAt(Math.max(options.now(),
 				r.record.getModifiedAt() == null ? 0 : r.record.getModifiedAt() + 1)).build())).join();
 		}

@@ -4099,12 +4099,14 @@ public class MultiPcSyncTest
 			String what = "own file " + as;
 			Pc a = withAnOldName(281, true);
 			String upgraded = upgraded(a);
-			assertTrue(what + ": " + upgraded, upgraded.startsWith(as.name()));
 			Pc b = pc("B");
 			b.waitsForOthers = true;
+			Files.copy(a.root.resolve("Wrong.json"), b.root.resolve("Wrong.json"));
 			b.start();
+			b.awaitUpgraded("Wrong");
 			later();
 			check(what);
+			countsAs(what, as);
 			claimsWrongly(a);
 			later();
 			hasTheFile(what, wrong);
@@ -4112,6 +4114,7 @@ public class MultiPcSyncTest
 			later();
 			hasTheFile(what + ", given back", null);
 			check(what + ", given back");
+			countsAs(what + ", given back", as);
 			for (Pc p : pcs)
 			{
 				assertEquals(what + ", given back: " + p, "", lineDiff(wrongView, p.view(Collections.singleton(wrong))));
@@ -4128,9 +4131,19 @@ public class MultiPcSyncTest
 			brandNew();
 			hasTheFile(what + ", a new PC", right);
 			check(what);
+			countsAs(what + ", a new PC", as);
 			anotherUser();
 		}
 		ownFileAs = null;
+	}
+
+	private void countsAs(String when, MigrationMode as)
+	{
+		for (Pc p : pcs)
+		{
+			// (one that never had the file has nothing to say here)
+			assertTrue(when + ": " + p + " " + upgraded(p), upgraded(p).startsWith(as.name() + ",") || !Files.exists(p.root.resolve("Wrong.json")));
+		}
 	}
 
 	private String upgraded(Pc p)
