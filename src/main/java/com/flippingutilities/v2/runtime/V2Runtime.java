@@ -5348,6 +5348,8 @@ public final class V2Runtime implements AutoCloseable
 			publish(file, (cur == null ? MigrationStatus.queued(hash, a.displayName(), file).opened(true) : cur).running(-1, 0, 0));
 			Object asked = new Object();
 			reviewing.put(hash, asked);
+			Map<String, String> orderIds = a.v1.orderIds();
+			JsonObject claim = a.store.state().claim();
 			migrationThread.execute(() ->
 			{
 				if (reviewing.get(hash) != asked)
@@ -5356,7 +5358,7 @@ public final class V2Runtime implements AutoCloseable
 				}
 				try
 				{
-					V1Source source = V1Archive.fullSource(profile.gameRoot(), hash, file);
+					V1Source source = Claims.history(profile.gameRoot(), hash, file, orderIds, claim);
 					Migrator.Baseline base = load(source);
 					MigrationPreview p = preview(source, base);
 					onLedger(() ->
@@ -5449,7 +5451,20 @@ public final class V2Runtime implements AutoCloseable
 		boolean claimsCopy;
 		/** The claimed file as it was, for a way back ({@link V1Archive#original}). */
 		String original;
-		/** That copy, until it stands in. */
+		/** The account's own file, when it takes over another, or 2.0's copy of it. */
+		Filepath ownFile;
+		/** What is kept of that ({@link V1Archive#own}). */
+		String own;
+
+		List<String> kept()
+		{
+			return java.util.stream.Stream.of(original, own).filter(java.util.Objects::nonNull).collect(java.util.stream.Collectors.toList());
+		}
+
+		/** The way the past counts when nobody asks for another one: osrs.cloud has it so, or the user picked it. Null: the recommended one. */
+		MigrationMode stays;
+		boolean picked;
+		/** The copy of the claimed file, until it stands in. */
 		Filepath copy;
 		/** {@link Migrator#FROM_BACKUP}, or 0. */
 		long backupAt;
@@ -5469,7 +5484,7 @@ public final class V2Runtime implements AutoCloseable
 	 * policies, groups) are applied again. Offers seen meanwhile wait in {@code .pending}. A failure puts the old
 	 * folder back, until the new one is marked finished ({@link #rebuildFinish}).
 	 *
-	 * @param mode     null = the recommended mode ({@link MigrationPolicy#defaultMode})
+	 * @param mode     null = as before when that is osrs.cloud's or the user's, else the recommended mode ({@link MigrationPolicy#defaultMode})
 	 * @param carry    the wizard's ticked carry-in (null = none)
 	 * @param oldStock the old-stock answer (null = decide later)
 	 */
@@ -5536,7 +5551,9 @@ public final class V2Runtime implements AutoCloseable
 				// one of them would be read instead of the file as soon as that lacks some of its trades
 				throw new IllegalStateException(who + " has a 1.x file that was compressed and written back since, so it can't take over another one");
 			}
-			r.claimsCopy = r.file != null && profile.gameRoot().joinSegment(r.file).exists();
+			r.ownFile = r.file == null ? null : profile.gameRoot().joinSegment(r.file);
+			r.claimsCopy = r.ownFile != null && r.ownFile.exists();
+			r.ownFile = r.claimsCopy ? r.ownFile : null;
 			r.file = r.claimsCopy ? r.file : claims;
 		}
 		else if (!V1Archive.has(profile.gameRoot(), hash, r.file))
@@ -5548,15 +5565,31 @@ public final class V2Runtime implements AutoCloseable
 			: m.has("convertedAt") ? m.get("convertedAt").getAsLong() : options.now();
 		r.backupAt = m.has(Migrator.FROM_BACKUP) ? m.get(Migrator.FROM_BACKUP).getAsLong() : 0;
 		r.choicesSeen = m.has(CHOICES_LOST_ARE) && !m.has(CHOICES_LOST) ? m.get(CHOICES_LOST_ARE).getAsString() : null;
+		r.picked = m.has(Migrator.AUTO) && !m.get(Migrator.AUTO).getAsBoolean();
+		boolean onSite = engine.isSyncFollow() && LedgerSync.siteHas(a.store.state());
+		r.stays = r.picked || onSite ? modeOf(a) : null;
+		if (claims != null && !r.claimsCopy && a.v1.fileName() != null)
+		{
+			// its own file was deleted since: 2.0 has the trades, but not what 1.x made of them
+			r.ownFile = ownBackup(a, r.cutover);
+			if (r.ownFile == null && !onSite && modeOf(a) == MigrationMode.HYBRID)
+			{
+				String folder = profile.gameRoot().toString().replace('\\', '/');
+				throw new IllegalStateException(a.v1.fileName() + " is gone, and the profit 1.x showed is in it. Put it back into "
+					+ folder.substring(Math.max(0, folder.lastIndexOf(".runelite/"))) + " first");
+			}
+			r.stays = r.ownFile == null ? modeOf(a) : r.stays;
+		}
 		r.wasConfirmed = a.confirmed();
 		r.confirmedByUserAt = a.v1.confirmedByUserAt();
-		r.preview = reviews.remove(hash);
+		MigrationPreview open = reviews.remove(hash);
+		r.preview = claims == null ? open : null; // (without the file it takes over)
 		JsonObject state = a.store.state().json();
 		r.sync = state.has(LedgerSync.SECTION) && state.get(LedgerSync.SECTION).isJsonObject()
 			? state.getAsJsonObject(LedgerSync.SECTION).deepCopy() : null;
 		catchUp(a);
 		V1BackupFile.Content file = new V1BackupFile.Content(claims != null ? V1Source.file(profile, claims)
-			: V1Archive.fullSource(profile.gameRoot(), hash, r.file).withOrderIds(a.v1.orderIds()));
+			: Claims.history(profile.gameRoot(), hash, r.file, a.v1.orderIds(), a.store.state().claim()));
 		// a history the site has too comes back from there (and holds trades that never were in this file)
 		// (nor does an account that took its file over hold only what came from it)
 		r.claimed = a.store.state().claim();
@@ -5678,6 +5711,26 @@ public final class V2Runtime implements AutoCloseable
 		}
 	}
 
+	/** The newest copy 2.0 made of the account's 1.x file (its upgrade makes one) with every trade that came from there. Null: none. */
+	private Filepath ownBackup(AccountRuntime a, long cutover) throws IOException
+	{
+		for (Filepath f : com.flippingutilities.v2.storage.export.RollingBackups.v1Copies(profile, a.hash))
+		{
+			try
+			{
+				if (a.v1.missingFrom(new V1BackupFile.Content(new V1Source(a.v1.fileName(), f).withOrderIds(a.v1.orderIds())), cutover) == 0)
+				{
+					return f;
+				}
+			}
+			catch (IOException | RuntimeException e)
+			{
+				log.warn("{} can't be read", f.getFileName(), e);
+			}
+		}
+		return null;
+	}
+
 	/** Before anything moves: a full disk, or a file that can't be read, is known then. */
 	private void copyClaimed(Rebuild r)
 	{
@@ -5685,7 +5738,11 @@ public final class V2Runtime implements AutoCloseable
 		{
 			Filepath file = profile.gameRoot().joinSegment(r.claims);
 			r.original = V1Archive.original(profile.gameRoot(), r.hash, file, options);
-			r.claimed = Claims.claim(file, options.now(), r.original, r.aside, r.claimsCopy);
+			if (r.ownFile != null)
+			{
+				r.own = V1Archive.own(profile.gameRoot(), r.hash, r.ownFile, options);
+			}
+			r.claimed = Claims.claim(file, options.now(), r.original, r.aside, r.claimsCopy, r.own);
 			if (r.claimsCopy)
 			{
 				r.copy = V1Archive.copyToStand(profile.gameRoot(), r.hash, file, options);
@@ -5715,9 +5772,9 @@ public final class V2Runtime implements AutoCloseable
 	/** A rebuild that couldn't start, whichever step failed: the account has its folder again, now or as soon as it can be moved. */
 	private void rebuildStopped(Rebuild r)
 	{
-		if (r.original != null)
+		for (String copy : r.kept())
 		{
-			V1Archive.originalGoes(profile.gameRoot(), r.original);
+			V1Archive.originalGoes(profile.gameRoot(), copy);
 		}
 		if (r.copy != null)
 		{
@@ -5913,11 +5970,11 @@ public final class V2Runtime implements AutoCloseable
 		try
 		{
 			// cleanups run on this thread too: whichever of the two is read here stays while it is
-			V1Source source = V1Archive.fullSource(profile.gameRoot(), r.hash, r.file).withOrderIds(r.orderIdsByFile);
+			V1Source source = Claims.history(profile.gameRoot(), r.hash, r.file, r.orderIdsByFile, r.claimed);
 			Migrator.Baseline base = Migrator.baselineAt(profile, source, host.gson(), r.cutover, r.then);
 			int orders = base.getResult().getOrders();
 			MigrationPreview p = r.preview;
-			MigrationMode m = mode;
+			MigrationMode m = mode != null ? mode : r.stays;
 			if (m == null)
 			{
 				if (p == null && !MigrationPolicy.small(orders))
@@ -5932,14 +5989,19 @@ public final class V2Runtime implements AutoCloseable
 				r.choices.removeIf(c -> CarriedChoices.isOldStock(c.getRecord())); // answered anew
 			}
 			MigrationMode chosen = m;
+			if (m == MigrationMode.RECALC && base.getClaimedAllTime() != null && !r.claimed.has(Claims.RECALCULATED))
+			{
+				V1Source alone = Claims.history(profile.gameRoot(), r.hash, r.file, r.orderIdsByFile, null);
+				r.claimed.addProperty(Claims.RECALCULATED, preview(alone, Migrator.baseline(profile, alone, host.gson())).getV2AllTime());
+			}
 			publish(r.file, statuses.get(r.file).chose(chosen).running(0, 0, orders));
 			Migrator.Outcome o = Migrator.migrate(profile, source, r.hash, r.name, host.game(), chosen,
-				carry == null ? Collections.emptyMap() : new HashMap<>(carry), r.cutover, host.gson(), base, mode == null,
+				carry == null ? Collections.emptyMap() : new HashMap<>(carry), r.cutover, host.gson(), base, mode == null && !r.picked,
 				n -> publish(r.file, statuses.get(r.file).running(Math.min(0.9, 0.9 * n / Math.max(1, orders)), n, orders)),
 				true, old);
 			onLedger(() ->
 			{
-				rebuildFinish(r, chosen, orders, reviewed);
+				rebuildFinish(r, chosen, base, reviewed);
 				return null;
 			});
 			host.metrics().timing(M_CONVERT, o.millis);
@@ -5979,7 +6041,7 @@ public final class V2Runtime implements AutoCloseable
 	 * Ledger thread: the rebuilt account opens, what 2.0 recorded since the cutover is carried over. The state saved without {@link
 	 * Migrator#PENDING} is what decides: before that every failure and every crash brings the old folder back, and after it none does.
 	 */
-	private void rebuildFinish(Rebuild r, MigrationMode mode, int orders, boolean reviewed) throws IOException
+	private void rebuildFinish(Rebuild r, MigrationMode mode, Migrator.Baseline base, boolean reviewed) throws IOException
 	{
 		profile.closeAccount(r.hash);
 		carrySession(r.aside, r.dir);
@@ -5990,11 +6052,19 @@ public final class V2Runtime implements AutoCloseable
 		a.attach(engine);
 		accounts.put(r.hash, a);
 		JsonObject m = a.store.state().section("migration");
-		m.addProperty(Migrator.V2_ALL_TIME,
-			engine.totals(0, Long.MAX_VALUE, Collections.singleton(r.hash)).join().getTotal().getProfit());
+		long total = engine.totals(0, Long.MAX_VALUE, Collections.singleton(r.hash)).join().getTotal().getProfit();
+		m.addProperty(Migrator.V2_ALL_TIME, base.getClaimedAllTime() == null ? total : mode == MigrationMode.RECALC ? r.claimed.get(Claims.RECALCULATED).getAsLong()
+			: mode == MigrationMode.HYBRID ? base.getClaimedAllTime() : 0);
+		if (base.getClaimedAllTime() != null)
+		{
+			com.google.gson.JsonArray both = new com.google.gson.JsonArray();
+			both.add(base.getResult().getAllTime());
+			both.add(total);
+			m.add(Migrator.BOTH, both);
+		}
 		// still unfinished (Migrator.PENDING) until what 2.0 recorded since the cutover is carried over: a crash before
 		// then puts the history aside back at the next start (recoverRebuilds)
-		m.addProperty(Migrator.LARGE, !MigrationPolicy.small(orders));
+		m.addProperty(Migrator.LARGE, !MigrationPolicy.small(base.getResult().getOrders()));
 		m.addProperty("rebuiltAt", options.now());
 		if (r.sync != null)
 		{
@@ -6077,9 +6147,9 @@ public final class V2Runtime implements AutoCloseable
 		}
 		engine.flush().join();
 		a.store.state().section("migration").remove(Migrator.PENDING);
-		if (r.original != null)
+		for (String copy : r.kept())
 		{
-			V1Archive.originalStays(profile.gameRoot(), r.original);
+			V1Archive.originalStays(profile.gameRoot(), copy);
 		}
 		a.store.saveState();
 		r.committed = true;
@@ -6255,9 +6325,9 @@ public final class V2Runtime implements AutoCloseable
 	/** Ledger thread: a failed rebuild puts the account's folder back and reopens it. */
 	private void rebuildUndo(Rebuild r) throws IOException
 	{
-		if (r.original != null)
+		for (String copy : r.kept())
 		{
-			V1Archive.originalGoes(profile.gameRoot(), r.original);
+			V1Archive.originalGoes(profile.gameRoot(), copy);
 		}
 		try
 		{
@@ -6581,9 +6651,10 @@ public final class V2Runtime implements AutoCloseable
 	}
 
 	/**
-	 * The account takes over a 1.x file that waits ({@link #claimable}): it becomes the account's history from before 2.0, in the
-	 * recommended mode, and everything the account has already stays (its trades from a file of its own, from 2.0, or pulled from the
-	 * site). The account needn't be logged in, nor known here. Nothing takes it back yet.
+	 * The account takes over a 1.x file that waits ({@link #claimable}): it becomes the account's history from before 2.0, next to a
+	 * file of its own, and everything the account has already stays (its trades from 1.x, from 2.0, or pulled from the site). So does the
+	 * way its past counts when osrs.cloud has it or the user picked it; else that is the recommended one for both files together. The
+	 * account needn't be logged in, nor known here. Nothing takes it back yet.
 	 *
 	 * @param name the account's name now, null: not known
 	 * @return fails with an {@link IllegalStateException} whose message can be shown; nothing changed then
@@ -6726,7 +6797,7 @@ public final class V2Runtime implements AutoCloseable
 			try
 			{
 				original = V1Archive.original(profile.gameRoot(), hash, profile.gameRoot().joinSegment(file), options);
-				claim = Claims.claim(profile.gameRoot().joinSegment(file), options.now(), original, null, false);
+				claim = Claims.claim(profile.gameRoot().joinSegment(file), options.now(), original, null, false, null);
 			}
 			catch (IOException e)
 			{
@@ -7164,6 +7235,11 @@ public final class V2Runtime implements AutoCloseable
 			s = s.withFound(was.getFound());
 		}
 		s = s.withOnSite(engine.isSyncFollow() && LedgerSync.siteHas(a.store.state()));
+		if (m.has(Migrator.BOTH))
+		{
+			com.google.gson.JsonArray both = m.getAsJsonArray(Migrator.BOTH);
+			s = s.withBoth(new MigrationStatus.Both(both.get(0).getAsLong(), both.get(1).getAsLong()));
+		}
 		s = s.withBackupAt(m.has(Migrator.FROM_BACKUP) ? m.get(Migrator.FROM_BACKUP).getAsLong() : 0);
 		statuses.entrySet().removeIf(e -> !e.getKey().equals(key) && a.hash.equals(e.getValue().getAccountHash())
 			&& e.getValue().isOpen());

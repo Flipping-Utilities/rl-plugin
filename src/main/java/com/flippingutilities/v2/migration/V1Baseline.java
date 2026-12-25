@@ -96,6 +96,8 @@ public final class V1Baseline
 	@Value
 	public static class RecipeSlice
 	{
+		/** Its place among the recipe flips of its file. */
+		int index;
 		long time;
 		long coinCost;
 		/** item id → consumed parts (sells for outputs, buys for inputs). */
@@ -142,7 +144,120 @@ public final class V1Baseline
 		return load(new V1Source(file.getFileName(), file), gson);
 	}
 
+	/** With the account's own file when it took this one over ({@link V1Source#getOwn}). */
 	static AccountData load(V1Source source, Gson gson) throws IOException
+	{
+		if (source.getOwn() == null)
+		{
+			return loadOne(source, gson);
+		}
+		Both both = new Both(loadOne(source.getOwn(), gson), loadOne(source, gson));
+		hydrate(both);
+		return both;
+	}
+
+	/**
+	 * Two files of one account. 1.x saw each by itself, so an item that is in both has a list from each, and what they made adds up. Only
+	 * where both have the same offer (the player copied the file, or the order ran during the rename) they are one list, with that offer
+	 * once. The own file comes first: what was made of it before stays as it was.
+	 */
+	private static final class Both extends AccountData
+	{
+		/** How many of the recipe flip groups are the own file's. */
+		private final int ownGroups;
+		/** What the header showed of the other file alone. */
+		private final long claimedAllTime;
+		/** For a recipe flip of the other file: how many before it were in the own one too, and aren't here twice. */
+		private final Map<RecipeFlip, Integer> skipped = new java.util.IdentityHashMap<>();
+
+		Both(AccountData own, AccountData claimed)
+		{
+			claimedAllTime = compute(claimed).getAllTime();
+			setSessionStartTime(own.getSessionStartTime());
+			setAccumulatedSessionTimeMillis(own.getAccumulatedSessionTimeMillis());
+			List<FlippingItem> items = new ArrayList<>(own.getTrades());
+			Map<Integer, FlippingItem> byId = new HashMap<>();
+			items.forEach(i -> byId.putIfAbsent(i.getItemId(), i));
+			for (FlippingItem i : claimed.getTrades())
+			{
+				FlippingItem o = byId.get(i.getItemId());
+				if (o == null || !join(o.getHistory().getCompressedOfferEvents(), i.getHistory().getCompressedOfferEvents()))
+				{
+					items.add(i);
+				}
+			}
+			setTrades(items);
+			List<RecipeFlipGroup> groups = new ArrayList<>(groups(own));
+			ownGroups = groups.size();
+			java.util.Set<String> known = new java.util.HashSet<>();
+			groups.forEach(g -> g.getRecipeFlips().forEach(f -> known.add(text(f))));
+			int n = 0;
+			for (RecipeFlipGroup g : groups(claimed))
+			{
+				List<RecipeFlip> more = new ArrayList<>();
+				for (RecipeFlip f : g.getRecipeFlips())
+				{
+					if (known.contains(text(f)))
+					{
+						n++;
+						continue;
+					}
+					more.add(f);
+					skipped.put(f, n);
+				}
+				groups.add(new RecipeFlipGroup(g.getRecipeKey(), more));
+			}
+			setRecipeFlipGroups(groups);
+		}
+
+		/** False: the two have no offer in common. */
+		private static boolean join(List<OfferEvent> own, List<OfferEvent> claimed)
+		{
+			Map<String, Integer> at = new HashMap<>();
+			for (int i = 0; i < own.size(); i++)
+			{
+				at.put(own.get(i).getUuid(), i);
+			}
+			if (claimed.stream().noneMatch(o -> at.containsKey(o.getUuid())))
+			{
+				return false;
+			}
+			for (OfferEvent o : claimed)
+			{
+				Integer i = at.get(o.getUuid());
+				if (i == null)
+				{
+					own.add(o);
+				}
+				else if (o.getCurrentQuantityInTrade() > own.get(i).getCurrentQuantityInTrade())
+				{
+					own.set(i, o);
+				}
+			}
+			return true;
+		}
+
+		private static String text(RecipeFlip f)
+		{
+			StringBuilder b = new StringBuilder().append(f.getTimeOfCreation()).append('|').append(f.getCoinCost());
+			for (Map<Integer, Map<String, PartialOffer>> side : java.util.Arrays.asList(f.getOutputs(), f.getInputs()))
+			{
+				List<String> parts = new ArrayList<>();
+				side.values().forEach(m -> m.values().forEach(p -> parts.add(p.getOfferUuid() + "x" + p.amountConsumed)));
+				Collections.sort(parts);
+				b.append('|').append(parts);
+			}
+			return b.toString();
+		}
+	}
+
+	/** What 1.x showed of a file the account took over, when it is one of two; else null. */
+	static Long claimedAllTime(AccountData data)
+	{
+		return data instanceof Both ? ((Both) data).claimedAllTime : null;
+	}
+
+	private static AccountData loadOne(V1Source source, Gson gson) throws IOException
 	{
 		AccountData data;
 		try (Reader r = new BufferedReader(new InputStreamReader(source.open(), StandardCharsets.UTF_8)))
@@ -256,11 +371,14 @@ public final class V1Baseline
 		}
 		long recipe = 0;
 		List<RecipeSlice> recipes = new ArrayList<>();
-		for (RecipeFlipGroup g : groups)
+		Both both = data instanceof Both ? (Both) data : null;
+		int n = 0;
+		for (int i = 0; i < groups.size(); i++)
 		{
-			for (RecipeFlip f : g.getRecipeFlips())
+			n = both != null && i == both.ownGroups ? 0 : n;
+			for (RecipeFlip f : groups.get(i).getRecipeFlips())
 			{
-				RecipeSlice s = recipeSlice(f);
+				RecipeSlice s = recipeSlice(n++ + (both == null ? 0 : both.skipped.getOrDefault(f, 0)), f);
 				recipe += s.profit;
 				recipes.add(s);
 			}
@@ -498,7 +616,7 @@ public final class V1Baseline
 		});
 	}
 
-	private static RecipeSlice recipeSlice(RecipeFlip f)
+	private static RecipeSlice recipeSlice(int index, RecipeFlip f)
 	{
 		Map<Integer, List<Part>> outputs = parts(f.getOutputs());
 		Map<Integer, List<Part>> inputs = parts(f.getInputs());
@@ -514,7 +632,7 @@ public final class V1Baseline
 			}
 		}
 		long time = f.getTimeOfCreation() == null ? 0 : f.getTimeOfCreation().toEpochMilli();
-		return new RecipeSlice(time, f.getCoinCost(), outputs, inputs, f.getProfit(), tax);
+		return new RecipeSlice(index, time, f.getCoinCost(), outputs, inputs, f.getProfit(), tax);
 	}
 
 	/** Consumed parts of a recipe flip side; the part's from/to are filled in by {@link ConsumptionCursor}. */
