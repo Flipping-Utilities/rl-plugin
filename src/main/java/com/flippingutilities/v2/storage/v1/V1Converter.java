@@ -62,6 +62,11 @@ public final class V1Converter
 		{
 		}
 
+		/** What {@link #fact} gets from now on is of this file ({@link V1Source#files}). */
+		default void of(V1Source file)
+		{
+		}
+
 		/** An order of the file as an earlier conversion read it, when it went on since; null: as the file has it. */
 		default TradeRecord tradeThen(String id)
 		{
@@ -72,6 +77,21 @@ public final class V1Converter
 		default FillRecord fillThen(String id)
 		{
 			return null;
+		}
+
+		/**
+		 * An order that didn't change, but that the file has with an estimated price only: as it is known exactly, or null. {@link #fillThen} and
+		 * {@link #since} go with it.
+		 */
+		default TradeRecord exact(String id, long units, long price)
+		{
+			return null;
+		}
+
+		/** Orders that are {@link #tradeThen} only: the file lacks them now. */
+		default List<String> dropped()
+		{
+			return Collections.emptyList();
 		}
 
 		/** What came of that order since: its later fills, and its last trade. Empty: whoever converts adds that itself. */
@@ -118,47 +138,70 @@ public final class V1Converter
 		long mtime = file.getLastModifiedTime().toMillis();
 
 		Scan scan = new Scan();
-		String sha1;
-		Long stamp;
-		java.util.Map<Integer, V1Offer> last;
-		try (InputStream in = digest(source.open()))
+		String sha1 = null;
+		Long stamp = null;
+		java.util.Map<Integer, V1Offer> last = null;
+		for (V1Source from : source.files())
 		{
-			V1Reader.Summary s = V1Reader.read(in, (itemId, name, by, offers) ->
+			try (InputStream in = digest(from.open()))
 			{
-				for (V1Offer o : offers)
+				V1Reader.Summary s = V1Reader.read(in, (itemId, name, by, offers) ->
 				{
-					source.rename(o, itemId);
-					scan.add(o, itemId);
-				}
-			});
-			sha1 = hex(((DigestInputStream) in).getMessageDigest().digest());
-			report.fileVersion = s.version;
-			report.fileAccountId = s.accountId;
-			report.recipeFlipGroups = s.recipeFlipGroups;
-			report.encodings = s.encodings;
-			stamp = s.lastModifiedAt;
-			last = s.lastOffers;
+					for (V1Offer o : offers)
+					{
+						from.rename(o, itemId);
+						scan.add(o, itemId);
+					}
+				});
+				// (the account's link is about the source itself, the last one)
+				sha1 = hex(((DigestInputStream) in).getMessageDigest().digest());
+				report.fileVersion = s.version;
+				report.fileAccountId = s.accountId;
+				report.recipeFlipGroups += s.recipeFlipGroups;
+				report.encodings = s.encodings;
+				stamp = s.lastModifiedAt;
+				last = s.lastOffers;
+			}
 		}
 		scan.findStuck();
 
 		long now = options.now();
-		String sha2;
+		String sha2 = null;
 		try (JournalBuilder builder = new JournalBuilder(profile.accountsDir(), accountHash, options, true))
 		{
 			int[] global = {0};
-			try (InputStream in = digest(source.open()))
+			for (V1Source from : source.files())
 			{
-				V1Reader.read(in, (itemId, name, by, offers) ->
+				if (extra != null)
 				{
-					report.items++;
-					offers.forEach(o -> source.rename(o, itemId));
-					convertItem(itemId, offers, source, global, scan, report, builder, extra, now);
-				});
-				sha2 = hex(((DigestInputStream) in).getMessageDigest().digest());
+					extra.of(from);
+				}
+				try (InputStream in = digest(from.open()))
+				{
+					V1Reader.read(in, (itemId, name, by, offers) ->
+					{
+						report.items++;
+						offers.forEach(o -> from.rename(o, itemId));
+						convertItem(itemId, offers, from, global, scan, report, builder, extra, now);
+					});
+					sha2 = hex(((DigestInputStream) in).getMessageDigest().digest());
+				}
 			}
 			if (!sha1.equals(sha2) || file.size() != report.fileBytes)
 			{
 				throw new IOException("the v1 file changed during the conversion; try again");
+			}
+			for (String id : extra == null ? Collections.<String>emptyList() : extra.dropped())
+			{
+				TradeRecord t = extra.tradeThen(id);
+				FillRecord f = extra.fillThen(id);
+				builder.add(t, Math.min(t.getUpdatedAt(), now), null);
+				extra.fact(t, Math.min(t.getUpdatedAt(), now));
+				if (f != null)
+				{
+					builder.add(f, Math.min(f.getAtMax(), now), null);
+					extra.fact(f, Math.min(f.getAtMax(), now));
+				}
 			}
 			report.sha256 = sha1;
 			report.offersRead = global[0];
@@ -262,6 +305,11 @@ public final class V1Converter
 			if (extra != null && extra.tradeThen(id) != null)
 			{
 				t = extra.tradeThen(id);
+				f = extra.fillThen(id);
+			}
+			else if (extra != null && o.spentIsEstimate() && extra.exact(id, o.filled, o.price) != null)
+			{
+				t = extra.exact(id, o.filled, o.price);
 				f = extra.fillThen(id);
 			}
 			// (what an earlier conversion read was there then: only what came of it since can be late)
