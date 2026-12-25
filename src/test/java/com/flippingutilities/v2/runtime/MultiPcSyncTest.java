@@ -5027,6 +5027,7 @@ public class MultiPcSyncTest
 			for (boolean same : new boolean[]{true, false})
 			{
 				String what = when + (same ? ", the same account's name" : ", another character's name");
+				ownFileToo = !same;
 				Pc a = withAnOldName(when.equals("pulled before") ? 205 : when.equals("at once") ? 206 : 207, true);
 				Pc b = pc("B");
 				b.waitsForOthers = true;
@@ -5058,8 +5059,19 @@ public class MultiPcSyncTest
 				a.rt.scanFilesForTest().join();
 				b.stop();
 				b.restart();
+				// where the claim was made, the list has someone for both names: the copies it keeps are no accounts either
+				a.stop();
+				try (java.util.stream.Stream<Path> kept = Files.list(a.root.resolve("accounts").resolve(".1x")))
+				{
+					assertEquals(what, ownFileToo, kept.anyMatch(f -> f.getFileName().toString().startsWith("own-" + wrong)));
+				}
+				a.characters.put(V2Runtime.nameKey(oldFile.replace(".json", "")), ids(h("9815")));
+				a.characters.put(V2Runtime.nameKey("Wrong"), ids(h("9815")));
+				a.restart();
+				readsTheFiles(a);
 				days(2);
 				assertEquals(what, ids(wrong, right), siteState().accounts);
+				assertEquals(what, ids(wrong, right), new TreeSet<>(a.rt.ledgerStore().accounts()));
 				synchronized (refusals)
 				{
 					assertEquals(what, Collections.emptyList(), refusals);
@@ -5080,6 +5092,7 @@ public class MultiPcSyncTest
 				}
 				Map<String, Long> twice = same ? new TreeMap<>() : counted(b.rt, z);
 				assertTrue(what + ": counted twice on B, and synced", twice.isEmpty() || b.rt.leftOut().contains(z));
+				ownFileToo = false;
 				anotherUser();
 			}
 		}
@@ -5138,10 +5151,10 @@ public class MultiPcSyncTest
 				readsTheFiles(a);
 				assertEquals(what, Collections.emptyList(), a.rt.claimable());
 				check(what + ", restarted");
-				// neither the file, nor the copies of both that the claim keeps, is an account: not even when RuneLite's list has someone for the names
+				// neither the file, nor what the claim keeps of it, is an account: not even when RuneLite's list has someone for the names
 				try (java.util.stream.Stream<Path> kept = Files.list(a.root.resolve("accounts").resolve(".1x")))
 				{
-					assertTrue(what, kept.anyMatch(f -> f.getFileName().toString().startsWith("own-" + wrong)));
+					assertTrue(what, kept.anyMatch(f -> f.getFileName().toString().startsWith("claimed-" + wrong)));
 				}
 				a.stop();
 				a.characters.put(V2Runtime.nameKey(oldFile.replace(".json", "")), ids(h("9815")));
