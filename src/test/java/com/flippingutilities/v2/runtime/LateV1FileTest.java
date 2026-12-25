@@ -12,6 +12,7 @@ import com.google.gson.JsonParser;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -241,6 +242,54 @@ public class LateV1FileTest extends MultiClientFixture
 		looks(next);
 		logout(next);
 		assertUnits(what + ", after a restart", next, 6);
+	}
+
+	/**
+	 * Placed in 2.0, filled a bit and cancelled in 1.x, and placed again there: 2.0, which hasn't read that, takes the second for the first.
+	 * The file tells of an order that ended, so it isn't the one that runs.
+	 */
+	@Test
+	public void theOrderEndedIn1xAndTheSameRunsAgain() throws Exception
+	{
+		String old = seed(607, 10, A);
+		Client w = client();
+		awaitUpgraded(w, old);
+		login(w, old);
+		long placed = now.get() + 600;
+		live(w, "mine", item(0), 0, 0, placed);
+		logout(w);
+		Path f = root.resolve(old + ".json");
+		byte[] before = Files.readAllBytes(f);
+		FileTime then = Files.getLastModifiedTime(f);
+		V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+		x.login(old);
+		x.snapshot(x.found(0, item(0), true, 10, 50, 0), 2, true, now.addAndGet(60_000));
+		x.logout();
+		byte[] saved = Files.readAllBytes(f);
+		Files.write(f, before);
+		Files.setLastModifiedTime(f, then);
+		now.addAndGet(60_000);
+		login(w, old);
+		// (its tracker has seen the first one start)
+		w.rt.observe(A, seen("mine", item(0), 0, 3, TradeState.ACTIVE, placed, now.addAndGet(600), Quality.OFFLINE, OfferSeen.Start.PLACED)).join();
+		logout(w);
+		Files.write(f, saved);
+		v1MayChange(f);
+		looks(w);
+		assertEquals(5, units(w).get(item(0)).longValue());
+		login(w, old);
+		shows(w, "mine", item(0), 0, 6);
+		logout(w);
+		assertEquals("played on", 8, units(w).get(item(0)).longValue());
+		w.rt.rebuild(A, MigrationMode.RECALC, null, null).join();
+		settle();
+		assertEquals("rebuilt", 8, units(w).get(item(0)).longValue());
+		close(w);
+		Client next = client();
+		login(next, old);
+		shows(next, "mine", item(0), 0, 7);
+		logout(next);
+		assertEquals("next start", 9, units(next).get(item(0)).longValue());
 	}
 
 	/** Known limit: 2.0 is shown the end of an order it knows nothing of. Its first units come in with the file, the last ones never. */

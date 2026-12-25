@@ -209,6 +209,7 @@ only grow; it ends once; a slot holds one order at a time.
 | An order is deleted while it runs (in 2.0, on the site or in 1.x), and fills further, also after a rebuild | one, and it stays deleted |
 | An offer that waited in a file is older than what its slot has now | recorded, and it ends nothing that came later |
 | 2.0 went on with an order before it read the 1.x file that has it: the file was locked, or waited for a login under another name | one: the order 2.0 had in the slot when 1.x looked, or the first one it saw there since, if that was running already with as many units or more, and nothing came after it in the file (`V1Sync.wentOn`; a claim asks the same, `V1OpenOrders.goesOn`) |
+| The same, but in the file the order had ended, and 2.0 saw it run or fill further since | two (1): it was placed again |
 | The same, but the order was over when that login showed it | one, and what filled after 1.x's last look is missing: nobody could say that it had run (6) |
 | 1.x saved its file again while a login waited for the other PCs' lines | one: what that login showed is older than the file, and judged as such (`V1Sync.lastLook`) |
 | It went on in 1.x and ended on mobile; a login in 2.0 finds the slot empty or with another order; then the same offer is placed in 1.x and gets further | two (4) |

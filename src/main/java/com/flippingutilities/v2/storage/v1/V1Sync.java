@@ -2058,7 +2058,7 @@ public final class V1Sync
 	/**
 	 * The file is read after 2.0 went on with the order (it was locked, or it has another name and waited for a login): what it has is an
 	 * earlier sight. Of the order 2.0 had in the slot at that time; or, when 1.x saw nothing in the slot after it, of the first one 2.0
-	 * saw there since ({@link V1OpenOrders#goesOn}). Null: another order.
+	 * saw there since ({@link V1OpenOrders#goesOn}). Null: another order. So is one that runs, or has more units, after the file's had ended.
 	 */
 	private String wentOn(V1Offer o, Map<String, V1Offer> offers, Slots slots) throws IOException
 	{
@@ -2066,7 +2066,8 @@ public final class V1Sync
 		int next = slots.started.firstAt(started, o.time + 1);
 		Known there = next == 0 ? null : started.get(next - 1);
 		if (there != null && there.updatedAt > o.time && !offers.containsKey(there.id) && !startedLater(o, there)
-			&& SameOrder.fits(seen(o), there.seen()) && filledBy(there, o.time) <= o.filled)
+			&& SameOrder.fits(seen(o), there.seen()) && (o.isActive() || there.state != TradeState.ACTIVE && there.filled <= o.filled)
+			&& filledBy(there, o.time) <= o.filled)
 		{
 			return there.id;
 		}
