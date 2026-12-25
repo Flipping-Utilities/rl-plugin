@@ -27,7 +27,10 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.CompletionException;
 import java.util.function.IntFunction;
 import java.util.function.Supplier;
@@ -92,7 +95,28 @@ public final class LedgerDataSource implements DataSource
 			: there ? DataSnapshot.V1.PACKED_AND_STARTED_AGAIN : DataSnapshot.V1.PACKED;
 		return DataSnapshot.Account.builder().ref(ref).recorded(recorded).backups(recorded ? backups(r, ref.getId()) : Collections.emptyList())
 			.v1(v1).v1File(v1File == null ? ref.getDisplayName() + ".json" : v1File).canReview(recorded && v1File != null && (there || packed))
-			.deleteBlocked(deleteBlocked(r, ref, s)).v1Deletable(recorded && there && !packed).build();
+			.deleteBlocked(deleteBlocked(r, ref, s)).v1Deletable(recorded && there && !packed)
+			.oldNames(recorded && !packed && (s == null || s.getTakenFrom() == null) ? oldNames(r, ref) : Collections.emptyList()).build();
+	}
+
+	private List<DataSnapshot.OldName> oldNames(V2Runtime r, AccountRef mine)
+	{
+		// 1.x's file of a name goes to whoever logs in under it. Where that is another account here, it can still be from this one,
+		// which had the name before: nothing in the file tells. It is listed last, and says so
+		Set<String> others = directory.accounts().stream().filter(a -> a.getNote() == null && !a.getId().equals(mine.getId()))
+			.map(a -> a.getDisplayName().toLowerCase(Locale.ROOT)).collect(Collectors.toSet());
+		return r.claimable().stream().filter(c -> !c.getDisplayName().equalsIgnoreCase(mine.getDisplayName()))
+			.map(c -> DataSnapshot.OldName.builder().file(c.getFile()).name(c.getDisplayName()).read(c.getOrders() != null).elsewhere(c.isElsewhere())
+				.offers(or0(c.getOrders())).firstYear(or0(c.getFirstYear())).lastYear(or0(c.getLastYear()))
+				.profit(c.getAllTimeProfit() == null ? 0 : c.getAllTimeProfit()).backup(c.getBackup())
+				.taken(others.contains(c.getDisplayName().toLowerCase(Locale.ROOT))).build())
+			.sorted(Comparator.comparing(DataSnapshot.OldName::isTaken).thenComparing(DataSnapshot.OldName::getName, String.CASE_INSENSITIVE_ORDER))
+			.collect(Collectors.toList());
+	}
+
+	private static int or0(Integer n)
+	{
+		return n == null ? 0 : n;
 	}
 
 	private static List<DataSnapshot.Backup> backups(V2Runtime r, String hash)
@@ -292,6 +316,26 @@ public final class LedgerDataSource implements DataSource
 			return w.getWritten() == 0 ? ActionResult.failed(w.getSkipped().isEmpty() ? "Nothing was written" : w.getSkipped().get(0))
 				: ActionResult.done("The 1.x file has your 2.0 trades now", null);
 		});
+	}
+
+	// ------------------------------------------------------------------ a history under an old name
+
+	@Override
+	public ActionResult takeOver(String accountId, String file)
+	{
+		return doing("take over " + file, r ->
+		{
+			String name = name(accountId);
+			String old = r.claimable().stream().filter(c -> c.getFile().equals(file)).map(Claims.Claimable::getDisplayName).findFirst()
+				.orElse(file.replaceFirst("\\.json$", ""));
+			r.claim(file, accountId, name).join();
+			return ActionResult.done(old + "'s 1.x history is in " + name + " now", null);
+		});
+	}
+
+	private String name(String accountId)
+	{
+		return directory.accounts().stream().filter(a -> a.getId().equals(accountId)).map(AccountRef::getDisplayName).findFirst().orElse(null);
 	}
 
 	/** Every 1.x account file as 1.x wrote it (the developers' test corpus is made of those), the packed ones included. */
