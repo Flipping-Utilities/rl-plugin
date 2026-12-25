@@ -168,7 +168,7 @@ The realized event: inputs (units of inflows, at cost) → outputs (units of out
 | `wm`, `why` | writeoff mode, reason | writeoff only |
 | `pm`, `uv` | produced mode, market unit value | produced only |
 | `tree` | recipe tree | recipe only ([§6.3](#63-recipe-trees)) |
-| `pv` | provenance | `fifo@1`, `short@1`, `decision:<id>`, `policy:<id>`, `legacy@1`, `migration@1`, `site` |
+| `pv` | provenance | `fifo@1`, `short@1`, `decision:<id>`, `policy:<id>`, `legacy@1`, `fresh@1` (old stock closed by an upgrade that starts at zero), `migration@1`, `site` |
 | `sup` | supersedes | the transaction this one replaces (voided in the same batch) |
 | `n`, `cr` | note, createdAt | wall clock |
 

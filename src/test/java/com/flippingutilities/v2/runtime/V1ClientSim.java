@@ -173,7 +173,11 @@ final class V1ClientSim
 	private void load(String account)
 	{
 		int h = contentHash(account);
-		loaded.put(account, In1x.load(root, account, gson));
+		AccountData d = In1x.load(root, account, gson);
+		// a file from before offers had ids: random ones at every load, and in the file at the next save
+		d.getTrades().forEach(i -> i.getHistory().getCompressedOfferEvents().stream().filter(o -> o.getUuid() == null)
+			.forEach(o -> o.setUuid(new UUID(0x1B00_0000_0000_0000L, UUIDS.incrementAndGet()).toString())));
+		loaded.put(account, d);
 		seen.put(account, h);
 		loadedFrom.put(account, h);
 	}

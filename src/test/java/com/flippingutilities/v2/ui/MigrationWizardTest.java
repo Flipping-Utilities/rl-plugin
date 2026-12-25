@@ -225,6 +225,40 @@ public class MigrationWizardTest
 		assertEquals(new java.util.HashSet<>(Arrays.asList(1000, 1074)), m.appliedCarry.keySet());
 	}
 
+	/** osrs.cloud has the history: another way would be undone by the next pull, so none is offered. The old stock can still be answered. */
+	@Test
+	public void aSyncedPastCantBeCountedAnotherWay()
+	{
+		for (MigrationMode now : MigrationMode.values())
+		{
+			Model m = new Model();
+			m.statuses.put(FILE, wizard(now, 1_000_000_000L, 1_400_000_000L).withOnSite(true));
+			MigrationWizard w = new MigrationWizard(m, id -> null);
+			w.open(FILE);
+			String t = all(w.texts());
+			assertTrue(t, t.contains(MigrationWizard.FIXED));
+			assertEquals(t, now == MigrationMode.RECALC, t.contains("The 2.0 way"));
+			assertEquals(t, now == MigrationMode.HYBRID, t.contains("As 1.x showed it"));
+			assertEquals(t, now == MigrationMode.FRESH, t.contains("Start at zero"));
+			assertFalse(t, t.contains("Which of these do you still have?"));
+			assertNull(button(w, "Apply"));
+			button(w, "Close").doClick();
+			assertEquals(FILE, m.kept);
+			assertNull(m.appliedMode);
+		}
+		Model m = new Model();
+		MigrationPreview p = new MigrationPreview(0, 12_345, 1_000, 2_000, Collections.singletonList(new MigrationPreview.Row("All time", 1_000, 2_000)),
+			Collections.emptyList(), 0, 0, 0, Collections.emptyList(), "sha", new OldStock.Summary(3, 50, 300));
+		m.statuses.put(FILE, review(MigrationMode.RECALC, p).withOnSite(true));
+		MigrationWizard w = new MigrationWizard(m, id -> null);
+		w.open(FILE);
+		w.answerOldStock(OldStock.Answer.CLOSE);
+		assertTrue(canApply(w));
+		w.applyNow();
+		assertEquals(MigrationMode.RECALC, m.appliedMode);
+		assertEquals(OldStock.Answer.CLOSE, m.appliedOldStock);
+	}
+
 	@Test
 	public void oldStockIsOneOptionalAnswerThatMovesThePreview()
 	{

@@ -264,7 +264,7 @@ final class FastLines
 				case PM: once(20); b.producedMode(c.en(PRODUCED)); break;
 				case UV: once(21); b.unitValue(c.num()); break;
 				case TREE: once(22); b.tree(node(0)); break;
-				case PV: once(23); b.provenance(c.str("fifo@1", "legacy@1", "migration@1")); break;
+				case PV: once(23); b.provenance(c.str("fifo@1", "legacy@1", "migration@1", "fresh@1")); break;
 				case SUP: once(24); b.supersedes(c.str()); break;
 				case 'n': once(25); b.note(c.str()); break;
 				case CR: once(26); b.createdAt(c.num()); break;

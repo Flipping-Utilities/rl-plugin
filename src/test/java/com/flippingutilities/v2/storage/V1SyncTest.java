@@ -336,6 +336,37 @@ public class V1SyncTest
 		}
 	}
 
+	/**
+	 * 1.x pairs sales with purchases in the file's order, which isn't always that of the times: an offer 2.0 writes again (after a rebuild,
+	 * all it knows) stays in its place.
+	 */
+	@Test
+	public void anOfferKeepsItsPlaceInTheFile() throws Exception
+	{
+		AccountData d = v1Account();
+		List<OfferEvent> offers = d.getTrades().get(1).getHistory().getCompressedOfferEvents();
+		OfferEvent first = offers.remove(0);
+		first.setPrice(80);
+		offers.add(2, first);
+		try (Fixture f = new Fixture(d))
+		{
+			long profit = V1Baseline.compute(readV1(f.root)).getAllTime();
+			List<TradeRecord> noted = new ArrayList<>();
+			for (OfferEvent o : offers)
+			{
+				noted.add(latestTrades(f.store).get(o.getUuid()).toBuilder().note("mine").modifiedAt(f.clock.get()).build());
+			}
+			f.store.append(noted);
+			assertTrue(f.sync.writeNow(false));
+			AccountData after = readV1(f.root);
+			assertEquals(offers.stream().map(OfferEvent::getUuid).collect(java.util.stream.Collectors.toList()), after.getTrades().stream()
+				.filter(i -> i.getItemId() == first.getItemId()).flatMap(i -> i.getHistory().getCompressedOfferEvents().stream())
+				.map(OfferEvent::getUuid).collect(java.util.stream.Collectors.toList()));
+			assertEquals(profit, V1Baseline.compute(after).getAllTime());
+			assertEquals("mine", find(after, first.getUuid()).getNote());
+		}
+	}
+
 	@Test
 	public void rollbackRoundTripLosesNothing() throws Exception
 	{
