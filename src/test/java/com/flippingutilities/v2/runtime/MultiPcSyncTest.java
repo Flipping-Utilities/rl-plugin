@@ -6813,6 +6813,149 @@ public class MultiPcSyncTest
 	}
 
 	/**
+	 * An order ran at the upgrade, ended in 1.x, and 1.x made a recipe flip with it. "The 2.0 way" counts every recipe flip of the file, so the
+	 * rebuild needs all units of that order for it, not only those it had at the upgrade.
+	 */
+	@Test
+	public void aRecipeOfAnOrderThatWasRunning() throws Exception
+	{
+		String suffix = folderSuffix;
+		long day = 86_400_000L;
+		for (boolean synced : new boolean[]{false, true})
+		{
+			for (String what : new String[]{"the product", "the product, nothing sold,", "an ingredient", "one of two products"})
+			{
+				String msg = (synced ? "synced, " : "never synced, ") + what + " was running";
+				boolean product = !what.equals("an ingredient"), two = what.startsWith("one");
+				folderSuffix = String.valueOf(folderRun++);
+				String x = h(NEW_FOLDER);
+				String name = "Ran" + folderSuffix;
+				Pc a = pc("A");
+				a.signedIn = synced;
+				long t = site.now() - 3 * day;
+				String others = offerOf("b1", 4151, true, 10, 10, 1_000, t, 1) + "," + offerOf("s1", 4151, false, 4, 4, 2_000, t + day, 1);
+				file(a, name, x, "", 4151, others, 4161, offerOf("p1", 4161, true, product ? 2 : 1, 2, 1_000, t, 3),
+					4163, product ? offerOf("m1", 4163, false, what.contains("nothing") ? 0 : 1, 2, 9_000, t + day, 4) : "");
+				upgradedAs(a, x, name, MigrationMode.RECALC);
+				rounds();
+				site.advance(day);
+				long now = site.now();
+				String recipe = recipeOf(now + 120_000, "p1", 4161, "m1", 4163);
+				file(a, name, x, two ? recipe.replace("'outputs':{", "'outputs':{'4165':{'n1':{'offerUuid':'n1','amountConsumed':2}},") : recipe, 4151, others,
+					4161, offerOf("p1", 4161, true, 2, 2, 1_000, product ? t : now, 3), 4163, offerOf("m1", 4163, false, 2, 2, 9_000, now + 60_000, 4),
+					4165, two ? offerOf("n1", 4165, false, 2, 2, 500, now + 60_000, 5) : "");
+				site.advance(180_000);
+				a.rt.checkV1Soon();
+				a.rt.syncNow().join();
+				rounds();
+				if (synced)
+				{
+					a.stop();
+					a.signedIn = false;
+					a.restart();
+				}
+				long all = 4 * (2_000 - 40 - 1_000) + 2 * (9_000 - 180 - 1_000) + (two ? 2 * (500 - 10) : 0);
+				for (MigrationMode mode : new MigrationMode[]{MigrationMode.RECALC, MigrationMode.HYBRID, MigrationMode.RECALC})
+				{
+					assertTrue(a.rt.rebuild(x, mode, null, null).join());
+					if (mode == MigrationMode.RECALC)
+					{
+						assertEquals(msg, all, totalOf(a, x));
+						assertEquals(msg, 6, held(a, x));
+					}
+				}
+				a.stop();
+				a.signedIn = true;
+				a.restart();
+				rounds();
+				rounds();
+				check(msg + ", synced");
+				assertEquals(msg, all, siteState().profit);
+				assertEquals(msg, 6, held(a, x));
+				sameOnANewPc(msg + ", a new PC", a, x);
+				startOver();
+			}
+		}
+		folderSuffix = suffix;
+	}
+
+	/**
+	 * 1.x takes an order that goes on out of its list and adds it at the end. A rebuild pairs as at the upgrade, or another sale (or a dearer
+	 * purchase) got into 1.x's results.
+	 */
+	@Test
+	public void anOrderThatWentOnKeepsItsPlace() throws Exception
+	{
+		String suffix = folderSuffix;
+		long day = 86_400_000L;
+		for (boolean synced : new boolean[]{false, true})
+		{
+			for (boolean sale : new boolean[]{true, false})
+			{
+				String msg = (synced ? "synced, " : "never synced, ") + (sale ? "a sale" : "a purchase") + " was running";
+				folderSuffix = String.valueOf(folderRun++);
+				String x = h(NEW_FOLDER);
+				String name = "Place" + folderSuffix;
+				Pc a = pc("A");
+				a.signedIn = synced;
+				long t = site.now();
+				String b1 = offerOf("b1", 4151, true, 10, 10, 1_000, t - 1_000_000, 3);
+				String[] rest = sale
+					? new String[]{offerOf("s2", 4151, false, 3, 4, 2_000, t - 800_000, 2), offerOf("s3", 4151, false, 8, 8, 2_000, t - 700_000, 4)}
+					: new String[]{offerOf("b2", 4151, true, 10, 10, 1_500, t - 800_000, 2), offerOf("s1", 4151, false, 10, 10, 2_000, t - 700_000, 4)};
+				file(a, name, x, "", 4151, (sale ? b1 + "," + offerOf("s1", 4151, false, 6, 12, 2_000, t - 900_000, 1)
+					: offerOf("b1", 4151, true, 10, 20, 1_000, t - 900_000, 1)) + "," + String.join(",", rest));
+				upgradedAs(a, x, name, MigrationMode.HYBRID);
+				rounds();
+				long all = 10 * (2_000 - 40 - 1_000);
+				assertEquals(msg, all, totalOf(a, x));
+				site.advance(day);
+				long now = site.now();
+				// (of the sales two were running, and the later one ended first)
+				file(a, name, x, "", 4151, sale
+					? b1 + "," + rest[1] + "," + offerOf("s2", 4151, false, 4, 4, 2_000, now, 2) + "," + offerOf("s1", 4151, false, 12, 12, 2_000, now + 60_000, 1)
+					: rest[0] + "," + rest[1] + "," + offerOf("b1", 4151, true, 20, 20, 1_000, now, 1));
+				site.advance(180_000);
+				a.rt.checkV1Soon();
+				a.rt.syncNow().join();
+				rounds();
+				long held = held(a, x);
+				State there = siteState();
+				if (synced)
+				{
+					check(msg);
+					a.stop();
+					a.signedIn = false;
+					a.restart();
+				}
+				for (MigrationMode mode : new MigrationMode[]{MigrationMode.HYBRID, MigrationMode.RECALC, MigrationMode.HYBRID})
+				{
+					assertTrue(a.rt.rebuild(x, mode, null, null).join());
+					if (mode == MigrationMode.HYBRID)
+					{
+						assertEquals(msg, all, totalOf(a, x));
+						assertEquals(msg, held, held(a, x));
+					}
+				}
+				a.stop();
+				a.signedIn = true;
+				a.restart();
+				rounds();
+				rounds();
+				check(msg + ", synced");
+				assertEquals(msg, all, siteState().profit);
+				if (synced)
+				{
+					same(msg, there);
+				}
+				sameOnANewPc(msg + ", a new PC", a, x);
+				startOver();
+			}
+		}
+		folderSuffix = suffix;
+	}
+
+	/**
 	 * Removed on the site, the account is the player's to count again: the window offers every way, also after a start. Once the site takes
 	 * it back, everything there is of the way chosen meanwhile.
 	 */

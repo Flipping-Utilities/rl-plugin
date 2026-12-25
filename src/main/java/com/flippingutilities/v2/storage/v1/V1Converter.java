@@ -1,5 +1,6 @@
 package com.flippingutilities.v2.storage.v1;
 
+import com.flippingutilities.v2.ledger.StoredRecord;
 import com.flippingutilities.v2.model.AccountRecord;
 import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
@@ -56,8 +57,8 @@ public final class V1Converter
 	/** Lets W3 add records (frozen legacy transactions…) to the same build. */
 	public interface Extra
 	{
-		/** Each converted trade and fill, as it is added (W3 keeps what its legacy results may refer to). */
-		default void fact(LedgerRecord record)
+		/** Each converted trade and fill, as it is added (W3 keeps what its legacy results may refer to), and when it arrives. */
+		default void fact(LedgerRecord record, long arrival)
 		{
 		}
 
@@ -71,6 +72,12 @@ public final class V1Converter
 		default FillRecord fillThen(String id)
 		{
 			return null;
+		}
+
+		/** What came of that order since: its later fills, and its last trade. Empty: whoever converts adds that itself. */
+		default List<StoredRecord> since(String id)
+		{
+			return Collections.emptyList();
 		}
 
 		/** Called after the facts and the account record, before the build is finished. */
@@ -266,7 +273,7 @@ public final class V1Converter
 			builder.add(t, Math.min(t.getUpdatedAt(), now), null);
 			if (extra != null)
 			{
-				extra.fact(t);
+				extra.fact(t, Math.min(t.getUpdatedAt(), now));
 			}
 			report.tradesWritten++;
 			if (isStuck)
@@ -286,7 +293,7 @@ public final class V1Converter
 				builder.add(f, Math.min(f.getAtMax(), now), null);
 				if (extra != null)
 				{
-					extra.fact(f);
+					extra.fact(f, Math.min(f.getAtMax(), now));
 				}
 				report.fillsWritten++;
 				if (f.isBuy())
@@ -299,6 +306,11 @@ public final class V1Converter
 					report.sellQty += f.getQty();
 					report.sellSpent += f.getSpent();
 				}
+			}
+			for (StoredRecord s : extra == null ? Collections.<StoredRecord>emptyList() : extra.since(id))
+			{
+				builder.add(s.getRecord(), s.getArrivedAt(), null);
+				extra.fact(s.getRecord(), s.getArrivedAt());
 			}
 			report.firstAt = Math.min(report.firstAt, t.getCreatedAt());
 			report.lastAt = Math.max(report.lastAt, t.getUpdatedAt());

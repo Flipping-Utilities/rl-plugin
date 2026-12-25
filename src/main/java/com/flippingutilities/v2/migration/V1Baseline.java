@@ -226,6 +226,7 @@ public final class V1Baseline
 			orders += history.size();
 			Map<String, Integer> partials = byRecipes.getOrDefault(item.getItemId(), Collections.emptyMap());
 			List<OfferEvent> offers = new ArrayList<>();
+			List<OfferEvent> ran = new ArrayList<>();
 			java.util.Set<String> ids = new java.util.HashSet<>();
 			for (OfferEvent o : history)
 			{
@@ -240,9 +241,11 @@ public final class V1Baseline
 				}
 				else if (then.containsKey(o.getUuid()) && ids.add(o.getUuid()))
 				{
-					offers.add(then(o, then.get(o.getUuid()).getTrade()));
+					ran.add(then(o, then.get(o.getUuid()).getTrade()));
+					offers.add(ran.get(ran.size() - 1));
 				}
 			}
+			backInPlace(offers, ran);
 			if (offers.isEmpty())
 			{
 				continue;
@@ -289,6 +292,27 @@ public final class V1Baseline
 			}
 		}
 		return last;
+	}
+
+	/**
+	 * 1.x takes an order that goes on out of its list and adds it at the end. At the upgrade it was in front of what was saved after its last
+	 * change until then, and the header pairs in the list's order.
+	 */
+	private static void backInPlace(List<OfferEvent> offers, List<OfferEvent> ran)
+	{
+		ran.sort(java.util.Comparator.comparing(OfferEvent::getTime));
+		for (OfferEvent o : ran)
+		{
+			int at = 0;
+			while (offers.get(at) != o)
+			{
+				at++;
+			}
+			for (; at > 0 && offers.get(at - 1).getTime().isAfter(o.getTime()); at--)
+			{
+				Collections.swap(offers, at, at - 1);
+			}
+		}
 	}
 
 	/** An offer as it was when 2.0 read it at the upgrade. */

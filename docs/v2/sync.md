@@ -535,8 +535,14 @@ the engine match a sale after the cutover themselves.
 - 1.x keeps only an order's last snapshot. An order that was running at the upgrade and went on is therefore taken as the upgrade read
   it, from the journal (`V2Runtime.noteThen`), and keeps 1.x's result and closing of those units. Its later parts are carried over
   like all else 2.0 recorded since. A folder an older build calculated again has the order as one: it counts as one from after the upgrade.
+- 1.x takes an order that goes on out of its list and adds it at the end, and it pairs in the list's order. `V1Baseline` puts such an
+  order back in front of what was saved after its last change before the upgrade. Another sale got a 1.x result otherwise, and the site
+  had one too many (`anOrderThatWentOnKeepsItsPlace`).
 - A recipe made in 1.x after the upgrade isn't a recipe in 2.0, as before the rebuild: its purchases and sales count by themselves.
-  Only "The 2.0 way" reads all of the file's recipes, whenever they were made.
+  Only "The 2.0 way" reads all of the file's recipes, whenever they were made. One can use more units of an order than that had at the
+  upgrade: then all parts of the order are converted, each a fill as osrs.cloud has it, and the recipe names the units in each
+  (`MigrationBuild.since`, `pieces`). A sale in two parts has a decision for each, with its share of the ingredients
+  (`aRecipeOfAnOrderThatWasRunning`).
 
 **Offers without an id** (files from before 1.x had them) get one made from what they hold, for the trade (`V1Mapping.tradeId`) and for
 1.x's results of it (`V1Sync.nameTheNameless`, in `V1Baseline.load`). They got a random one at every load before, and so did their

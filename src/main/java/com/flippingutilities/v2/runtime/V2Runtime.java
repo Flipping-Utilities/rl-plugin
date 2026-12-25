@@ -5787,6 +5787,21 @@ public final class V2Runtime implements AutoCloseable
 		}
 		Map<String, TradeRecord> trades = new HashMap<>();
 		Map<String, FillRecord> fills = new HashMap<>();
+		Map<String, Map<Integer, StoredRecord>> parts = new HashMap<>();
+		Map<String, StoredRecord> last = new HashMap<>();
+		for (StoredRecord s : r.facts)
+		{
+			if (s.getRecord() instanceof TradeRecord)
+			{
+				last.put(((TradeRecord) s.getRecord()).getId(), s);
+			}
+			else if (s.getRecord() instanceof FillRecord)
+			{
+				// (after a kill a journal can have the same line twice)
+				parts.computeIfAbsent(((FillRecord) s.getRecord()).getTradeId(), k -> new java.util.TreeMap<>())
+					.putIfAbsent(((FillRecord) s.getRecord()).getSeq(), s);
+			}
+		}
 		a.store.loadAll(e ->
 		{
 			if (e.getArrivedAt() >= r.cutover || dead.contains(e.getPosition()))
@@ -5807,7 +5822,10 @@ public final class V2Runtime implements AutoCloseable
 			FillRecord f = fills.get(id);
 			if (t.getFilledQty() == (f == null ? 0 : f.getQty()))
 			{
-				r.then.put(id, new MigrationBuild.Then(t, f));
+				List<StoredRecord> since = new ArrayList<>(parts.getOrDefault(id, Collections.emptyMap()).values());
+				since.removeIf(s -> f != null && ((FillRecord) s.getRecord()).getSeq() == 0);
+				since.add(last.get(id));
+				r.then.put(id, new MigrationBuild.Then(t, f, since));
 			}
 		});
 	}
