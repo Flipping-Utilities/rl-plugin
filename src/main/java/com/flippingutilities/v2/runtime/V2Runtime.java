@@ -5696,7 +5696,7 @@ public final class V2Runtime implements AutoCloseable
 	private void oneOrderEach(Rebuild r) throws IOException
 	{
 		Map<String, String> same = com.flippingutilities.v2.storage.v1.V1OpenOrders.continued(V1Source.file(profile, r.claims),
-			r.facts.stream().map(StoredRecord::getRecord).collect(java.util.stream.Collectors.toList()));
+			r.facts.stream().map(StoredRecord::getRecord).collect(java.util.stream.Collectors.toList()), r.orderIdsByFile);
 		if (same.isEmpty())
 		{
 			return;
