@@ -83,6 +83,14 @@ public final class V1Sync
 	 */
 	private java.util.function.Supplier<List<TradeRecord>> unfilled = Collections::emptyList;
 
+	/** When 2.0 last saw an offer being placed in a slot, 0: not known. Of one that never filled, that is all it keeps. */
+	private java.util.function.IntToLongFunction placedAt = slot -> 0;
+
+	public void setPlacedAt(java.util.function.IntToLongFunction placedAt)
+	{
+		this.placedAt = placedAt;
+	}
+
 	public void setUnfilled(java.util.function.Supplier<List<TradeRecord>> unfilled)
 	{
 		this.unfilled = unfilled;
@@ -1487,9 +1495,10 @@ public final class V1Sync
 		Long[] stamp = {null};
 		// newest snapshot time in each GE slot: an order 1.x dropped from a slot a newer order took ended there
 		long[] slotNewest = new long[8];
+		V1Reader.Summary summary;
 		try (InputStream in = file.openInputStream())
 		{
-			V1Reader.Summary s = V1Reader.read(in, (itemId, name, by, list) ->
+			V1Reader.Summary s = summary = V1Reader.read(in, (itemId, name, by, list) ->
 			{
 				report.items++;
 				for (V1Offer o : list)
@@ -1578,7 +1587,7 @@ public final class V1Sync
 				news.add(en.getKey());
 			}
 		}
-		continueOrders(offers, known, slots, report, news);
+		continueOrders(offers, known, slots, summary, report, news);
 
 		Map<String, String> duplicates = V1Converter.duplicatesOf(offers, id -> !known.containsKey(id) || known.get(id).state == null);
 		Set<String> stuck = V1Converter.stuck(offers);
@@ -1903,8 +1912,8 @@ public final class V1Sync
 	 * So does one under the id of an order that had ended when another was placed after it in the slot: a slot holds one order,
 	 * and a client that found the same offer there again took it for the first.
 	 */
-	private void continueOrders(Map<String, V1Offer> offers, Map<String, Known> known, Slots slots, ConversionReport report, Set<String> news)
-		throws IOException
+	private void continueOrders(Map<String, V1Offer> offers, Map<String, Known> known, Slots slots, V1Reader.Summary file, ConversionReport report,
+		Set<String> news) throws IOException
 	{
 		// a slot holds one order at a time: one that another was recorded in its slot after isn't there any more
 		Known[] newest = new Known[8];
@@ -1951,7 +1960,7 @@ public final class V1Sync
 			for (String id : open)
 			{
 				Known k = known.get(id);
-				if (taken.contains(id) || !recorded && startedLater(o, k) || recorded && k.createdAt <= self.createdAt
+				if (taken.contains(id) || !recorded && (startedLater(o, k) || !endsOnce(o, k)) || recorded && k.createdAt <= self.createdAt
 					|| !SameOrder.fits(k.seen(), seen(o)))
 				{
 					continue;
@@ -1970,7 +1979,7 @@ public final class V1Sync
 			}
 			if (best == null && !recorded)
 			{
-				best = wentOn(o, offers, slots);
+				best = wentOn(o, offers, slots, file);
 			}
 			if (best != null)
 			{
@@ -2026,10 +2035,10 @@ public final class V1Sync
 	 * collected, and 1.x records whatever a login shows that isn't the last thing it saw there. So the last order of the slot is
 	 * asked whether it is this one ({@link SameOrder#underItsId}, as for a login in 2.0). Null: another order.
 	 */
-	private static String endedBefore(String fileId, V1Offer o, Map<String, V1Offer> offers, Slots slots)
+	private String endedBefore(String fileId, V1Offer o, Map<String, V1Offer> offers, Slots slots) throws IOException
 	{
 		Known l = slots.lastEnded(o.slot, o.time);
-		if (l == null || startedLater(o, l))
+		if (l == null || startedLater(o, l) || l.updatedAt > o.time && !o.isActive() && !unitsAt(l, o.time).fit(o.filled))
 		{
 			return null;
 		}
@@ -2058,37 +2067,83 @@ public final class V1Sync
 	/**
 	 * The file is read after 2.0 went on with the order (it was locked, or it has another name and waited for a login): what it has is an
 	 * earlier sight. Of the order 2.0 had in the slot at that time; or, when 1.x saw nothing in the slot after it, of the first one 2.0
-	 * saw there since ({@link V1OpenOrders#goesOn}). Null: another order. So is one that runs, or has more units, after the file's had ended.
+	 * saw there since ({@link V1OpenOrders#goesOn}), unless somebody saw something else in the slot in between. Null: another order.
 	 */
-	private String wentOn(V1Offer o, Map<String, V1Offer> offers, Slots slots) throws IOException
+	private String wentOn(V1Offer o, Map<String, V1Offer> offers, Slots slots, V1Reader.Summary file) throws IOException
 	{
 		List<Known> started = slots.started.of(o.slot);
 		int next = slots.started.firstAt(started, o.time + 1);
 		Known there = next == 0 ? null : started.get(next - 1);
-		if (there != null && there.updatedAt > o.time && !offers.containsKey(there.id) && !startedLater(o, there)
-			&& SameOrder.fits(seen(o), there.seen()) && (o.isActive() || there.state != TradeState.ACTIVE && there.filled <= o.filled)
-			&& filledBy(there, o.time) <= o.filled)
+		if (there != null && there.updatedAt > o.time && !offers.containsKey(there.id) && (!startedLater(o, there) || wentPast(there, o, slots))
+			&& SameOrder.fits(seen(o), there.seen()) && endsOnce(o, there)
+			&& (o.isActive() ? unitsAt(there, o.time).then <= o.filled : unitsAt(there, o.time).fit(o.filled)))
 		{
 			return there.id;
 		}
 		Known since = next == started.size() ? null : started.get(next);
 		return since != null && since.filledAt > 0 && o.isActive() && !offers.containsKey(since.id) && slots.offers.next(o.slot, o.time) == null
-			&& V1OpenOrders.goesOn(seen(o), since.seen(), since.createdAt, since.filledFrom, since.firstQty) ? since.id : null;
+			&& V1OpenOrders.goesOn(seen(o), since.seen(), since.createdAt, since.filledFrom, since.firstQty) && file.stillThere(o)
+			&& !(placedAt.applyAsLong(o.slot) > o.time && placedAt.applyAsLong(o.slot) < since.createdAt) ? since.id : null;
 	}
 
-	/** The units 2.0 knew of at that time. */
-	private long filledBy(Known k, long at) throws IOException
+	/** The file has an end of 2.0's order from before {@code o}, and that went on: since then it is the next one like it. */
+	private static boolean wentPast(Known there, V1Offer o, Slots slots)
 	{
-		Map<String, Long> fills = new HashMap<>();
+		for (V1Offer f : slots.offers.between(o.slot, there.createdAt, o.time))
+		{
+			if (!f.isActive() && SameOrder.fits(seen(f), there.seen()) && !endsOnce(f, there))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/** 2.0's order can be the file's as far as that ended, see {@link SameOrder#endsOnce}. */
+	private static boolean endsOnce(V1Offer o, Known k)
+	{
+		return SameOrder.endsOnce(seen(o), !o.isActive(), o.time, k.seen(), k.state == TradeState.ACTIVE, k.updatedAt);
+	}
+
+	/** The units 2.0 knew of an order at some time, and with the first ones it saw after that. */
+	private static final class Units
+	{
+		long then;
+		/** 0: it saw none. */
+		long next;
+
+		/** An order that had ended with so many units: 2.0 can have known fewer then, and all of them when it looked next. */
+		boolean fit(long ended)
+		{
+			return then <= ended && (next == 0 || next == ended);
+		}
+	}
+
+	private Units unitsAt(Known k, long at) throws IOException
+	{
+		Map<String, FillRecord> fills = new HashMap<>();
 		store.loadItem(k.itemId, e ->
 		{
 			if (e.getRecord() instanceof FillRecord && ((FillRecord) e.getRecord()).getTradeId().equals(k.id))
 			{
-				FillRecord f = (FillRecord) e.getRecord();
-				fills.put(f.ref(), f.getAtMax() <= at ? f.getQty() : 0);
+				fills.put(((FillRecord) e.getRecord()).ref(), (FillRecord) e.getRecord());
 			}
 		});
-		return fills.values().stream().mapToLong(q -> q).sum();
+		Units u = new Units();
+		List<FillRecord> inOrder = new ArrayList<>(fills.values());
+		inOrder.sort(java.util.Comparator.comparingInt(FillRecord::getSeq));
+		for (FillRecord f : inOrder)
+		{
+			if (f.getAtMax() <= at)
+			{
+				u.then += f.getQty();
+			}
+			else if (u.next == 0)
+			{
+				u.next = u.then + f.getQty();
+			}
+		}
+		return u;
 	}
 
 	/**

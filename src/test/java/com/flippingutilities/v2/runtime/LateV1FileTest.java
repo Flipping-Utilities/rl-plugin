@@ -244,52 +244,178 @@ public class LateV1FileTest extends MultiClientFixture
 		assertUnits(what + ", after a restart", next, 6);
 	}
 
-	/**
-	 * Placed in 2.0, filled a bit and cancelled in 1.x, and placed again there: 2.0, which hasn't read that, takes the second for the first.
-	 * The file tells of an order that ended, so it isn't the one that runs.
-	 */
-	@Test
-	public void theOrderEndedIn1xAndTheSameRunsAgain() throws Exception
+	private interface Plays
 	{
-		String old = seed(607, 10, A);
-		Client w = client();
-		awaitUpgraded(w, old);
-		login(w, old);
-		long placed = now.get() + 600;
-		live(w, "mine", item(0), 0, 0, placed);
-		logout(w);
-		Path f = root.resolve(old + ".json");
+		void in(V1ClientSim x) throws Exception;
+	}
+
+	/** 1.x plays and saves its file, and 2.0 can't read that yet. Returns what it saved. */
+	private byte[] unreadable(String name, Plays plays) throws Exception
+	{
+		Path f = root.resolve(name + ".json");
 		byte[] before = Files.readAllBytes(f);
 		FileTime then = Files.getLastModifiedTime(f);
 		V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
-		x.login(old);
-		x.snapshot(x.found(0, item(0), true, 10, 50, 0), 2, true, now.addAndGet(60_000));
+		x.login(name);
+		plays.in(x);
 		x.logout();
 		byte[] saved = Files.readAllBytes(f);
 		Files.write(f, before);
 		Files.setLastModifiedTime(f, then);
 		now.addAndGet(60_000);
-		login(w, old);
-		// (its tracker has seen the first one start)
-		w.rt.observe(A, seen("mine", item(0), 0, 3, TradeState.ACTIVE, placed, now.addAndGet(600), Quality.OFFLINE, OfferSeen.Start.PLACED)).join();
-		logout(w);
-		Files.write(f, saved);
-		v1MayChange(f);
+		return saved;
+	}
+
+	private void readable(Client w, String name, byte[] saved) throws Exception
+	{
+		Files.write(root.resolve(name + ".json"), saved);
+		v1MayChange(root.resolve(name + ".json"));
 		looks(w);
-		assertEquals(5, units(w).get(item(0)).longValue());
-		login(w, old);
-		shows(w, "mine", item(0), 0, 6);
+	}
+
+	private void assertUnits(String when, Client w, Long... units)
+	{
+		Map<Integer, Long> all = units(w);
+		Long[] got = new Long[units.length];
+		Arrays.setAll(got, i -> all.get(item(i)));
+		assertEquals(when, Arrays.asList(units), Arrays.asList(got));
+	}
+
+	/** The next login, a rebuild and the next start all have the same units. */
+	private void assertStays(Client w, String name, Long... units) throws Exception
+	{
+		assertUnits("read", w, units);
+		login(w, name);
 		logout(w);
-		assertEquals("played on", 8, units(w).get(item(0)).longValue());
+		assertUnits("the next login", w, units);
 		w.rt.rebuild(A, MigrationMode.RECALC, null, null).join();
 		settle();
-		assertEquals("rebuilt", 8, units(w).get(item(0)).longValue());
+		assertUnits("rebuilt", w, units);
 		close(w);
 		Client next = client();
-		login(next, old);
-		shows(next, "mine", item(0), 0, 7);
+		login(next, name);
+		looks(next);
 		logout(next);
-		assertEquals("next start", 9, units(next).get(item(0)).longValue());
+		assertUnits("next start", next, units);
+	}
+
+	/**
+	 * Placed in 2.0, filled a bit and cancelled in 1.x, and placed again there: 2.0, which hasn't read that, takes the second for the first.
+	 * The file tells of an order that ended, so it isn't the one that runs, or that got further.
+	 */
+	@Test
+	public void theOrderEndedIn1xAndTheSameRunsAgain() throws Exception
+	{
+		String name = seed(607, 10, A);
+		Client w = client();
+		awaitUpgraded(w, name);
+		login(w, name);
+		long[] placed = new long[4];
+		for (int i = 0; i < 4; i++)
+		{
+			placed[i] = now.get() + 600;
+			live(w, "mine" + i, item(i), i, 0, placed[i]);
+		}
+		logout(w);
+		byte[] saved = unreadable(name, x ->
+		{
+			for (int i = 0; i < 4; i++)
+			{
+				x.snapshot(x.found(i, item(i), true, 10, 50, 0), i == 3 ? 10 : 2, true, now.addAndGet(60_000));
+			}
+		});
+		login(w, name);
+		long[] again = {3, 1, 8, 7}; // more units than the first one got, and fewer; the last two complete in 2.0
+		for (int i = 0; i < 4; i++)
+		{
+			// (its tracker has seen the first one start)
+			w.rt.observe(A, seen("mine" + i, item(i), i, again[i], TradeState.ACTIVE, placed[i], now.addAndGet(600), Quality.OFFLINE,
+				OfferSeen.Start.PLACED)).join();
+		}
+		looks(w); // (what filled until the login has a record of its own)
+		live(w, "mine2", item(2), 2, 10, placed[2]);
+		live(w, "mine3", item(3), 3, 10, placed[3]);
+		logout(w);
+		readable(w, name, saved);
+		assertUnits("read", w, 5L, 3L, 12L, 20L);
+		login(w, name);
+		shows(w, "mine0", item(0), 0, 6);
+		shows(w, "mine1", item(1), 1, 4);
+		logout(w);
+		assertStays(w, name, 8L, 6L, 12L, 20L);
+	}
+
+	/** Both files have two like it: the first ended in 1.x, the second went on in 2.0 and completed there. */
+	@Test
+	public void theOrderEndedIn1xAndTheNextOneWentOnHere() throws Exception
+	{
+		String name = seed(608, 10, A);
+		Client w = client();
+		awaitUpgraded(w, name);
+		login(w, name);
+		long placed = now.get() + 600;
+		placed(w, "mine", item(0), 0, 1);
+		logout(w);
+		byte[] saved = unreadable(name, x ->
+		{
+			GameSim.Order o = new GameSim.Order(item(0), true, 10, 50);
+			for (int filled : new int[]{1, 3})
+			{
+				o.filled = filled;
+				o.spent = 50L * filled;
+				x.changed(0, o, now.addAndGet(60_000), filled == 1);
+			}
+			o.state = net.runelite.api.GrandExchangeOfferState.CANCELLED_BUY;
+			x.changed(0, o, now.addAndGet(600), false);
+			x.changed(0, null, now.addAndGet(600), false);
+			GameSim.Order next = new GameSim.Order(item(0), true, 10, 50);
+			x.changed(0, next, now.addAndGet(600), false);
+			next.filled = 4;
+			next.spent = 200;
+			x.changed(0, next, now.addAndGet(60_000), false);
+		});
+		login(w, name);
+		w.rt.observe(A, seen("mine", item(0), 0, 6, TradeState.ACTIVE, placed, now.addAndGet(600), Quality.OFFLINE, OfferSeen.Start.PLACED)).join();
+		looks(w);
+		live(w, "mine", item(0), 0, 10, placed);
+		logout(w);
+		readable(w, name, saved);
+		assertStays(w, name, 13L);
+	}
+
+	/** 1.x's order was over, and somebody saw another item in the slot, before the same was placed again: 1.x or 2.0. Nothing of it filled. */
+	@Test
+	public void anotherItemWasInTheSlotInBetween() throws Exception
+	{
+		String name = seed(609, 10, A);
+		Client w = client();
+		awaitUpgraded(w, name);
+		byte[] saved = unreadable(name, x ->
+		{
+			for (int i = 0; i < 3; i++)
+			{
+				GameSim.Order o = new GameSim.Order(item(i), true, 10, 50);
+				x.changed(i, o, now.addAndGet(600), false);
+				o.filled = 3;
+				o.spent = 150;
+				x.changed(i, o, now.addAndGet(600), false);
+			}
+			// the next time 1.x is open
+			x.changed(0, new GameSim.Order(OTHER, true, 10, 50), now.addAndGet(600_000), true);
+			x.changed(0, null, now.addAndGet(600), false);
+		});
+		login(w, name);
+		live(w, "other", OTHER, 1, 0, now.get() + 600);
+		logout(w);
+		now.addAndGet(600_000);
+		login(w, name);
+		for (int i = 0; i < 3; i++)
+		{
+			shows(w, "s" + i, item(i), i, 5); // (nobody saw anything else in the last one's slot: it is that order)
+		}
+		logout(w);
+		readable(w, name, saved);
+		assertStays(w, name, 8L, 8L, 5L);
 	}
 
 	/** Known limit: 2.0 is shown the end of an order it knows nothing of. Its first units come in with the file, the last ones never. */

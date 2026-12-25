@@ -108,6 +108,7 @@ root, so 1.x (which lists every `*.json` there as an account) never sees it, and
 | `sessionStart`, `sessionMs` | the GE tracker | the session's start and its active time (counted while an offer is active and logged in, as 1.x did) |
 | `aliases` | `AccountRuntime.Player` | `{"<tracker's id>": "<trade id>"}`: orders recorded under the id their first part has (a 1.x client's, another PC's); the newest 64 |
 | `seeded` | the GE tracker | the upgrade's v1 seed was applied (once) |
+| `placed` | `AccountRuntime.Player` | `{"<slot>": <time>}`: when an order was last seen being placed in each slot. All that is left of one that never filled; says that the slot was empty in between (rule 4) |
 | `savedAt` | the GE tracker | when the tracker took this state (epoch ms): of a copy kept in memory and the file, the newer wins |
 
 Writes: `V2Runtime.saveSession(hash, state)` on the ledger thread, about 2 s after the tracker changed and at least
@@ -165,6 +166,8 @@ only grow; it ends once; a slot holds one order at a time.
    `SameOrder.underItsId` compares it with the recorded order: it is that order, or something known of it (an older sight that
    waited in a file, its end shown again until it is collected), or another order. Another one is first seen now: rules 3
    and 4, and the tracker gets its id and forgets the first one's start (`RecordedAs`).
+   So a sight of its end, from a file read late, isn't of an order that somebody saw running after that, or with more units
+   (`SameOrder.endsOnce`), nor of one that got from fewer units to more than that at once (`V1Sync.Units`): the same was placed again.
 2. **An order seen being placed, or with nothing filled, is another one than any that had fills before that** (the last time
    counts) (`SameOrder.placedAfter`). When the other was created doesn't matter: this order can have been seen starting earlier in
    another client. A 1.x file can hold one with nothing filled; it has no units, so whatever fits goes on with it.
@@ -209,7 +212,9 @@ only grow; it ends once; a slot holds one order at a time.
 | An order is deleted while it runs (in 2.0, on the site or in 1.x), and fills further, also after a rebuild | one, and it stays deleted. What it fills is recorded: bringing it back on its item's page brings all of it |
 | An offer that waited in a file is older than what its slot has now | recorded, and it ends nothing that came later |
 | 2.0 went on with an order before it read the 1.x file that has it: the file was locked, or waited for a login under another name | one: the order 2.0 had in the slot when 1.x looked, or the first one it saw there since, if that was running already with as many units or more, and nothing came after it in the file (`V1Sync.wentOn`; a claim asks the same, `V1OpenOrders.goesOn`) |
-| The same, but in the file the order had ended, and 2.0 saw it run or fill further since | two (1): it was placed again |
+| The same, but in the file the order had ended, and 2.0 saw it run or fill further since, or saw only fewer units | two (1): it was placed again. When 2.0 had the first one already, the first one's units are the file's, and 2.0's order is the second one from there on |
+| The same, and 1.x or 2.0 saw something else in the slot in between, also when nothing of that filled | two (4): 1.x's `lastOffers`, and `placed` in `session.json`, say so |
+| The same, but the first one ended on mobile, the next one was placed there too, and no client saw the slot in between | **one, and the first one's units are lost.** Nothing tells them apart, and one order that went on is the usual case |
 | The same, but the order was over when that login showed it | one, and what filled after 1.x's last look is missing: nobody could say that it had run (6) |
 | 1.x saved its file again while a login waited for the other PCs' lines | one: what that login showed is older than the file, and judged as such (`V1Sync.lastLook`) |
 | It went on in 1.x and ended on mobile; a login in 2.0 finds the slot empty or with another order; then the same offer is placed in 1.x and gets further | two (4) |
@@ -220,7 +225,7 @@ only grow; it ends once; a slot holds one order at a time.
 | It ended on mobile, and nothing else was in the GE: every login finds all slots empty. Then the same offer is placed on mobile or in 1.x and gets further | **one, and the first one's units are lost**: an empty GE ends nothing (4), so the first one is still open here. The other guess would count every order twice whose GE loads late |
 | This PC's clock is set back between two looks at an order | not known: what was seen before the change can seem later than what comes after it. Some of its units can count twice then, or be missing |
 | Only this one's offer comes late, and the player leaves before it does and goes on in 1.x | not known: two |
-| The clock of the PC with the 1.x client is ahead of the one with 2.0 | one, unless it is so far ahead that what 1.x saw before the login seems later than it: the lead has to be more than the time between the two. Then what it saw counts twice; if its file is read only after the login, what filled since is missing. No tolerance covers it (`SameOrder.RACE_MS` is for a fill that races a cancel) |
+| The clock of the PC with the 1.x client is ahead of the one with 2.0 | one, unless it is so far ahead that what 1.x saw before the login seems later than it: the lead has to be more than the time between the two. Then what it saw counts twice; if its file is read only after the login, what filled since is missing. The same with 2.0's clock ahead, and when the order had ended in 1.x before the login. No tolerance covers it (`SameOrder.RACE_MS` is for a fill that races a cancel) |
 | Filled further while logged out, the tracker's state lost | one (3), with its first creation time |
 | 1.x's order cancelled and listed again while logged out, same slot, item, size | **not always known.** 1.x doesn't save the listed price: two when what the first one paid rules the new price out (a buy never costs more than listed, a sale never brings less), else one, and the first one's units are lost. The other guess would count units twice |
 | An order cancelled and the same one placed again, both on mobile | not known: one, the units of the first are missing until the GE history import |
