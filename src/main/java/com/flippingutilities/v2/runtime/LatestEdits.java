@@ -36,6 +36,8 @@ final class LatestEdits
 		LedgerRecord last;
 		long lastArrived;
 		long lastPosition;
+		/** This PC's upgrade made it from a 1.x file: as it did. */
+		DecisionRecord made;
 	}
 
 	/** One line to write again. */
@@ -106,6 +108,10 @@ final class LatestEdits
 			return;
 		}
 		Versions e = all.computeIfAbsent(key, k -> new Versions());
+		if (own && r instanceof DecisionRecord && !CarriedChoices.isPlayers((DecisionRecord) r) && CarriedChoices.ofTheFile((DecisionRecord) r))
+		{
+			e.made = (DecisionRecord) r;
+		}
 		if (e.best != null && at == e.bestAt && r.equals(e.best))
 		{
 			e.own |= own;
@@ -211,6 +217,20 @@ final class LatestEdits
 			if (e.bestAt <= until && e.best instanceof TradeRecord && ((TradeRecord) e.best).isGivenBack())
 			{
 				out.add(new Again(e.best, e.items, false, e.lastArrived));
+			}
+		}
+		return out;
+	}
+
+	/** The recipes and pools of a 1.x file given back up to {@code until}, that an upgrade here made: later than that. */
+	List<Again> choicesTakenAgain(long until)
+	{
+		List<Again> out = new ArrayList<>();
+		for (Versions e : all.values())
+		{
+			if (e.made != null && e.bestAt <= until && ((DecisionRecord) e.best).isGivenBack())
+			{
+				out.add(new Again(e.made.taken(e.bestAt + 1), e.items, false, e.lastArrived));
 			}
 		}
 		return out;

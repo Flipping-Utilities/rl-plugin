@@ -4279,6 +4279,145 @@ public class MultiPcSyncTest
 	}
 
 	/**
+	 * A recipe flip of the file ended with its trade and came back with it, as a choice, which the player may have taken apart since. All of
+	 * that goes with the file: whoever takes it over next has the flip as 1.x made it, the same account too.
+	 */
+	@Test
+	public void aRecipeOf1xComesBackAndItsFileIsGivenBack() throws Exception
+	{
+		for (boolean synced : new boolean[]{true, false})
+		{
+			for (String since : new String[]{"back", "taken apart"})
+			{
+				String what = (synced ? "synced, " : "signed out, ") + since;
+				wrong = h("9811");
+				right = h("9812");
+				Pc a = pc("A");
+				a.waitsForOthers = true;
+				a.signedIn = synced;
+				oldNameWithARecipe(a);
+				a.start();
+				readsTheFile(a);
+				for (String x : new String[]{wrong, right})
+				{
+					plays(a, x);
+					a.flip(x, LOGS, 10, 100, 130);
+					leaves(a, x);
+				}
+				long had = totalOf(a, wrong);
+				long all = claimsAsIn1x(a, wrong, "Wrong");
+				assertTrue(what, all > had);
+				marked(a, wrong, "m1", true);
+				later();
+				back(a, wrong, "m1");
+				later();
+				assertEquals(what, all, totalOf(a, wrong));
+				if (since.equals("taken apart"))
+				{
+					for (StoredRecord s : a.rt.engine().itemHistory(wrong, 4163).join().getFacts())
+					{
+						if (s.getRecord() instanceof DecisionRecord && ((DecisionRecord) s.getRecord()).isActive())
+						{
+							site.advance(60_000);
+							a.rt.engine().append(wrong, Collections.singletonList(((DecisionRecord) s.getRecord()).toBuilder().revertedAt(site.now())
+								.modifiedAt(site.now()).build())).join();
+						}
+					}
+					later();
+					assertEquals(what, had, totalOf(a, wrong));
+				}
+				a.rt.unclaim(wrong).join();
+				later();
+				assertEquals(what + ", given back", had, totalOf(a, wrong));
+				assertEquals(what + ", taken over again", all, claimsAsIn1x(a, wrong, "Wrong"));
+				if (synced)
+				{
+					check(what + ", taken over again");
+				}
+				a.rt.unclaim(wrong).join();
+				later();
+				assertEquals(what + ", the right one", all, claimsAsIn1x(a, right, "Right"));
+				assertEquals(what, had, totalOf(a, wrong));
+				if (synced)
+				{
+					check(what + ", the right one");
+					brandNew();
+					check(what + ", a new PC");
+				}
+				anotherUser();
+			}
+		}
+	}
+
+	/** The file came and went on one PC. The other one never heard of it, and the same account takes it over there. */
+	@Test
+	public void aRecipeOf1xInAFileThatWasGivenBackElsewhere() throws Exception
+	{
+		wrong = h("9811");
+		right = h("9812");
+		Pc a = pc("A"), b = pc("B");
+		for (Pc p : Arrays.asList(a, b))
+		{
+			p.waitsForOthers = true;
+			oldNameWithARecipe(p);
+			p.start();
+			readsTheFile(p);
+		}
+		plays(a, wrong);
+		a.flip(wrong, LOGS, 10, 100, 130);
+		leaves(a, wrong);
+		later();
+		long had = totalOf(a, wrong);
+		b.net.offline = true;
+		site.advance(60_000);
+		a.rt.claim(oldFile, wrong, "Wrong").join();
+		later();
+		long all = totalOf(a, wrong);
+		assertTrue(all > had);
+		a.rt.unclaim(wrong).join();
+		later();
+		assertEquals(had, totalOf(a, wrong));
+		site.advance(60_000);
+		b.rt.claim(oldFile, wrong, "Wrong").join();
+		later();
+		b.net.offline = false;
+		later();
+		later();
+		assertEquals("B", all, totalOf(b, wrong));
+		assertEquals("A", all, totalOf(a, wrong));
+		check("claimed again elsewhere");
+		assertTrue(b.rt.rebuild(wrong, MigrationMode.RECALC, null, null).join());
+		later();
+		assertEquals("B rebuilt", all, totalOf(b, wrong));
+		assertEquals("of the recipe, nothing is an answer of the player's", 0, b.rt.unclaimPreview(wrong).join().getChoices());
+		check("rebuilt");
+		brandNew();
+		check("a new PC");
+	}
+
+	/** A 1.x file nobody logs in under any more: two of five units bought made something that was sold. */
+	private void oldNameWithARecipe(Pc p) throws Exception
+	{
+		long day = 86_400_000L, t = 1_690_000_000_000L;
+		file(p, "Old Name", "none", recipeOf(t + 3 * day, "p1", 4161, "m1", 4163), 4161, offerOf("p1", 4161, true, 5, 5, 1_000, t, 3),
+			4163, offerOf("m1", 4163, false, 2, 2, 9_000, t + 2 * day, 4));
+		Path f = p.root.resolve("Old Name.json");
+		Files.write(f, new String(Files.readAllBytes(f), StandardCharsets.UTF_8).replace("\"accountId\":\"none\",", "").getBytes(StandardCharsets.UTF_8));
+		oldFile = "Old Name.json";
+	}
+
+	/** Takes the file over and keeps 1.x's results. The account's profit then. */
+	private long claimsAsIn1x(Pc p, String x, String name) throws Exception
+	{
+		site.advance(60_000);
+		p.rt.claim(oldFile, x, name).join();
+		later();
+		assertTrue(p.rt.rebuild(x, MigrationMode.HYBRID, null, null).join());
+		later();
+		return totalOf(p, x);
+	}
+
+	/**
 	 * The account's own 1.x file was upgraded one way or the other before it synced. Once the wrong file is taken out again, its figures
 	 * and how it was upgraded are what they were, and both PCs, the site and a new PC have the same total.
 	 */

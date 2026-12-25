@@ -128,11 +128,11 @@ public final class Edits
 
 	/**
 	 * A choice that "Bring it back" made from a result of 1.x (TradeEdits). Also one that was taken back since, as a recipe that is taken apart
-	 * stays apart.
+	 * stays apart. Not one that went with its 1.x file ({@link DecisionRecord#givenBack}): the account that has the file next has the result.
 	 */
 	public static boolean standsForOne(DecisionRecord d)
 	{
-		return d.getId().startsWith(AGAIN) && (d.getOp() == DecisionOp.RECIPE || d.getOp() == DecisionOp.WRITEOFF)
+		return d.getId().startsWith(AGAIN) && !d.isGivenBack() && (d.getOp() == DecisionOp.RECIPE || d.getOp() == DecisionOp.WRITEOFF)
 			&& d.getRef() != null && d.getFrom() != null && d.getTo() != null;
 	}
 

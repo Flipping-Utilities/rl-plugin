@@ -40,9 +40,9 @@ public class TradeRecord implements LedgerRecord
 	String extra;
 
 	/** In {@code extra}, of a deleted trade, when: it left the account with its 1.x file, and another one can have it ({@code gb}). */
-	private static final String GIVEN_BACK = "gb";
+	static final String GIVEN_BACK = "gb";
 	/** In {@code extra}: {@link #modifiedAt}, when that says that the account took the trade again. Nobody edited it then. */
-	private static final String TAKEN = "tk";
+	static final String TAKEN = "ta";
 
 	/** The account gave it back: it isn't this one's, and nothing the player says here brings it back. */
 	public boolean isGivenBack()
@@ -52,28 +52,34 @@ public class TradeRecord implements LedgerRecord
 
 	public TradeRecord givenBack(long at)
 	{
-		return toBuilder().deleted(true).modifiedAt(at).extra(noted(GIVEN_BACK, at)).build();
+		return toBuilder().deleted(true).modifiedAt(at).extra(noted(extra, GIVEN_BACK, at)).build();
 	}
 
 	/** The account has it (again). */
 	public TradeRecord taken(long at)
 	{
-		return toBuilder().deleted(false).modifiedAt(at).extra(noted(TAKEN, at)).build();
+		return toBuilder().deleted(false).modifiedAt(at).extra(noted(extra, TAKEN, at)).build();
 	}
 
 	/** Its last change is that the account took it again, with its 1.x file. */
 	public boolean isTaken()
 	{
-		return modifiedAt != null && extra != null && extra.contains("\"" + TAKEN + "\":")
-			&& new com.google.gson.JsonParser().parse(extra).getAsJsonObject().get(TAKEN).getAsLong() == modifiedAt;
+		return isTaken(extra, modifiedAt);
 	}
 
 	public TradeRecord notGivenBack()
 	{
-		return extra == null || !extra.contains("\"" + GIVEN_BACK + "\":") ? this : toBuilder().extra(noted(null, 0)).build();
+		return extra == null || !extra.contains("\"" + GIVEN_BACK + "\":") ? this : toBuilder().extra(noted(extra, null, 0)).build();
 	}
 
-	private String noted(String what, long at)
+	static boolean isTaken(String extra, Long modifiedAt)
+	{
+		return modifiedAt != null && extra != null && extra.contains("\"" + TAKEN + "\":")
+			&& new com.google.gson.JsonParser().parse(extra).getAsJsonObject().get(TAKEN).getAsLong() == modifiedAt;
+	}
+
+	/** {@code extra} with one of the two, or without them. */
+	static String noted(String extra, String what, long at)
 	{
 		com.google.gson.JsonObject o = extra == null ? new com.google.gson.JsonObject()
 			: new com.google.gson.JsonParser().parse(extra).getAsJsonObject();

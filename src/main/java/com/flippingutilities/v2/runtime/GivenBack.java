@@ -311,10 +311,11 @@ final class GivenBack
 			for (JournalEntry c : choices.values())
 			{
 				DecisionRecord d = (DecisionRecord) c.getRecord();
-				if (d.isActive())
+				if (!d.isGivenBack())
 				{
-					// they are the account's word on trades another one can have now
-					to.add(d.toBuilder().revertedAt(now).modifiedAt(Math.max(now, Edits.changedAt(d) + 1)).build(), c.getArrivedAt() + 1, c.getItems());
+					// they are the account's word on trades another one can have now. (Also one the player took back: 1.x's recipe flip is there
+					// again when the account takes the file over once more)
+					to.add(d.givenBack(Math.max(now, Edits.changedAt(d) + 1)), c.getArrivedAt() + 1, c.getItems());
 				}
 			}
 			for (Map.Entry<String, JournalEntry> n : numbers.entrySet())

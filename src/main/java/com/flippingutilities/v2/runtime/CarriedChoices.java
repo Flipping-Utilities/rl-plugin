@@ -77,8 +77,26 @@ final class CarriedChoices
 		return r instanceof DecisionRecord && ((DecisionRecord) r).getOrigin() == Origin.MIGRATION && ((DecisionRecord) r).getKey() != null;
 	}
 
+	/** What this history got from the 1.x file, for those of its choices the account had given back: later than that ({@code again}, by id). */
+	static List<StoredRecord> takenAgain(AccountStore store, Map<String, Long> again) throws IOException
+	{
+		List<StoredRecord> out = new ArrayList<>();
+		if (!again.isEmpty())
+		{
+			store.loadAll(e ->
+			{
+				LedgerRecord r = e.getRecord();
+				if (r instanceof DecisionRecord && ofTheFile((DecisionRecord) r) && again.containsKey(((DecisionRecord) r).getId()))
+				{
+					out.add(StoredRecord.of(e.getArrivedAt(), e.getItems(), ((DecisionRecord) r).taken(again.get(((DecisionRecord) r).getId()))));
+				}
+			});
+		}
+		return out;
+	}
+
 	/** A recipe or a pool as 1.x had it, whether the player changed it since or not. */
-	private static boolean ofTheFile(DecisionRecord d)
+	static boolean ofTheFile(DecisionRecord d)
 	{
 		return d.getOrigin() == Origin.MIGRATION && d.getKey() == null;
 	}

@@ -3124,8 +3124,13 @@ public final class LedgerSync implements SyncLedger
 		{
 			AccountRuntime a = writable(hash);
 			claim[0] = a == null || a.store.state().claim() == null ? null : a.store.state().claim().deepCopy();
-			return claim[0] == null ? Collections.<LatestEdits.Again>emptyList()
-				: hashesOf(hash, a, Long.MAX_VALUE).edits.givenBack(claim[0].get("at").getAsLong());
+			if (claim[0] == null)
+			{
+				return Collections.<LatestEdits.Again>emptyList();
+			}
+			List<LatestEdits.Again> out = hashesOf(hash, a, Long.MAX_VALUE).edits.givenBack(claim[0].get("at").getAsLong());
+			out.addAll(hashesOf(hash, a, Long.MAX_VALUE).edits.choicesTakenAgain(claim[0].get("at").getAsLong()));
+			return out;
 		}).join();
 		if (back.isEmpty())
 		{
@@ -3149,6 +3154,14 @@ public final class LedgerSync implements SyncLedger
 		List<LatestEdits.Again> taken = new ArrayList<>();
 		for (LatestEdits.Again x : back)
 		{
+			if (x.record instanceof DecisionRecord)
+			{
+				if (CarriedChoices.trades(x.record).stream().anyMatch(file::contains))
+				{
+					taken.add(x);
+				}
+				continue;
+			}
 			TradeRecord t = (TradeRecord) x.record;
 			if (file.contains(t.getId()))
 			{
@@ -3158,7 +3171,7 @@ public final class LedgerSync implements SyncLedger
 		if (!taken.isEmpty())
 		{
 			runtime.engine().appendImported(hash, lines(taken)).join();
-			log.info("sync v2: {}: {} trades of the 1.x file it took over had been given back before", hash, taken.size());
+			log.info("sync v2: {}: {} trades and recipes of the 1.x file it took over had been given back before", hash, taken.size());
 		}
 	}
 

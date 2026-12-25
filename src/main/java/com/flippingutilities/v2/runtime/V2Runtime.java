@@ -5717,6 +5717,8 @@ public final class V2Runtime implements AutoCloseable
 		GivenBack back;
 		/** A claim of a file the account had given back: its trades. All that is left of them here is that they went. */
 		final Set<String> takenAgain = new HashSet<>();
+		/** The same for what an upgrade makes of the file's recipes and pools: when that has to be said, by id. */
+		final Map<String, Long> choicesAgain = new HashMap<>();
 		/** Every file it gave back: goes along ({@link AccountState#gaveBack}). */
 		com.google.gson.JsonArray gaveBack;
 		/** Orders of the file it is made from that aren't its own. */
@@ -5921,6 +5923,7 @@ public final class V2Runtime implements AutoCloseable
 				r.late.clear();
 				r.exact.clear();
 				r.takenAgain.clear();
+				r.choicesAgain.clear();
 				JsonObject v1 = a.store.state().v1() == null || back != null && r.file == null ? new JsonObject() : a.store.state().v1();
 				r.orderIds = v1.get(V1Sync.ALIASES);
 				r.orderIdsByFile = a.v1.orderIds();
@@ -6078,6 +6081,17 @@ public final class V2Runtime implements AutoCloseable
 	/** The account takes over a file it had given back: later than that, or the site and the other PCs would still go by it. */
 	private void takeAgain(Rebuild r, V1BackupFile.Content file)
 	{
+		Map<String, DecisionRecord> said = new HashMap<>();
+		for (StoredRecord s : r.choices)
+		{
+			if (s.getRecord() instanceof DecisionRecord)
+			{
+				said.merge(((DecisionRecord) s.getRecord()).getId(), (DecisionRecord) s.getRecord(), (x, y) -> Edits.changedAt(x) > Edits.changedAt(y) ? x : y);
+			}
+		}
+		said.values().removeIf(d -> !d.isGivenBack() || !CarriedChoices.ofTheFile(d) || CarriedChoices.trades(d).stream().noneMatch(file::has));
+		said.values().forEach(d -> r.choicesAgain.put(d.getId(), Math.max(options.now(), Edits.changedAt(d) + 1)));
+		r.choices.removeIf(s -> s.getRecord() instanceof DecisionRecord && said.containsKey(((DecisionRecord) s.getRecord()).getId()));
 		Map<String, StoredRecord> latest = new HashMap<>();
 		for (StoredRecord s : r.facts)
 		{
@@ -6770,6 +6784,7 @@ public final class V2Runtime implements AutoCloseable
 				r.record.getModifiedAt() == null ? 0 : r.record.getModifiedAt() + 1)).build())).join();
 		}
 		int facts = carryFacts(a, r.facts);
+		r.choices.addAll(CarriedChoices.takenAgain(a.store, r.choicesAgain));
 		Set<String> lost = CarriedChoices.apply(engine, a.store, r.hash, r.choices);
 		if (!lost.isEmpty())
 		{
@@ -7567,7 +7582,8 @@ public final class V2Runtime implements AutoCloseable
 			Set<String> live = trades.ids();
 			int go = (int) live.stream().filter(back::goes).count();
 			return new Claims.Back(withoutJson(back.claim.get("file").getAsString()), go, live.size() - go,
-				(int) choices.values().stream().filter(c -> ((DecisionRecord) c).isActive() && back.isAbout(c)).count());
+				(int) choices.values().stream().filter(c -> ((DecisionRecord) c).isActive() && !((DecisionRecord) c).isTaken()
+					&& back.isAbout(c)).count());
 		});
 	}
 
