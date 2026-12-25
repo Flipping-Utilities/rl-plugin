@@ -7739,6 +7739,37 @@ public class MultiPcSyncTest
 		sameOnANewPc("a new PC", a, x);
 	}
 
+	/** The window is open while the account goes up by itself: it can't be counted another way from then on, also by a press on the old window. */
+	@Test
+	public void theWindowIsOpenWhileTheAccountGoesUp() throws Exception
+	{
+		Pc a = pc("A");
+		String x = h("8045");
+		String name = a.seedFuzz(85, 150, x);
+		a.net.offline = true;
+		a.start();
+		a.awaitUpgraded(name);
+		a.rt.review(x).join();
+		MigrationStatus open = a.await(name + ".json", s -> s.getPreview() != null);
+		MigrationMode was = open.getMode();
+		assertTrue(open.isGoesUp());
+		assertFalse(open.isOnSite());
+		a.rt.keepHere(x, true).join();
+		assertFalse("kept here", a.rt.statusOf(x).isGoesUp());
+		a.rt.keepHere(x, false).join();
+		assertTrue(a.rt.statusOf(x).isGoesUp());
+		a.net.offline = false;
+		settle();
+		assertTrue("it says so by itself", a.rt.statusOf(x).isOnSite() && a.rt.statusOf(x).getPreview() != null);
+		assertFalse(a.rt.statusOf(x).isGoesUp());
+		a.rt.apply(name + ".json", was == MigrationMode.RECALC ? MigrationMode.HYBRID : MigrationMode.RECALC, null,
+			com.flippingutilities.v2.migration.OldStock.Answer.LATER);
+		a.await(name + ".json", s -> s.isUpgraded() && s.getPreview() == null);
+		rounds();
+		assertEquals(was, a.rt.statusOf(x).getMode());
+		check("the way it counts stays");
+	}
+
 	/** Items bought once, years ago, in the 1.x file. */
 	private static void neverSold(Pc p, String name, int items) throws Exception
 	{

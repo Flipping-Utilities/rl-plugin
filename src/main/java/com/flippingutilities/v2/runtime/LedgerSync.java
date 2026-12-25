@@ -1324,6 +1324,7 @@ public final class LedgerSync implements SyncLedger
 			section.remove(VANISHED);
 			section.remove(SEND_AGAIN);
 			a.store.saveState();
+			runtime.showInReview(a);
 		}
 		foreign.remove(a.hash);
 		vanished.remove(a.hash);

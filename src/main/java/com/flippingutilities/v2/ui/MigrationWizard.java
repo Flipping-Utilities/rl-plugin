@@ -326,8 +326,8 @@ public final class MigrationWizard extends JPanel
 		}
 		else
 		{
-			body.add(WrapText.small("Nothing changes until you press Apply, and you can change it again later. Your 1.x file and your trades since the"
-				+ " upgrade stay as they are.", Theme.LIGHT));
+			body.add(WrapText.small("Nothing changes until you press Apply" + (s.isGoesUp() ? ". You can change it until osrs.cloud has this account."
+				: ", and you can change it again later.") + " Your 1.x file and your trades since the upgrade stay as they are.", Theme.LIGHT));
 			for (MigrationMode m : MigrationMode.values())
 			{
 				long total = m == MigrationMode.RECALC ? recalculatedTotal(p) : m == MigrationMode.HYBRID ? p.getV1AllTime() : 0;

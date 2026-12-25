@@ -174,7 +174,7 @@ difference); the biggest differences; and, when the past isn't recalculated, "Wh
 ticked (untouched items go to To review, From before 2.0). "Leave it as it is" and closing the window change nothing
 (`V2Runtime.cancelReview`, also while the numbers are still being computed); Apply rebuilds the account (see "Review and
 rebuild" above). For an account osrs.cloud has, the window shows only the way that counts now and that osrs.cloud keeps it
-(`MigrationStatus.onSite`, set when the window's figures are published and sync runs); only the old stock can be answered. Offers that arrive during a conversion or rebuild wait in `.pending`.
+(`MigrationStatus.onSite`, set when the window's figures are published and sync runs, and when the account gets there while the window is open); only the old stock can be answered. Offers that arrive during a conversion or rebuild wait in `.pending`.
 
 **Old stock at upgrade time** (W4, `OldStock`): with "The 2.0 way" chosen, the window has one optional row
 when at least 10 items were bought over a year ago and never sold (by the recalculation). The row is "Bought over a year

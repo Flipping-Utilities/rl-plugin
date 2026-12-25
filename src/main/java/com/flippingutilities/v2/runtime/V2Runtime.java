@@ -5665,8 +5665,13 @@ public final class V2Runtime implements AutoCloseable
 		if (s.isOpen() && s.getAccountHash() != null
 			&& (s.getState() == MigrationStatus.State.REVIEW || s.getState() == MigrationStatus.State.FAILED))
 		{
-			// another way would be undone by the next pull
-			rebuild(s.getAccountHash(), s.isOnSite() && s.getMode() != null ? s.getMode() : mode, carry, oldStock).whenComplete((v, e) ->
+			String of = s.getAccountHash();
+			engine.submit(() ->
+			{
+				// another way would be undone by the next pull (it can have gone up since the window was drawn)
+				AccountRuntime a = accounts.get(of);
+				return a != null && engine.isSyncFollow() && LedgerSync.siteHas(a.store.state()) ? modeOf(a) : mode;
+			}).thenCompose(m -> rebuild(of, m, carry, oldStock)).whenComplete((v, e) ->
 			{
 				if (e != null)
 				{
@@ -7672,7 +7677,8 @@ public final class V2Runtime implements AutoCloseable
 		{
 			s = s.withFound(was.getFound());
 		}
-		s = s.withOnSite(engine.isSyncFollow() && LedgerSync.siteHas(a.store.state()));
+		boolean there = LedgerSync.siteHas(a.store.state());
+		s = s.withOnSite(engine.isSyncFollow() && there).withGoesUp(engine.isSyncFollow() && !there && !leftOut.contains(a.hash));
 		s = s.withBackupAt(m.has(Migrator.FROM_BACKUP) ? m.get(Migrator.FROM_BACKUP).getAsLong() : 0);
 		statuses.entrySet().removeIf(e -> !e.getKey().equals(key) && a.hash.equals(e.getValue().getAccountHash())
 			&& e.getValue().isOpen());
@@ -7685,6 +7691,15 @@ public final class V2Runtime implements AutoCloseable
 	{
 		JsonObject m = a.store.state().section("migration");
 		return m.has(Migrator.MODE) ? MigrationMode.fromWire(m.get(Migrator.MODE).getAsString()) : MigrationMode.RECALC;
+	}
+
+	/** osrs.cloud has the account now, or it goes there or stays here from now on: an open window about how its past counts says so. Ledger thread. */
+	void showInReview(AccountRuntime a)
+	{
+		if (reviews.containsKey(a.hash))
+		{
+			publishUpgraded(a);
+		}
 	}
 
 	/** Sync: the account's past counts the way the site has it, not the way its upgrade here chose. Ledger thread. */
@@ -7969,6 +7984,11 @@ public final class V2Runtime implements AutoCloseable
 		return engine.submit(() ->
 		{
 			leftOut.save();
+			AccountRuntime a = accounts.get(hash);
+			if (a != null)
+			{
+				showInReview(a);
+			}
 			return (Void) null;
 		}).whenComplete((v, e) ->
 		{
