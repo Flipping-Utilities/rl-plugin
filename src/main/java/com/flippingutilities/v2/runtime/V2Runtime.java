@@ -7927,7 +7927,7 @@ public final class V2Runtime implements AutoCloseable
 					&& !a.store.isReadOnly() && siteWayAsked.add(a.hash))
 				{
 					log.info("account {}: osrs.cloud counts it as 1.x did, so its 1.x file is read once more that way", a.hash);
-					rebuild(a.hash, null, null, null, false).whenComplete((v, e) ->
+					rebuild(a.hash, null, null, null, false, Collections.emptyMap()).whenComplete((v, e) ->
 					{
 						if (e != null)
 						{
