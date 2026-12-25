@@ -3454,6 +3454,10 @@ public final class LedgerSync implements SyncLedger
 		final Map<Long, JournalEntry> ownLegacy = new LinkedHashMap<>();
 		/** Units of the fills some of this PC's results must move on (second pass). */
 		final Map<String, Long> fillQty = new HashMap<>();
+		/** It took over the history of a 1.x file. */
+		boolean claims;
+		/** The trades of its results that the site voided (second pass), each with its last marks. */
+		final Map<String, TradeRecord> marks = new HashMap<>();
 	}
 
 	/**
@@ -3473,6 +3477,8 @@ public final class LedgerSync implements SyncLedger
 	 * 2.0 result of the other PC sold what this PC's 1.x sold):
 	 * moved onto units of the same buys nobody uses, keeping 1.x's numbers; when there are none left (the two
 	 * files sold more of those buys than they hold), kept as a numbers-only result on no lot ({@code merge.legacyNumbersOnly}).</li>
+	 * <li>A 1.x result the site voided when the account gave the 1.x file back, and that has the file again now: under another id
+	 * ({@link #madeAgain}), because a voided one stays so for good.</li>
 	 * </ul>
 	 * Trades and fills all go up: the same 1.x offer has the same trade id on both PCs, so a shared one is one trade.
 	 * Sync thread.
@@ -3490,6 +3496,7 @@ public final class LedgerSync implements SyncLedger
 				return false;
 			}
 			sv.givesBack = flag(a.store.state().section(SECTION), GIVES_BACK);
+			sv.claims = a.store.state().claim() != null;
 			return survey(hash, a, sv, deadline(), null);
 		});
 		if (!ok[0])
@@ -3513,8 +3520,24 @@ public final class LedgerSync implements SyncLedger
 			sv.siteFz = sv.own.getFrozenBefore() == null || sv.own.getFrozenBefore() == 0 ? null : sv.own.getFrozenBefore();
 		}
 		boolean fresh = false;
+		Map<Long, TransactionRecord> once = new LinkedHashMap<>(); // made again
 		if (sv.remoteAcct)
 		{
+			if (sv.claims)
+			{
+				tradesOfVoided(sv).forEach(t -> sv.marks.put(t, null));
+			}
+			if (!sv.marks.isEmpty())
+			{
+				Survey trades = new Survey();
+				trades.marks.putAll(sv.marks);
+				sliced(() ->
+				{
+					AccountRuntime a = writable(hash);
+					return a != null && survey(hash, a, trades, deadline(), Collections.emptySet());
+				});
+				sv.marks.putAll(trades.marks);
+			}
 			drop.addAll(sv.ownAcct);
 			Set<String> ids = new HashSet<>();
 			sv.ownLegacy.values().forEach(e -> ids.add(((TransactionRecord) e.getRecord()).getId()));
@@ -3524,7 +3547,7 @@ public final class LedgerSync implements SyncLedger
 			for (Map.Entry<Long, JournalEntry> e : sv.ownLegacy.entrySet())
 			{
 				TransactionRecord x = (TransactionRecord) e.getValue().getRecord();
-				if (x.getId().endsWith(".m") && ids.contains(x.getId().substring(0, x.getId().length() - 2)))
+				if (!upgradeId(x.getId()).equals(x.getId()) && ids.contains(upgradeId(x.getId())))
 				{
 					drop.add(e.getKey()); // moved, and stopped before the one it was moved from died: once more
 				}
@@ -3533,13 +3556,25 @@ public final class LedgerSync implements SyncLedger
 				{
 					drop.add(e.getKey());
 				}
-				else if (overlaps(x, sv.claimed))
-				{
-					overlapping.put(e.getKey(), x);
-				}
 				else
 				{
-					claim(x, sv.claimed);
+					TransactionRecord y = sv.claims && sv.remoteVoided.contains(x.getId()) ? madeAgain(x, sv) : x;
+					if (y == null)
+					{
+						drop.add(e.getKey());
+					}
+					else if (overlaps(y, sv.claimed))
+					{
+						overlapping.put(e.getKey(), y);
+					}
+					else
+					{
+						claim(y, sv.claimed);
+						if (y != x)
+						{
+							once.put(e.getKey(), y);
+						}
+					}
 				}
 			}
 		}
@@ -3561,7 +3596,12 @@ public final class LedgerSync implements SyncLedger
 			});
 			sv.fillQty.putAll(fills.fillQty);
 		}
-		List<StoredRecord> moved = new ArrayList<>();
+		List<StoredRecord> moved = new ArrayList<>(), instead = new ArrayList<>();
+		once.forEach((p, x) ->
+		{
+			drop.add(p);
+			instead.add(StoredRecord.of(sv.ownLegacy.get(p).getArrivedAt(), sv.ownLegacy.get(p).getItems(), x));
+		});
 		for (Map.Entry<Long, TransactionRecord> e : overlapping.entrySet())
 		{
 			boolean numbers = hasNumbers(e.getValue());
@@ -3581,6 +3621,7 @@ public final class LedgerSync implements SyncLedger
 			JournalEntry en = sv.ownLegacy.get(e.getKey());
 			moved.add(StoredRecord.of(en.getArrivedAt(), en.getItems(), x));
 		}
+		instead.addAll(moved);
 		int noLots = onNoLot;
 		boolean startsAtZero = fresh;
 		int[] counts = runtime.read(() ->
@@ -3592,10 +3633,10 @@ public final class LedgerSync implements SyncLedger
 			}
 			if (!drop.isEmpty())
 			{
-				if (!moved.isEmpty())
+				if (!instead.isEmpty())
 				{
 					// in the task the old lines die in, and before them: a failed write, or a stop in between, can't lose a result
-					runtime.engine().appendImported(hash, moved).join();
+					runtime.engine().appendImported(hash, instead).join();
 				}
 				runtime.ledgerStore().markDead(hash, drop);
 				hashes.remove(hash);
@@ -3645,6 +3686,54 @@ public final class LedgerSync implements SyncLedger
 		return true;
 	}
 
+	private static Set<String> tradesOfVoided(Survey sv)
+	{
+		Set<String> out = new HashSet<>();
+		for (JournalEntry e : sv.ownLegacy.values())
+		{
+			TransactionRecord x = (TransactionRecord) e.getRecord();
+			for (List<Leg> legs : sv.remoteVoided.contains(x.getId()) ? java.util.Arrays.asList(x.getInputs(), x.getOutputs())
+				: Collections.<List<Leg>>emptyList())
+			{
+				legs.stream().filter(l -> Refs.isFill(l.getRef())).forEach(l -> out.add(Refs.id(l.getRef())));
+			}
+		}
+		return out;
+	}
+
+	/**
+	 * A 1.x result the site voided, under an id it doesn't know: the account gave the file back and has it again. Null when the site has
+	 * that one already, from before a rebuild. {@code x} itself when a trade of it is deleted or excluded: it stays voided.
+	 */
+	private static TransactionRecord madeAgain(TransactionRecord x, Survey sv)
+	{
+		if (uses(x, id ->
+		{
+			TradeRecord t = sv.marks.get(id);
+			return t == null || t.isDeleted() || t.isGivenBack() || t.isExcluded();
+		}))
+		{
+			return x;
+		}
+		for (int n = 1; ; n++)
+		{
+			String suffix = ".r" + n;
+			String id = x.getId().substring(0, Math.min(x.getId().length(), 62 - suffix.length())) + suffix; // (62: ".m" can follow)
+			if (!sv.remoteVoided.contains(id) && !sv.remoteVoided.contains(id + ".m"))
+			{
+				return sv.remoteTxIds.contains(id) || sv.remoteTxIds.contains(id + ".m") ? null : x.toBuilder().id(id).build();
+			}
+		}
+	}
+
+	/** The id an upgrade gave a 1.x result that was made again ({@link #madeAgain}) or moved ({@code <id>.m}, {@code <id>.n}) since. */
+	static String upgradeId(String id)
+	{
+		return MADE_SINCE.matcher(id).replaceFirst("");
+	}
+
+	private static final java.util.regex.Pattern MADE_SINCE = java.util.regex.Pattern.compile("(\\.r\\d+)?(\\.[mn])?$");
+
 	/** Closed by an upgrade that starts at zero. */
 	private static boolean fresh(TransactionRecord x)
 	{
@@ -3687,6 +3776,10 @@ public final class LedgerSync implements SyncLedger
 					if (r instanceof FillRecord && fillsOf.contains(((FillRecord) r).ref()))
 					{
 						sv.fillQty.merge(((FillRecord) r).ref(), ((FillRecord) r).getQty(), Long::sum); // fills are deltas
+					}
+					else if (r instanceof TradeRecord && sv.marks.containsKey(((TradeRecord) r).getId()))
+					{
+						sv.marks.merge(((TradeRecord) r).getId(), (TradeRecord) r, (x, y) -> Edits.markedAt(x) > Edits.markedAt(y) ? x : y);
 					}
 				}
 				else if (r instanceof VoidRecord)
@@ -3984,7 +4077,7 @@ public final class LedgerSync implements SyncLedger
 					long id = idHash(((TransactionRecord) r).getId());
 					hh.txPos.put(id, en.isRemote() ? -1 : p);
 					int[] items = en.getItems();
-					if (items != null && items.length > 1)
+					if (items != null && (items.length > 1 || items.length == 1 && items[0] != hh.items.resolve(r)))
 					{
 						hh.severalItems.put(id, items);
 					}

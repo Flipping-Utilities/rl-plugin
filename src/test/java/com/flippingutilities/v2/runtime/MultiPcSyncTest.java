@@ -4214,6 +4214,7 @@ public class MultiPcSyncTest
 			claimsWrongly(a);
 			later();
 			hasTheFile(what, wrong);
+			String claimed = a.view(Collections.singleton(wrong));
 			a.rt.unclaim(wrong).join();
 			later();
 			hasTheFile(what + ", given back", null);
@@ -4229,6 +4230,22 @@ public class MultiPcSyncTest
 			check(what + ", rebuilt");
 			assertEquals(what + ", rebuilt", "", lineDiff(wrongView, a.view(Collections.singleton(wrong))));
 			assertEquals(what + ", rebuilt", upgraded, upgraded(a));
+			claimsWrongly(a);
+			later();
+			check(what + ", claimed again");
+			for (Pc p : pcs)
+			{
+				assertEquals(what + ", claimed again: " + p, "", lineDiff(claimed, p.view(Collections.singleton(wrong))));
+			}
+			assertTrue(a.rt.rebuild(wrong, as, null, null).join());
+			later();
+			check(what + ", claimed again, rebuilt");
+			assertEquals(what + ", claimed again, rebuilt", "", lineDiff(claimed, a.view(Collections.singleton(wrong))));
+			a.rt.unclaim(wrong).join();
+			later();
+			hasTheFile(what + ", given back again", null);
+			countsAs(what + ", given back again", as);
+			assertEquals(what + ", given back again", upgraded, upgraded(a));
 			a.rt.claim(oldFile, right, "Right").join();
 			later();
 			hasTheFile(what + ", the right one", right);
@@ -4619,6 +4636,8 @@ public class MultiPcSyncTest
 		final Map<String, TransactionRecord> live = new TreeMap<>();
 		final Map<String, String> liveJson = new TreeMap<>();
 		final Set<String> voided = new TreeSet<>();
+		/** Every result there was, on a PC. */
+		final Set<String> results = new HashSet<>();
 		final Map<String, Long> fills = new TreeMap<>();
 		final Set<String> accounts = new TreeSet<>();
 		final List<String> duplicates = new ArrayList<>();
@@ -4683,7 +4702,12 @@ public class MultiPcSyncTest
 				fail(when + ": " + p + " transactions differ from the site's" + NL + diff(s.liveJson, l.liveJson) + NL
 					+ p.dump(s.accounts, odd) + NL + "lease refusals " + leaseRefusals);
 			}
-			assertEquals(when + ": " + p + " voids", s.voided, l.voided);
+			Set<String> voided = new TreeSet<>(s.voided);
+			if (p.gaveAFileBack())
+			{
+				voided.retainAll(union(l.results, l.voided)); // (1.x's results on its trades aren't taken in again: nothing to void)
+			}
+			assertEquals(when + ": " + p + " voids", voided, l.voided);
 			String v = p.view(everywhere);
 			if (countsMayDiffer)
 			{
@@ -9338,6 +9362,7 @@ public class MultiPcSyncTest
 						}
 					});
 				}
+				s.results.addAll(txns.keySet());
 				txns.forEach((id, x) ->
 				{
 					if (!s.voided.contains(id))
@@ -9348,6 +9373,11 @@ public class MultiPcSyncTest
 				});
 				return s;
 			}).join();
+		}
+
+		boolean gaveAFileBack()
+		{
+			return rt.read(() -> rt.upgradedAccounts().stream().anyMatch(h -> rt.accountRuntime(h).store.state().gaveBack().size() > 0)).join();
 		}
 
 		List<TradeRecord> trades(String account)

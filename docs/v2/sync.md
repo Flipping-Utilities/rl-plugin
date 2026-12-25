@@ -522,6 +522,8 @@ goes up before it):
   nobody uses, with 1.x's numbers (`<id>.m`, `merge.legacyMoved`). When there are none left (the two files together
   sold more of those buys than they hold), it is kept as a numbers-only result on no lot (`merge.legacyNumbersOnly`),
   as 1.x does with a sale it can't match.
+- A 1.x result the site voided when the account gave its 1.x file back, and that has the file again now, goes up under another id
+  (`<id>.r1`, then `.r2`): a voided one stays voided. Not when a trade of it is deleted or excluded by now.
 
 **The way the past counts is the site's.** The account says so from then on (`V2Runtime.countsLike`), also when its upgrade here chose
 another. When the site has nothing of 1.x that tells, the choice stored here stays (`V2Runtime.modeOf`). A rebuild in another way would come undone at the next pull, so the window offers none for an account the site has

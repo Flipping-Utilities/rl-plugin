@@ -133,17 +133,28 @@ final class GivenBack
 		{
 			try (AccountStore s = AccountStore.open(profile.accountsDir(), was.getFileName(), profile.options()))
 			{
+				// (not what it had given back by then: it can have taken the same file over before)
+				Map<String, TradeRecord> latest = new HashMap<>();
+				Set<String> voided = new HashSet<>();
 				s.loadAll(e ->
 				{
 					if (e.getRecord() instanceof TradeRecord)
 					{
-						b.before.add(((TradeRecord) e.getRecord()).getId());
+						TradeRecord t = (TradeRecord) e.getRecord();
+						latest.merge(t.getId(), t, (x, y) -> Edits.markedAt(x) > Edits.markedAt(y) ? x : y);
 					}
 					else if (e.getRecord() instanceof TransactionRecord && ((TransactionRecord) e.getRecord()).getMethod() == Method.LEGACY)
 					{
-						b.resultsBefore.add(unmoved(((TransactionRecord) e.getRecord()).getId()));
+						b.resultsBefore.add(((TransactionRecord) e.getRecord()).getId());
+					}
+					else if (e.getRecord() instanceof VoidRecord)
+					{
+						voided.add(((VoidRecord) e.getRecord()).getTransactionId());
 					}
 				});
+				latest.values().stream().filter(t -> !t.isGivenBack()).forEach(t -> b.before.add(t.getId()));
+				b.resultsBefore.removeAll(voided);
+				new ArrayList<>(b.resultsBefore).forEach(id -> b.resultsBefore.add(LedgerSync.upgradeId(id)));
 				JsonObject linked = s.state().v1();
 				if (b.own == null && ownCopy != null && linked != null && linked.has("file"))
 				{
@@ -274,7 +285,7 @@ final class GivenBack
 				else if (e.getRecord() instanceof TransactionRecord)
 				{
 					TransactionRecord x = (TransactionRecord) e.getRecord();
-					if (x.getMethod() == Method.LEGACY && x.getInputs().isEmpty() && x.getOutputs().isEmpty() && !resultsBefore.contains(unmoved(x.getId())))
+					if (x.getMethod() == Method.LEGACY && x.getInputs().isEmpty() && x.getOutputs().isEmpty() && !resultsBefore.contains(LedgerSync.upgradeId(x.getId())))
 					{
 						numbers.put(x.getId(), e);
 					}
@@ -306,12 +317,6 @@ final class GivenBack
 				}
 			}
 		}
-	}
-
-	/** {@code LedgerSync.numbersOnly} and its like: {@code <id>.m}, {@code <id>.n}. */
-	private static String unmoved(String id)
-	{
-		return id.endsWith(".m") || id.endsWith(".n") ? id.substring(0, id.length() - 2) : id;
 	}
 
 	/**
