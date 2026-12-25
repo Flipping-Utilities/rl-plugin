@@ -110,7 +110,8 @@ final class StillHeld
 		return out;
 	}
 
-	private static List<long[]> without(List<long[]> free, long from, long to)
+	/** What is left of ranges of units. */
+	static List<long[]> without(List<long[]> free, long from, long to)
 	{
 		List<long[]> out = new ArrayList<>();
 		for (long[] u : free)
