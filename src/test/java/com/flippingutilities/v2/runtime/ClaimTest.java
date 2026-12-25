@@ -397,6 +397,10 @@ public class ClaimTest extends ClaimFixture
 	{
 		for (String how : new String[]{"null", "damaged", "open in another program"})
 		{
+			if (how.startsWith("open") && java.io.File.separatorChar != '\\')
+			{
+				continue; // only Windows refuses to read a file that another program has locked
+			}
 			for (boolean copy : new boolean[]{true, false})
 			{
 				String what = how + (copy ? "" : ", no copy");
@@ -1116,6 +1120,29 @@ public class ClaimTest extends ClaimFixture
 				again();
 			}
 		}
+	}
+
+	/** An order that 1.x left open fills again seconds after the login that first shows it: 2.0 has both in one record. */
+	@Test
+	public void theOrderFillsRightAfterTheLogin() throws Exception
+	{
+		file(9010);
+		expected();
+		V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+		x.login(old);
+		V1ClientSim.Order o = x.place(1333, true, 100, 9_000, 40, now.addAndGet(60_000));
+		x.logout();
+		Client w = waiting();
+		w.rt.onLogin(A, NEW, now.addAndGet(3600_000));
+		await("open", () -> w.rt.upgraded(A));
+		long seen = now.get();
+		w.rt.observe(A, in(o.slot, 55, TradeState.ACTIVE, seen), seen - 1000, seen, Quality.OFFLINE).join();
+		long then = now.addAndGet(3_000);
+		w.rt.observe(A, in(o.slot, 60, TradeState.ACTIVE, seen).toBuilder().updatedAt(then).build(), then, then, Quality.LIVE).join();
+		w.rt.onLogout(A);
+		settle();
+		w.rt.claim(old + ".json", A).join();
+		assertEquals(units(fromFile) + 60, units(filled(w.rt, A)));
 	}
 
 	/**
