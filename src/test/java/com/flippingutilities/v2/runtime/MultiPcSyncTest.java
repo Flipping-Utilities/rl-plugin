@@ -4318,7 +4318,7 @@ public class MultiPcSyncTest
 				}
 			}
 			long profit = p.rt.engine().totals(0, Long.MAX_VALUE, s.accounts).join().getTotal().getProfit();
-			assertEquals(when + ": " + p + " all-time profit = the site's" + (s.profit == profit ? "" : s.accounts.stream().map(q -> p.dump(Collections.singleton(q), Collections.emptySet()) + p.dumpItem(q, 560)).collect(java.util.stream.Collectors.joining(NL))), s.profit, profit);
+			assertEquals(when + ": " + p + " all-time profit = the site's" + (s.profit == profit ? "" : s.accounts.stream().map(q -> p.dump(Collections.singleton(q), Collections.emptySet()) + java.util.Arrays.stream(System.getProperty("v2.dump", "560").split(",")).map(d -> p.dumpItem(q, Integer.parseInt(d))).collect(java.util.stream.Collectors.joining(NL))).collect(java.util.stream.Collectors.joining(NL))), s.profit, profit);
 			assertEquals(when + ": " + p + " rejected and waiting", 0, p.ledger.rejectedWaiting());
 		}
 		synchronized (refusals)
@@ -4824,6 +4824,20 @@ public class MultiPcSyncTest
 		assertEquals(2000, bought(b, x));
 		assertEquals(com.flippingutilities.v2.model.SameOrder.collectedAt(a.trade(x, x + "-a")),
 			com.flippingutilities.v2.model.SameOrder.collectedAt(b.trade(x, x + "-a")));
+
+		// the site has the order already: a line that says only this is news to it
+		a.login(x, "Mover");
+		settle();
+		a.rt.onLoginSlots(x, Collections.emptyList(), site.now());
+		shows(a, x, x + "-c", 1000, false);
+		settle();
+		assertEquals(TradeState.COMPLETE, b.trade(x, x + "-c").getState());
+		assertTrue(com.flippingutilities.v2.model.SameOrder.collectedAt(b.trade(x, x + "-c")) == null);
+		a.logout(x);
+		settle();
+		assertTrue(com.flippingutilities.v2.model.SameOrder.collectedAt(b.trade(x, x + "-c")) != null);
+		check("said later");
+		assertEquals(3000, bought(b, x));
 	}
 
 	/**
@@ -5009,7 +5023,7 @@ public class MultiPcSyncTest
 					assertTrue(what + ": the first record stays", !asked.isEmpty() || units.containsKey(x + "-a"));
 				}
 				// (A had a fill under a number that B, the first one online, had given meanwhile: refused once, then the site's stand)
-				refusals.removeIf(r -> r.contains("FILLS_INCONSISTENT") && how.equals("back and forth"));
+				refusals.removeIf(r -> r.contains("FILLS_INCONSISTENT") && how.startsWith("back"));
 				check(what);
 				Pc c = brandNew();
 				assertEquals(what, counted(a, x, 560), counted(c, x, 560));
@@ -9324,7 +9338,7 @@ public class MultiPcSyncTest
 	public void deletedOnTwoPcsAndRebuilt() throws Exception
 	{
 		String suffix = folderSuffix;
-		for (int c = 0; c < 8; c++)
+		for (int c = Integer.getInteger("v2.deleted.from", 0); c < 8; c++)
 		{
 			folderSuffix = String.valueOf(folderRun++);
 			Random rnd = new Random(c);

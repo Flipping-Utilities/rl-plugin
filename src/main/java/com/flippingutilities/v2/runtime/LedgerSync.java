@@ -2445,7 +2445,10 @@ public final class LedgerSync implements SyncLedger
 		o.addProperty("a1", units[3]);
 		o.addProperty("at", units[4]);
 		o.addProperty("ql", quality[0].wire());
-		own.save(o);
+		if (whole(section))
+		{
+			own.save(o);
+		} // else a backup was restored: the site has what this PC saw since, and its own lines go from one sight to a much later one
 		orders.add(site.getTradeId(), o);
 		overtaken.add(a.hash);
 		log.info("sync v2: {}: the site has other fills of trade {}: they stand", a.hash, site.getTradeId());
@@ -2716,7 +2719,21 @@ public final class LedgerSync implements SyncLedger
 			keepLatestEdits(hash);
 		}
 		oneOfTwoCopies();
+		Set<String> asked = runtime.engine().waitingForWriter();
 		runtime.engine().settleRemote().join();
+		asked.removeAll(runtime.engine().waitingForWriter());
+		for (String hash : asked)
+		{
+			// a new folder without all of the site's lines has nothing to repair yet: whether something waits shows with the rest of them
+			if (runtime.read(() ->
+			{
+				AccountRuntime a = writable(hash);
+				return a != null && !whole(a.store.state().section(SECTION));
+			}).join())
+			{
+				runtime.engine().askForWriter(hash).join();
+			}
+		}
 		for (String hash : look)
 		{
 			looked(hash, KEEP_EDITS);

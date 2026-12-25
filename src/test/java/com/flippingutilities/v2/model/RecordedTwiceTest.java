@@ -177,6 +177,30 @@ public class RecordedTwiceTest
 		assertEquals("no clock is that wrong", Verdict.TWO, verdict(seen("a", 0).filled(300, 60).filled(400, 3 * HOUR), seen("b", 5 * HOUR).found(300, 5 * HOUR)));
 	}
 
+	/**
+	 * Both PCs knew an order with 330 units. One saw the rest of it; the other one took the next order for it. What both knew is in both
+	 * records, and is of the first one.
+	 */
+	@Test
+	public void theirFirstUnitsAreOfTheOneBefore()
+	{
+		for (long units : new long[]{330, 460, 1000})
+		{
+			Seen first = seen("a", 0).filled(330, 60).filled(400, 120).cancelled(130);
+			Seen next = seen("a.x", 0).filled(330, 60);
+			next = units == 330 ? next.filled(500, 3 * HOUR) : next.found(units, 3 * HOUR);
+			Seen other = seen("b", 2 * HOUR).filled(460, 2 * HOUR + 60);
+			List<RecordedTwice.Order> all = Arrays.asList(first.order(), next.order(), other.order());
+			RecordedTwice.withoutTheOneBefore(all);
+			RecordedTwice.Others none = (t, from, to) -> false;
+			assertEquals(units == 460 ? Verdict.ONE : units == 1000 ? Verdict.UNSURE : Verdict.TWO, RecordedTwice.verdict(all.get(1), all.get(2), all, none));
+			assertEquals(Verdict.TWO, RecordedTwice.verdict(all.get(0), all.get(1), all, none));
+			assertEquals(Verdict.TWO, RecordedTwice.verdict(all.get(0), all.get(2), all, none));
+			assertEquals(units == 330 ? 2 : 1, all.get(1).fills().size());
+			assertEquals(330, all.get(0).fills().get(0).getQty());
+		}
+	}
+
 	/** Three in a row, all alike: one of them ended in between, or was watched from its start. */
 	@Test
 	public void anotherOneJustLikeItInBetween()
@@ -190,6 +214,16 @@ public class RecordedTwiceTest
 	}
 
 	/** What is known of the copies counts for the order. */
+	/** A PC that never played the account found its end long after: it could have been collected, and the next one was there since. */
+	@Test
+	public void itsEndWasFoundLater()
+	{
+		Seen a = seen("a", 0).filled(260, 60), c = seen("c", HOUR).found(980, HOUR).filled(1000, HOUR + 60);
+		a.found(1000, 2 * HOUR);
+		a.fills.set(1, a.fills.get(1).toBuilder().atMin(a.fills.get(1).getAtMax()).build());
+		assertEquals(Verdict.UNSURE, verdict(a, c, seen("z", HOUR + 200).filled(1000, HOUR + 300)));
+	}
+
 	@Test
 	public void anOrderWithItsCopies()
 	{

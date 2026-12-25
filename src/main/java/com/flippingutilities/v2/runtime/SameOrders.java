@@ -154,6 +154,8 @@ final class SameOrders
 		private TradeRecord written;
 		/** By number. */
 		final TreeMap<Integer, StoredRecord> fills = new TreeMap<>();
+		/** What its PC saw of this order. */
+		private List<FillRecord> seen = Collections.emptyList();
 		/** The trade that has its units: it is a copy of that one. Else null. */
 		String countsAs;
 
@@ -253,11 +255,15 @@ final class SameOrders
 		orders.values().removeIf(o -> o.trade == null);
 		orders.values().forEach(Order::known);
 		orders.values().forEach(o -> o.countsAs = o.trade.copyOf());
+		Map<Order, RecordedTwice.Order> saw = new LinkedHashMap<>();
+		orders.values().stream().filter(o -> !o.fills.isEmpty()).forEach(o -> saw.put(o, new RecordedTwice.Order(o.trade, o.fills())));
+		RecordedTwice.withoutTheOneBefore(saw.values());
+		saw.forEach((o, s) -> o.seen = s.fills());
 		for (Order copy : orders.values())
 		{
 			Order first = copy.countsAs == null ? null : orders.get(copy.countsAs);
 			if (first != null && SameOrder.alike(first.trade, copy.trade)
-				&& !RecordedTwice.stillOne(first.trade, first.fills(), copy.trade, copy.fills()))
+				&& !RecordedTwice.stillOne(first.trade, first.seen, copy.trade, copy.seen))
 			{
 				// its PC didn't know yet, and went on with another order under this id
 				write(copy, copy.trade.toBuilder().deleted(false).sameAs(null).modifiedAt(Edits.markedAt(copy.trade) + 1).build());
@@ -273,7 +279,7 @@ final class SameOrders
 			}
 			else if (copy != null && first != null && copy.countsAs == null && SameOrder.alike(first.trade, copy.trade))
 			{
-				if (RecordedTwice.stillOne(first.trade, first.fills(), copy.trade, copy.fills()))
+				if (RecordedTwice.stillOne(first.trade, first.seen, copy.trade, copy.seen))
 				{
 					if (since(first) > since(copy))
 					{
@@ -318,9 +324,9 @@ final class SameOrders
 		Map<String, RecordedTwice.Order> known = new LinkedHashMap<>();
 		orders.forEach((id, o) ->
 		{
-			if (!o.fills.isEmpty())
+			if (!o.seen.isEmpty())
 			{
-				known.put(id, new RecordedTwice.Order(o.trade, o.fills()));
+				known.put(id, new RecordedTwice.Order(o.trade, o.seen));
 			}
 		});
 		for (Order o : orders.values())

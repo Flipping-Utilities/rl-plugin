@@ -239,13 +239,6 @@ public final class FillCoalescer
 		{
 			snapshot = createdNoLater(snapshot, p.trade);
 		}
-		if (quality == Quality.LIVE && p.trade != null && p.trade.getFilledQty() > 0 && snapshot.getFilledQty() > p.trade.getFilledQty()
-			&& !watched.contains(snapshot.getId()))
-		{
-			// the journal is behind what this client saw (a backup was restored under it): the site can know how the units in between came
-			quality = Quality.OFFLINE;
-			fillAtMin = Math.min(fillAtMin, p.trade.getUpdatedAt());
-		}
 		if (quality == Quality.OFFLINE)
 		{
 			// fills while logged out happened after the order existed and after it was last seen (review M9: a stale
@@ -771,8 +764,17 @@ public final class FillCoalescer
 		return fresh;
 	}
 
-	private static SameOrder.Is is(TradeRecord known, TradeRecord s, long at, Quality q, boolean waited)
+	private SameOrder.Is is(TradeRecord known, TradeRecord s, long at, Quality q, boolean waited) throws IOException
 	{
+		if (known.copyOf() != null)
+		{
+			// (deleted for the other PC's record of it: what the player thinks of the order is said there)
+			TradeRecord first = journaled(known.copyOf(), known.getItemId()).trade;
+			if (first != null && first.isDeleted() && first.copyOf() == null && first.getState() == TradeState.ACTIVE)
+			{
+				return SameOrder.Is.KNOWN;
+			}
+		}
 		boolean later = waited ? at > known.getUpdatedAt() : at != known.getUpdatedAt();
 		return SameOrder.underItsId(known, unobserved(known), s, at, later, q != Quality.OFFLINE);
 	}

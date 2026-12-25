@@ -75,8 +75,8 @@ public final class SameOrder
 
 	/**
 	 * Since when the first units of an order can be there, as its first fill says. When that isn't after the order's own time, nobody saw
-	 * it start: it was running when it was first seen, at a login. What fills right after the login is in one record with that, so when
-	 * the record ends says nothing.
+	 * it start: it was running when it was first seen, at a login. What filled right after the login can be in one record with that (it
+	 * always was until 2.0 kept them apart), so when the record ends says nothing.
 	 */
 	public static long filledFrom(FillRecord first)
 	{
@@ -205,8 +205,8 @@ public final class SameOrder
 		}
 		if (known.isDeleted())
 		{
-			// (deleted while it ran: what fills since is of that order, and as unwanted)
-			return grew && known.getState() != TradeState.ACTIVE ? Is.ANOTHER : Is.KNOWN;
+			// (deleted while it ran: what fills since is of that order, and as unwanted. A copy isn't unwanted: the order goes on as the first)
+			return grew && (known.getState() != TradeState.ACTIVE || known.copyOf() != null) ? Is.ANOTHER : Is.KNOWN;
 		}
 		if (guessed && further)
 		{

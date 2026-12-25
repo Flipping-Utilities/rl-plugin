@@ -118,7 +118,8 @@ public final class RecordedTwice
 			FillRecord f = fills.get(fills.size() - 1);
 			last = Math.max(t.getUpdatedAt(), f.getAtMax());
 			// (and when its slot was found without it, nobody saw it any more)
-			until = end != null ? fills.size() > 1 && f.getQuality() != Quality.LIVE ? f.getAtMin() : last : over ? f.getAtMax() : last;
+			until = end != null && fills.size() > 1 && f.getQuality() != Quality.LIVE ? f.getAtMin() < f.getAtMax() ? f.getAtMin()
+				: fills.get(fills.size() - 2).getAtMax() : over && end == null ? f.getAtMax() : last;
 		}
 
 		private boolean madeAfter(Story o)
@@ -236,7 +237,9 @@ public final class RecordedTwice
 	public static final class Order
 	{
 		public final TradeRecord trade;
-		private final List<FillRecord> fills;
+		private List<FillRecord> fills;
+		/** So many of its first fills are of the order before it. */
+		private int later;
 		/** Built when they are asked for: most orders are never compared. */
 		private List<Story> stories;
 
@@ -255,6 +258,45 @@ public final class RecordedTwice
 				stories.add(new Story(trade, fills, Collections.emptySet()));
 			}
 			return stories;
+		}
+
+		/** What was seen of it: by number. */
+		public List<FillRecord> fills()
+		{
+			return fills;
+		}
+
+		/** The first {@code n} fills are of the order before it, which its PC took it for: a login found it with as many units, or more. */
+		private void beganAsAnother(int n)
+		{
+			long qty = 0, spent = 0;
+			for (FillRecord f : fills.subList(0, n))
+			{
+				qty += f.getQty();
+				spent += f.getSpent();
+			}
+			List<FillRecord> own = new ArrayList<>(fills.subList(n, fills.size()));
+			FillRecord f = own.get(0);
+			if (f.getQuality() == Quality.LIVE)
+			{
+				own.add(0, f.toBuilder().qty(qty).spent(spent).atMax(f.getAtMin()).quality(Quality.OFFLINE).build());
+			}
+			else
+			{
+				own.set(0, f.toBuilder().qty(qty + f.getQty()).spent(spent + f.getSpent()).atMin(f.getAtMax()).build());
+			}
+			fills = own;
+		}
+
+		private int beginsLike(Order o)
+		{
+			int n = 0;
+			while (n < fills.size() && n < o.fills.size() && fills.get(n).getAtMax() == o.fills.get(n).getAtMax()
+				&& fills.get(n).getQty() == o.fills.get(n).getQty() && fills.get(n).getSpent() == o.fills.get(n).getSpent())
+			{
+				n++;
+			}
+			return n;
 		}
 
 		/** The other record is a copy of this one. */
@@ -306,6 +348,41 @@ public final class RecordedTwice
 			}
 			return out;
 		}
+	}
+
+	/**
+	 * Two orders that came under one id have the first units both ({@code TwoUnderOneId}): what both PCs knew of the first order, until it
+	 * ended on one of them and the other one took the next for it. The site keeps the fills it has, so they stay in the record of the later
+	 * order too, and it would seem to have been there before it was placed. From here on they are of the earlier one.
+	 *
+	 * @param orders of an item, before anything is asked about them
+	 */
+	public static void withoutTheOneBefore(Collection<Order> orders)
+	{
+		Map<Long, List<Order>> begins = new LinkedHashMap<>();
+		orders.forEach(o -> begins.computeIfAbsent(o.fills.get(0).getAtMax(), k -> new ArrayList<>()).add(o));
+		for (List<Order> l : begins.values())
+		{
+			for (Order o : l)
+			{
+				int most = 0;
+				for (Order z : l)
+				{
+					int n = SameOrder.alike(o.trade, z.trade) && (isMadeFrom(o, z) || isMadeFrom(z, o)) ? o.beginsLike(z) : 0;
+					if (n > most && n < o.fills.size() && (n == z.fills.size() || z.fills.get(n).getAtMax() < o.fills.get(n).getAtMax()))
+					{
+						most = n;
+					}
+				}
+				o.later = most;
+			}
+			l.stream().filter(o -> o.later > 0).forEach(o -> o.beganAsAnother(o.later));
+		}
+	}
+
+	private static boolean isMadeFrom(Order o, Order z)
+	{
+		return o.trade.getId().startsWith(z.trade.getId() + "."); // (FillCoalescer.anotherId)
 	}
 
 	/** Whether a copy can still be one, now that more is known of both. {@code firstFills} can have the copy's among them. */

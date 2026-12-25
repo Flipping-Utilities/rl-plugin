@@ -744,6 +744,9 @@ All additive (schema version stays 1), except the schema 2 entry below.
     plugin had already tracked (same item, side, filled quantity and gp within 14 days, or an earlier import of the
     same order within an hour).
   - `unobs: 1` on a `t` closed at login because its slot showed another offer (it ended while logged out, unobserved).
+  - `col: <time>` on an ended `t`: when its slot was seen without it, or with the next order and nothing filled. Written at the logout, for
+    the last order of each slot. A whole order just like it at a later login is another one then (sync.md, "One order, two PCs"). It
+    changes nothing else, and the site keeps it as it came.
 - **Fill quality on re-imports (W1)**: units 1.x recorded after the cutover (rollback) become `legacy` fills with
   `a0` = the trade's last known update and `a1` = the v1 offer's time.
 - **Answers to §19 for W1**:

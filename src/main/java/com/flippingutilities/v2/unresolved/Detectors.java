@@ -256,21 +256,23 @@ public final class Detectors
 	 */
 	private void perhapsOne(String account, ItemFacts f, Set<String> flagged, List<Suggestion> out)
 	{
-		Map<String, RecordedTwice.Order> orders = new LinkedHashMap<>();
+		Map<String, RecordedTwice.Order> all = new LinkedHashMap<>();
 		f.recorded.forEach((id, fills) ->
 		{
-			TradeRecord t = f.trades.get(id);
-			if (account.equals(t.getAccount()) && t.copyOf() == null)
+			if (account.equals(f.trades.get(id).getAccount()))
 			{
-				orders.put(id, new RecordedTwice.Order(t, new ArrayList<>(fills.values())));
+				all.put(id, new RecordedTwice.Order(f.trades.get(id), new ArrayList<>(fills.values())));
 			}
 		});
+		RecordedTwice.withoutTheOneBefore(all.values());
+		Map<String, RecordedTwice.Order> orders = new LinkedHashMap<>(all);
+		orders.values().removeIf(o -> o.trade.copyOf() != null);
 		List<List<RecordedTwice.Order>> lists = RecordedTwice.alike(orders.values());
 		if (lists.isEmpty())
 		{
 			return;
 		}
-		f.recorded.forEach((id, fills) ->
+		all.forEach((id, copy) ->
 		{
 			String first = f.trades.get(id).copyOf();
 			for (int i = 0; i < 16 && first != null && f.trades.containsKey(first) && f.trades.get(first).copyOf() != null; i++)
@@ -279,7 +281,7 @@ public final class Detectors
 			}
 			if (first != null && orders.containsKey(first))
 			{
-				orders.get(first).isAlso(new RecordedTwice.Order(f.trades.get(id), new ArrayList<>(fills.values())));
+				orders.get(first).isAlso(copy);
 			}
 		});
 		RecordedTwice.Others others = (t, from, to) -> slots.between(account, t.getSlot(), from, to).stream().anyMatch(o -> !SameOrder.alike(o, t)

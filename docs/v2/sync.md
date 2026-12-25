@@ -193,30 +193,67 @@ then twice as long each time. They are never refused for good. A new PC has the 
 ## One order, two PCs
 
 A PC that was offline or signed out goes on with an order another PC had recorded, and can't know: it records it as an order of its own,
-from its first unit. Once the account's writer has every line of the site, it makes one of the two (`SameOrders`). The result is what the
-second PC would have recorded, had it had the first one's lines:
+from its first unit. Once the account's writer has every line of the site, it makes one of the two (`SameOrders`), when it is proven that
+they are one. The result is what the second PC would have recorded, had it had the first one's lines.
 
-- **Which ones.** `SameOrder.recordedTwice`: nothing the GE keeps of an order differs, no other order was seen in the slot between
-  them, the first one wasn't over yet when the second PC saw it, and what that PC found there holds at least the units and gp the first
-  one had by then. One that went on after the other's certain end is another order.
-  An end that was only guessed, because a login found the slot changed, counts 90 seconds later (`SameOrder.overAt`): the login that
-  recorded the second one may have ended the first itself, when the other PC's lines arrived between the offers and the look at the
-  GE. An order from a 1.x file or without a listed price is never matched.
+**When the player is asked.** When one order explains what both PCs saw, but it could also have been cancelled or collected and placed
+again where nobody recorded it, both records stay and "To review" asks once whether they are one order. A wrong double can be answered; units
+joined by mistake would be gone, and nobody would notice.
+
+**Which ones** (`RecordedTwice`). Same slot, item, side, size and listed price; an order from a 1.x file or without a listed price is never
+matched. Then:
+
+- **Two**, when anything contradicts one order. Its units and gp only grow, it ends once, and one PC at a time is logged in. So: units that
+  one PC saw fill while the other one had some of them; fewer gp for more units; more units than it had at its end; another order in the
+  slot in between. And, by the clocks, a sight with fewer units after one with more, or any sight after its end.
+- **One**, with proof: a login found exactly the units and the gp the other PC had last seen. That both know its end is no proof: whole
+  orders are all alike, and who buys the same all day has many of them.
+- **Asked** otherwise: the login found more units than the other PC had seen. Also when there is proof, but the clocks speak against it.
+- **Clocks.** Nothing measures how far apart two PCs' clocks are. What the times say counts from a minute on, against a proof from an hour
+  on; up to that the player is asked. Units and gp count whatever the clocks say.
+- **An end that was only guessed**, because a login found the slot changed, counts 90 seconds later (`SameOrder.overAt`): the login that
+  recorded the second one may have ended the first itself.
+- **Collected.** At the logout an ended order whose slot is empty, or has the next one without units, gets the time of that (`col`,
+  records.md). A whole order just like it that a later login finds elsewhere is the next one then, and nobody is asked.
+
+**When they are one:**
+
 - **The first record stays.** It gets the units the second one has beyond it as fills of its own, with the times and the arrival the
   second PC gave them, and the end one of them saw.
 - **The second one is a copy**: deleted, with `sa` naming the first. It isn't among the "Deleted trades", nor in the buy limits, nor in
-  the exported tables, and there is no undo. The log says how many were found.
-- **Marks and choices** made on the copy go to the same units of the first. A choice about units that are in several fills there is one
-  for each: the first part keeps its id, the others are `<id>.s1`, `<id>.s2`... So are the lots of a transfer or a recipe, and
-  the choices about those. If both were marked, or units of both were written off or moved, the last edit counts.
+  the exported tables. The log says how many were found.
+- **Marks and choices** made on the copy go to the same units of the first (`MovedChoices`). A choice about units that are in several fills
+  there is one for each: the first part keeps its id, another is `<id>.s<n>`, from the `n`-th unit of the choice on. So are the lots of a
+  transfer or a recipe, and the choices about those. If both were marked, or units of both were written off or moved, the last edit counts
+  for those units.
 - **The writer does it** after each pull that brought orders, before its results are calculated, and once for the whole history of a folder
   (`same`). Everything follows from the last versions of the lines, ids and times too: two PCs that both do it, apart, write the same,
   and doing it again changes nothing. When a PC that didn't know lets the copy grow, marks it or chooses about it, the first one follows.
-- **The PC that plays it** goes on under the first one's id as soon as it reads that (`FillCoalescer.goOnAsTheFirst`).
+  When what it adds can't be of the first one, the copy counts by itself again.
+- **The PC that plays it** goes on under the first one's id as soon as it reads that (`FillCoalescer.goOnAsTheFirst`), unless that one is
+  over and the slot has more units: then it is the next order.
 
-Still two: clocks further apart than the time between two orders that are alike; and an order cancelled on one PC and placed again just the
-same, while the other PC goes on with the first one's id. Taking back a choice that is in parts takes back that part.
-Tests: `SameOrdersTest`, `anOrderTwoPcsRecordedApart*`, `randomOrdersOnPcsThatWereOffline`.
+**The answers** are choices like any other, so they sync. "Remove the extra order" deletes the one with fewer units, with the question as its
+key (`broken:<item>:<ids>`): it is a copy as above for as long as that answer stands, and the sales it had are matched to the other one.
+"Both orders are real" keeps them apart for good. Taking the first answer back makes them two again, with two exceptions. What filled since
+and was recorded under the kept one stays there. And when the kept one's units are known from later on only (its PC had never played the
+account), they are joined for good, or sales in between would lose their purchase.
+
+**Two orders under one id** (`TwoUnderOneId`). Both PCs knew an open order; it ended on one of them, offline, and the same was placed again;
+the other one takes that for the order it knew. The site has the fills of the PC that came first. The other PC's are an order of their own
+then, `<id>.<time>`, with the choices made about them. What both knew is of the order that ended first (`RecordedTwice.withoutTheOneBefore`).
+
+**A PC that was away pulls before it pushes** (the first round after a hello): the site keeps the units a trade once had, so what this PC saw
+of the next order would stay on the one that ended. It is the pull the round makes anyway.
+
+**What stays wrong**, all of it only when PCs played offline or signed out:
+
+- One record can span two orders: its PC had the first one open, that ended elsewhere, and it found at least as many units of the next one
+  just like it. It contradicts both other records, so it counts besides them, and nothing asks.
+- A finished order that no login saw running isn't recorded, as on one PC: it is mostly one recorded before, not collected yet.
+
+Tests: `RecordedTwiceTest`, `SameOrdersTest`, `TwoUnderOneIdTest`, `OneOrderOrTwoTest`; in `MultiPcSyncTest` `anOrderTwoPcsRecordedApart*`,
+`oneOrderOrTwoIsAskedOnce`, `theSamePurchaseAllDayAsksNothing`, `theNextOrderIsTakenForOneBothKnow`, `randomOrdersJustAlike`.
 
 ## Who writes an account
 
@@ -277,6 +314,7 @@ of the account's site lease (`POST lease`) once its pull reached the lease's `ac
    Push results are matched to the batch by kind and record id; an answer that doesn't name the batch's records
    leaves it unsent. Pulled records this version can't read are skipped, and the first page that had one is kept with
    the plugin version: after an update the pull starts there again.
+   When others wrote since this PC was here last, that is pulled now, before anything goes up ("One order, two PCs").
 2. Push facts and choices. An account's `acct` record goes first until the site accepted it: it registers the account,
    which its other lines and the lease need. (An account without that record would never sync: `V2Runtime.named` sees to it.)
    The derived lines of accounts that already write go in the same push, with `seen` (below).
