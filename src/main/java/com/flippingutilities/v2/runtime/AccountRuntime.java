@@ -744,6 +744,7 @@ final class AccountRuntime
 			{
 				log.info("account {}: slot {}: trade {} is an earlier sight of {}", hash, slot, was, since.getId());
 				remember(seenAs, since.getId());
+				coalescer.seenAgain(since, offer);
 				return null;
 			}
 			boolean past = !ended && FillCoalescer.isPast(offer, elsewhere, waited);
@@ -752,6 +753,10 @@ final class AccountRuntime
 				offer = offer.firstSeen();
 			}
 			TradeRecord finished = coalescer.finishedAlready(offer, elsewhere, waited);
+			if (finished != null)
+			{
+				coalescer.seenAgain(finished, offer);
+			}
 			if (finished != null || offer.getStart() == OfferSeen.Start.OVER)
 			{
 				coalescer.endOthers(slot, null, elsewhere, offer.getAtMax(), waited);

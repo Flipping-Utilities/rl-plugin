@@ -8434,6 +8434,111 @@ public class MultiPcSyncTest
 		assertEquals(400, units(a, x));
 	}
 
+	/**
+	 * A PC was killed between an order's line and its fill's: a fill that needs a recalculation is written after the order. The offer still
+	 * waits in its file, or the GE shows it again: its units come then, once, whatever the site has of it.
+	 */
+	@Test
+	public void killedBetweenAnOrderAndItsUnits() throws Exception
+	{
+		int n = 7700;
+		for (boolean end : new boolean[]{false, true})
+		{
+			for (String how : new String[]{"never sent", "its line is on the site", "the other PC has its end", "the other PC has its end, recorded before the pull"})
+			{
+				if (how.contains("other PC") && !end)
+				{
+					continue; // (it knows an order that began here)
+				}
+				String when = (end ? "the end, " : "the first fill, ") + how, x = h(String.valueOf(n++));
+				Pc a = pc("A"), b = pc("B");
+				a.waitsForOthers = !how.endsWith("the pull");
+				for (Pc p : pcs)
+				{
+					p.seedEmpty("Torn", x);
+					p.start();
+					p.awaitUpgraded("Torn");
+				}
+				settle();
+				a.login(x, "Torn");
+				settle();
+				long at = site.now();
+				TradeRecord order = TradeRecord.builder().id(UUID.randomUUID().toString()).account(x).itemId(4151).buy(true).slot(5).offerPrice(900L).totalQty(3)
+					.filledQty(1).spent(900).state(TradeState.ACTIVE).createdAt(at - 1_000).updatedAt(at).source("plugin").build();
+				if (end)
+				{
+					a.rt.observe(x, order, at, at, Quality.LIVE).join();
+				}
+				site.advanceQuietly(120_000);
+				a.offer(x, 4151, false, 3, 1_000);
+				settle();
+				a.logout(x);
+				settle();
+				a.stop();
+				TradeRecord torn = order.toBuilder().filledQty(3).spent(2_700).state(TradeState.COMPLETE).updatedAt(at + 60_000).build(),
+					next = torn.toBuilder().id(UUID.randomUUID().toString()).slot(6).totalQty(1).filledQty(1).spent(900).build();
+				Path journal;
+				try (java.util.stream.Stream<Path> s = Files.list(a.root.resolve("accounts").resolve(x)))
+				{
+					journal = s.filter(f -> f.getFileName().toString().matches("journal-.*[.]jsonl")).max(java.util.Comparator.naturalOrder()).get();
+				}
+				Files.write(journal, (com.flippingutilities.v2.model.RecordCodec.encode(torn).replaceAll("}$", ",\"@a\":" + site.now() + "}") + NL)
+					.getBytes(StandardCharsets.UTF_8), java.nio.file.StandardOpenOption.APPEND);
+				if (how.startsWith("its line"))
+				{
+					a.restart();
+					settle();
+					a.stop();
+				}
+				else if (how.startsWith("the other PC"))
+				{
+					site.advance(LEASE_OVER_MS);
+					b.login(x, "Torn");
+					settle();
+					long now = site.now();
+					b.rt.observe(x, new com.flippingutilities.v2.storage.fills.OfferSeen(torn.toBuilder().id("seen-" + x).createdAt(now).updatedAt(now).build(), 0, now,
+						Quality.OFFLINE, com.flippingutilities.v2.storage.fills.OfferSeen.Start.OVER)).join();
+					site.advanceQuietly(1_000);
+					b.logout(x);
+					settle();
+					assertEquals(when, 3L, (long) b.localState(Collections.singleton(x)).fills.get(order.getId()));
+				}
+				PreAccountStore left = new PreAccountStore(Filepath.Unchecked.getRooted(a.root.resolve("accounts")), "killed",
+					StoreOptions.builder().fsync(false).clock(site::now).build());
+				for (TradeRecord t : new TradeRecord[]{torn, next})
+				{
+					left.add(x, new com.flippingutilities.v2.storage.fills.OfferSeen(t, t.getUpdatedAt(), t.getUpdatedAt(), Quality.LIVE,
+						com.flippingutilities.v2.storage.fills.OfferSeen.Start.PLACED));
+				}
+				site.advance(LEASE_OVER_MS);
+				a.restart();
+				a.login(x, "Torn");
+				settle();
+				a.logout(x);
+				settle();
+				synchronized (refusals)
+				{
+					// (an open order is brought up to date at the login, before the pull; what the site has of it stands)
+					refusals.removeIf(r -> how.contains("other PC") && r.contains(" FILLS_INCONSISTENT ") && r.contains(order.getId()));
+				}
+				site.advance(LEASE_OVER_MS);
+				settle();
+				pc("C").start();
+				settle();
+				check(when);
+				for (Pc p : pcs)
+				{
+					Map<String, Long> units = p.localState(Collections.singleton(x)).fills;
+					assertEquals(when + ", on " + p + ": the order", Long.valueOf(3), units.get(order.getId()));
+					assertEquals(when + ", on " + p + ": the one after it", Long.valueOf(1), units.get(next.getId()));
+					assertEquals(when + ", on " + p + ": with the sale", 3, units.size());
+					assertEquals(when + ", on " + p, calculatedFresh(p, x), calculated(p, x));
+				}
+				startOver();
+			}
+		}
+	}
+
 	// ================================================================== requests
 
 	/**
