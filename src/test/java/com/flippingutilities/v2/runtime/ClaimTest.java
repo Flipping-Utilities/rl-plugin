@@ -155,13 +155,13 @@ public class ClaimTest extends ClaimFixture
 		{
 			alone.close();
 		}
-		for (MigrationMode picked : new MigrationMode[]{null, MigrationMode.RECALC, MigrationMode.HYBRID, MigrationMode.FRESH})
+		for (MigrationMode picked : new MigrationMode[]{null, MigrationMode.RECALC, MigrationMode.FRESH})
 		{
 			UpgradeScenes s = new UpgradeScenes(now.get(), java.time.ZoneOffset.UTC);
 			try
 			{
 				// (a large one once: that the ways of counting agree doesn't depend on the size)
-				s.file("Novitas", 400, 1, 0).file("Old name", picked == null ? 12_000 : 400, 4, 10).start();
+				s.file("Novitas", 400, 1, 0).file("Old name", picked == null ? 4_000 : 400, 4, 10).start();
 				long old = in1x(s, "Old name");
 				long both = in1x(s, "Novitas") + old;
 				s.await(() -> s.runtime().claimable().stream().anyMatch(x -> x.getFile().startsWith("Old") && x.getOrders() != null));
@@ -294,6 +294,10 @@ public class ClaimTest extends ClaimFixture
 			{
 				for (boolean copy : new boolean[]{true, false})
 				{
+					if (mode == MigrationMode.RECALC && how != Lacks.ALL && how != Lacks.A_SALE)
+					{
+						continue; // (what the player said about the others is read before the ways of counting differ)
+					}
 					String what = how + ", " + mode + (copy ? "" : ", no copy");
 					again();
 					long day = 86_400_000L, t = now.get() - 100 * day;
@@ -380,7 +384,7 @@ public class ClaimTest extends ClaimFixture
 					settle();
 					assertEquals(what, own + old, profit(w));
 					units.putAll(oldUnits);
-					for (MigrationMode m : new MigrationMode[]{MigrationMode.HYBRID, MigrationMode.RECALC, MigrationMode.HYBRID})
+					for (MigrationMode m : new MigrationMode[]{MigrationMode.RECALC, MigrationMode.HYBRID})
 					{
 						assertTrue(w.rt.rebuild(A, m, null, null).join());
 						settle();

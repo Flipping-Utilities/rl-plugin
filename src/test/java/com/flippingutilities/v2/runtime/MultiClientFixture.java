@@ -54,6 +54,8 @@ abstract class MultiClientFixture
 	ScheduledExecutorService scheduler;
 	final AtomicLong now = new AtomicLong(1_797_000_000_000L);
 	final List<Client> clients = new ArrayList<>();
+	/** A client that is alone doesn't give others 1.5 seconds to leave a folder before each rebuild. */
+	boolean aloneIsQuick;
 	/** The game's name, asked for by each upgrade: a test makes one fail. */
 	volatile java.util.function.Supplier<String> gameName = () -> "osrs";
 
@@ -289,6 +291,10 @@ abstract class MultiClientFixture
 			throw new RuntimeException(e);
 		}
 		clients.add(c);
+		for (Client x : live())
+		{
+			x.rt.folderOpWaitMs = aloneIsQuick && live().size() == 1 ? 0 : V2Runtime.FOLDER_OP_WAIT_MS;
+		}
 		beforeStart.accept(c.rt);
 		c.rt.start().join();
 		return c;
