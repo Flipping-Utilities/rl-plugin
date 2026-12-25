@@ -24,6 +24,7 @@ every file access, Gson tree API only (no `new Gson()`).
       session.json                 player-owned: last logout/seen, the GE tracker's slots, limit windows, session (below)
     <hash>.building-<ms>/          a conversion or restore being built (swapped in atomically)
     <hash>.before-restore-<ms>/    what a restore replaced; <hash>.replaced-<ms>/ what stood in the account's place during a swap
+    <hash>.before-claim-<ms>/      what the account had before it took over a 1.x file (w3-migration.md, "A file under an old name")
     <hash>.rebuild-<ms>[-n]/       the history a rebuild moved aside, until its backup is read back (Copies 2.0 removes)
     stars.json, stars.lock         starred items per account (`StarStore`: read, changed and replaced under the lock)
     <hash>.old-format-<ms>/        a history of a 2.0 test build whose closed months nothing reads any more (never deleted)
@@ -31,7 +32,12 @@ every file access, Gson tree API only (no `new Gson()`).
     .backups/                      automatic backups (RollingBackups)
     .1x/<hash>.json.gz             the account's 1.x file, compressed once nothing uses it (V1Archive, below)
     .1x/<hash>-<ms>.json.gz        a copy whose file was put back; <hash>-<ms>-since.json.gz: a file 1.x started meanwhile
+    .1x/kept-<hash>-<ms>.json.gz   a copy of a file the account couldn't take over after all, when that file is gone; never read
+    .1x/claimed-<hash>-<ms>.json.gz  a file under an old name as it was when the account took it over; never read, never deleted
 ```
+
+`<ms>` is the clock's time, or the last such folder's of the account with one more `-n` when the clock was set back since: the names
+give the order they were made in (`Asides`), and after a crash the last one is put back.
 
 Nothing v2 is written at the game root except `*.special.json` files (`selfcheck.special.json`, the recipe catalog):
 1.x lists every other `*.json` there as an account, so a rollback must not find new ones (`V1FilesTest` lists every
@@ -258,7 +264,7 @@ package-private part per concern. Each file starts with who owns it and from whi
 | Class | Responsibility |
 |---|---|
 | `StoreContext` | What every part shares: folder, options, lock and lease owner, `StorageHealth`, `ItemResolver`, the read-only flag, line decoding (`decode`, counted once per line), file stamps |
-| `AccountLock` | The leases and guards of `account.lock`: one open file per folder for all clients of this JVM. Java closes it when a thread is interrupted while it locks; the next use opens it again and takes the leases again |
+| `AccountLock` | The leases and guards of `account.lock`: one open file per folder for all clients of this JVM. Java closes it when a thread is interrupted while it locks; the next use waits until it is closed (Linux drops all locks of the process on the file then), opens it again and takes the leases again |
 | `StateFile` | `account.json` and `.bak`: load (falls back to the backup, keeps unreadable copies), save with backup rotation, change detection |
 | `JournalCaches` | Owns the in-memory views the parts share and every invalidation of them, named for the event: `journalFilesChanged`, `plainRewritten`, `followIndex` (another writer sealed), `leaseTaken`, `reloaded`. Holds the plain journals' item indexes and the follow positions |
 | `SealedIndex` | `index.json.gz` in memory (held by `JournalCaches`): load, save, `check` against the closed files, crash-left entries (`dropUnreplacedSeals`), stream base and merged prefix |
@@ -397,7 +403,7 @@ groups are decoded. Closing a month costs about 27 µs a line, most of it checki
 
 - **Convert** (`V1Converter`): both `Instant` encodings (epoch millis and `{seconds,nanos}`); one trade + one `legacy`
   fill per distinct v1 order, best snapshot kept; order time from `tradeStartedAt` (or `firstSeenAt`) when known; floored averages flagged `est`
-  (records.md §20); stuck orders closed (`v1stuck`); GE-history duplicates kept but excluded (`v1dup`); v1 files of
+  (records.md §20); stuck orders closed (`v1stuck`); GE-history duplicates kept but excluded (`v1dup`), both also when a file is imported (`V1Converter.duplicatesOf`, `stuck`); v1 files of
   every plugin version read (missing fields, legacy ids). `account.json` records the migration report and the v1 link
   (name, size, mtime, SHA-256, mirror position).
 - **Frozen file (WP1).** Once upgraded, the v1 file is frozen: `freeze()` records `migration.state = confirmed` and
@@ -450,6 +456,7 @@ alone.
 | `<hash>.rebuild-<ms>` | the rebuild finished and an automatic backup holds every journal line of the folder (compared month by month). It stays while it holds bytes 2.0 couldn't read (`.torn-`, `.damaged-`, `.unreadable-`), up to 30 days |
 | `<hash>.before-restore-<ms>` | 30 days, and an automatic backup holds all of it, or two newer ones took that backup's place |
 | `<hash>.failed-<ms>`, `.stale-<ms>`, `.replaced-<ms>` | 30 days (made from the v1 file, which stays) |
+| `<hash>.before-claim-<ms>` | never: a later version needs it to take the claim back ([w3-migration.md](w3-migration.md), "A file under an old name") |
 | automatic backups | the newest 2 per account and reason that read back in full stay |
 
 A folder with offers in its inbox that were never journaled always stays. What a `.replaced-` folder has was carried over; it goes
