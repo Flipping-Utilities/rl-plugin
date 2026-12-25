@@ -179,7 +179,7 @@ public final class LedgerSync implements SyncLedger
 	private static final long THERE_MS = 60_000;
 	/**
 	 * In {@link Acct#retry}: the line waits for the account it is about, which isn't this journal's ({@link #waitsForItsAccount}). Without
-	 * an end when that account is on this PC.
+	 * an end when that account is on this PC ({@link #askAgain}).
 	 */
 	private static final int WAITS = 2;
 	/** Longest stretch of ledger-thread work per call: a live trade waits at most about this long. */
@@ -285,6 +285,8 @@ public final class LedgerSync implements SyncLedger
 		final Set<Long> refused = new HashSet<>();
 		final Set<Long> later = new HashSet<>();
 		final Set<Long> linked = new HashSet<>();
+		/** The accounts that were left out or coming back when {@link #linked} was last looked over; null: not yet. */
+		Set<String> linkedFor;
 		final Set<Long> keepSet = new HashSet<>();
 		final Set<Long> keepNot = new HashSet<>();
 		/**
@@ -530,12 +532,23 @@ public final class LedgerSync implements SyncLedger
 	@Override
 	public void round(Set<String> out)
 	{
-		leftOut = new TreeSet<>(out);
 		lane = LANE;
 		laneFull = false;
 		factsOffered.clear();
+		leaveOut(out);
+	}
+
+	@Override
+	public void leaveOut(Set<String> out)
+	{
+		boolean back = !out.containsAll(leftOut);
+		leftOut = new TreeSet<>(out);
 		Set<String> away = runtime.read(() ->
 		{
+			if (back)
+			{
+				askAgain();
+			}
 			Set<String> is = new TreeSet<>();
 			for (String hash : runtime.upgradedAccounts())
 			{
@@ -586,21 +599,89 @@ public final class LedgerSync implements SyncLedger
 					continue;
 				}
 				Acct s = acct(hash, a);
-				if (away.isEmpty() && !s.linked.isEmpty())
+				if (!s.linked.isEmpty() && !away.equals(s.linkedFor))
 				{
-					// everything they are made of is there now
-					Set<Long> dead = runtime.ledgerStore().dead(hash);
-					s.linked.stream().filter(p -> !dead.contains(p)).forEach(p -> s.retry.put(p, new long[]{0, 0, 1}));
-					s.linked.clear();
-					s.derivedWaiting = true;
-					s.dirty = true;
-					save(a, s);
+					release(hash, a, s, away.isEmpty() ? Collections.emptySet() : stillLinked(a, s.linked));
 				}
+				s.linkedFor = away;
 				waiting += s.linked.size();
 			}
 			linkedWaiting = waiting;
 			return null;
 		}).join();
+	}
+
+	/** Everything these results are made of is there now, but for {@code still}: they go. Ledger thread. */
+	private void release(String hash, AccountRuntime a, Acct s, Set<Long> still) throws IOException
+	{
+		if (still.containsAll(s.linked))
+		{
+			return;
+		}
+		Set<Long> dead = runtime.ledgerStore().dead(hash);
+		s.linked.stream().filter(p -> !still.contains(p) && !dead.contains(p)).forEach(p -> s.retry.put(p, new long[]{0, 0, 1}));
+		s.linked.retainAll(still);
+		s.derivedWaiting = true;
+		s.dirty = true;
+		save(a, s);
+	}
+
+	/**
+	 * Of lines that waited for accounts that weren't synced, those that still do: they use units one of these gave, or what another line
+	 * that still waits made. Ledger thread.
+	 */
+	private Set<Long> stillLinked(AccountRuntime a, Set<Long> lines) throws IOException
+	{
+		Map<YearMonth, Set<Long>> in = new TreeMap<>();
+		lines.forEach(p -> in.computeIfAbsent(JournalLines.monthOf(p), k -> new HashSet<>()).add(p));
+		Map<Long, LedgerRecord> all = new HashMap<>();
+		for (Map.Entry<YearMonth, Set<Long>> e : in.entrySet())
+		{
+			int[] left = {e.getValue().size()};
+			a.store.scanMonthFrom(e.getKey(), JournalLines.offsetOf(Collections.min(e.getValue())), en ->
+			{
+				if (e.getValue().contains(en.getPosition()))
+				{
+					all.put(en.getPosition(), en.getRecord());
+					if (--left[0] == 0)
+					{
+						throw AccountStore.StopScan.INSTANCE;
+					}
+				}
+			});
+		}
+		Set<Long> still = new HashSet<>();
+		Set<String> lots = new HashSet<>();
+		boolean more = true;
+		while (more)
+		{
+			more = false;
+			for (Map.Entry<Long, LedgerRecord> e : all.entrySet())
+			{
+				LedgerRecord r = e.getValue();
+				if (still.contains(e.getKey()) || !linked(r) && !uses(r, lots))
+				{
+					continue;
+				}
+				more = true;
+				still.add(e.getKey());
+				if (r instanceof MovementRecord)
+				{
+					lots.add(((MovementRecord) r).ref());
+				}
+				else if (r instanceof TransactionRecord && ((TransactionRecord) r).getMakes() != null)
+				{
+					((TransactionRecord) r).getMakes().forEach(l -> lots.add(l.getRef()));
+				}
+			}
+		}
+		return still;
+	}
+
+	private static boolean uses(LedgerRecord r, Set<String> lots)
+	{
+		return r instanceof MovementRecord ? lots.contains(((MovementRecord) r).ref())
+			: r instanceof TransactionRecord && ((TransactionRecord) r).getInputs().stream().anyMatch(l -> lots.contains(l.getRef()));
 	}
 
 	/** An account that was left out has everything on the site again. Ledger thread. */
@@ -808,7 +889,7 @@ public final class LedgerSync implements SyncLedger
 			String hash = scan.accounts.get(scan.account);
 			AccountRuntime a = writable(hash);
 			boolean inLane = scan.played != null && !scan.played.contains(hash);
-			if (a == null || (inLane && scan.derivedPhase && !factsOffered.contains(hash)))
+			if (a == null || runtime.leftOut().contains(hash) || (inLane && scan.derivedPhase && !factsOffered.contains(hash)))
 			{
 				scan.nextAccount(); // (the site refuses a result before its fills)
 				continue;
@@ -1086,6 +1167,7 @@ public final class LedgerSync implements SyncLedger
 		List<Long> gone = new ArrayList<>();
 		List<Long> done = new ArrayList<>();
 		List<Long> waits = new ArrayList<>();
+		List<Long> away = new ArrayList<>();
 		Map<YearMonth, Set<Long>> due = new TreeMap<>();
 		for (Map.Entry<Long, long[]> e : s.retry.entrySet())
 		{
@@ -1112,6 +1194,10 @@ public final class LedgerSync implements SyncLedger
 					{
 						done.add(en.getPosition());
 					}
+					else if (derivedPhase && linked(en.getRecord()))
+					{
+						away.add(en.getPosition()); // the other account was switched off (again)
+					}
 					else if (derivedPhase == derived(en.getRecord()) && waitsForItsAccount(hash, en.getRecord()))
 					{
 						waits.add(en.getPosition());
@@ -1135,6 +1221,12 @@ public final class LedgerSync implements SyncLedger
 		{
 			runtime.ledgerStore().markDead(hash, gone);
 			gone.forEach(s.retry::remove);
+			s.dirty = true;
+		}
+		for (long p : away)
+		{
+			s.retry.remove(p);
+			s.linked.add(p);
 			s.dirty = true;
 		}
 		for (long p : waits)
@@ -1162,9 +1254,9 @@ public final class LedgerSync implements SyncLedger
 	}
 
 	/**
-	 * Whether a line of this journal is about another account that the site doesn't have now: it doesn't know it yet, it was removed
-	 * there, or another user has it. The site judges a line by the account it names, so this one waits for that account, and the
-	 * journal's own goes on. {@link #setRegistered} ends it. Ledger thread.
+	 * Whether a line of this journal is about another account that the player keeps on this computer, or that the site doesn't have now:
+	 * it doesn't know it yet, it was removed there, or another user has it. The site judges a line by the account it names, so this one
+	 * waits for that account, and the journal's own goes on. {@link #askAgain} ends it. Ledger thread.
 	 */
 	private boolean waitsForItsAccount(String journal, LedgerRecord r) throws IOException
 	{
@@ -1174,7 +1266,7 @@ public final class LedgerSync implements SyncLedger
 			return false;
 		}
 		AccountRuntime a = runtime.accountRuntime(of);
-		return foreign.contains(of) || removed.contains(of) || a != null && !registered(a.store.state().section(SECTION));
+		return leftOut.contains(of) || foreign.contains(of) || removed.contains(of) || a != null && !registered(a.store.state().section(SECTION));
 	}
 
 	/**
@@ -1339,22 +1431,27 @@ public final class LedgerSync implements SyncLedger
 		}
 		foreign.remove(a.hash);
 		vanished.remove(a.hash);
+		askAgain();
+		if (removed.remove(a.hash))
+		{
+			log.info("sync v2: account {} is allowed on osrs.cloud again: everything that waited goes up", a.hash);
+		}
+	}
+
+	/** The site has one more account, or one is switched on again: lines that waited for theirs go, or are put off again. Ledger thread. */
+	private void askAgain()
+	{
 		for (Acct s : accts.values())
 		{
 			for (long[] r : s.retry.values())
 			{
 				if (r[2] == WAITS)
 				{
-					// (one that waits for yet another account is put off again)
 					r[0] = 0;
 					r[2] = 1;
 					s.derivedWaiting = true;
 				}
 			}
-		}
-		if (removed.remove(a.hash))
-		{
-			log.info("sync v2: account {} is allowed on osrs.cloud again: everything that waited goes up", a.hash);
 		}
 	}
 

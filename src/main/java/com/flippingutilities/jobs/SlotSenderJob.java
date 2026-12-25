@@ -33,7 +33,7 @@ public class SlotSenderJob {
     ScheduledExecutorService executor;
     Future slotStateSenderTask;
     public static int PERIOD = 10; //seconds
-    private final OsrsCloudSlots osrsCloudSlots = new OsrsCloudSlots(this::pushToOsrsCloud, System::currentTimeMillis,
+    private final OsrsCloudSlots osrsCloudSlots = new OsrsCloudSlots(this::pushToOsrsCloud, id -> plugin.keptHere(id), System::currentTimeMillis,
             new Backoff(PERIOD * 1000L, MAX_BACKOFF_MS));
 
     /** Makes the next run send the slots even if they look unchanged. */

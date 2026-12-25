@@ -36,6 +36,11 @@ public interface SyncLedger
 	{
 	}
 
+	/** In the middle of a round, or without one: nothing of these is offered from now on. The rest is as {@link #round} left it. */
+	default void leaveOut(Set<String> leftOut)
+	{
+	}
+
 	/** Results that stay on this PC because they use items bought on an account that is left out (status). */
 	default int linkedWaiting()
 	{

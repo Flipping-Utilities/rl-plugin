@@ -181,7 +181,7 @@ public class SyncV2Engine
 	private final Map<String, Long> foreignUntil = new TreeMap<>();
 	/** Foreign accounts this PC writes itself (nothing of them is synced). */
 	private final Set<String> foreignWriters = new TreeSet<>();
-	/** Accounts the player keeps on this computer, as the last tick saw them ({@link SyncV2Host#leftOut}). */
+	/** Accounts the player keeps on this computer, as the last tick or page of a push saw them ({@link SyncV2Host#leftOut}). */
 	private Set<String> leftOut = Collections.emptySet();
 	/** Accounts refused a lease or a push this session: never played on this PC (logged once each, status). */
 	private final Set<String> notPlayed = new TreeSet<>();
@@ -953,6 +953,11 @@ public class SyncV2Engine
 		unconfirmed.removeAll(leftOut);
 		for (String a : wanted)
 		{
+			leaveOutNow();
+			if (leftOut.contains(a))
+			{
+				continue;
+			}
 			LeaseState s = leases.get(a);
 			// (one the site didn't know may be registered by the push above; one another PC held may be free by now, and a round
 			// that asks for news has a call to make anyway)
@@ -1479,11 +1484,17 @@ public class SyncV2Engine
 		Set<Long> sent = new HashSet<>();
 		for (int page = 0; page < maxPages; page++)
 		{
-			List<SyncLedger.Outgoing> batch = batch(facts, derivedOf, chunk);
-			if (batch.isEmpty())
+			List<SyncLedger.Outgoing> batch;
+			do
 			{
-				return;
+				leaveOutNow();
+				batch = batch(facts, derivedOf, chunk);
+				if (batch.isEmpty())
+				{
+					return;
+				}
 			}
+			while (leftOutSince(batch));
 			boolean progress = false;
 			for (SyncLedger.Outgoing o : batch)
 			{
@@ -1554,6 +1565,41 @@ public class SyncV2Engine
 			}
 		}
 		again = true; // more to push: come back right away
+	}
+
+	/**
+	 * The player can switch an account off at any time, also after the round began or without one (the last push): from then on nothing of
+	 * it goes. One switched on again waits for the next round, which pulls it first.
+	 */
+	private void leaveOutNow()
+	{
+		Set<String> now = host.leftOut();
+		if (leftOut.containsAll(now))
+		{
+			return;
+		}
+		leftOut = new TreeSet<>(leftOut);
+		leftOut.addAll(now);
+		ledger.leaveOut(leftOut);
+		requested.set(true); // its lease to give back
+	}
+
+	/** The same after the lines were read, right before they go: then they are read again. */
+	private boolean leftOutSince(List<SyncLedger.Outgoing> batch)
+	{
+		boolean since = true;
+		try
+		{
+			since = !leftOut.containsAll(host.leftOut());
+		}
+		finally
+		{
+			if (since)
+			{
+				ledger.unsent(batch);
+			}
+		}
+		return since;
 	}
 
 	/**

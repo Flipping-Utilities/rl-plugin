@@ -172,6 +172,681 @@ public class MultiPcSyncTest
 		}
 	}
 
+	// ------------------------------------------------------------------ switched off and on at any moment
+
+	/** Lines of {@code account} in every push from now on. */
+	private List<String> sentOf(Pc p, String account)
+	{
+		List<String> out = Collections.synchronizedList(new ArrayList<>());
+		p.net.beforeEachPush = records ->
+		{
+			for (SyncLedger.Outgoing o : records)
+			{
+				if (o.getAccount().equals(account) || account.equals(LedgerSync.accountOf(o.getRecord())))
+				{
+					out.add(o.getRecord().kind());
+				}
+			}
+		};
+		return out;
+	}
+
+	private String many(List<String> kinds)
+	{
+		Map<String, Integer> n = new TreeMap<>();
+		synchronized (kinds)
+		{
+			kinds.forEach(k -> n.merge(k, 1, Integer::sum));
+		}
+		return n.toString();
+	}
+
+	private Pc synced(String x, boolean login) throws Exception
+	{
+		Pc a = pc("A");
+		String name = a.seedFuzz(9000 + Long.parseLong(x.substring(x.length() - 3)), 20, x);
+		a.start();
+		a.awaitUpgraded(name);
+		if (login)
+		{
+			a.login(x, name);
+		}
+		settle();
+		a.flip(x, 4151, 2, 1_500_000, 1_550_000);
+		settle();
+		check("synced");
+		return a;
+	}
+
+	/** Played and synced. Switched off, a trade, RuneLite closed before the next tick (5 s). */
+	@Test
+	public void switchedOffThenClosed() throws Exception
+	{
+		String x = h("8101");
+		Pc a = synced(x, true);
+		int there = siteState().fills.size();
+		a.rt.keepHere(x, true).join();
+		List<String> sent = sentOf(a, x);
+		a.flip(x, 561, 100, 120, 130);
+		a.rt.syncNow().join();
+		a.stop();
+		assertEquals("sent after it was switched off: " + many(sent), there, siteState().fills.size());
+		assertEquals("[]", sent.toString());
+	}
+
+	/** The site answers 5xx, the engine waits up to 5 min; switched off then, traded, RuneLite closed when the site is back. */
+	@Test
+	public void switchedOffWhileTheSiteIsDownThenClosed() throws Exception
+	{
+		String x = h("8102");
+		Pc a = synced(x, true);
+		int there = siteState().fills.size();
+		a.net.onPush = r ->
+		{
+			throw new IOException("reset");
+		};
+		a.offer(x, 562, true, 100, 120);
+		a.rt.syncNow().join();
+		for (int i = 0; i < 12; i++)
+		{
+			a.engine.requestSync();
+			a.engine.tick();
+			site.advance(20_000);
+		}
+		a.net.onPush = null;
+		a.rt.keepHere(x, true).join();
+		for (int i = 0; i < 3; i++)
+		{
+			a.engine.tick();
+		}
+		List<String> sent = sentOf(a, x);
+		a.flip(x, 561, 100, 120, 130);
+		a.rt.syncNow().join();
+		site.advance(61_000);
+		a.stop();
+		assertEquals("sent after it was switched off: " + many(sent), there, siteState().fills.size());
+	}
+
+	/** A stored account goes up in pieces; switched off, closed before the next tick. */
+	@Test
+	public void switchedOffHalfwayUpThenClosed() throws Exception
+	{
+		Pc a = pc("A");
+		String x = h("8103"), big = h("8104");
+		a.seedEmpty("Played", x);
+		String name = a.seedFuzz(9103, 6_000, big);
+		a.start();
+		a.awaitUpgraded("Played");
+		a.awaitUpgraded(name);
+		a.login(x, "Played");
+		for (int i = 0; i < 3; i++)
+		{
+			site.advance(5_000);
+			a.engine.tick();
+		}
+		int there = siteState(ids(x)).fills.size();
+		a.rt.keepHere(big, true).join();
+		List<String> sent = sentOf(a, big);
+		a.stop();
+		assertEquals("sent after it was switched off: " + many(sent), there, siteState(ids(x)).fills.size());
+	}
+
+	/** Sign out of osrs.cloud right after the switch. */
+	@Test
+	public void switchedOffThenSignedOut() throws Exception
+	{
+		String x = h("8105");
+		Pc a = synced(x, true);
+		int there = siteState().fills.size();
+		a.rt.keepHere(x, true).join();
+		List<String> sent = sentOf(a, x);
+		a.flip(x, 561, 100, 120, 130);
+		a.rt.syncNow().join();
+		a.engine.logout();
+		a.signedIn = false;
+		assertEquals("sent after it was switched off: " + many(sent), there, siteState().fills.size());
+	}
+
+	/** Switched off in the middle of a round with many pages (a played account with a large history). */
+	@Test
+	public void switchedOffInTheMiddleOfARound() throws Exception
+	{
+		Pc a = pc("A");
+		String x = h("8106");
+		String name = a.seedFuzz(9106, 6_000, x);
+		a.start();
+		a.awaitUpgraded(name);
+		a.login(x, name);
+		int[] after = new int[2];
+		boolean[] off = new boolean[1];
+		a.net.beforeEachPush = records ->
+		{
+			if (off[0])
+			{
+				after[0]++;
+				after[1] += records.size();
+			}
+			else if (records.size() > 100)
+			{
+				off[0] = true;
+				a.rt.keepHere(x, true);
+			}
+		};
+		int inRound = 0;
+		for (int i = 0; i < 5; i++)
+		{
+			boolean was = off[0];
+			a.tick();
+			a.rt.read(() -> null).join();
+			inRound = off[0] && !was ? after[1] : inRound;
+		}
+		settle();
+		assertTrue(off[0]);
+		System.out.println("[e2e] lines sent after the switch: in the round that ran " + inRound + ", in all " + after[1] + " in " + after[0] + " pushes");
+		assertTrue("lines sent after the switch " + after[1], after[0] <= 1);
+	}
+
+	/** Two accounts stay here. Bought on one, sold on the synced one; the first is switched on again, the other stays off. */
+	@Test
+	public void oneOfTwoIsSwitchedOnAgain() throws Exception
+	{
+		twoOff(true);
+	}
+
+	/** The same with one account off. */
+	@Test
+	public void theOnlyOneOffIsSwitchedOnAgain() throws Exception
+	{
+		twoOff(false);
+	}
+
+	private void twoOff(boolean second) throws Exception
+	{
+		Pc a = pc("A");
+		Pc b = pc("B");
+		String main = h("8201"), alt = h("8202"), other = h("8203");
+		String o = a.seedFuzz(9203, 20, other);
+		a.start();
+		b.start();
+		a.awaitUpgraded(o);
+		if (second)
+		{
+			a.rt.keepHere(other, true).join();
+		}
+		a.rt.keepHere(alt, true).join();
+		long here = linkedSale(a, main, alt);
+		waitLong();
+		assertEquals("only the other flip", 1, siteState(ids(other)).live.size());
+		assertTrue(a.engine.status().getLinkedWaiting() > 0);
+		a.rt.keepHere(alt, false).join();
+		waitLong();
+		State s = siteState(ids(other));
+		System.out.println("[e2e] second off " + second + ": live " + s.live.size() + " profit " + s.profit + " here " + here + " waiting " + a.engine.status().getLinkedWaiting());
+		assertEquals("the sale's result went", here, s.profit);
+		assertEquals(0, a.engine.status().getLinkedWaiting());
+		assertEquals("nothing refused", Collections.emptyList(), new ArrayList<>(refusals));
+	}
+
+	private void waitLong() throws Exception
+	{
+		for (int i = 0; i < 30; i++)
+		{
+			settle();
+			site.advance(600_000);
+		}
+		settle();
+	}
+
+	/** Bought on alt, linked, sold on main; another flip on main. The profit here. */
+	private long linkedSale(Pc a, String main, String alt) throws Exception
+	{
+		a.login(alt, "Alt");
+		awaitTrue("opened", () -> a.rt.upgraded(alt));
+		a.offer(alt, 4151, true, 5, 1_500_000);
+		String lot = a.rt.snapshot().position(alt, 4151).getOpenLots().get(0).ref;
+		a.logout(alt);
+		a.login(main, "Main");
+		awaitTrue("opened", () -> a.rt.upgraded(main));
+		settle();
+		a.rt.engine().apply(alt, Guesses.transfer(alt, main, 4151, lot, 0, 3, site.now()).toBuilder().id(UUID.randomUUID().toString())
+			.type(DecisionType.EDIT).origin(Origin.USER).build(), 4151).join();
+		site.advance(1_000);
+		a.offer(main, 4151, false, 3, 1_600_000);
+		a.flip(main, 561, 100, 120, 130);
+		settle();
+		site.advance(LEASE_OVER_MS);
+		settle();
+		return a.rt.engine().totals(0, Long.MAX_VALUE, ids(main)).join().getTotal().getProfit();
+	}
+
+	/**
+	 * Random play on two PCs with two accounts, switches pressed at any moment, killed, offline, ticks in between. While an account is off on
+	 * a PC, no round of that PC sends or asks anything of it; in the end everything is on and everyone has the same, nothing lost.
+	 */
+	@Test
+	public void switchesAtAnyMoment() throws Exception
+	{
+		String[] range = System.getProperty("v2.switchSeeds", "1-6").split("-");
+		boolean say = Boolean.getBoolean("v2.switchSay");
+		String keep = run;
+		int bad = 0;
+		for (int seed = Integer.parseInt(range[0]); seed <= Integer.parseInt(range[1]); seed++)
+		{
+			for (Pc p : pcs)
+			{
+				p.dispose();
+			}
+			pcs.clear();
+			refusals.clear();
+			leaseRefusals.clear();
+			site = "real".equals(kind) ? new Real(REAL_URL) : new Fake();
+			user = "e2e-" + UUID.randomUUID().toString().substring(0, 8);
+			run = String.valueOf(Long.parseLong(keep) + seed);
+			StringBuilder log = new StringBuilder();
+			try
+			{
+				randomSwitches(seed, log);
+			}
+			catch (Throwable e)
+			{
+				bad++;
+				String m = String.valueOf(e);
+				System.out.println("[e2e] seed " + seed + " BAD: " + m.substring(0, Math.min(m.length(), 1500)) + (say ? NL + log : ""));
+			}
+		}
+		System.out.println("[e2e] seeds bad: " + bad);
+		assertEquals(0, bad);
+	}
+
+	private void randomSwitches(int seed, StringBuilder log) throws Exception
+	{
+		Random r = new Random(seed);
+		Pc a = pc("A"), b = pc("B");
+		String x = h("8301"), y = h("8302");
+		String[] ids = {x, y};
+		String[] names = {a.seedFuzz(9300 + seed, 15, x), a.seedFuzz(9700 + seed, 15, y)};
+		boolean both = r.nextBoolean();
+		if (both)
+		{
+			Files.copy(a.root.resolve(names[1] + ".json"), b.root.resolve(names[1] + ".json"));
+		}
+		a.waitsForOthers = b.waitsForOthers = r.nextBoolean();
+		a.start();
+		b.start();
+		a.awaitUpgraded(names[0]);
+		a.awaitUpgraded(names[1]);
+		if (both)
+		{
+			b.awaitUpgraded(names[1]);
+		}
+		int before = a.localState(new TreeSet<>(Arrays.asList(ids))).fills.size();
+		int traded = 0;
+		Pc[] of = {a, b};
+		Map<Pc, Set<String>> off = new java.util.HashMap<>();
+		Map<Pc, String> in = new java.util.HashMap<>();
+		List<String> wrong = Collections.synchronizedList(new ArrayList<>());
+		for (Pc p : of)
+		{
+			off.put(p, new TreeSet<>());
+			p.net.beforeEachPush = records ->
+			{
+				for (SyncLedger.Outgoing o : records)
+				{
+					String acc = LedgerSync.accountOf(o.getRecord());
+					if (off.get(p).contains(o.getAccount()) || (acc != null && off.get(p).contains(acc)))
+					{
+						wrong.add(p + " sent " + o.getRecord().kind() + " of " + o.getAccount());
+					}
+				}
+			};
+		}
+		int steps = 40 + r.nextInt(40);
+		for (int i = 0; i < steps; i++)
+		{
+			Pc p = of[r.nextInt(2)];
+			int w = r.nextInt(2);
+			switch (r.nextInt(12))
+			{
+				case 0:
+				case 1:
+				case 2:
+					if (in.get(p) == null)
+					{
+						for (Pc q : of)
+						{
+							if (ids[w].equals(in.get(q)))
+							{
+								q.logout(ids[w]);
+								in.remove(q);
+							}
+						}
+						p.login(ids[w], names[w]);
+						in.put(p, ids[w]);
+						log.append(p).append(" login ").append(w).append(NL);
+					}
+					else
+					{
+						p.flip(in.get(p), 4151 + r.nextInt(3) * 100, 1 + r.nextInt(5), 1000 + r.nextInt(50), 1100 + r.nextInt(50));
+						traded += 2;
+						log.append(p).append(" flip ").append(in.get(p).equals(x) ? 0 : 1).append(NL);
+					}
+					break;
+				case 3:
+				case 4:
+				case 5:
+				{
+					boolean out = !off.get(p).contains(ids[w]);
+					if (out)
+					{
+						off.get(p).add(ids[w]);
+						p.net.leaseAsks.remove(ids[w]);
+					}
+					else
+					{
+						off.get(p).remove(ids[w]);
+					}
+					p.rt.keepHere(ids[w], out).join();
+					log.append(p).append(out ? " off " : " on ").append(w).append(NL);
+					if (r.nextInt(4) == 0)
+					{
+						p.rt.keepHere(ids[w], !out).join();
+						p.rt.keepHere(ids[w], out).join();
+						log.append("  twice more").append(NL);
+					}
+					break;
+				}
+				case 6:
+				case 7:
+				case 8:
+					p.tick();
+					log.append(p).append(" tick").append(NL);
+					break;
+				case 9:
+					if (in.get(p) != null)
+					{
+						p.logout(in.remove(p));
+						log.append(p).append(" logout").append(NL);
+					}
+					break;
+				case 10:
+					if (r.nextInt(3) == 0)
+					{
+						if (r.nextBoolean())
+						{
+							p.crash();
+							log.append(p).append(" killed").append(NL);
+						}
+						else
+						{
+							p.stop();
+							log.append(p).append(" closed").append(NL);
+						}
+						in.remove(p);
+						p.restart();
+					}
+					else
+					{
+						p.net.offline = !p.net.offline;
+						log.append(p).append(" offline ").append(p.net.offline).append(NL);
+					}
+					break;
+				default:
+					site.advance(r.nextInt(4) == 0 ? LEASE_OVER_MS : 20_000);
+					log.append("later").append(NL);
+			}
+			assertEquals("step " + i, "[]", wrong.toString());
+			for (Pc q : of)
+			{
+				for (String o : off.get(q))
+				{
+					assertFalse("step " + i + ": " + q + " asked for the lease of an account that is off", q.net.leaseAsks.contains(o));
+				}
+			}
+		}
+		// nobody waits for a pull for ever
+		for (Pc p : of)
+		{
+			p.net.offline = false;
+		}
+		settle();
+		assertEquals("[]", wrong.toString());
+		for (Pc p : of)
+		{
+			for (int w = 0; w < 2; w++)
+			{
+				boolean isOff = off.get(p).contains(ids[w]);
+				assertEquals(p + " " + w, isOff, p.rt.leftOut().contains(ids[w]));
+				off.get(p).remove(ids[w]);
+				if (isOff)
+				{
+					p.rt.keepHere(ids[w], false).join();
+				}
+			}
+			if (in.get(p) != null)
+			{
+				p.logout(in.remove(p));
+			}
+		}
+		for (int i = 0; i < 6; i++)
+		{
+			settle();
+			site.advance(LEASE_OVER_MS);
+		}
+		settle();
+		countsMayDiffer = true;
+		check("seed " + seed);
+		assertEquals("every trade is there", before + traded, siteState().fills.size());
+	}
+
+	/** Lines about {@code account} (by the journal, or by the account a line names) that p pushed, and its pushes. */
+	private int[] linesAbout(Pc p, String account, StringBuilder what)
+	{
+		int[] n = new int[2];
+		p.net.beforeEachPush = records ->
+		{
+			n[1]++;
+			for (SyncLedger.Outgoing o : records)
+			{
+				if (o.getAccount().equals(account) || account.equals(LedgerSync.accountOf(o.getRecord())))
+				{
+					n[0]++;
+					if (what.length() < 400)
+					{
+						what.append(o.getRecord().kind()).append(o.getAccount().equals(account) ? " " : " (in Main's journal) ");
+					}
+				}
+			}
+		};
+		return n;
+	}
+
+	private void agree(String what, StringBuilder bad)
+	{
+		refusals.clear();
+		try
+		{
+			check(what);
+		}
+		catch (Exception | AssertionError e)
+		{
+			String m = String.valueOf(e.getMessage());
+			bad.append(what).append(" ").append(m, 0, Math.min(700, m.length())).append("; ");
+		}
+	}
+
+	/**
+	 * Both accounts are synced. Signed out, or the site is away: bought on Main, moved to Alt, sold on Alt. Alt is switched off. Then sync is back.
+	 */
+	@Test
+	public void linkedWithoutSyncThenSwitchedOff() throws Exception
+	{
+		int id = 8_400;
+		StringBuilder bad = new StringBuilder();
+		for (int n = 0; n < 8; n++)
+		{
+			boolean offline = (n & 1) != 0, fromAlt = (n & 2) != 0, restart = (n & 4) != 0;
+			String what = (offline ? "offline" : "signed out") + (fromAlt ? ", bought on Alt (off), sold on Main" : ", bought on Main, sold on Alt (off)") + (restart ? ", restart" : "");
+			linkedPcs(id += 10, true);
+			other.stop();
+			if (offline)
+			{
+				one.net.offline = true;
+				for (int i = 0; i < 10; i++)
+				{
+					one.tick();
+					site.advance(60_000);
+				}
+			}
+			else
+			{
+				one.stop();
+				one.signedIn = false;
+				one.restart();
+				awaitTrue("opened", () -> one.rt.upgraded(main) && one.rt.upgraded(alt));
+			}
+			String from = fromAlt ? alt : main, to = fromAlt ? main : alt;
+			one.login(from, "Name " + from);
+			one.offer(from, WHIP, true, 5, 900);
+			String buy = one.lastTrade;
+			site.advance(10_000);
+			long before = site.now() - 1;
+			one.logout(from);
+			one.login(to, "Name " + to);
+			one.offer(to, WHIP, false, 2, 1_000);
+			one.rt.engine().apply(from, moved(from, "f:" + buy + ":0", 2, to, before), WHIP).join();
+			if (offline)
+			{
+				one.tick();
+			}
+			one.logout(to);
+			one.rt.keepHere(alt, true).join();
+			if (restart)
+			{
+				one.stop();
+				one.restart();
+				awaitTrue("opened", () -> one.rt.upgraded(main) && one.rt.upgraded(alt));
+			}
+			StringBuilder lines = new StringBuilder();
+			int[] sent = linesAbout(one, alt, lines);
+			one.signedIn = true;
+			one.net.offline = false;
+			one.login(main, "Name " + main);
+			int trouble = leaseRefusals.size();
+			site.advance(600_000);
+			for (int i = 0; i < 40; i++)
+			{
+				if (i == 20)
+				{
+					one.flip(main, 560, 7, 100, 110);
+				}
+				one.rt.syncNow().join();
+				one.engine.tick();
+				one.rt.read(() -> null).join();
+				site.advance(5_000);
+			}
+			System.out.println("[e2e] " + what + ": pushes in 200 s " + sent[1] + ", lines of the off account " + sent[0] + " " + lines + "; lease refusals "
+				+ (leaseRefusals.size() - trouble) + "; other refusals " + refusals + "; site main " + siteResults(main) + " alt " + siteResults(alt)
+				+ "; waiting " + one.engine.status().getLinkedWaiting());
+			if (sent[0] > 0 || sent[1] > 10)
+			{
+				bad.append(what).append(": ").append(sent[0]).append(" lines of Alt in ").append(sent[1]).append(" pushes; ");
+			}
+			// on again
+			one.net.beforeEachPush = r -> {};
+			one.rt.keepHere(alt, false).join();
+			other.restart();
+			rounds(6, LEASE_OVER_MS);
+			String m = siteResults(main), l = siteResults(alt);
+			System.out.println("[e2e]   on again: main " + m + " alt " + l + " refusals " + refusals);
+			if (!(fromAlt ? "FLIP 160, FLIP 56/" : "FLIP 56/FLIP 160").equals(m + "/" + l))
+			{
+				bad.append(what).append(", on again: main ").append(m).append(" alt ").append(l).append("; ");
+			}
+			agree(what, bad);
+			startOver();
+		}
+		assertEquals("", bad.toString());
+	}
+
+	/** Everything on and synced, then Alt is switched off; linked trades both ways with sync on; Alt stays off, comes back, or is deleted here. */
+	@Test
+	public void linkedBothWaysWhileSwitchedOff() throws Exception
+	{
+		int id = 8_600;
+		StringBuilder bad = new StringBuilder();
+		for (int n = 0; n < 6; n++)
+		{
+			boolean fromAlt = n >= 3;
+			String end = new String[]{"on again", "stays off", "deleted here"}[n % 3];
+			String what = (fromAlt ? "bought on Alt (off), sold on Main" : "bought on Main, sold on Alt (off)") + ", " + end;
+			linkedPcs(id += 10, true);
+			other.stop();
+			one.rt.keepHere(alt, true).join();
+			StringBuilder lines = new StringBuilder();
+			settle();
+			int[] sent = linesAbout(one, alt, lines);
+			String from = fromAlt ? alt : main, to = fromAlt ? main : alt;
+			one.login(from, "Name " + from);
+			one.offer(from, WHIP, true, 5, 900);
+			String buy = one.lastTrade;
+			settle();
+			site.advance(10_000);
+			long before = site.now() - 1;
+			one.logout(from);
+			one.login(to, "Name " + to);
+			one.offer(to, WHIP, false, 2, 1_000);
+			String sale = one.lastTrade;
+			settle();
+			one.rt.engine().apply(from, moved(from, "f:" + buy + ":0", 2, to, before), WHIP).join();
+			rounds(6, 20_000);
+			int p0 = sent[1];
+			rounds(6, 20_000);
+			System.out.println("[e2e] " + what + ": lines of the off account " + sent[0] + " " + lines + ", pushes at rest " + (sent[1] - p0) + ", site main " + siteResults(main)
+				+ " alt " + siteResults(alt) + ", waiting " + one.engine.status().getLinkedWaiting() + ", refusals " + refusals);
+			if (sent[0] > 0 || sent[1] - p0 > 2)
+			{
+				bad.append(what).append(": ").append(sent[0]).append(" lines of Alt, ").append(sent[1] - p0).append(" pushes at rest; ");
+			}
+			if (fromAlt && !siteState().fills.containsKey(sale))
+			{
+				bad.append(what).append(": the sale isn't there; ");
+			}
+			refusals.clear();
+			if (end.equals("on again"))
+			{
+				one.rt.keepHere(alt, false).join();
+			}
+			else if (end.equals("deleted here"))
+			{
+				one.logout(to);
+				one.rt.deleteAccount(alt, false).join();
+			}
+			one.net.beforeEachPush = r -> {};
+			rounds(6, LEASE_OVER_MS);
+			rounds(10, 600_000);
+			int p1 = one.net.routes.getOrDefault("push", 0);
+			rounds(6, 600_000);
+			String m = siteResults(main), l = siteResults(alt);
+			long hereM = one.rt.engine().totals(0, Long.MAX_VALUE, ids(main)).join().getTotal().getProfit();
+			System.out.println("[e2e]   " + end + ": main " + m + " alt " + l + ", here main " + hereM + ", waiting " + one.engine.status().getLinkedWaiting()
+				+ ", pushes at rest " + (one.net.routes.getOrDefault("push", 0) - p1) + ", rejected waiting " + one.ledger.rejectedWaiting() + ", refused for good "
+				+ one.ledger.refusedForGood() + ", refusals " + refusals);
+			if (end.equals("on again"))
+			{
+				if (!"FLIP 160".equals(fromAlt ? m : l))
+				{
+					bad.append(what).append(": main ").append(m).append(" alt ").append(l).append("; ");
+				}
+				other.restart();
+				rounds(4, LEASE_OVER_MS);
+				agree(what, bad);
+			}
+			startOver();
+		}
+		assertEquals("", bad.toString());
+	}
+
+
 	// ================================================================== scenarios
 
 	/**
@@ -5096,6 +5771,169 @@ public class MultiPcSyncTest
 				anotherUser();
 			}
 		}
+	}
+
+	/**
+	 * B has the claimed file for its name only, and lost or never had the usual upgrade's note of that: the account came from the site before
+	 * the file, the player had its past counted another way, or restored a backup that doesn't know. The claim arrives later: nothing of the
+	 * file goes up for the wrong account.
+	 */
+	@Test
+	public void aClaimAfterTheFileWasTakenForItsName() throws Exception
+	{
+		for (String how : new String[]{"added to one from the site", "counted another way", "restored"})
+		{
+			Pc a = withAnOldName(215, true);
+			boolean fromTheSite = how.equals("added to one from the site");
+			String z = fromTheSite ? right : h("9813");
+			String name = oldFile.replace(".json", "");
+			Pc b = pc("B");
+			b.waitsForOthers = true;
+			b.characters.put(V2Runtime.nameKey(name), ids(z));
+			if (fromTheSite)
+			{
+				b.start();
+				settle();
+				assertEquals(how, rightHad, counted(b.rt, right));
+			}
+			Files.write(b.root.resolve(oldFile), oldBytes);
+			b.net.offline = true;
+			if (fromTheSite)
+			{
+				b.rt.scanFilesForTest().join();
+			}
+			else
+			{
+				b.start();
+			}
+			b.awaitUpgraded(name);
+			assertTrue(how, counted(b.rt, z).size() > 20);
+			if (how.equals("counted another way"))
+			{
+				assertTrue(b.rt.rebuild(z, MigrationMode.RECALC, null, null).join());
+			}
+			else if (how.equals("restored"))
+			{
+				// of a PC where the character logged in: there the file is its own
+				Pc c = pc("C");
+				c.signedIn = false;
+				Files.write(c.root.resolve(oldFile), oldBytes);
+				c.start();
+				c.login(z, name);
+				awaitTrue(how, () -> c.rt.upgraded(z));
+				Filepath mine = Filepath.Unchecked.getRooted(c.root).joinSegment("mine.jsonl");
+				c.rt.backupTo(z, mine).join();
+				c.dispose();
+				pcs.remove(c);
+				b.rt.restoreFrom(z, mine).join();
+			}
+			b.stop();
+			b.restart();
+			readsTheFiles(b);
+			claimsWrongly(a);
+			b.net.offline = false;
+			days(2);
+			assertEquals(how, ids(wrong, right), siteState().accounts);
+			synchronized (refusals)
+			{
+				assertEquals(how, Collections.emptyList(), refusals);
+			}
+			staysClaimed(how, a);
+			assertEquals(how, rightHad, counted(a.rt, right));
+			assertTrue(how, b.rt.leftOut().contains(z));
+			nothingDeleted(how);
+			anotherUser();
+		}
+	}
+
+	/** The player switches a name off, and a login shows that it is another character's: nothing of its file goes up for that one either. */
+	@Test
+	public void aNameThatWasSwitchedOffStaysOff() throws Exception
+	{
+		for (String when : new String[]{"its file is upgraded", "its file is an account", "its file waits for its login"})
+		{
+			anotherUser();
+			Pc a = pc("A");
+			String was = h("4181"), is = h("4182");
+			boolean waits = when.endsWith("login");
+			List<String> names = new ArrayList<>();
+			names.add(a.seedFuzz(419, when.endsWith("upgraded") ? 4_000 : 100, was));
+			if (waits)
+			{
+				a.seedFuzz(361, 3_000, h("4183")); // the one before them in the queue
+				names.add(a.seedFuzz(420, 100, was));
+			}
+			for (String n : names)
+			{
+				forgetId(a, n);
+				a.characters.put(V2Runtime.nameKey(n), ids(was));
+			}
+			a.signedIn = false;
+			a.start();
+			String name = names.get(0);
+			if (when.endsWith("upgraded"))
+			{
+				awaitTrue(when, () -> a.rt.statuses().get(name + ".json").getState() == MigrationStatus.State.RUNNING);
+			}
+			else if (!waits)
+			{
+				a.awaitUpgraded(name);
+			}
+			a.rt.keepHere(was, true).join();
+			if (waits)
+			{
+				readsTheFiles(a);
+			}
+			String at = !waits ? name : a.rt.statuses().values().stream().filter(s -> s.getAccountHash() == null)
+				.map(MigrationStatus::getDisplayName).findFirst().get();
+			a.login(is, at);
+			awaitTrue("opened", () -> a.rt.upgraded(is));
+			readsTheFiles(a);
+			assertTrue(when, a.rt.leftOut().contains(was));
+			boolean itsOwn = !when.endsWith("account");
+			assertEquals(when, itsOwn, a.rt.leftOut().contains(is));
+			a.signedIn = true;
+			settle();
+			site.advance(LEASE_OVER_MS);
+			settle();
+			assertEquals(when, waits ? ids(h("4183")) : itsOwn ? ids() : ids(is), siteState().accounts);
+			if (itsOwn)
+			{
+				a.rt.keepHere(is, false).join();
+				settle();
+				site.advance(LEASE_OVER_MS);
+				settle();
+				assertTrue(when, siteState().accounts.contains(is) && !siteState().accounts.contains(was));
+				assertTrue(when, counted(a.rt, is).size() > 20);
+				assertTrue(when, siteState().fills.keySet().containsAll(counted(a.rt, is).keySet()));
+			}
+		}
+	}
+
+	/** RuneLite's list has one character for the names of two files: one is upgraded for it, and the other waits for its login. */
+	@Test
+	public void twoFilesOfOneNameOnTheList() throws Exception
+	{
+		Pc a = pc("A");
+		String x = h("9816");
+		String one = a.seedFuzz(216, 60, x), two = a.seedFuzz(217, 60, x);
+		for (String n : new String[]{one, two})
+		{
+			forgetId(a, n);
+			a.characters.put(V2Runtime.nameKey(n), ids(x));
+		}
+		a.start();
+		readsTheFiles(a);
+		settle();
+		List<String> waits = new ArrayList<>();
+		a.rt.statuses().values().stream().filter(s -> s.getAccountHash() == null).forEach(s -> waits.add(s.getDisplayName()));
+		assertEquals(String.valueOf(a.rt.statuses()), 1, waits.size());
+		int before = counted(a.rt, x).size();
+		a.login(x, waits.get(0));
+		awaitTrue("joined at the login", () -> counted(a.rt, x).size() > before + 20);
+		settle();
+		check("one account");
+		assertEquals(ids(x), siteState().accounts);
 	}
 
 	/** The claiming account's own file waits behind a large one when the claim is made, or the other way round: it has both, once. */

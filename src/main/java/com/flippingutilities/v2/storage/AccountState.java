@@ -179,6 +179,26 @@ public final class AccountState
 		}
 	}
 
+	/**
+	 * {@code migration} key of an account whose 1.x file is its own by RuneLite's list of characters only: a few of the file's trades,
+	 * {@code {"<id>": item}}.
+	 */
+	public static final String BY_NAME = "byName";
+	/** {@code migration} key beside it: no other account has these trades. */
+	public static final String OWN = "own";
+
+	/** Restored, the account has its file by name only as before, and whether that is right is asked again. */
+	public void keepByName(AccountState now)
+	{
+		JsonObject m = section("migration");
+		JsonObject was = now == null ? new JsonObject() : now.section("migration");
+		if (was.has(BY_NAME))
+		{
+			m.add(BY_NAME, was.get(BY_NAME).deepCopy());
+		}
+		m.remove(OWN);
+	}
+
 	/** Whatever this state is of, the account has taken over what it has now: a restore changes the history, not whose file it is. */
 	public void keepClaim(AccountState now)
 	{
