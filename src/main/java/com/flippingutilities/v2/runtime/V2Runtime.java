@@ -51,6 +51,7 @@ import com.flippingutilities.v2.storage.v1.V1Converter;
 import com.flippingutilities.v2.storage.v1.V1Files;
 import com.flippingutilities.v2.storage.v1.V1Source;
 import com.flippingutilities.v2.storage.v1.V1Sync;
+import com.flippingutilities.v2.unresolved.Det;
 import com.google.gson.Gson;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -577,6 +578,25 @@ public final class V2Runtime implements AutoCloseable
 	{
 		for (AccountRuntime a : new ArrayList<>(accounts.values()))
 		{
+			if (a.store.holdsLease() && !a.store.isReadOnly() && a.fileAtLogin != null)
+			{
+				if (leftWaits(a, a.fileAtLogin) && !leftMayBeRecorded(a))
+				{
+					askThenFold();
+					continue;
+				}
+				String file = a.fileAtLogin;
+				a.fileAtLogin = null;
+				waiting.values().removeIf(file::equals);
+				pendingChoices.remove(file);
+				baselines.remove(file);
+				MigrationStatus s = statuses.get(file);
+				attachNow(file, a, s == null ? a.displayName() : s.getDisplayName());
+				if (a.player != null)
+				{
+					tryLeasePlayer(a);
+				}
+			}
 			if (a.store.holdsLease() && !a.store.isReadOnly() && !a.v1Settled())
 			{
 				if (leftWaits(a) && !leftMayBeRecorded(a))
@@ -2502,7 +2522,7 @@ public final class V2Runtime implements AutoCloseable
 
 	private boolean tryLeasePlayer(AccountRuntime a)
 	{
-		if (a.player == null)
+		if (a.player == null || a.fileAtLogin != null && primary)
 		{
 			return false;
 		}
@@ -3550,7 +3570,7 @@ public final class V2Runtime implements AutoCloseable
 			AccountRuntime a = accounts.get(hash);
 			if (a != null)
 			{
-				startPlaying(a, loginAt);
+				playAtLogin(a, displayName, loginAt);
 			}
 			loginSeen(hash, displayName, at, Login.NOW);
 			return a == null ? null : a.v1Name;
@@ -3566,6 +3586,31 @@ public final class V2Runtime implements AutoCloseable
 			}
 		});
 		changed();
+	}
+
+	/** The player's offers are recorded in this account from now on, after a 1.x file this login brings in. */
+	private void playAtLogin(AccountRuntime a, String displayName, long loginAt)
+	{
+		takeFileAtLogin(a, displayName);
+		startPlaying(a, loginAt);
+		if (a.fileAtLogin != null)
+		{
+			catchUpUnsettled();
+		}
+	}
+
+	/** {@link AccountRuntime#fileAtLogin}: one that waits for a login under its name. (One that is being read now takes the usual way.) */
+	private void takeFileAtLogin(AccountRuntime a, String displayName)
+	{
+		String name = displayName == null ? null : displayName.toLowerCase(java.util.Locale.ROOT);
+		String file = name == null || !primary || closed ? null : waiting.get(name);
+		MigrationStatus s = file == null ? null : statuses.get(file);
+		if (s == null || s.getState() != MigrationStatus.State.WAITING || a.v1.fileName() == null || a.player != null
+			|| converting.contains(a.hash) || suspended.containsKey(a.hash) || a.store.isReadOnly() || !a.store.holdsLease())
+		{
+			return;
+		}
+		a.fileAtLogin = file;
 	}
 
 	/**
@@ -3590,7 +3635,11 @@ public final class V2Runtime implements AutoCloseable
 				log.warn("account {}: couldn't settle whose its name is", hash, e);
 			}
 		}
-		String file = displayName == null ? null : waiting.remove(displayName.toLowerCase(java.util.Locale.ROOT));
+		AccountRuntime known = accounts.get(hash);
+		String under = displayName == null ? null : waiting.get(displayName.toLowerCase(java.util.Locale.ROOT));
+		// (an account that is being made anew gets it once that is over: playAtLogin, or this again in a minute)
+		String file = under == null || converting.contains(hash) || known != null && under.equals(known.fileAtLogin) ? null
+			: waiting.remove(displayName.toLowerCase(java.util.Locale.ROOT));
 		if (file != null)
 		{
 			String f = file;
@@ -4737,7 +4786,8 @@ public final class V2Runtime implements AutoCloseable
 					}
 				});
 				Map<Integer, Long> reserved = OldStock.reserved(missing, host.recipeCatalog());
-				return MigrationPreview.of(base, all, d90, d30, OldStock.summary(e.snapshot(), scratch, options.now(), reserved));
+				return MigrationPreview.of(base, all, d90, d30, OldStock.summary(e.snapshot(), scratch, options.now(), reserved))
+					.withLateTrades(lateTrades(e.snapshot(), scratch).size());
 			}
 			finally
 			{
@@ -4923,6 +4973,16 @@ public final class V2Runtime implements AutoCloseable
 				throw new IllegalStateException("Another RuneLite client writes this profile; the upgrade runs there");
 			}
 			merge = accounts.containsKey(hash);
+			if (merge && claim != null)
+			{
+				throw new IllegalStateException(name + " was opened meanwhile, so nothing changed. Try again");
+			}
+			if (!merge && claim == null && converting.contains(hash)) // (claimStart puts it there itself)
+			{
+				// it is made anew just now: upgraded from this file it would lose its place. Its login is seen again in a moment
+				waitForLogin(file, name);
+				return;
+			}
 			if (!merge)
 			{
 				converting.add(hash);
@@ -5090,6 +5150,7 @@ public final class V2Runtime implements AutoCloseable
 			com.flippingutilities.v2.storage.v1.ConversionReport r;
 			if (V1Archive.has(profile.gameRoot(), a.hash, a.v1.fileName()))
 			{
+				V1Files.mayTake(profile, file, a.hash);
 				r = a.v1.importOnce(file);
 			}
 			else
@@ -5345,6 +5406,15 @@ public final class V2Runtime implements AutoCloseable
 			{
 				return true;
 			}
+			// as a rebuild now would count them; what the player had recalculated counts in order there
+			Map<String, Long> late = new HashMap<>();
+			Set<String> waiting = lateTrades(engine.snapshot(), hash);
+			if (!waiting.isEmpty())
+			{
+				noteLate(a, syncSection(a.store.state().json()), ledgerStore().dead(hash), late);
+				late.keySet().retainAll(waiting);
+			}
+			Map<String, String> orderIds = a.v1.orderIds();
 			publish(file, (cur == null ? MigrationStatus.queued(hash, a.displayName(), file).opened(true) : cur).running(-1, 0, 0));
 			Object asked = new Object();
 			reviewing.put(hash, asked);
@@ -5356,7 +5426,7 @@ public final class V2Runtime implements AutoCloseable
 				}
 				try
 				{
-					V1Source source = V1Archive.fullSource(profile.gameRoot(), hash, file);
+					V1Source source = V1Archive.fullSource(profile.gameRoot(), hash, file).withOrderIds(orderIds).withArrivals(late);
 					Migrator.Baseline base = load(source);
 					MigrationPreview p = preview(source, base);
 					onLedger(() ->
@@ -5433,6 +5503,11 @@ public final class V2Runtime implements AutoCloseable
 		/** The 1.x file's own ids of orders 2.0 recorded the start of ({@link V1Sync#ALIASES}). */
 		com.google.gson.JsonElement orderIds;
 		Map<String, String> orderIdsByFile = Collections.emptyMap();
+		/**
+		 * Orders of the file that 2.0 heard of late, and when, if osrs.cloud has the account: it and the other PCs have them as that late,
+		 * and a purchase that late funds no earlier sale. With its own time here, this PC would match the same trades otherwise.
+		 */
+		final Map<String, Long> late = new HashMap<>();
 		/** What the user chose to keep though the 1.x file lacks it ({@link V1Sync#KEPT}). */
 		com.google.gson.JsonElement kept;
 		/** Those of them, and others, to write into the file when the user asks ({@link V1Sync#REMIRROR}). */
@@ -5552,8 +5627,7 @@ public final class V2Runtime implements AutoCloseable
 		r.confirmedByUserAt = a.v1.confirmedByUserAt();
 		r.preview = reviews.remove(hash);
 		JsonObject state = a.store.state().json();
-		r.sync = state.has(LedgerSync.SECTION) && state.get(LedgerSync.SECTION).isJsonObject()
-			? state.getAsJsonObject(LedgerSync.SECTION).deepCopy() : null;
+		r.sync = syncSection(state);
 		catchUp(a);
 		V1BackupFile.Content file = new V1BackupFile.Content(claims != null ? V1Source.file(profile, claims)
 			: V1Archive.fullSource(profile.gameRoot(), hash, r.file).withOrderIds(a.v1.orderIds()));
@@ -5603,6 +5677,7 @@ public final class V2Runtime implements AutoCloseable
 				r.choices.clear();
 				r.firstParts.clear();
 				r.then.clear();
+				r.late.clear();
 				JsonObject v1 = a.store.state().v1() == null ? new JsonObject() : a.store.state().v1();
 				r.orderIds = v1.get(V1Sync.ALIASES);
 				r.orderIdsByFile = a.v1.orderIds();
@@ -5642,6 +5717,7 @@ public final class V2Runtime implements AutoCloseable
 					noteThen(a, r, dead); // (else no upgrade read any of its orders here)
 				}
 				noteFirstParts(a, r, dead);
+				noteLate(a, r.sync, dead, r.late);
 				if (!backedUp.equals(journalEnds(a)))
 				{
 					// another client flushed its fills meanwhile: the folder goes once a backup holds all of it
@@ -5859,6 +5935,52 @@ public final class V2Runtime implements AutoCloseable
 		});
 	}
 
+	/** Trades that came too late to be matched in order, and that the player hasn't had recalculated. */
+	private static Set<String> lateTrades(LedgerSnapshot s, String hash)
+	{
+		Set<String> ids = new HashSet<>();
+		// (one of linked accounts names none of them)
+		s.getSuggestions().stream().filter(x -> Det.REMATCH.equals(x.getDetector()) && (x.getAccount() == null || hash.equals(x.getAccount())))
+			.forEach(x -> ids.addAll(x.getAnchors()));
+		return ids;
+	}
+
+	/**
+	 * {@link Rebuild#late}, with its time in {@code late}: orders with one fill, as the file has them (what else 2.0 recorded of an order is
+	 * carried over as it is).
+	 */
+	private static void noteLate(AccountRuntime a, JsonObject sync, Set<Long> dead, Map<String, Long> late) throws IOException
+	{
+		if (sync == null || !sync.has(LedgerSync.REGISTERED))
+		{
+			return;
+		}
+		Set<String> inParts = new HashSet<>();
+		a.store.loadAll(e ->
+		{
+			if (!(e.getRecord() instanceof FillRecord) || dead.contains(e.getPosition()))
+			{
+				return;
+			}
+			FillRecord f = (FillRecord) e.getRecord();
+			if (f.getSeq() > 0)
+			{
+				inParts.add(f.getTradeId());
+			}
+			else if (e.getArrivedAt() > f.getAtMax())
+			{
+				late.putIfAbsent(f.getTradeId(), e.getArrivedAt());
+			}
+		});
+		late.keySet().removeAll(inParts);
+	}
+
+	private static JsonObject syncSection(JsonObject state)
+	{
+		return state.has(LedgerSync.SECTION) && state.get(LedgerSync.SECTION).isJsonObject()
+			? state.getAsJsonObject(LedgerSync.SECTION).deepCopy() : null;
+	}
+
 	/** How far each journal month reaches: a change means something was journaled since. */
 	private static String journalEnds(AccountRuntime a) throws IOException
 	{
@@ -5913,7 +6035,7 @@ public final class V2Runtime implements AutoCloseable
 		try
 		{
 			// cleanups run on this thread too: whichever of the two is read here stays while it is
-			V1Source source = V1Archive.fullSource(profile.gameRoot(), r.hash, r.file).withOrderIds(r.orderIdsByFile);
+			V1Source source = V1Archive.fullSource(profile.gameRoot(), r.hash, r.file).withOrderIds(r.orderIdsByFile).withArrivals(r.late);
 			Migrator.Baseline base = Migrator.baselineAt(profile, source, host.gson(), r.cutover, r.then);
 			int orders = base.getResult().getOrders();
 			MigrationPreview p = r.preview;
@@ -6107,7 +6229,7 @@ public final class V2Runtime implements AutoCloseable
 			pullAgain(a);
 			if (r.hash.equals(loggedIn))
 			{
-				startPlaying(a, options.now());
+				playAtLogin(a, loggedInName, options.now());
 			}
 		});
 		log.info("rebuilt {} as {}: {} lines and {} lines of choices carried over, {} choices without effect now", r.hash, mode.wire(), facts,
@@ -6736,6 +6858,11 @@ public final class V2Runtime implements AutoCloseable
 			int orders = base.getResult().getOrders();
 			MigrationMode mode = MigrationPolicy.defaultMode(orders, MigrationPolicy.small(orders) ? null : preview(file, base));
 			convert(file, hash, as, mode, Collections.emptyMap(), OldStock.Plan.of(OldStock.Answer.LATER), base, true, claim);
+			if (!Dirs.hasState(profile.accountsDir().joinSegment(hash)))
+			{
+				// whatever the reason: "it worked" is only said of a history that is there
+				throw new IllegalStateException(withoutJson(file) + " couldn't be added, so nothing changed. Try again in a moment");
+			}
 		}
 		catch (Throwable e)
 		{

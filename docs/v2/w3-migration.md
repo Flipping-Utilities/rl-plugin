@@ -116,6 +116,8 @@ stale and refused their choices.
   upgrade"), then 2.0's facts since the cutover carried (trades, fills, movements; of an order the file
   has part of, the parts it lacks, each with its own time, arrival and number, `V2Runtime.missingParts`) and its choices put into the new journal as they were (`CarriedChoices`: decisions,
   policies; groups once they ship), with their own times, as the last of two choices counts, and the items of what they name.
+  Orders of the file that 2.0 heard of late keep that arrival once osrs.cloud has the account (sync.md, "A rebuild keeps when 2.0 heard of
+  an order"), in the wizard's numbers too; the window says how many wait for "Late trades: recalculate?".
   `LedgerEngine.carryChoices` recalculates those items once. A choice that doesn't fit the history (one about units 1.x's own
   results used, once those are kept) stays in the journal without effect, and counts again after a rebuild it does fit. The log
   has a warning for each, and the player gets their number as a notice until it is dismissed; the same ones aren't told again
@@ -159,7 +161,7 @@ All v1 files in the background, one at a time, with progress (offers converted /
 
 | history | path |
 |---|---|
-| file without an account id | waits for that account's login (journals are keyed by account hash) |
+| file without an account id | waits for that account's login (journals are keyed by account hash). When the account is open here already (it was renamed), the file is imported in front of what that login shows (`AccountRuntime.fileAtLogin`), or an open order in both counts twice |
 | under 2,000 orders | recalculated silently → the card "Your 1.x history is here", with 1.x's total next to 2.0's when they differ |
 | 2,000+ orders | dry run on a throwaway copy (`accounts/.preview`); gap under 10% → recalculated silently, like a small one; otherwise kept (hybrid) silently. "Compare with 1.x" opens the window later |
 | broken file | "X's 1.x file didn't load. The file is still there, unchanged." · Try again · Get help (copies the details); the account records from an empty history meanwhile |

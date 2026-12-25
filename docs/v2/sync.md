@@ -569,6 +569,17 @@ history, but a PC that pulled the account has only the site's latest copy, which
 the follower's replay matched the 1.x sales before the cutover against carried-in units, and showed other numbers than
 the writer.
 
+**A rebuild keeps when 2.0 heard of an order.** 1.x can save a purchase days after the upgrade (an old client still ran). It then arrives
+late, and funds no sale from before it came (records.md §7, "Late data"). The file has the order's own time, so the rebuilt history matched
+it with that sale: all-time profit on this PC wasn't that of the others, and the site had the results of whichever played last. Once the site
+has the account, the rebuild gives such an order the arrival it had (`V2Runtime.noteLate`, `V1Source.arrival`). "Late trades:
+recalculate?" (Profit, To review) puts it in order, on every PC, also one that is offline then. An account that isn't on the site gets its
+late purchases in order by the rebuild itself. "Compare with 1.x" shows the total that Apply gives, and says when late trades wait.
+On a PC that never played the account an answer counts on every PC at once like any other choice, but the site's results follow when a PC
+that plays the account logs in. An account that takes over an old 1.x file is rebuilt too: its own late purchases
+stay late, and what only that file has counts from its own time. Tests: `aLatePurchaseStaysLateAfterARebuild`,
+`aLatePurchaseStaysLateInAClaim`, `lateTradesAreRecalculatedOnEveryPc`.
+
 The other order: an account that came from the site first, then its 1.x file appears on this PC. The upgrade converts
 the file in a throwaway folder, appends the lines the journal lacks (by sync identity, derived lines left out) as this
 PC's own, links the file as a confirmed upgrade (no dual-write: 2.0 already wrote this account here), and the next

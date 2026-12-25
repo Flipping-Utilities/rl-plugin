@@ -35,14 +35,15 @@ public class MigrationCorpusTest
 	static final long CUTOVER = 1_797_000_000_000L; // 2026-12-14
 	/**
 	 * Recalculated all-time profit and missing-buy units of each corpus account (docs/v2/recalc-gap.md): 1.x recipe
-	 * flips imported on their exact buys. Before that import Novitas recalculated to 4,078,488,945 (v1 25,542,626,410).
+	 * flips imported on their exact buys. Of two recipe flips that could be made at the same moment the one with the lower id gets the
+	 * lot, and ids are made from the account's: under another account id than this test's a file can total a little more or less. Before that import Novitas recalculated to 4,078,488,945 (v1 25,542,626,410).
 	 */
 	static final Map<String, long[]> RECALC = new HashMap<>();
 
 	static
 	{
 		RECALC.put("Novitas", new long[]{29_288_833_245L, 2_625_249L});
-		RECALC.put("TakinaInoue", new long[]{1_615_119_202L, 1_064_248L});
+		RECALC.put("TakinaInoue", new long[]{1_615_117_202L, 1_064_248L});
 		RECALC.put("A big flip", new long[]{596_996_323L, 5_501_470L});
 		RECALC.put("Pak hem", new long[]{0L, 2_232_018_397L});
 	}

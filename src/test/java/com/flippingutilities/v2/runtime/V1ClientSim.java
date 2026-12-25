@@ -259,11 +259,14 @@ final class V1ClientSim
 		return true;
 	}
 
-	/** The file has the slot's offer as an open one, recorded or only as the last it saw there: 2.0 knows that somebody saw it run. */
-	boolean sawOpen(int slot)
+	/**
+	 * The file has the slot's offer as an open one, recorded or only as the last it saw there: 2.0 knows that somebody saw it run. Not
+	 * when 1.x last noted an equal one there with nothing filled, before this one was placed: it drops the second (seed 5844).
+	 */
+	boolean sawOpen(int slot, long placedAt)
 	{
 		OfferEvent last = loaded.get(loggedIn).getLastOffers().get(slot);
-		return last != null && !last.isComplete();
+		return last != null && !last.isComplete() && last.getTime().toEpochMilli() >= placedAt;
 	}
 
 	private OfferEvent event(int slot, int itemId, boolean buy, int filled, int total, long price, GrandExchangeOfferState state, long now)
