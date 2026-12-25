@@ -36,7 +36,6 @@ import java.util.concurrent.Executor;
 import javax.swing.SwingUtilities;
 import org.junit.After;
 import org.junit.Before;
-import org.junit.Ignore;
 import org.junit.Test;
 
 /**
@@ -478,7 +477,6 @@ public class FirstStartTest
 	}
 
 	/** The account has a 1.x file of its own, and the old name's keeps 1.x's figures: the total has both. */
-	@Ignore("waits for the fix of claims in the conversion: the account's own 1.x profit is missing")
 	@Test
 	public void bothHistoriesCount() throws Exception
 	{
@@ -491,6 +489,10 @@ public class FirstStartTest
 		assertTrue(own + " and " + old, own > 0 && old > 0);
 		scenes.claim("Old name", HASH, ME);
 		assertEquals(own + old, scenes.source().profit(me, Period.ALL, scenes.at).getProfit());
+		// the card is about the old one alone, and says so
+		FirstRunState.Upgrade u = scenes.source().firstRun(me).getMine().get(0);
+		assertEquals(old, u.getV1AllTime());
+		has(open(), "Old name: Old name", "Its profit", UiFormat.signedGp(old) + "  as in 1.x");
 	}
 
 	/** An alt that isn't logged in. */

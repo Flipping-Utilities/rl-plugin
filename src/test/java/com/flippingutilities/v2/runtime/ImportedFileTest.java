@@ -1,0 +1,344 @@
+package com.flippingutilities.v2.runtime;
+
+import com.flippingutilities.v2.migration.MigrationMode;
+import com.flippingutilities.v2.model.FillRecord;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
+import net.runelite.client.util.Filepath;
+import org.junit.Test;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+/**
+ * 1.x saved a file under the account's new name, and the one under its old name is still there. A login brought it in, once. It is that
+ * account's from then on: nobody is asked whose it is, and no other account gets it.
+ */
+public class ImportedFileTest extends ClaimFixture
+{
+	private static final String B = "9832";
+	private static final String FILE = NEW + ".json";
+
+	private V1ClientSim x;
+	/** What the account has with it. */
+	private Map<String, Long> all;
+
+	private Client imported() throws Exception
+	{
+		old = seed(9041, 12, A);
+		Client w = client();
+		awaitUpgraded(w, old);
+		int before = filled(w.rt, A).size();
+		x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+		x.startEmpty(NEW);
+		x.place(1333, true, 4, 9_000, 4, now.addAndGet(60_000));
+		x.logout();
+		looksAgain(w);
+		assertEquals("nobody knows whose it is yet", Collections.singletonList(FILE), offered(w));
+		login(w, A, NEW);
+		all = filled(w.rt, A);
+		assertEquals(before + 1, all.size());
+		assertIts("imported", w);
+		return w;
+	}
+
+	private void login(Client w, String hash, String name) throws Exception
+	{
+		w.rt.onLogin(hash, name, now.addAndGet(60_000));
+		await("open", () -> w.rt.upgraded(hash));
+		looksAgain(w);
+		w.rt.onLogout(hash);
+		settle();
+	}
+
+	/** It is offered to nobody, and its trades are in once. */
+	private void assertIts(String when, Client w) throws Exception
+	{
+		looksAgain(w);
+		assertEquals(when, Collections.emptyList(), offered(w));
+		assertEquals(when, all, filled(w.rt, A));
+	}
+
+	/** 1.x under that name records another trade. */
+	private void oneMore(int qty)
+	{
+		x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+		x.login(NEW);
+		V1ClientSim.Order o = x.place(1333, true, qty, 9_000, qty, now.addAndGet(60_000));
+		x.logout();
+		all.put(o.uuids.iterator().next(), (long) qty);
+	}
+
+	@Test
+	public void itIsNotOfferedAgain() throws Exception
+	{
+		Client w = imported();
+		Client other = client();
+		assertFalse(other.rt.isWriter());
+		looksAgain(other);
+		assertEquals("in a client that doesn't write", Collections.emptyList(), offered(other));
+		close(other);
+		oneMore(5);
+		assertIts("saved again: what is new comes in without a login", w);
+		close(w);
+		w = client();
+		assertIts("at the next start", w);
+		close(w);
+		oneMore(6);
+		w = client();
+		assertIts("saved again while 2.0 was closed", w);
+		login(w, A, NEW);
+		assertIts("at the next login", w);
+	}
+
+	@Test
+	public void noOtherAccountGetsIt() throws Exception
+	{
+		Client w = imported();
+		String no = "There is no history of " + NEW + " here that waits for its account";
+		assertEquals(no, refused(w.rt.claim(FILE, B)));
+		assertEquals(no, refused(w.rt.claim(FILE, A)));
+		oneMore(5);
+		assertEquals("saved since", no, refused(w.rt.claim(FILE, B)));
+		login(w, B, NEW);
+		assertEquals("one that has the name now", Collections.emptyMap(), filled(w.rt, B));
+		assertIts("since", w);
+	}
+
+	/** Somebody else has the name now, and 1.x started a file for that one. */
+	@Test
+	public void aNewHolderOfTheNameHasAFileOfItsOwn() throws Exception
+	{
+		Client w = imported();
+		Files.delete(root.resolve(FILE));
+		x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+		x.startEmpty(NEW);
+		V1ClientSim.Order o = x.place(1333, true, 7, 9_000, 7, now.addAndGet(60_000));
+		x.logout();
+		looksAgain(w);
+		assertEquals(Collections.singletonList(FILE), offered(w));
+		login(w, B, NEW);
+		assertEquals(Collections.singletonMap(o.uuids.iterator().next(), 7L), filled(w.rt, B));
+		assertIts("since", w);
+	}
+
+	@Test
+	public void aRebuildAndARestoreKeepIt() throws Exception
+	{
+		old = seed(9041, 12, A);
+		Client w = client();
+		awaitUpgraded(w, old);
+		Path before = root.resolve("before.bak"), since = root.resolve("since.bak");
+		w.rt.backupTo(A, Filepath.Unchecked.getRooted(before)).join();
+		close(w);
+		Files.delete(root.resolve(old + ".json"));
+		com.google.common.io.MoreFiles.deleteRecursively(root.resolve("accounts"), com.google.common.io.RecursiveDeleteOption.ALLOW_INSECURE);
+		w = imported();
+		w.rt.backupTo(A, Filepath.Unchecked.getRooted(since)).join();
+		assertTrue(w.rt.rebuild(A, MigrationMode.RECALC, null, null).join());
+		assertIts("rebuilt", w);
+		oneMore(5);
+		assertIts("rebuilt, and saved again", w);
+		w.rt.restoreFrom(A, Filepath.Unchecked.getRooted(since)).join();
+		assertIts("a backup with it, from before it was saved again", w);
+		w.rt.restoreFrom(A, Filepath.Unchecked.getRooted(before)).join();
+		assertIts("a backup from before it", w);
+		close(w);
+		w = client();
+		assertIts("and a restart", w);
+		login(w, A, NEW);
+		assertIts("and a login", w);
+	}
+
+	/** The backup is from before the import. Whose a file of that name is now is told by the file, not by its name. */
+	@Test
+	public void aRestoreTakesNobodyElsesFile() throws Exception
+	{
+		for (String how : new String[]{"theirs comes later", "theirs is there", "its own comes back"})
+		{
+			old = seed(9041, 12, A);
+			Client w = client();
+			awaitUpgraded(w, old);
+			Map<String, Long> first = filled(w.rt, A);
+			Path before = root.resolve("before.bak");
+			w.rt.backupTo(A, Filepath.Unchecked.getRooted(before)).join();
+			trade(true, 4);
+			login(w, A, NEW);
+			assertEquals(how, first.size() + 1, filled(w.rt, A).size());
+			byte[] saved = Files.readAllBytes(root.resolve(FILE));
+			Files.delete(root.resolve(FILE));
+			String theirs = how.equals("theirs is there") ? trade(true, 7) : null;
+			w.rt.restoreFrom(A, Filepath.Unchecked.getRooted(before)).join();
+			looksAgain(w);
+			assertEquals(how, first, filled(w.rt, A));
+			close(w);
+			w = client();
+			if (how.startsWith("its own"))
+			{
+				Files.write(root.resolve(FILE), saved);
+				v1MayChange(root.resolve(FILE));
+				looksAgain(w);
+				assertEquals(how, Collections.emptyList(), offered(w));
+				assertEquals(how, first.size() + 1, filled(w.rt, A).size());
+			}
+			else
+			{
+				theirs = theirs == null ? trade(true, 7) : theirs;
+				looksAgain(w);
+				assertEquals(how, Collections.singletonList(FILE), offered(w));
+				login(w, B, NEW);
+				String more = trade(false, 5);
+				looksAgain(w);
+				Map<String, Long> of = new HashMap<>();
+				of.put(theirs, 7L);
+				of.put(more, 5L);
+				assertEquals(how, of, filled(w.rt, B));
+				assertEquals(how, first, filled(w.rt, A));
+			}
+			again();
+		}
+	}
+
+	/** 1.x clients that write whose a file is: it goes to that account, whoever had one of this name. */
+	@Test
+	public void theFileSaysItIsAnothers() throws Exception
+	{
+		for (boolean known : new boolean[]{false, true})
+		{
+			Client w = imported();
+			if (known)
+			{
+				String b = seed(9042, 12, B);
+				looksAgain(w);
+				awaitUpgraded(w, b);
+			}
+			Files.delete(root.resolve(FILE));
+			String theirs = trade(true, 7);
+			JsonObject o = new JsonParser().parse(new String(Files.readAllBytes(root.resolve(FILE)), StandardCharsets.UTF_8)).getAsJsonObject();
+			o.addProperty("accountId", B);
+			Files.write(root.resolve(FILE), o.toString().getBytes(StandardCharsets.UTF_8));
+			v1MayChange(root.resolve(FILE));
+			looksAgain(w);
+			await("it is theirs", () -> w.rt.upgraded(B));
+			assertIts("known " + known, w);
+			assertEquals("known " + known, 7L, (long) filled(w.rt, B).getOrDefault(theirs, 0L));
+			again();
+		}
+	}
+
+	/** The file had nothing but an open order when it was imported. The released 1.x gives the order another id at each save. */
+	@Test
+	public void theOneOrderItHadGoesOn() throws Exception
+	{
+		for (String then : new String[]{"goes on", "is finished", "is cancelled", "is finished, and another", "is finished, no start"})
+		{
+			old = seed(9041, 12, A);
+			Client w = client();
+			awaitUpgraded(w, old);
+			x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+			x.startEmpty(NEW);
+			V1ClientSim.Order o = then.endsWith("no start") ? x.found(0, ITEM, true, 10, 9_000, 1) : x.place(ITEM, true, 10, 9_000, 1, now.addAndGet(60_000));
+			x.snapshot(o, 3, now.addAndGet(60_000));
+			x.logout();
+			login(w, A, NEW);
+			assertEquals(then, 4, units(w, A));
+			x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+			x.login(NEW);
+			V1ClientSim.Order on = new V1ClientSim.Order(NEW, 0, ITEM, true, 10, 9_000, o.started);
+			on.filled = 4;
+			x.snapshot(on, then.startsWith("is finished") ? 6 : 2, then.equals("is cancelled"), now.addAndGet(60_000));
+			if (then.endsWith("another"))
+			{
+				x.place(ITEM, true, 5, 9_000, 5, now.addAndGet(60_000));
+			}
+			x.logout();
+			looksAgain(w);
+			assertEquals(then, Collections.emptyList(), offered(w));
+			assertEquals(then, "There is no history of " + NEW + " here that waits for its account", refused(w.rt.claim(FILE, B)));
+			assertEquals(then, then.endsWith("another") ? 15 : then.startsWith("is finished") ? 10 : 6, units(w, A));
+			again();
+		}
+	}
+
+	private static final int ITEM = 7_001;
+
+	private long units(Client w, String hash)
+	{
+		Map<String, Long> out = new HashMap<>();
+		w.rt.read(() ->
+		{
+			w.rt.profile().account(hash).loadItem(ITEM, e ->
+			{
+				if (e.getRecord() instanceof FillRecord)
+				{
+					out.put(((FillRecord) e.getRecord()).ref(), ((FillRecord) e.getRecord()).getQty());
+				}
+			});
+			return null;
+		}).join();
+		return out.values().stream().mapToLong(q -> q).sum();
+	}
+
+	/** 1.x under that name records a trade, in a file it starts or in the one there is. Its id. */
+	private String trade(boolean anew, int qty)
+	{
+		x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+		if (anew)
+		{
+			x.startEmpty(NEW);
+		}
+		else
+		{
+			x.login(NEW);
+		}
+		V1ClientSim.Order o = x.place(ITEM, true, qty, 9_000, qty, now.addAndGet(60_000));
+		x.logout();
+		return o.uuids.iterator().next();
+	}
+
+	/** Nothing is made of it once the account is deleted; it comes back with the account. */
+	@Test
+	public void theAccountIsDeleted() throws Exception
+	{
+		Client w = imported();
+		String key = w.rt.deleteAccount(A, false).join();
+		looksAgain(w);
+		assertEquals(Collections.emptyList(), offered(w));
+		close(w);
+		w = client();
+		looksAgain(w);
+		assertEquals("at the next start", Collections.emptyList(), offered(w));
+		w.rt.bringBack(key).join();
+		assertIts("back", w);
+		oneMore(5);
+		assertIts("back, and saved again", w);
+	}
+
+	/** account.json is from before the import (its backup copy was read): the file waits for a login once more, and is in once. */
+	@Test
+	public void theNoteIsLost() throws Exception
+	{
+		Client w = imported();
+		close(w);
+		for (String name : new String[]{"account.json", "account.json.bak"})
+		{
+			Path f = root.resolve("accounts").resolve(A).resolve(name);
+			JsonObject o = new JsonParser().parse(new String(Files.readAllBytes(f), StandardCharsets.UTF_8)).getAsJsonObject();
+			o.remove("imports");
+			Files.write(f, o.toString().getBytes(StandardCharsets.UTF_8));
+		}
+		w = client();
+		looksAgain(w);
+		assertEquals(Collections.singletonList(FILE), offered(w));
+		login(w, A, NEW);
+		assertIts("in again", w);
+		close(w);
+		assertIts("and a restart", client());
+	}
+}

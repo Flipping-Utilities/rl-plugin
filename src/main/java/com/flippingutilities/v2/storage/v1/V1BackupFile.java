@@ -6,7 +6,11 @@ import com.flippingutilities.v2.storage.export.RollingBackups;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.function.BooleanSupplier;
 import lombok.Value;
 import lombok.extern.slf4j.Slf4j;
@@ -153,18 +157,23 @@ public final class V1BackupFile
 		/** An unreadable file throws. */
 		public Content(V1Source file) throws IOException
 		{
-			try (InputStream in = file.open())
+			V1Reader.Summary last = null;
+			for (V1Source f : file.files())
 			{
-				summary = V1Reader.read(in, (itemId, name, by, offers) ->
+				try (InputStream in = f.open())
 				{
-					for (V1Offer o : offers)
+					last = V1Reader.read(in, (itemId, name, by, offers) ->
 					{
-						file.rename(o);
-						known.put(LongIntMap.hash(V1Mapping.tradeId(o, itemId)), 1);
-						known.put(content(itemId, o.buy, o.time, o.filled, o.price), 1);
-					}
-				});
+						for (V1Offer o : offers)
+						{
+							f.rename(o);
+							known.put(LongIntMap.hash(V1Mapping.tradeId(o, itemId)), 1);
+							known.put(content(itemId, o.buy, o.time, o.filled, o.price), 1);
+						}
+					});
+				}
 			}
+			summary = last;
 		}
 
 		public boolean has(String tradeId)
@@ -198,6 +207,35 @@ public final class V1BackupFile
 			throw new IOException(b.getFile().getFileName() + " can't be read", e);
 		}
 		return any[0] || V1OpenOrders.share(a, b);
+	}
+
+	/** Offers of {@code file} the other file has under another id: the id here, the id there. */
+	static Map<String, String> sameOrders(V1Source file, V1Source other) throws IOException
+	{
+		Map<Long, String> there = new HashMap<>();
+		Set<String> ids = new HashSet<>();
+		try (InputStream in = other.open())
+		{
+			V1Reader.read(in, (itemId, name, by, offers) -> offers.forEach(o ->
+			{
+				ids.add(V1Mapping.tradeId(o, itemId));
+				there.put(content(itemId, o.buy, o.time, o.filled, o.price), V1Mapping.tradeId(o, itemId));
+			}));
+		}
+		Map<String, String> out = new HashMap<>();
+		try (InputStream in = file.open())
+		{
+			V1Reader.read(in, (itemId, name, by, offers) -> offers.forEach(o ->
+			{
+				String id = V1Mapping.tradeId(o, itemId);
+				String same = o.time == null || o.filled <= 0 || ids.contains(id) ? null : there.get(content(itemId, o.buy, o.time, o.filled, o.price));
+				if (same != null)
+				{
+					out.put(id, same);
+				}
+			}));
+		}
+		return out;
 	}
 
 	/** @throws IOException when one of the two can't be read */
@@ -241,7 +279,7 @@ public final class V1BackupFile
 	}
 
 	/** The same order under another id: versions from before ids gave one at each load. */
-	private static long content(int itemId, boolean buy, Long time, long filled, long price)
+	static long content(int itemId, boolean buy, Long time, long filled, long price)
 	{
 		return LongIntMap.hash("order|" + itemId + "|" + buy + "|" + time + "|" + filled + "|" + price);
 	}

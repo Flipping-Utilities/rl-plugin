@@ -112,12 +112,14 @@ stale and refused their choices.
   frozen file (`V2Runtime.review`, status `REVIEW`); Apply calls `rebuild(hash, mode, carry, oldStock)`, which replaces
   1.x-era Redo: a backup, the folder moved aside (`<hash>.rebuild-<ms>`, gone once the rebuild finished and that backup
   read back in full: storage.md, "Copies 2.0 removes"), the file converted again
-  with the original cutover, then 2.0's facts since the cutover carried (trades, fills, movements; of an order the file
+  with the original cutover (1.x's results are those of that moment, whatever the file got since: sync.md, "What 1.x did after the
+  upgrade"), then 2.0's facts since the cutover carried (trades, fills, movements; of an order the file
   has part of, the parts it lacks, each with its own time, arrival and number, `V2Runtime.missingParts`) and its choices put into the new journal as they were (`CarriedChoices`: decisions,
   policies; groups once they ship), with their own times, as the last of two choices counts, and the items of what they name.
+  Orders of the file that 2.0 heard of late keep that arrival once osrs.cloud has the account (sync.md, "A rebuild keeps when 2.0 heard of
+  an order"), in the wizard's numbers too; the window says how many wait for "Late trades: recalculate?".
   `LedgerEngine.carryChoices` recalculates those items once. A choice that doesn't fit the history (one about units 1.x's own
-  results used, once those are kept; or about a part of an order that 1.x saved since, as the file has the first units of an
-  order as one fill) stays in the journal without effect, and counts again after a rebuild it does fit. The log
+  results used, once those are kept) stays in the journal without effect, and counts again after a rebuild it does fit. The log
   has a warning for each, and the player gets their number as a notice until it is dismissed; the same ones aren't told again
   (`choicesLostAre`). An error other than that, such as a full disk, stops the rebuild and puts the old history back.
   What the upgrade decided by itself (1.x's recipes, ticked units) is made again from the file, unless the player changed it
@@ -159,7 +161,7 @@ All v1 files in the background, one at a time, with progress (offers converted /
 
 | history | path |
 |---|---|
-| file without an account id | waits for that account's login (journals are keyed by account hash) |
+| file without an account id | waits for that account's login (journals are keyed by account hash). When the account is open here already (it was renamed), the file is imported in front of what that login shows (`AccountRuntime.fileAtLogin`), or an open order in both counts twice |
 | under 2,000 orders | recalculated silently → the card "Your 1.x history is here", with 1.x's total next to 2.0's when they differ |
 | 2,000+ orders | dry run on a throwaway copy (`accounts/.preview`); gap under 10% → recalculated silently, like a small one; otherwise kept (hybrid) silently. "Compare with 1.x" opens the window later |
 | broken file | "X's 1.x file didn't load. The file is still there, unchanged." · Try again · Get help (copies the details); the account records from an empty history meanwhile |
@@ -170,7 +172,8 @@ total and a mark on the one that counts now; 1.x next to 2.0 (All time, Last 90 
 difference); the biggest differences; and, when the past isn't recalculated, "Which of these do you still have?" with nothing
 ticked (untouched items go to To review, From before 2.0). "Leave it as it is" and closing the window change nothing
 (`V2Runtime.cancelReview`, also while the numbers are still being computed); Apply rebuilds the account (see "Review and
-rebuild" above). Offers that arrive during a conversion or rebuild wait in `.pending`.
+rebuild" above). For an account osrs.cloud has, the window shows only the way that counts now and that osrs.cloud keeps it
+(`MigrationStatus.onSite`, set when the window's figures are published and sync runs); only the old stock can be answered. Offers that arrive during a conversion or rebuild wait in `.pending`.
 
 **Old stock at upgrade time** (W4, `OldStock`): with "The 2.0 way" chosen, the window has one optional row
 when at least 10 items were bought over a year ago and never sold (by the recalculation). The row is "Bought over a year
@@ -298,9 +301,23 @@ file waits. `V2Runtime.claimable()` lists such files (name, offers, first year a
 read). Files that belong to another account, `accountwide.json`, backups and "(earlier)" files are never in it.
 
 - **`claim(file, hash[, name])`** gives the file to an account. It needn't be logged in, nor known on this computer. The file
-  becomes its original and the normal rebuild runs, in the recommended mode. Everything the account has stays: 2.0's trades,
-  those of a file 1.x started under the new name, those the site sent. An account that has a history from 1.x already and
-  took one over refuses a second one.
+  becomes its original and the normal rebuild runs. Everything the account has stays: 2.0's trades, those of a file 1.x started
+  under the new name, those the site sent. An account that took one over refuses a second one.
+- **The figures** in `MigrationStatus` (`v1AllTime`, `v2AllTime`) stay those of the file it took over, alone; `both` has the two files'
+  together (`migration.both`).
+- **The way the past counts** stays when osrs.cloud has the account, and when the user picked it (`migration.auto` is false).
+  Otherwise the recommended one is taken, by the figures of both files together.
+- **Both files count.** The account's own file is 1.x's history too: as 1.x showed it, the past is what 1.x made of the one file plus
+  what it made of the other, up to the account's upgrade. That is so after every rebuild, so a compressed copy of the own file is kept
+  at the claim (`own`), and `Claims.history` reads both. 1.x goes on in the file itself; what it adds is imported as ever.
+  - An offer that is in both files counts once (the player copied the file to the new name, or the order ran during the rename): by its
+    id, or by what it holds when old versions wrote none. An item with such an offer has one list then, the own file's offers first, and
+    1.x's result of it is that of the list. Every other item is the sum of its two lists. A recipe flip in both counts once.
+  - What an upgrade made of the own file keeps its ids. The old stock of the other file is closed by records of its own.
+  - When the own file was deleted before the claim, the copy 2.0 made of it at the upgrade is used. Without one that can be read,
+    1.x's results can't be made again: for an account that shows them the claim is refused, before anything changed, and says where
+    the file has to be put back; one that is recalculated stays so (counted as 1.x showed it later, it has the
+    results of the old file only). An account osrs.cloud has gets them back from there.
 - **Its file.** An account without a 1.x file gets this one, renamed to the account's name when no other file has it. An account
   with a file of its own keeps it: a compressed copy of the claimed one stands in (`.1x/`), as if 1.x had started its file since,
   and the claimed file stays where it is. While the claim stands, an offer the user removes in 1.x isn't asked about then: what the
@@ -327,8 +344,8 @@ read). Files that belong to another account, `accountwide.json`, backups and "(e
   have had the name first and nothing in the file tells: it is last in their list and says whose name it is. For a damaged file the
   question says which backup to rename first. While a history is added, the page and the Trade tab say so.
 - **Taking a claim back** comes in a change of its own. Everything it needs is kept from the first claim on, and goes along when the
-  account is deleted: the claim in `account.json` (`claim`: `file`, `at`, `original`, `was`, `copy`), the folder from before (`was`), the
-  backup `before-claim`, and the file byte for byte as it was (`original`: `.1x/claimed-<hash>-<ms>.json.gz`). That copy gets its name
+  account is deleted: the claim in `account.json` (`claim`: `file`, `at`, `original`, `was`, `copy`, `own`, `recalculated`), the folder from before
+  (`was`), the backup `before-claim`, and the file byte for byte as it was (`original`: `.1x/claimed-<hash>-<ms>.json.gz`). That copy gets its name
   right before the claim is saved. A crash in between leaves one nothing names, which does no harm.
 - **By hand**, for support, with RuneLite closed on every PC (`ClaimTest.putBackByHand`): move `accounts/<hash>` out of the way, rename
   `accounts/<hash>.before-claim-<ms>` to `<hash>`, delete `accounts/.1x/<hash>.json.gz`, and give the 1.x file its old name back if it

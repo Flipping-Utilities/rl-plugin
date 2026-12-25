@@ -1,5 +1,6 @@
 package com.flippingutilities.v2.migration;
 
+import com.flippingutilities.v2.ledger.StoredRecord;
 import com.flippingutilities.v2.model.AccountRecord;
 import com.flippingutilities.v2.model.DecisionOp;
 import com.flippingutilities.v2.model.DecisionRecord;
@@ -21,6 +22,7 @@ import com.flippingutilities.v2.storage.JournalBuilder;
 import com.flippingutilities.v2.storage.v1.ConversionReport;
 import com.flippingutilities.v2.storage.v1.V1Converter;
 import com.flippingutilities.v2.storage.v1.V1Mapping;
+import com.flippingutilities.v2.storage.v1.V1Source;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -54,6 +56,8 @@ import lombok.extern.slf4j.Slf4j;
 public final class MigrationBuild implements V1Converter.Extra
 {
 	public static final String WHY_OLDER = "older-than-2.0";
+	/** What made the old stock's records of an upgrade that starts at zero: another PC knows the choice by it. */
+	public static final String STARTS_AT_ZERO = "fresh@1";
 
 	/** What the user carries into 2.0 for one item. */
 	public static final class CarryIn
@@ -103,11 +107,18 @@ public final class MigrationBuild implements V1Converter.Extra
 		final long spent;
 		final long atMin;
 		final long atMax;
+		final int seq;
+		final long arrival;
+		/** Of a file the account took over: its own one hasn't got it, or less of it. */
+		final boolean claimed;
 		/** Units [from, to) already used by a legacy leg or carried in, as a sorted list of ranges. */
 		final List<long[]> used = new ArrayList<>();
 
-		Fill(FillRecord f)
+		Fill(FillRecord f, long arrival, boolean claimed)
 		{
+			seq = f.getSeq();
+			this.arrival = arrival;
+			this.claimed = claimed;
 			tradeId = f.getTradeId();
 			itemId = f.getItemId();
 			buy = f.isBuy();
@@ -181,8 +192,14 @@ public final class MigrationBuild implements V1Converter.Extra
 	private final List<LedgerRecord> emitted = new ArrayList<>();
 	private final Summary summary = new Summary();
 	private String account;
+	private Map<String, Then> then = Collections.emptyMap();
+	/** Those of them a recipe flip has more units of than it had then: all of its fills are converted, as osrs.cloud has them. */
+	private final java.util.Set<String> whole = new java.util.HashSet<>();
+	/** The later fills of those. */
+	private final Map<String, List<Fill>> laterFills = new HashMap<>();
 	private java.util.function.LongConsumer progress;
 	private long tradesSeen;
+	private boolean claimed;
 
 	/** Told the number of v1 orders converted so far, every 500 (the upgrade's progress line). */
 	public void setProgress(java.util.function.LongConsumer progress)
@@ -190,6 +207,69 @@ public final class MigrationBuild implements V1Converter.Extra
 		this.progress = progress;
 	}
 
+	/** An order of the file that went on after the upgrade, as the upgrade read it: 1.x keeps only its last snapshot. */
+	@lombok.Value
+	public static class Then
+	{
+		/** One that is older than the upgrade, but that 1.x only saved afterwards: what 1.x had shown doesn't change by it. */
+		public static final Then NOT_YET = new Then(null, null, Collections.emptyList());
+
+		/** Null: {@link #NOT_YET}. */
+		TradeRecord trade;
+		/** Null when nothing had filled. */
+		FillRecord fill;
+		/** What came since: its later fills by number, then its last trade. */
+		List<StoredRecord> since;
+	}
+
+	/** @param then by offer id; what came after it is carried over by the rebuild, like all 2.0 recorded since */
+	void setThen(Map<String, Then> then)
+	{
+		this.then = then;
+		if (mode == MigrationMode.RECALC)
+		{
+			// every recipe flip of the file becomes one here, also those made since
+			this.then = new HashMap<>(then);
+			then.forEach((id, t) ->
+			{
+				long used = baseline.getConsumed().getOrDefault(id, 0L);
+				long units = t.getFill() == null ? 0 : t.getFill().getQty();
+				if (used <= units)
+				{
+					return;
+				}
+				whole.add(id);
+				for (StoredRecord s : t.getSince())
+				{
+					units += s.getRecord() instanceof FillRecord ? ((FillRecord) s.getRecord()).getQty() : 0;
+				}
+				if (used > units)
+				{
+					this.then.remove(id); // (the file knows of more: the whole order as it has it)
+				}
+			});
+		}
+	}
+
+	@Override
+	public List<StoredRecord> since(String id)
+	{
+		return then.containsKey(id) && whole.contains(id) ? then.get(id).getSince() : Collections.emptyList();
+	}
+
+	@Override
+	public TradeRecord tradeThen(String id)
+	{
+		return then.containsKey(id) ? then.get(id).getTrade() : null;
+	}
+
+	@Override
+	public FillRecord fillThen(String id)
+	{
+		return then.get(id).getFill();
+	}
+
+	/** @param baseline the file's numbers at the cutover; recalculated, all of them */
 	public MigrationBuild(MigrationMode mode, V1Baseline.Result baseline, long cutover, Map<Integer, CarryIn> carryIn)
 	{
 		this.mode = mode;
@@ -210,7 +290,7 @@ public final class MigrationBuild implements V1Converter.Extra
 	}
 
 	@Override
-	public void fact(LedgerRecord record)
+	public void fact(LedgerRecord record, long arrival)
 	{
 		if (record instanceof TradeRecord)
 		{
@@ -225,9 +305,19 @@ public final class MigrationBuild implements V1Converter.Extra
 			FillRecord f = (FillRecord) record;
 			if (f.getSeq() == 0)
 			{
-				fills.put(f.getTradeId(), new Fill(f));
+				fills.put(f.getTradeId(), new Fill(f, arrival, claimed));
+			}
+			else
+			{
+				laterFills.computeIfAbsent(f.getTradeId(), k -> new ArrayList<>()).add(new Fill(f, arrival, claimed));
 			}
 		}
+	}
+
+	@Override
+	public void of(V1Source file)
+	{
+		claimed = file.getOwn() != null;
 	}
 
 	/**
@@ -507,11 +597,10 @@ public final class MigrationBuild implements V1Converter.Extra
 	private void legacyRecipes(JournalBuilder builder) throws IOException
 	{
 		V1Baseline.ConsumptionCursor cursor = new V1Baseline.ConsumptionCursor();
-		int n = 0;
 		for (V1Baseline.RecipeSlice r : baseline.getRecipes())
 		{
 			TransactionRecord.TransactionRecordBuilder x = TransactionRecord.builder()
-				.id(id("lr", r.getTime() + "|" + (n++))).account(account).type(TxKind.RECIPE).method(Method.LEGACY)
+				.id(id("lr", r.getTime() + "|" + r.getIndex())).account(account).type(TxKind.RECIPE).method(Method.LEGACY)
 				.provenance("legacy@1").profit(r.getProfit()).tax(Math.max(0, r.getTax())).closedAt(r.getTime())
 				.createdAt(cutover);
 			long cost = r.getCoinCost();
@@ -604,13 +693,20 @@ public final class MigrationBuild implements V1Converter.Extra
 				summary.carried.put(e.getKey(), got);
 			}
 		}
-		// the rest of every buy before the cutover: closed, profit 0
+		// the rest of every buy before the cutover: closed, profit 0. Each file's by itself: the site can have the own one's already
+		close(builder, false);
+		close(builder, true);
+	}
+
+	private void close(JournalBuilder builder, boolean claimed) throws IOException
+	{
 		Map<Integer, List<Leg>> byItem = new TreeMap<>();
 		Map<Integer, long[]> costs = new HashMap<>();
 		for (Fill f : fills.values())
 		{
 			TradeRecord t = trades.get(f.tradeId);
-			if (!f.buy || t == null || t.isExcluded() || t.isDeleted() || f.atMin >= cutover)
+			if (!f.buy || f.claimed != claimed || t == null || t.isExcluded() || t.isDeleted() || f.atMin >= cutover
+				|| then.get(f.tradeId) == Then.NOT_YET && !f.claimed) // (2.0 has had that open since it came)
 			{
 				continue;
 			}
@@ -637,8 +733,8 @@ public final class MigrationBuild implements V1Converter.Extra
 					cost += fills.get(Refs.id(l.getRef())).valueOf(l.getFrom(), l.getTo());
 				}
 				TransactionRecord.TransactionRecordBuilder x = TransactionRecord.builder()
-					.id(id("lc", e.getKey() + "|" + part)).account(account).type(TxKind.WRITEOFF).method(Method.LEGACY)
-					.provenance("legacy@1").writeoffMode(WriteoffMode.CLOSE).reason(WHY_OLDER).cost(cost).proceeds(0L)
+					.id(id("lc", e.getKey() + "|" + part + (claimed ? "|claimed" : ""))).account(account).type(TxKind.WRITEOFF).method(Method.LEGACY)
+					.provenance(mode == MigrationMode.FRESH ? STARTS_AT_ZERO : "legacy@1").writeoffMode(WriteoffMode.CLOSE).reason(WHY_OLDER).cost(cost).proceeds(0L)
 					.profit(0L).openedAt(Math.min(c[2], cutover)).closedAt(cutover).createdAt(cutover);
 				for (Leg l : chunk)
 				{
@@ -647,7 +743,7 @@ public final class MigrationBuild implements V1Converter.Extra
 				summary.closes++;
 				add(builder, x.build(), cutover, null);
 			}
-			summary.olderThan2.put(e.getKey(), new long[]{c[0], c[1]});
+			summary.olderThan2.merge(e.getKey(), new long[]{c[0], c[1]}, (a, b) -> new long[]{a[0] + b[0], a[1] + b[1]});
 		}
 	}
 
@@ -659,16 +755,62 @@ public final class MigrationBuild implements V1Converter.Extra
 		final int itemId;
 		/** Trade id of the buy, null when v1's offer isn't a usable converted buy. */
 		final String tradeId;
+		/** Which of its fills. */
+		final int seq;
 		final long units;
-		final long atMax;
+		final long arrival;
 
-		Lot(int itemId, String tradeId, long units, long atMax)
+		Lot(int itemId, String tradeId, int seq, long units, long arrival)
 		{
 			this.itemId = itemId;
 			this.tradeId = tradeId;
+			this.seq = seq;
 			this.units = units;
-			this.atMax = atMax;
+			this.arrival = arrival;
 		}
+	}
+
+	/** Units [from, to) of an order, by the fills they are in. */
+	private static final class Piece
+	{
+		final Fill fill;
+		/** Of that fill. */
+		final long from;
+		final long to;
+
+		Piece(Fill fill, long from, long to)
+		{
+			this.fill = fill;
+			this.from = from;
+			this.to = to;
+		}
+	}
+
+	/** An order has one fill, but for one that ran at the upgrade and went on. What is more than the order has stays with the last fill. */
+	private List<Piece> pieces(Fill first, V1Baseline.Part placed)
+	{
+		List<Fill> all = new ArrayList<>();
+		all.add(first);
+		all.addAll(laterFills.getOrDefault(first.tradeId, Collections.emptyList()));
+		List<Piece> out = new ArrayList<>();
+		long at = 0;
+		for (int i = 0; i < all.size(); i++)
+		{
+			Fill f = all.get(i);
+			long from = Math.max(placed.getFrom(), at);
+			long to = i == all.size() - 1 ? placed.getTo() : Math.min(placed.getTo(), at + f.qty);
+			if (from < to)
+			{
+				out.add(new Piece(f, from - at, to - at));
+			}
+			at += f.qty;
+		}
+		return out;
+	}
+
+	private long unitsOf(Fill first)
+	{
+		return first.qty + laterFills.getOrDefault(first.tradeId, Collections.emptyList()).stream().mapToLong(f -> f.qty).sum();
 	}
 
 	/** One sold part of a v1 recipe flip. */
@@ -676,18 +818,22 @@ public final class MigrationBuild implements V1Converter.Extra
 	{
 		final int itemId;
 		final V1Baseline.Part part;
-		final Fill fill;
+		/** The units of it that are in one fill: all of them, but for an order of several ({@link #pieces}). */
+		final Piece piece;
+		/** What tells its decision from the flip's others. */
+		final String key;
 
-		Out(int itemId, V1Baseline.Part part, Fill fill)
+		Out(int itemId, V1Baseline.Part part, Piece piece, boolean only)
 		{
 			this.itemId = itemId;
 			this.part = part;
-			this.fill = fill;
+			this.piece = piece;
+			key = part.getUuid() + "|" + (only ? String.valueOf(part.getFrom()) : piece.from + "|" + piece.fill.seq);
 		}
 
 		long units()
 		{
-			return part.getTo() - part.getFrom();
+			return piece.to - piece.from;
 		}
 	}
 
@@ -706,10 +852,9 @@ public final class MigrationBuild implements V1Converter.Extra
 	private void recipeDecisions(JournalBuilder builder, long now) throws IOException
 	{
 		V1Baseline.ConsumptionCursor cursor = new V1Baseline.ConsumptionCursor();
-		int n = 0;
 		for (V1Baseline.RecipeSlice r : baseline.getRecipes())
 		{
-			n++;
+			int n = r.getIndex() + 1;
 			// ingredients: the flip's bought parts, in v1's order (placed like the header, so units never overlap)
 			Map<Integer, List<Lot>> lots = new LinkedHashMap<>();
 			for (Map.Entry<Integer, List<V1Baseline.Part>> e : r.getInputs().entrySet())
@@ -724,11 +869,16 @@ public final class MigrationBuild implements V1Converter.Extra
 					}
 					Fill f = fillOf(p.getUuid());
 					boolean usable = f != null && f.buy && f.itemId == e.getKey();
-					lots.computeIfAbsent(e.getKey(), k -> new ArrayList<>()).add(usable
-						? new Lot(e.getKey(), f.tradeId, units, f.atMax) : new Lot(e.getKey(), null, units, Long.MIN_VALUE));
+					List<Lot> of = lots.computeIfAbsent(e.getKey(), k -> new ArrayList<>());
 					if (!usable)
 					{
+						of.add(new Lot(e.getKey(), null, 0, units, Long.MIN_VALUE));
 						summary.recipeFifoUnits += units;
+						continue;
+					}
+					for (Piece q : pieces(f, placed))
+					{
+						of.add(new Lot(e.getKey(), f.tradeId, q.fill.seq, q.to - q.from, q.fill.arrival));
 					}
 				}
 			}
@@ -742,12 +892,13 @@ public final class MigrationBuild implements V1Converter.Extra
 					V1Baseline.Part placed = cursor.place(p);
 					long units = placed.getTo() - placed.getFrom();
 					Fill f = fillOf(p.getUuid());
-					if (f == null || f.buy || f.itemId != e.getKey() || placed.getTo() > f.qty || units <= 0)
+					if (f == null || f.buy || f.itemId != e.getKey() || placed.getTo() > unitsOf(f) || units <= 0)
 					{
 						summary.recipeOutputsDropped++;
 						continue;
 					}
-					outs.add(new Out(e.getKey(), placed, f));
+					List<Piece> in = pieces(f, placed);
+					in.forEach(q -> outs.add(new Out(e.getKey(), placed, q, in.size() == 1)));
 					total += units;
 				}
 			}
@@ -782,8 +933,8 @@ public final class MigrationBuild implements V1Converter.Extra
 							mine.put(e.getKey(), slice);
 						}
 					}
-					long oc = floorShare(r.getCoinCost(), at, total) - floorShare(r.getCoinCost(), from, total);
-					if (decision(builder, id("rd", n + "|" + o.part.getUuid() + "|" + o.part.getFrom()), o, mine, oc,
+					long oc = share(r.getCoinCost(), from, at, total);
+					if (decision(builder, id("rd", n + "|" + o.key), o, mine, oc,
 						Collections.emptyList(), 0, now))
 					{
 						made++;
@@ -815,7 +966,7 @@ public final class MigrationBuild implements V1Converter.Extra
 			long y = Math.min(b, at + l.units);
 			if (x < y)
 			{
-				out.add(new Lot(l.itemId, l.tradeId, y - x, l.atMax));
+				out.add(new Lot(l.itemId, l.tradeId, l.seq, y - x, l.arrival));
 			}
 			at += l.units;
 		}
@@ -825,7 +976,7 @@ public final class MigrationBuild implements V1Converter.Extra
 	/**
 	 * A flip that made several items: one decision on its main sale (the part v1 sold for most), every other item sold
 	 * a co-product of its own weighted by its v1 proceeds; the engine matches their sales (a craft lot of that item,
-	 * available from the ingredients' time).
+	 * available from the ingredients' time). A main sale that filled in several parts has one for each, with its share.
 	 */
 	private int coProductDecision(JournalBuilder builder, int n, V1Baseline.RecipeSlice r, Map<Integer, List<Lot>> lots,
 		List<Out> outs, long now) throws IOException
@@ -834,19 +985,20 @@ public final class MigrationBuild implements V1Converter.Extra
 		long best = -1;
 		for (Out o : outs)
 		{
-			long v = o.units() * o.part.getPreTaxPrice();
+			long v = (o.part.getTo() - o.part.getFrom()) * o.part.getPreTaxPrice();
 			if (v > best)
 			{
 				best = v;
 				main = o;
 			}
 		}
-		String id = id("rd", n + "|" + main.part.getUuid() + "|" + main.part.getFrom());
+		List<Out> mains = new ArrayList<>();
 		Map<Integer, long[]> co = new LinkedHashMap<>();
 		for (Out o : outs)
 		{
-			if (o == main)
+			if (o.part == main.part)
 			{
+				mains.add(o);
 				continue;
 			}
 			if (o.itemId == main.itemId)
@@ -859,15 +1011,37 @@ public final class MigrationBuild implements V1Converter.Extra
 			c[0] += o.units();
 			c[1] += o.units() * o.part.getPreTaxPrice();
 		}
-		List<RecipeNode.CoProduct> coProducts = new ArrayList<>();
-		int k = 0;
-		for (Map.Entry<Integer, long[]> e : co.entrySet())
+		long total = main.part.getTo() - main.part.getFrom();
+		long at = 0;
+		int made = 0;
+		for (Out o : mains)
 		{
-			coProducts.add(new RecipeNode.CoProduct(e.getKey(), e.getValue()[0], "m:" + id + ".co" + k++,
-				Math.max(1, Math.min(RecipeNode.MAX_WEIGHT, e.getValue()[1]))));
+			long from = at;
+			at += o.units();
+			long to = at;
+			String id = id("rd", n + "|" + o.key);
+			List<RecipeNode.CoProduct> coProducts = new ArrayList<>();
+			int k = 0;
+			for (Map.Entry<Integer, long[]> e : co.entrySet())
+			{
+				long units = share(e.getValue()[0], from, to, total);
+				if (units > 0)
+				{
+					coProducts.add(new RecipeNode.CoProduct(e.getKey(), units, "m:" + id + ".co" + k++,
+						Math.max(1, Math.min(RecipeNode.MAX_WEIGHT, share(e.getValue()[1], from, to, total)))));
+				}
+			}
+			Map<Integer, List<Lot>> mine = new LinkedHashMap<>();
+			lots.forEach((item, l) -> mine.put(item, slice(l, from, to, total)));
+			made += decision(builder, id, o, mine, share(r.getCoinCost(), from, to, total), coProducts,
+				Math.max(1, Math.min(RecipeNode.MAX_WEIGHT, share(best, from, to, total))), now) ? 1 : 0;
 		}
-		long weight = Math.max(1, Math.min(RecipeNode.MAX_WEIGHT, best));
-		return decision(builder, id, main, lots, r.getCoinCost(), coProducts, weight, now) ? 1 : 0;
+		return made;
+	}
+
+	private static long share(long all, long from, long to, long total)
+	{
+		return floorShare(all, to, total) - floorShare(all, from, total);
 	}
 
 	/**
@@ -887,7 +1061,7 @@ public final class MigrationBuild implements V1Converter.Extra
 			}
 		}
 		List<String> refs = new ArrayList<>();
-		long arrival = o.fill.atMax;
+		long arrival = o.piece.fill.arrival;
 		boolean any = false;
 		for (Map.Entry<Integer, List<Lot>> e : lots.entrySet())
 		{
@@ -900,7 +1074,7 @@ public final class MigrationBuild implements V1Converter.Extra
 			long fifo = 0;
 			for (Lot l : e.getValue())
 			{
-				String ref = l.tradeId == null ? null : Refs.fill(l.tradeId, 0);
+				String ref = l.tradeId == null ? null : Refs.fill(l.tradeId, l.seq);
 				if (ref == null || refs.contains(ref))
 				{
 					fifo += l.units;
@@ -908,7 +1082,7 @@ public final class MigrationBuild implements V1Converter.Extra
 				}
 				root.child(RecipeNode.builder().itemId(e.getKey()).qty(l.units).leg(refs.size()).build());
 				refs.add(ref);
-				arrival = Math.max(arrival, l.atMax);
+				arrival = Math.max(arrival, l.arrival);
 				any = true;
 			}
 			if (fifo > 0)
@@ -926,7 +1100,7 @@ public final class MigrationBuild implements V1Converter.Extra
 		// player chose in 2.0 since is newer than what 1.x said
 		long made = Math.min(arrival, now);
 		add(builder, DecisionRecord.builder().id(id).account(account).type(DecisionType.EDIT).op(DecisionOp.RECIPE)
-			.ref(Refs.fill(o.fill.tradeId, 0)).from(o.part.getFrom()).to(o.part.getTo()).refs(refs).tree(root.build())
+			.ref(Refs.fill(o.piece.fill.tradeId, o.piece.fill.seq)).from(o.piece.from).to(o.piece.to).refs(refs).tree(root.build())
 			.pinned(true).madeAt(made).origin(Origin.MIGRATION).build(), made, null);
 		summary.recipeDecisions++;
 		return true;

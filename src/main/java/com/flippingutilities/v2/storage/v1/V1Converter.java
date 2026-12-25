@@ -1,5 +1,6 @@
 package com.flippingutilities.v2.storage.v1;
 
+import com.flippingutilities.v2.ledger.StoredRecord;
 import com.flippingutilities.v2.model.AccountRecord;
 import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
@@ -56,9 +57,32 @@ public final class V1Converter
 	/** Lets W3 add records (frozen legacy transactions…) to the same build. */
 	public interface Extra
 	{
-		/** Each converted trade and fill, as it is added (W3 keeps what its legacy results may refer to). */
-		default void fact(LedgerRecord record)
+		/** Each converted trade and fill, as it is added (W3 keeps what its legacy results may refer to), and when it arrives. */
+		default void fact(LedgerRecord record, long arrival)
 		{
+		}
+
+		/** What {@link #fact} gets from now on is of this file ({@link V1Source#files}). */
+		default void of(V1Source file)
+		{
+		}
+
+		/** An order of the file as an earlier conversion read it, when it went on since; null: as the file has it. */
+		default TradeRecord tradeThen(String id)
+		{
+			return null;
+		}
+
+		/** The fill that belongs to {@link #tradeThen}, null when nothing had filled. */
+		default FillRecord fillThen(String id)
+		{
+			return null;
+		}
+
+		/** What came of that order since: its later fills, and its last trade. Empty: whoever converts adds that itself. */
+		default List<StoredRecord> since(String id)
+		{
+			return Collections.emptyList();
 		}
 
 		/** Called after the facts and the account record, before the build is finished. */
@@ -99,43 +123,54 @@ public final class V1Converter
 		long mtime = file.getLastModifiedTime().toMillis();
 
 		Scan scan = new Scan();
-		String sha1;
-		Long stamp;
-		java.util.Map<Integer, V1Offer> last;
-		try (InputStream in = digest(source.open()))
+		String sha1 = null;
+		Long stamp = null;
+		java.util.Map<Integer, V1Offer> last = null;
+		for (V1Source from : source.files())
 		{
-			V1Reader.Summary s = V1Reader.read(in, (itemId, name, by, offers) ->
+			try (InputStream in = digest(from.open()))
 			{
-				for (V1Offer o : offers)
+				V1Reader.Summary s = V1Reader.read(in, (itemId, name, by, offers) ->
 				{
-					source.rename(o);
-					scan.add(o, itemId);
-				}
-			});
-			sha1 = hex(((DigestInputStream) in).getMessageDigest().digest());
-			report.fileVersion = s.version;
-			report.fileAccountId = s.accountId;
-			report.recipeFlipGroups = s.recipeFlipGroups;
-			report.encodings = s.encodings;
-			stamp = s.lastModifiedAt;
-			last = s.lastOffers;
+					for (V1Offer o : offers)
+					{
+						from.rename(o);
+						scan.add(o, itemId);
+					}
+				});
+				// (the account's link is about the source itself, the last one)
+				sha1 = hex(((DigestInputStream) in).getMessageDigest().digest());
+				report.fileVersion = s.version;
+				report.fileAccountId = s.accountId;
+				report.recipeFlipGroups += s.recipeFlipGroups;
+				report.encodings = s.encodings;
+				stamp = s.lastModifiedAt;
+				last = s.lastOffers;
+			}
 		}
 		scan.findStuck();
 
 		long now = options.now();
-		String sha2;
+		String sha2 = null;
 		try (JournalBuilder builder = new JournalBuilder(profile.accountsDir(), accountHash, options, true))
 		{
 			int[] global = {0};
-			try (InputStream in = digest(source.open()))
+			for (V1Source from : source.files())
 			{
-				V1Reader.read(in, (itemId, name, by, offers) ->
+				if (extra != null)
 				{
-					report.items++;
-					offers.forEach(source::rename);
-					convertItem(itemId, offers, global, scan, report, builder, extra, now);
-				});
-				sha2 = hex(((DigestInputStream) in).getMessageDigest().digest());
+					extra.of(from);
+				}
+				try (InputStream in = digest(from.open()))
+				{
+					V1Reader.read(in, (itemId, name, by, offers) ->
+					{
+						report.items++;
+						offers.forEach(from::rename);
+						convertItem(itemId, offers, from, global, scan, report, builder, extra, now);
+					});
+					sha2 = hex(((DigestInputStream) in).getMessageDigest().digest());
+				}
 			}
 			if (!sha1.equals(sha2) || file.size() != report.fileBytes)
 			{
@@ -195,7 +230,7 @@ public final class V1Converter
 		return report;
 	}
 
-	private static void convertItem(int itemId, List<V1Offer> offers, int[] global, Scan scan, ConversionReport report,
+	private static void convertItem(int itemId, List<V1Offer> offers, V1Source source, int[] global, Scan scan, ConversionReport report,
 		JournalBuilder builder, Extra extra, long now) throws IOException
 	{
 		List<V1Offer> kept = new ArrayList<>(offers.size());
@@ -240,16 +275,25 @@ public final class V1Converter
 			boolean isStuck = stuck.get(i);
 			TradeRecord t = V1Mapping.trade(o, id, o.itemId, isStuck, dupOf[i]);
 			FillRecord f = V1Mapping.fill(o, id, o.itemId, 0);
+			if (extra != null && extra.tradeThen(id) != null)
+			{
+				t = extra.tradeThen(id);
+				f = extra.fillThen(id);
+			}
+			// (what an earlier conversion read was there then: only what came of it since can be late)
+			boolean late = extra == null || extra.tradeThen(id) == null;
+			long tradeAt = Math.min(t.getUpdatedAt(), now);
+			tradeAt = late ? source.arrival(id, tradeAt) : tradeAt;
 			// arrival never after the conversion: one offer dated in the future (a wrong PC clock once) would open a
 			// future month above every live append (review M1). The record keeps its own times.
 			if (t.getUpdatedAt() > now)
 			{
 				report.futureDated++;
 			}
-			builder.add(t, Math.min(t.getUpdatedAt(), now), null);
+			builder.add(t, tradeAt, null);
 			if (extra != null)
 			{
-				extra.fact(t);
+				extra.fact(t, tradeAt);
 			}
 			report.tradesWritten++;
 			if (isStuck)
@@ -266,10 +310,12 @@ public final class V1Converter
 			}
 			if (f != null)
 			{
-				builder.add(f, Math.min(f.getAtMax(), now), null);
+				long fillAt = Math.min(f.getAtMax(), now);
+				fillAt = late ? source.arrival(id, fillAt) : fillAt;
+				builder.add(f, fillAt, null);
 				if (extra != null)
 				{
-					extra.fact(f);
+					extra.fact(f, fillAt);
 				}
 				report.fillsWritten++;
 				if (f.isBuy())
@@ -282,6 +328,11 @@ public final class V1Converter
 					report.sellQty += f.getQty();
 					report.sellSpent += f.getSpent();
 				}
+			}
+			for (StoredRecord s : extra == null ? Collections.<StoredRecord>emptyList() : extra.since(id))
+			{
+				builder.add(s.getRecord(), s.getArrivedAt(), null);
+				extra.fact(s.getRecord(), s.getArrivedAt());
 			}
 			report.firstAt = Math.min(report.firstAt, t.getCreatedAt());
 			report.lastAt = Math.max(report.lastAt, t.getUpdatedAt());

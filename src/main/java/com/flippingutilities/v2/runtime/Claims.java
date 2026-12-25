@@ -2,8 +2,10 @@ package com.flippingutilities.v2.runtime;
 
 import com.flippingutilities.v2.migration.MigrationStatus;
 import com.flippingutilities.v2.storage.AccountState;
+import com.flippingutilities.v2.storage.v1.V1Archive;
 import com.flippingutilities.v2.storage.v1.V1BackupFile;
 import com.flippingutilities.v2.storage.v1.V1Files;
+import com.flippingutilities.v2.storage.v1.V1Source;
 import com.google.gson.JsonObject;
 import java.io.IOException;
 import java.time.Instant;
@@ -12,6 +14,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import lombok.Value;
 import net.runelite.client.util.Filepath;
 
@@ -59,6 +62,24 @@ public final class Claims
 		return file == null ? null : new Taken(file, V1Files.withoutEarlier(file.replaceFirst("\\.json$", "")));
 	}
 
+	/** In {@link #claim}: the copy of the file the account had already. */
+	private static final String OWN = "own";
+	/** In {@link #claim}: the all-time profit of the file it took over alone, calculated the 2.0 way. Once it was needed. */
+	static final String RECALCULATED = "recalculated";
+
+	/**
+	 * Where a review or a rebuild reads the account's 1.x history: {@link V1Archive#fullSource}, and with it the file the account had
+	 * already when it took that one over. 1.x's results from before the upgrade are those of both.
+	 *
+	 * @param claim what the account has of that ({@link #claim}), or null
+	 */
+	static V1Source history(Filepath gameRoot, String hash, String file, Map<String, String> orderIds, JsonObject claim) throws IOException
+	{
+		V1Source s = V1Archive.fullSource(gameRoot, hash, file).withOrderIds(orderIds);
+		return claim == null || !claim.has(OWN) ? s
+			: s.withOwn(new V1Source(file, V1Archive.ownCopy(gameRoot, claim.get(OWN).getAsString())).withOrderIds(orderIds));
+	}
+
 	private Claims()
 	{
 	}
@@ -102,8 +123,9 @@ public final class Claims
 	 * @param original the compressed copy of the file as it was ({@code V1Archive.original})
 	 * @param before   the folder, or null: the account had nothing here
 	 * @param copy     the file stays under its name, and a compressed copy of it is the account's ({@code V1Archive.standFor})
+	 * @param own      the account had a 1.x file of its own: a compressed copy of that ({@code V1Archive.own}), or null
 	 */
-	static JsonObject claim(Filepath file, long now, String original, Filepath before, boolean copy) throws IOException
+	static JsonObject claim(Filepath file, long now, String original, Filepath before, boolean copy, String own) throws IOException
 	{
 		JsonObject c = new JsonObject();
 		c.addProperty("file", file.getFileName());
@@ -116,6 +138,10 @@ public final class Claims
 		if (copy)
 		{
 			c.addProperty("copy", true);
+		}
+		if (own != null)
+		{
+			c.addProperty(OWN, own);
 		}
 		read(c, file);
 		return c;

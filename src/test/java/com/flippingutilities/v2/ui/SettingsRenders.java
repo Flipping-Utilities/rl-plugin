@@ -195,7 +195,7 @@ public final class SettingsRenders
 		m.put("44-old-name-taken", new Shot(waiting, oldName.andThen(r ->
 			SettingsPagesTest.button(r.panel.<DataScreen>screen(SidebarPanel.DATA).oldNameCard(), "Pak hem").doClick()), ALL, NARROW));
 		m.put("45-old-name-refused", new Shot(waiting, oldName.andThen(r -> r.ctl.act(() -> ActionResult.failed(
-			"Mammoth Womb.json is gone, and the profit 1.x showed is in it. Put it back first"))), NARROW, FOLD));
+			"Mammoth Womb.json is gone, and the profit 1.x showed is in it. Put it back into .runelite/flipping first"))), NARROW, FOLD));
 		m.put("32-no-account", new Shot(r -> r.data.withoutAccounts(), data));
 		m.put("33-not-set-up", new Shot(r -> r.data.recorded = false, data));
 		m.put("34-loading", new Shot(r -> r.data.running = false, data));

@@ -73,6 +73,7 @@ public final class MigrationWizard extends JPanel
 	}
 
 	static final int CARRY_PAGE = 20;
+	static final String FIXED = "osrs.cloud has this account's history, and keeps the past counted as it was at the upgrade.";
 
 	private final Model model;
 	private final IntFunction<String> names;
@@ -265,8 +266,9 @@ public final class MigrationWizard extends JPanel
 			{
 				Stack card = Ui.card(Theme.POS_BG, Theme.POS_EDGE, 6, 6);
 				card.add(new Txt(Theme.bold(), Theme.TEXT).text(name));
-				card.add(row("All time", UiFormat.signedGp(s.getV2AllTime()), Theme.profit(s.getV2AllTime())));
-				card.add(row("1.x showed", UiFormat.signedGp(s.getV1AllTime()), Theme.LIGHT));
+				MigrationStatus.Both all = s.getBoth() != null ? s.getBoth() : new MigrationStatus.Both(s.getV1AllTime(), s.getV2AllTime());
+				card.add(row("All time", UiFormat.signedGp(all.getV2AllTime()), Theme.profit(all.getV2AllTime())));
+				card.add(row("1.x showed", UiFormat.signedGp(all.getV1AllTime()), Theme.LIGHT));
 				if (s.getMode() != null)
 				{
 					card.add(WrapText.small(title(s.getMode()) + ". " + text(s.getMode()), Theme.LIGHT));
@@ -313,20 +315,42 @@ public final class MigrationWizard extends JPanel
 			oldStock = OldStock.Answer.LATER; // not offered for this account
 		}
 		body.add(new Txt(Theme.bold(), Theme.TEXT).text("How " + (s.getDisplayName() == null ? "the" : s.getDisplayName() + "'s") + " past counts"));
-		body.add(WrapText.small("Nothing changes until you press Apply, and you can change it again later. Your 1.x file and your trades since the"
-			+ " upgrade stay as they are.", Theme.LIGHT));
-		for (MigrationMode m : MigrationMode.values())
+		boolean fixed = s.isOnSite() && now != null;
+		if (fixed)
 		{
-			long total = m == MigrationMode.RECALC ? recalculatedTotal(p) : m == MigrationMode.HYBRID ? p.getV1AllTime() : 0;
-			body.add(choice(m, total, m == now));
+			mode = now;
+			body.add(WrapText.small(FIXED, Theme.LIGHT));
+			Stack card = Ui.card(Theme.CARD, Theme.RULE, 4, 6);
+			card.add(Txt.regular(title(now), Theme.TEXT));
+			card.add(WrapText.small(text(now), Theme.MUTED));
+			body.add(card);
+		}
+		else
+		{
+			body.add(WrapText.small("Nothing changes until you press Apply, and you can change it again later. Your 1.x file and your trades since the"
+				+ " upgrade stay as they are.", Theme.LIGHT));
+			for (MigrationMode m : MigrationMode.values())
+			{
+				long total = m == MigrationMode.RECALC ? recalculatedTotal(p) : m == MigrationMode.HYBRID ? p.getV1AllTime() : 0;
+				body.add(choice(m, total, m == now));
+			}
 		}
 		if (mode != MigrationMode.FRESH)
 		{
 			nextTo(p);
 		}
-		if (mode != MigrationMode.RECALC && !p.getUnsold().isEmpty())
+		if (!fixed && mode != MigrationMode.RECALC && !p.getUnsold().isEmpty())
 		{
 			stillOwned(p.getUnsold());
+		}
+		if (fixed && (now != MigrationMode.RECALC || p.getOldStock() == null))
+		{
+			footer(FlatButton.primary("Close", () ->
+			{
+				model.keep(file);
+				close();
+			}), null);
+			return;
 		}
 		boolean same = mode == now && ticked.isEmpty() && oldStock == OldStock.Answer.LATER;
 		footer(FlatButton.ghost("Leave it as it is", () ->
@@ -395,6 +419,11 @@ public final class MigrationWizard extends JPanel
 		{
 			body.add(WrapText.small(UiFormat.plural(p.getMissingBuyItems(), "item was", "items were") + " sold without a buy on record. Those sales"
 				+ " count once you say what the items cost (Profit, To review).", Theme.LIGHT));
+		}
+		if (p.getLateTrades() > 0)
+		{
+			body.add(WrapText.small(UiFormat.plural(p.getLateTrades(), "trade", "trades") + " came days late, and older sales aren't matched with"
+				+ (p.getLateTrades() == 1 ? " it" : " them") + ". \"Late trades: recalculate?\" in Profit, To review does that, on every PC.", Theme.LIGHT));
 		}
 		if (!p.getBiggest().isEmpty())
 		{
