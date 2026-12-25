@@ -7511,7 +7511,8 @@ public class MultiPcSyncTest
 
 	/**
 	 * What 1.x showed at the upgrade stays when it changes an order of the file later: it dropped a running one as the next took its slot, sold
-	 * the rest of a recipe's product for more, or saved more of an order with a time from before the upgrade.
+	 * the rest of a recipe's product for more, or saved more of an order with a time from before the upgrade. So does an order it dated later
+	 * than the upgrade.
 	 */
 	@Test
 	public void ordersThat1xChangedSinceKeepTheirResults() throws Exception
@@ -7521,7 +7522,7 @@ public class MultiPcSyncTest
 		StringBuilder bad = new StringBuilder();
 		for (boolean synced : new boolean[]{false, true})
 		{
-			for (String what : new String[]{"dropped", "dropped, the item too", "a recipe's product went on", "saved late"})
+			for (String what : new String[]{"dropped", "dropped, the item too", "a recipe's product went on", "saved late", "the clock was ahead"})
 			{
 				folderSuffix = String.valueOf(folderRun++);
 				String msg = (synced ? "synced" : "never synced") + ", " + what + ": ";
@@ -7544,6 +7545,11 @@ public class MultiPcSyncTest
 					recipe = recipeOf(t + 3 * day, "p1", 4161, "m1", 4163);
 					before = new Object[]{4161, p1, 4163, offerOf("m1", 4163, false, 3, 5, 9_000, t + 2 * day, 4)};
 					after = new Object[]{4161, p1, 4163, offerOf("m1", 4163, false, 5, 5, 9_500, later, 4)};
+				}
+				else if (what.startsWith("the clock"))
+				{
+					before = new Object[]{4151, b1 + "," + offerOf("s1", 4151, false, 4, 4, 2_000, now + 5 * day, 2), 561, offerOf("c1", 561, true, 40, 40, 10, now + 5 * day, 5)};
+					after = new Object[]{4151, before[1] + "," + offerOf("b2", 4151, true, 1, 1, 1_100, later, 2), 561, before[3]};
 				}
 				else
 				{

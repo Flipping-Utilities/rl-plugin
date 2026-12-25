@@ -216,8 +216,10 @@ public final class MigrationBuild implements V1Converter.Extra
 	{
 		/** One that is older than the upgrade, but that 1.x only saved afterwards: what 1.x had shown doesn't change by it. */
 		public static final Then NOT_YET = new Then(null, null, Collections.emptyList(), false);
+		/** One the upgrade read, but dated after it, as the clock was ahead: 1.x's results have it. */
+		public static final Then AHEAD = new Then(null, null, Collections.emptyList(), false);
 
-		/** Null: {@link #NOT_YET}. */
+		/** Null: {@link #NOT_YET}, {@link #AHEAD}. */
 		TradeRecord trade;
 		/** Null when nothing had filled. */
 		FillRecord fill;
@@ -290,6 +292,12 @@ public final class MigrationBuild implements V1Converter.Extra
 	{
 		return mode == MigrationMode.RECALC ? Collections.emptyList()
 			: then.entrySet().stream().filter(e -> e.getValue().isDropped()).map(Map.Entry::getKey).sorted().collect(java.util.stream.Collectors.toList());
+	}
+
+	/** The orders of the file that are dated after now. */
+	List<String> ahead()
+	{
+		return trades.values().stream().filter(t -> t.getUpdatedAt() >= cutover).map(TradeRecord::getId).sorted().collect(java.util.stream.Collectors.toList());
 	}
 
 	@Override

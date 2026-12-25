@@ -134,6 +134,9 @@ public final class V1Baseline
 		}
 	}
 
+	/** Up to when: everything the file has. */
+	static final long ALL = Long.MAX_VALUE;
+
 	private V1Baseline()
 	{
 	}
@@ -311,7 +314,7 @@ public final class V1Baseline
 
 	public static Result compute(AccountData data)
 	{
-		return compute(data, Long.MAX_VALUE, Collections.emptyMap());
+		return compute(data, ALL, Collections.emptyMap());
 	}
 
 	/**
@@ -371,7 +374,7 @@ public final class V1Baseline
 					continue;
 				}
 				com.flippingutilities.v2.model.TradeRecord was = wentOn(o, until, then);
-				if (was == null && o.getTime().toEpochMilli() < until)
+				if (was == null && (o.getTime().toEpochMilli() < until || then.get(o.getUuid()) == MigrationBuild.Then.AHEAD))
 				{
 					offers.add(o);
 					ids.add(o.getUuid());
