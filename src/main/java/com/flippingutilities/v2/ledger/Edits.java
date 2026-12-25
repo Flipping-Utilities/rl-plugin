@@ -4,10 +4,16 @@ import com.flippingutilities.v2.model.DecisionOp;
 import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.DecisionType;
 import com.flippingutilities.v2.model.LedgerRecord;
+import com.flippingutilities.v2.model.Leg;
 import com.flippingutilities.v2.model.MovementRecord;
 import com.flippingutilities.v2.model.Origin;
 import com.flippingutilities.v2.model.PolicyRecord;
 import com.flippingutilities.v2.model.TradeRecord;
+import com.flippingutilities.v2.model.TransactionRecord;
+import com.flippingutilities.v2.model.TxKind;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -60,7 +66,7 @@ public final class Edits
 	}
 
 	/** The trade both lines say: what the later one says the offer did, and the marks set last. */
-	static TradeRecord latest(TradeRecord earlier, TradeRecord later)
+	public static TradeRecord latest(TradeRecord earlier, TradeRecord later)
 	{
 		return markedAt(earlier) > markedAt(later) && !sameMarks(earlier, later) ? withMarksOf(later, earlier) : later;
 	}
@@ -88,6 +94,31 @@ public final class Edits
 	{
 		return r instanceof DecisionRecord && ((DecisionRecord) r).isActive() && DecisionIndex.isEventOp(((DecisionRecord) r).getOp())
 			&& ((DecisionRecord) r).getRef() != null && ((DecisionRecord) r).getFrom() != null && ((DecisionRecord) r).getTo() != null;
+	}
+
+	/**
+	 * Whether a choice of the player's says what became of units that this result of 1.x has: a recipe with its sale, or the closing of the
+	 * same stock. It does for a flip that ended with a trade and is back with it ({@code Recipes1x}). The result ends then, on every PC.
+	 *
+	 * @param choices by the ref they name
+	 */
+	public static boolean takesOver(Map<String, List<DecisionRecord>> choices, TransactionRecord x)
+	{
+		return !choices.isEmpty() && (x.getOutputs().stream().anyMatch(l -> onLeg(choices, l, DecisionOp.RECIPE))
+			|| x.getType() == TxKind.WRITEOFF && x.getInputs().stream().anyMatch(l -> onLeg(choices, l, DecisionOp.WRITEOFF)));
+	}
+
+	private static boolean onLeg(Map<String, List<DecisionRecord>> choices, Leg l, DecisionOp op)
+	{
+		return choices.getOrDefault(l.getRef(), Collections.emptyList()).stream()
+			.anyMatch(d -> d.getOp() == op && d.getFrom() < l.getTo() && l.getFrom() < d.getTo());
+	}
+
+	/** One that {@link #takesOver} asks about: active, and the player's own. */
+	public static boolean canTakeOver(DecisionRecord d)
+	{
+		return d.isActive() && d.getOrigin() != Origin.MIGRATION && (d.getOp() == DecisionOp.RECIPE || d.getOp() == DecisionOp.WRITEOFF)
+			&& d.getRef() != null && d.getFrom() != null && d.getTo() != null;
 	}
 
 	/** A choice that changes no result (a dismissal, the note of an answer): its place among the others doesn't matter. */

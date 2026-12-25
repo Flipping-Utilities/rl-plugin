@@ -1,5 +1,7 @@
 package com.flippingutilities.v2.ledger;
 
+import com.flippingutilities.v2.model.DecisionOp;
+import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.Leg;
 import com.flippingutilities.v2.model.LedgerRecord;
@@ -18,7 +20,8 @@ import java.util.function.Function;
  * The sales from before an account's freeze cutover, where 1.x's results were kept. They stay as 1.x had them: one it had no purchase for
  * is never matched, nor asked about. Except those that lost their purchase since: their result ended ({@link #ended}), or a purchase of the
  * item from then was deleted. Those count like any later sale, or they would be missing from the profit without a word. They still do when the
- * trade is brought back: the result that ended doesn't return, except a recipe flip's (ComponentBuilder makes that again).
+ * trade is brought back: the result that ended doesn't return. And except those the player said something about: a recipe flip that is back
+ * with its trade is a choice.
  *
  * <p>The second rule goes by the trades alone, as does {@link #broughtBack}: an account that is calculated again from its 1.x file, or a new
  * PC, can lack the result that ended.
@@ -47,6 +50,7 @@ final class KeptSales
 	private final List<Fill> sales = new ArrayList<>();
 	private final List<Fill> purchases = new ArrayList<>();
 	private final Set<String> ended = new HashSet<>();
+	private final Map<String, DecisionRecord> choices = new HashMap<>();
 
 	/** @param frozenBefore an account's cutover, or null when 2.0 calculated all of it */
 	KeptSales(Function<String, Long> frozenBefore)
@@ -55,7 +59,7 @@ final class KeptSales
 	}
 
 	/**
-	 * A line of the item (or of several), in any order: only trades and fills matter.
+	 * A line of the item (or of several), in any order: only trades, fills and choices matter.
 	 *
 	 * @param journal whose journal it is in
 	 */
@@ -64,6 +68,10 @@ final class KeptSales
 		if (r instanceof TradeRecord)
 		{
 			trades.merge(((TradeRecord) r).getId(), (TradeRecord) r, Edits::latest);
+		}
+		else if (r instanceof DecisionRecord)
+		{
+			choices.merge(((DecisionRecord) r).getId(), (DecisionRecord) r, (a, b) -> Edits.changedAt(b) >= Edits.changedAt(a) ? b : a);
 		}
 		else if (r instanceof FillRecord)
 		{
@@ -94,16 +102,27 @@ final class KeptSales
 		{
 			TradeRecord t = trades.get(p.f.getTradeId());
 			// (one that 1.x had twice never counted)
-			if (t != null && (t.isDeleted() || t.isExcluded() && !V1Mapping.repeats(t) || broughtBack(t, frozenBefore.apply(p.account))))
+			if (t != null && (t.isDeleted() || t.isExcluded() && !V1Mapping.repeats(t) || broughtBack(t, p.account)))
 			{
 				items.add(p.item());
 			}
 		}
 		Set<String> out = new HashSet<>(ended);
+		Set<Integer> made = new HashSet<>();
+		for (DecisionRecord d : choices.values())
+		{
+			if (d.getOp() == DecisionOp.RECIPE && Edits.canTakeOver(d))
+			{
+				out.add(d.getRef());
+				d.getTree().getCoProducts().forEach(p -> made.add(p.getItemId()));
+			}
+		}
+		// (what else the recipe made was sold too, and a choice names one sale)
+		sales.stream().filter(s -> made.contains(s.f.getItemId())).forEach(s -> out.add(s.f.ref()));
 		for (Fill s : sales)
 		{
 			TradeRecord t = trades.get(s.f.getTradeId());
-			if (t != null && broughtBack(t, frozenBefore.apply(s.account)))
+			if (t != null && broughtBack(t, s.account))
 			{
 				out.add(s.f.ref());
 			}
@@ -116,9 +135,9 @@ final class KeptSales
 	}
 
 	/** Marked since the upgrade, and no mark is left: the trade was deleted meanwhile (or a note was removed, which can't be told apart). */
-	static boolean broughtBack(TradeRecord t, long frozenBefore)
+	private boolean broughtBack(TradeRecord t, String account)
 	{
-		return !Edits.marked(t) && t.getModifiedAt() != null && t.getModifiedAt() >= frozenBefore;
+		return !Edits.marked(t) && t.getModifiedAt() != null && t.getModifiedAt() >= frozenBefore.apply(account);
 	}
 
 	/** The refs of the sales that stay as 1.x had them. */

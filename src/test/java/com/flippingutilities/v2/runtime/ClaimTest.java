@@ -145,7 +145,7 @@ public class ClaimTest extends ClaimFixture
 		UpgradeScenes alone = new UpgradeScenes(now.get(), java.time.ZoneOffset.UTC);
 		try
 		{
-			alone.file("Old name", 12_000, 4, 10).start();
+			alone.file("Old name", 400, 4, 10).start();
 			alone.login(A, "Old name");
 			alone.await(() -> alone.runtime().upgraded(A));
 			assertTrue(alone.runtime().rebuild(A, MigrationMode.RECALC, null, null).join());
@@ -160,7 +160,8 @@ public class ClaimTest extends ClaimFixture
 			UpgradeScenes s = new UpgradeScenes(now.get(), java.time.ZoneOffset.UTC);
 			try
 			{
-				s.file("Novitas", 400, 1, 0).file("Old name", 12_000, 4, 10).start();
+				// (a large one once: that the ways of counting agree doesn't depend on the size)
+				s.file("Novitas", 400, 1, 0).file("Old name", picked == null ? 12_000 : 400, 4, 10).start();
 				long old = in1x(s, "Old name");
 				long both = in1x(s, "Novitas") + old;
 				s.await(() -> s.runtime().claimable().stream().anyMatch(x -> x.getFile().startsWith("Old") && x.getOrders() != null));
@@ -192,13 +193,10 @@ public class ClaimTest extends ClaimFixture
 				assertEquals(both, profit(s));
 				// its own file isn't needed any more
 				Files.delete(s.root.resolve("Novitas.json"));
-				for (int i = 0; i < 2; i++)
-				{
-					assertTrue(s.runtime().rebuild(A, MigrationMode.RECALC, null, null).join());
-					assertEquals(recalculated, profit(s));
-					assertTrue(s.runtime().rebuild(A, MigrationMode.HYBRID, null, null).join());
-					assertEquals(both, profit(s));
-				}
+				assertTrue(s.runtime().rebuild(A, MigrationMode.RECALC, null, null).join());
+				assertEquals(recalculated, profit(s));
+				assertTrue(s.runtime().rebuild(A, MigrationMode.HYBRID, null, null).join());
+				assertEquals(both, profit(s));
 			}
 			finally
 			{

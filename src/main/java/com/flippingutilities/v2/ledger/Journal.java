@@ -135,7 +135,7 @@ final class Journal
 
 	private static boolean derived(LedgerRecord r)
 	{
-		return r instanceof TransactionRecord && (!ItemTags.isLegacy(r) || ((TransactionRecord) r).isMadeAgain())
+		return r instanceof TransactionRecord && !ItemTags.isLegacy(r)
 			|| r instanceof MovementRecord && ((MovementRecord) r).getOrigin() == Origin.ENGINE;
 	}
 

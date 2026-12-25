@@ -6519,6 +6519,10 @@ public final class V2Runtime implements AutoCloseable
 			{
 				r.choices.removeIf(c -> CarriedChoices.isOldStock(c.getRecord())); // answered anew
 			}
+			if (m == MigrationMode.RECALC)
+			{
+				r.choices.removeIf(c -> Recipes1x.isClosing(c.getRecord())); // (nothing of 1.x's stock is closed then)
+			}
 			MigrationMode chosen = m;
 			// (the player wasn't asked about the stock of a file the account takes over: none of that stays open)
 			Map<Integer, MigrationBuild.CarryIn> held = carry != null ? new HashMap<>(carry)

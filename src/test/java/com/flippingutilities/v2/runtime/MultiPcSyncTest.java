@@ -4298,6 +4298,8 @@ public class MultiPcSyncTest
 				fail(when + ": " + p + " transactions differ from the site's" + NL + diff(s.liveJson, l.liveJson) + NL
 					+ p.dump(s.accounts, odd) + NL + "lease refusals " + leaseRefusals);
 			}
+			// (1.x's recipe flip that ended before the first sync stays here for its legs, with its void: the site has neither)
+			l.voided.removeIf(id -> !s.voided.contains(id) && (id.startsWith("lr-") || id.startsWith("lc-")) && !s.live.containsKey(id));
 			assertEquals(when + ": " + p + " voids", s.voided, l.voided);
 			String v = p.view(everywhere);
 			if (countsMayDiffer)
@@ -7841,12 +7843,17 @@ public class MultiPcSyncTest
 						long t = 1_690_000_000_000L;
 						String b1 = offerOf("b1", 4151, true, 10, 10, 1_000, t, 1), s1 = offerOf("s1", 4151, false, 4, 4, 2_000, t + day, 1),
 							s2 = offerOf("s2", 4151, false, 6, 6, 2_500, t + 2 * day, 1);
+						if (in1x)
+						{
+							// (a sale 1.x had no purchase for: it would take the units of one the file lost)
+							s2 += "," + offerOf("s3", 4151, false, 3, 3, 3_000, t + 3 * day, 1);
+						}
 						file(a, name, x, "", 4151, b1 + "," + s1 + "," + s2);
 						upgradedAs(a, x, name, MigrationMode.HYBRID);
 						rounds();
 						long all = 4 * (2_000 - 20 - 1_000) + 6 * (2_500 - 25 - 1_000);
 						assertEquals(msg, all, totalOf(a, x));
-						String id = sale ? "s1" : "b1";
+						String id = sale ? "s1" : "b1", third = in1x && !sale ? "missing-buy:4151:s3 3, " : "";
 						if (in1x)
 						{
 							// (the file doesn't get it back: only 2.0 has it from here on)
@@ -7862,7 +7869,7 @@ public class MultiPcSyncTest
 						}
 						rounds();
 						assertEquals(msg + "deleted", sale ? all - 4 * 980 : 0, totalOf(a, x));
-						assertEquals(msg + "deleted", sale ? "" : "missing-buy:4151:s1 4, missing-buy:4151:s2 6, ", asked(a, x, null));
+						assertEquals(msg + "deleted", sale ? "" : "missing-buy:4151:s1 4, missing-buy:4151:s2 6, " + third, asked(a, x, null));
 						if (synced)
 						{
 							check(msg + "deleted");
@@ -7873,7 +7880,7 @@ public class MultiPcSyncTest
 						marked(a, x, id, false);
 						rounds();
 						assertEquals(msg + "back", all, totalOf(a, x));
-						assertEquals(msg + "back", "", asked(a, x, null));
+						assertEquals(msg + "back", third, asked(a, x, null));
 						assertEquals(msg + "back", 0, held(a, x));
 						if (when.equals("synced after it"))
 						{
@@ -7907,7 +7914,7 @@ public class MultiPcSyncTest
 							assertTrue(a.rt.rebuild(x, mode, null, null).join());
 							rounds();
 							assertEquals(msg + "back and rebuilt", all, totalOf(a, x));
-							assertEquals(msg + "back and rebuilt", "", asked(a, x, null));
+							assertEquals(msg + "back and rebuilt", in1x && mode == MigrationMode.RECALC ? "missing-buy:4151:s3 3, " : third, asked(a, x, null));
 						}
 						a.stop();
 						a.signedIn = true;
@@ -7981,7 +7988,7 @@ public class MultiPcSyncTest
 							rounds();
 						}
 						assertEquals(msg + "deleted", 0, totalOf(a, x));
-						marked(p, x, id, false);
+						back(p, x, id);
 						a.net.offline = false;
 						rounds();
 						rounds();
@@ -8063,7 +8070,7 @@ public class MultiPcSyncTest
 						sold(p, x, name, units);
 						rounds();
 					}
-					marked(a, x, "m1", false);
+					back(a, x, "m1");
 					rounds();
 					p.net.offline = false;
 					rounds();
@@ -8091,6 +8098,129 @@ public class MultiPcSyncTest
 		assertEquals("", bad.toString());
 	}
 
+	/**
+	 * The same around a rebuild and the first sync, where the 1.x result that ended is refused, wasn't sent, or is made once more. The
+	 * purchase the upgrade closed along with it is closed again when it is back.
+	 */
+	@Test
+	public void aRecipeOf1xIsBackAfterARebuildOrTheFirstSync() throws Exception
+	{
+		String suffix = folderSuffix;
+		long day = 86_400_000L, t = 1_690_000_000_000L;
+		StringBuilder bad = new StringBuilder();
+		for (String when : new String[]{"sold and rebuilt", "the 2.0 way in between", "two PCs with one file", "two PCs, synced while it was gone",
+			"deleted before the first sync"})
+		{
+			for (String id : new String[]{"m1", "p1"})
+			{
+				boolean two = when.startsWith("two"), synced = !two && !when.startsWith("deleted"), sells = when.startsWith("sold") && id.equals("m1");
+				folderSuffix = String.valueOf(folderRun++);
+				String msg = when + ", " + id + ": ";
+				try
+				{
+					String x = h(NEW_FOLDER), name = "Around" + folderSuffix;
+					Pc a = pc("A"), b = pc("B");
+					a.signedIn = b.signedIn = synced;
+					file(a, name, x, recipeOf(t + 3 * day, "p1", 4161, "m1", 4163), 4161, offerOf("p1", 4161, true, 5, 5, 1_000, t, 3),
+						4163, offerOf("m1", 4163, false, 2, 2, 9_000, t + 2 * day, 4));
+					if (two)
+					{
+						Files.copy(a.root.resolve(name + ".json"), b.root.resolve(name + ".json"));
+						upgradedAs(b, x, name, MigrationMode.HYBRID);
+						site.advance(60_000); // (two PCs don't upgrade in the same millisecond)
+					}
+					upgradedAs(a, x, name, MigrationMode.HYBRID);
+					if (synced)
+					{
+						b.seedEmpty(name, x);
+						b.start();
+						b.awaitUpgraded(name);
+					}
+					rounds();
+					long all = totalOf(a, x), held = held(a, x);
+					marked(a, x, id, true);
+					rounds();
+					if (sells)
+					{
+						sold(a, x, name, 2);
+						rounds();
+					}
+					long gone = totalOf(a, x);
+					assertEquals(msg + "deleted", sells ? 2 * (1_500 - 30 - 1_000) : 0, gone);
+					if (when.startsWith("deleted"))
+					{
+						signsIn(a);
+					}
+					if (when.endsWith("gone"))
+					{
+						signsIn(a);
+						signsIn(b); // (its own 1.x result has no void here, and isn't sent)
+						assertEquals(msg + "PC B", 0, totalOf(b, x));
+						assertEquals(msg + "the site", 0, siteState().profit);
+						check(msg + "deleted");
+					}
+					if (synced)
+					{
+						assertTrue(a.rt.rebuild(x, sells ? MigrationMode.HYBRID : MigrationMode.RECALC, null, null).join());
+						rounds();
+						assertEquals(msg + "deleted and rebuilt", gone, totalOf(a, x));
+						assertEquals(msg + "deleted and rebuilt, the site", gone, siteState().profit);
+					}
+					Pc p = synced || when.endsWith("gone") ? b : a;
+					back(p, x, id).run();
+					rounds();
+					assertEquals(msg + "back, and undone", gone, totalOf(p, x));
+					back(p, x, id);
+					if (when.endsWith("file"))
+					{
+						signsIn(a);
+						signsIn(b);
+					}
+					rounds();
+					rounds();
+					for (int i = 0; i < 2; i++)
+					{
+						String now = msg + (i == 0 ? "back" : "back and rebuilt");
+						assertEquals(now, all, totalOf(a, x));
+						assertEquals(now + ", stock", held, held(a, x));
+						assertEquals(now + ", the site", all, siteState().profit);
+						assertEquals(now, sells, asked(a, x, null).length() > 0);
+						if (synced || two)
+						{
+							assertEquals(now + ", PC B", all, totalOf(b, x));
+						}
+						check(now);
+						sameOnANewPc(now, a, x);
+						assertTrue(a.rt.rebuild(x, MigrationMode.HYBRID, null, null).join());
+						rounds();
+						rounds();
+					}
+					synchronized (refusals)
+					{
+						assertEquals(msg, Collections.emptyList(), new ArrayList<>(refusals));
+					}
+				}
+				catch (AssertionError e)
+				{
+					bad.append(msg).append(e.getMessage(), 0, Math.min(1_500, e.getMessage().length())).append(NL);
+					refusals.clear();
+				}
+				startOver();
+			}
+		}
+		folderSuffix = suffix;
+		assertEquals("", bad.toString());
+	}
+
+	private void signsIn(Pc p) throws Exception
+	{
+		p.stop();
+		p.signedIn = true;
+		p.restart();
+		rounds();
+		rounds();
+	}
+
 	private void sold(Pc p, String x, String name, int units) throws Exception
 	{
 		p.login(x, name);
@@ -8098,7 +8228,17 @@ public class MultiPcSyncTest
 		p.logout(x);
 	}
 
-	/** Deletes a trade that has a result of 1.x, as 1.x and the site do, or brings it back, as an item's page does. */
+	/** "Bring it back" in the item's history. */
+	private Runnable back(Pc p, String x, String id) throws Exception
+	{
+		site.advance(60_000);
+		int item = p.trades(x).stream().filter(o -> o.getId().equals(id)).findFirst().get().getItemId();
+		com.flippingutilities.v2.ui.model.ActionResult r = new TradeEdits(() -> p.rt, () -> java.time.ZoneOffset.UTC).bringBack(item, TradeEdits.DELETED + x + ":" + id);
+		assertTrue(String.valueOf(r.getMessage()), r.isOk());
+		return r.getUndo();
+	}
+
+	/** Deletes a trade that has a result of 1.x, as 1.x and the site do, or takes the mark off, as the site's editor does. */
 	private void marked(Pc p, String x, String id, boolean deleted) throws Exception
 	{
 		site.advance(60_000);

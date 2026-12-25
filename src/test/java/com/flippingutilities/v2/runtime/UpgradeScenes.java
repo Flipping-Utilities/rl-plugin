@@ -93,8 +93,7 @@ public final class UpgradeScenes extends MultiClientFixture implements LedgerSid
 		file.add("recipeFlipGroups", new JsonArray());
 		file.addProperty("accumulatedSessionTimeMillis", 3_600_000);
 		file.addProperty("sessionStartTime", at - 4 * DAY);
-		// (no two files are saved in one millisecond: by this 2.0 knows one again)
-		file.addProperty("lastModifiedAt", at - 3 * DAY + Math.floorMod(name.hashCode(), 60_000));
+		file.addProperty("lastModifiedAt", at - 3 * DAY);
 		return raw(name, file.toString());
 	}
 
