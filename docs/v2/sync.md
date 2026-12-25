@@ -385,7 +385,9 @@ the same 1.x file sent that result first) replaces it: this PC's line dies, the 
 same result never counts twice. `dropDerived` (lease held by
 another device) never drops a line that is acknowledged, kept, in flight, or the site's: only lines the site never
 took. B1 was a lost answer, then the lease moving: the PC dropped its own accepted results and recalculated them, and
-the site and every PC lost them.
+the site and every PC lost them. It does drop those the site refused, which the cursor has passed. One of them can be the result of a
+linked account that was removed on the site (a choice made without sync puts it in this journal): when another PC writes this account by
+the time the site has the other one again, only that one's writer can still send it.
 
 Slices: `pending`, the hash refresh of a pull, `dropDerived` and a reconcile read the journal on the ledger thread in
 slices of 40 ms (`SLICE_NS`), resuming where the last one stopped, so a live trade waits at most one slice. Months are
@@ -582,6 +584,15 @@ the engine match a sale after the cutover themselves.
 - 1.x takes an order that goes on out of its list and adds it at the end, and it pairs in the list's order. `V1Baseline` puts such an
   order back in front of what was saved after its last change before the upgrade. Another sale got a 1.x result otherwise, and the site
   had one too many (`anOrderThatWentOnKeepsItsPlace`).
+- A released 1.x saves an average price without its fraction, for every order of the file: also those 2.0 wrote into it, and those 1.x found
+  finished in their GE slots at a login. Where the journal has the exact price of an order and the file as many units for the estimate, a
+  rebuild takes the order from the journal, with its parts (`V2Runtime.noteExact`). The site refuses a fill that has other gp than the one it
+  has (`FILLS_INCONSISTENT`), and with it every result made of it: a rebuild took those results off the site for good, and a new PC didn't
+  get them (`aRebuildKeepsThePrices1xDropped`).
+- A purchase or sale older than the upgrade that 1.x only saved after it doesn't change 1.x's results either: it stays what it became when
+  2.0 heard of it (a purchase is in stock). `noteThen` marks it `Then.NOT_YET`, and its id stays in account.json (`migration.cameLater`), as
+  a rebuild can give it its own time in the journal. A file the account took over that has it too keeps the result it had with it
+  (`aLatePurchaseLeaves1xResultsAlone`).
 - A recipe made in 1.x after the upgrade isn't a recipe in 2.0, as before the rebuild: its purchases and sales count by themselves.
   Only "The 2.0 way" reads all of the file's recipes, whenever they were made. One can use more units of an order than that had at the
   upgrade: then all parts of the order are converted, each a fill as osrs.cloud has it, and the recipe names the units in each

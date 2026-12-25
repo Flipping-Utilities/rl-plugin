@@ -71,6 +71,16 @@ public final class SameOrder
 	}
 
 	/**
+	 * Since when the first units of an order can be there, as its first fill says. When that isn't after the order's own time, nobody saw
+	 * it start: it was running when it was first seen, at a login. What fills right after the login is in one record with that, so when
+	 * the record ends says nothing.
+	 */
+	public static long filledFrom(FillRecord first)
+	{
+		return first.getQuality() == Quality.OFFLINE ? first.getAtMin() : first.getAtMax();
+	}
+
+	/**
 	 * The order was seen with nothing filled, at {@code placedAt} (null: it wasn't), when the other had fills already: two orders,
 	 * however alike. When the other was created says nothing: another client can have seen this one start earlier.
 	 */
@@ -132,7 +142,8 @@ public final class SameOrder
 		}
 		if (known.isDeleted())
 		{
-			return grew ? Is.ANOTHER : Is.KNOWN;
+			// (deleted while it ran: what fills since is of that order, and as unwanted)
+			return grew && known.getState() != TradeState.ACTIVE ? Is.ANOTHER : Is.KNOWN;
 		}
 		if (guessed && further)
 		{

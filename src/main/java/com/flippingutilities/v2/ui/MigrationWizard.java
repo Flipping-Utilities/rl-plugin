@@ -266,8 +266,9 @@ public final class MigrationWizard extends JPanel
 			{
 				Stack card = Ui.card(Theme.POS_BG, Theme.POS_EDGE, 6, 6);
 				card.add(new Txt(Theme.bold(), Theme.TEXT).text(name));
-				card.add(row("All time", UiFormat.signedGp(s.getV2AllTime()), Theme.profit(s.getV2AllTime())));
-				card.add(row("1.x showed", UiFormat.signedGp(s.getV1AllTime()), Theme.LIGHT));
+				MigrationStatus.Both all = s.getBoth() != null ? s.getBoth() : new MigrationStatus.Both(s.getV1AllTime(), s.getV2AllTime());
+				card.add(row("All time", UiFormat.signedGp(all.getV2AllTime()), Theme.profit(all.getV2AllTime())));
+				card.add(row("1.x showed", UiFormat.signedGp(all.getV1AllTime()), Theme.LIGHT));
 				if (s.getMode() != null)
 				{
 					card.add(WrapText.small(title(s.getMode()) + ". " + text(s.getMode()), Theme.LIGHT));

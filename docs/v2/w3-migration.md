@@ -302,11 +302,31 @@ file waits. `V2Runtime.claimable()` lists such files (name, offers, first year a
 read). Files that belong to another account, `accountwide.json`, backups and "(earlier)" files are never in it.
 
 - **`claim(file, hash[, name])`** gives the file to an account. It needn't be logged in, nor known on this computer. The file
-  becomes its original and the normal rebuild runs, in the recommended mode. Everything the account has stays: 2.0's trades,
-  those of a file 1.x started under the new name, those the site sent. An account that has a history from 1.x already and
-  took one over refuses a second one.
-  So does one whose trades another account has already (taken over on another PC, or joined at a login before a restart: the file
-  itself says neither).
+  becomes its original and the normal rebuild runs. Everything the account has stays: 2.0's trades, those of a file 1.x started
+  under the new name, those the site sent. An account that took one over refuses a second one.
+  So does one whose trades another account has already (a second PC pulled them for that one; the file itself says nothing).
+- **The figures** in `MigrationStatus` (`v1AllTime`, `v2AllTime`) stay those of the file it took over, alone; `both` has the two files'
+  together (`migration.both`).
+- **The way the past counts** stays when osrs.cloud has the account, and when the user picked it (`migration.auto` is false).
+  Otherwise the recommended one is taken, by the figures of both files together.
+- **Both files count.** The account's own file is 1.x's history too: as 1.x showed it, the past is what 1.x made of the one file plus
+  what it made of the other, up to the account's upgrade. That is so after every rebuild, so a compressed copy of the own file is kept
+  at the claim (`own`), and `Claims.history` reads both. 1.x goes on in the file itself; what it adds is imported as ever.
+  - An offer that is in both files counts once (the player copied the file to the new name, or the order ran during the rename): by its
+    id, or by what it holds when old versions wrote none. An item with such an offer has one list then, the own file's offers first, and
+    1.x's result of it is that of the list. Every other item is the sum of its two lists. A recipe flip in both counts once.
+  - What an upgrade made of the own file keeps its ids. The old stock of the other file is closed by records of its own.
+  - The own file can lack trades 2.0 has from it (1.x started it anew, or offers were removed there and 2.0 still asks about them, or
+    keeps them), be damaged, open in another program, or gone. Then the copy with most of those trades is used (`ownHistory`): 2.0's
+    own ones, which the upgrade made, and 1.x's `.backup.json`. What 1.x added to the file after such a copy is in the journal and is
+    carried over. Trades that were removed in 2.0 too aren't missing.
+  - Without a copy that has them all, 1.x's results can't be made again, and the claim is refused before anything changed. For a file
+    that lacks trades it says how many, and what helps ("Add my 2.0 trades to it", or first the question about removed trades). For
+    one that is gone or damaged it says where it has to be put back. An account that is recalculated doesn't need a file that is gone
+    or damaged, and stays so (counted as 1.x showed it later, it has the results of the old file only). An account osrs.cloud has
+    gets its results back from there.
+- **What the player still had** (ticked in the window after the account's own upgrade) stays open: `StillHeld` finds the units in the
+  journal, purchase by purchase, as what no 1.x result and no close has. Nothing of the claimed file stays open: nobody was asked.
 - **Its file.** An account without a 1.x file gets this one, renamed to the account's name when no other file has it. An account
   with a file of its own keeps it: a compressed copy of the claimed one stands in (`.1x/`), as if 1.x had started its file since,
   and the claimed file stays where it is. While the claim stands, an offer the user removes in 1.x isn't asked about then: what the
@@ -327,8 +347,8 @@ read). Files that belong to another account, `accountwide.json`, backups and "(e
   was running when 1.x first saw it has no start: a file with only such orders is the account's when all of them are in it, as far or
   further, and none of them got a start.
 - **Taking a claim back** comes in a change of its own. Everything it needs is kept from the first claim on, and goes along when the
-  account is deleted: the claim in `account.json` (`claim`: `file`, `at`, `original`, `was`, `copy`), the folder from before (`was`), the
-  backup `before-claim`, and the file byte for byte as it was (`original`: `.1x/claimed-<hash>-<ms>.json.gz`). That copy gets its name
+  account is deleted: the claim in `account.json` (`claim`: `file`, `at`, `original`, `was`, `copy`, `own`, `recalculated`), the folder from before
+  (`was`), the backup `before-claim`, and the file byte for byte as it was (`original`: `.1x/claimed-<hash>-<ms>.json.gz`). That copy gets its name
   right before the claim is saved. A crash in between leaves one nothing names, which does no harm.
 - **By hand**, for support, with RuneLite closed on every PC (`ClaimTest.putBackByHand`): move `accounts/<hash>` out of the way, rename
   `accounts/<hash>.before-claim-<ms>` to `<hash>`, delete `accounts/.1x/<hash>.json.gz`, and give the 1.x file its old name back if it
