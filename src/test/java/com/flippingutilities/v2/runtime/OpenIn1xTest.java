@@ -55,9 +55,12 @@ public class OpenIn1xTest extends RecordingFixture
 	void login() throws Exception
 	{
 		game.login(name, true);
-		awaitUpgraded(c, name);
+		awaitUpgraded(c, linked == null ? name : linked);
 		rest();
 	}
+
+	/** The name of the account's file, when that isn't the account's name any more. */
+	private String linked;
 
 	private void visit(Play p) throws Exception
 	{
@@ -140,6 +143,40 @@ public class OpenIn1xTest extends RecordingFixture
 		ends(game.slots[0], TOTAL);
 		login();
 		assertStays("switch", TOTAL, 1);
+	}
+
+	/** 1.x goes on in a file under the account's new name, and the one under its old name is still there. */
+	@Test
+	public void theSameUnderANewName() throws Exception
+	{
+		for (boolean known : new boolean[]{false, true})
+		{
+			begin(76);
+			login();
+			logout();
+			linked = name;
+			name = "Renamed Since";
+			V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+			x.startEmpty(name);
+			x.place(77, true, 3, 9, 3, now.addAndGet(60_000));
+			x.logout();
+			if (known)
+			{
+				login(); // it brings the file in: what 1.x saves from now on comes in by itself
+				logout();
+			}
+			visit(p -> placed(p, 0, ITEM));
+			now.addAndGet(600_000);
+			ends(game.slots[0], TOTAL);
+			login();
+			assertTrue("both files stay", Files.exists(root.resolve(linked + ".json")) && Files.exists(root.resolve(name + ".json")));
+			assertStays("renamed, known " + known, TOTAL, 1);
+			linked = null;
+			tearDownClients();
+			clients.clear();
+			c = null;
+			setUpClients();
+		}
 	}
 
 	/** Months later 2.0 keeps the file compressed: 1.x starts another one. */

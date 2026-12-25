@@ -24,7 +24,7 @@ Renders of every screen at 225 and 242 px are in [`renders/w5/`](renders/w5/). R
 | Search results | `SearchScreen` | 07 (#54) |
 | Settings (the gear): every place with settings, links, what the colours mean | `SettingsScreen` | w9 |
 | osrs.cloud: sign-in, sync state, what is sent | `CloudScreen` with `CloudWords` | w9 |
-| Backup and data | `DataScreen` | w9 |
+| Backup and data, with the 1.x history of an old name | `DataScreen` | w9 |
 | Offer hotkeys (Settings › Offer hotkeys) | `offer.OfferSetupScreen` | 1.x offer editor |
 | Custom recipes (Settings › Custom recipes) | `recipes.CustomRecipesScreen` | 1.x recipe editor |
 | GE history: untracked trades (opens with the in-game GE history) | `geimport.GeImportScreen` | 1.x GE history panel |

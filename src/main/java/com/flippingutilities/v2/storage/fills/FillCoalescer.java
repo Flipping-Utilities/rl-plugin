@@ -670,7 +670,7 @@ public final class FillCoalescer
 			return null;
 		}
 		Journaled j = journaled(next.getId(), next.getItemId());
-		return j.trade != null && j.filledAt == next.getCreatedAt() && SameOrder.fits(SameOrder.of(s), SameOrder.of(j.trade)) ? j.trade : null;
+		return j.trade != null && j.filledAt > 0 && j.filledFrom <= next.getCreatedAt() && SameOrder.fits(SameOrder.of(s), SameOrder.of(j.trade)) ? j.trade : null;
 	}
 
 	/** The open order of this id shows nothing new. */
@@ -992,6 +992,8 @@ public final class FillCoalescer
 		int nextSeq;
 		/** When the first fill was known at the latest, 0: none. */
 		long filledAt;
+		/** {@link SameOrder#filledFrom} of that fill. */
+		long filledFrom;
 		/** When the last fill record came in, 0: none. */
 		long recordedAt;
 		String tradeLine;
@@ -1056,7 +1058,11 @@ public final class FillCoalescer
 					j.spent += f.getSpent();
 					j.nextSeq = Math.max(j.nextSeq, f.getSeq() + 1);
 					j.recordedAt = Math.max(j.recordedAt, e.getArrivedAt());
-					j.filledAt = j.filledAt == 0 ? f.getAtMax() : Math.min(j.filledAt, f.getAtMax());
+					if (j.filledAt == 0 || f.getAtMax() < j.filledAt)
+					{
+						j.filledAt = f.getAtMax();
+						j.filledFrom = SameOrder.filledFrom(f);
+					}
 				}
 			}
 		});

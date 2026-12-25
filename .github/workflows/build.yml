@@ -21,7 +21,7 @@ jobs:
   build:
     name: Java 11 build and tests
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -40,6 +40,9 @@ jobs:
         uses: gradle/actions/setup-gradle@9c971963bec38e04b3d30dcc455b5382be2fdbfb # v6.3.0
         with:
           cache-provider: basic
+          # Runs of v2/main save the dependencies, pull requests into it use them. By default only master saves any, and
+          # Maven Central refuses jobs that all download at once (HTTP 429).
+          cache-read-only: ${{ github.event_name == 'pull_request' }}
 
       - name: Compile, test and package
         shell: bash
@@ -88,6 +91,7 @@ jobs:
         uses: gradle/actions/setup-gradle@9c971963bec38e04b3d30dcc455b5382be2fdbfb # v6.3.0
         with:
           cache-provider: basic
+          cache-read-only: ${{ github.event_name == 'pull_request' }}
 
       # Multi-client runs, timing and heap budgets. The corpus tests skip here (no -Dv2.corpus on CI).
       - name: Slow tests

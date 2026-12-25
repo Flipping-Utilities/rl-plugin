@@ -1200,6 +1200,8 @@ public final class LedgerEngine implements AutoCloseable
 		List<TransactionRecord> transactions;
 		/** The refs of the sales that stay as 1.x had them ({@link KeptSales}): without a known purchase, they aren't asked about. */
 		Set<String> keptSales;
+		/** All results of 1.x, also those that ended. */
+		List<StoredRecord> of1x;
 	}
 
 	@Override

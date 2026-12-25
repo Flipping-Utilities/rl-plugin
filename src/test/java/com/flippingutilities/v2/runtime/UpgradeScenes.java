@@ -203,6 +203,19 @@ public final class UpgradeScenes extends MultiClientFixture implements LedgerSid
 		await("the scene", p);
 	}
 
+	/** The Backup and data page's. */
+	public LedgerDataSource data()
+	{
+		return new LedgerDataSource(() -> shown.rt, directory, this::name);
+	}
+
+	/** The player gave the file of an old name to the account. */
+	public void claim(String oldName, String hash, String name)
+	{
+		client.rt.claim(oldName + ".json", hash, name).join();
+		client.rt.read(() -> null).join();
+	}
+
 	public LedgerSidebarSource source()
 	{
 		return source;
@@ -224,6 +237,34 @@ public final class UpgradeScenes extends MultiClientFixture implements LedgerSid
 	{
 		client.rt.onLogin(hash, name, now.get());
 		client.rt.read(() -> null).join();
+	}
+
+	/** The claim has taken the file and writes the account's new history: what it publishes until that is there, while {@code look} runs. */
+	public void whileClaiming(String oldName, String hash, java.util.concurrent.Callable<?> look) throws Exception
+	{
+		String file = oldName + ".json";
+		MigrationStatus before = client.rt.statuses().get(file);
+		client.rt.publish(file, MigrationStatus.queued(hash, name(hash), file).opened(true).running(0, 0, 0));
+		look.call();
+		client.rt.publish(file, before);
+	}
+
+	private String name(String hash)
+	{
+		return directory.displayName(hash);
+	}
+
+	public void logout(String hash)
+	{
+		client.rt.onLogout(hash);
+		client.rt.read(() -> null).join();
+	}
+
+	/** The next look for new files in the folder. */
+	public void look()
+	{
+		now.addAndGet(V2Runtime.FILE_SCAN_MS);
+		client.rt.tickNow().join();
 	}
 
 	/** Until the file's upgrade is in one of {@code states}. */

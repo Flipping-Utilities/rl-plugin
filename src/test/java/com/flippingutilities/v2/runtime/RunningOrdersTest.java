@@ -1,7 +1,9 @@
 package com.flippingutilities.v2.runtime;
 
+import com.flippingutilities.SlowTests;
 import com.flippingutilities.v2.ledger.LedgerPosition;
 import com.flippingutilities.v2.ledger.PeriodTotals;
+import com.flippingutilities.v2.migration.MigrationMode;
 import com.flippingutilities.v2.model.DecisionOp;
 import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.DecisionType;
@@ -10,6 +12,7 @@ import com.flippingutilities.v2.model.Leg;
 import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.Origin;
 import com.flippingutilities.v2.model.Refs;
+import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TransactionRecord;
 import com.flippingutilities.v2.model.VoidRecord;
 import java.util.ArrayList;
@@ -23,6 +26,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import net.runelite.client.util.Filepath;
 import org.junit.Test;
+import org.junit.experimental.categories.Category;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
@@ -274,6 +278,112 @@ public class RunningOrdersTest extends RecordingFixture
 		assertEquals("deleted", 0, p == null ? 0 : p.getHeldQty());
 		decide(DecisionOp.INCLUDE_TRADE, "inc", id);
 		assertOrders("back", 1, 55);
+	}
+
+	/** It is deleted in 1.x, which is in the trade itself. The order goes on, in front of the client or not: it stays deleted. */
+	@Test
+	public void theOrderIsDeletedElsewhereWhileItRuns() throws Exception
+	{
+		deletedElsewhere(true, "a rebuild");
+	}
+
+	/** Also on the site, and whatever comes before its next units. */
+	@Test
+	@Category(SlowTests.class)
+	public void theOrderIsDeletedElsewhereWhileItRunsInEveryWay() throws Exception
+	{
+		for (boolean in1x : new boolean[]{false, true})
+		{
+			for (String then : new String[]{"nothing", "a new login", "a rebuild", "a rebuild while logged out", "a restart"})
+			{
+				deletedElsewhere(in1x, then);
+				tearDownClients();
+				clients.clear();
+				setUpClients();
+			}
+		}
+	}
+
+	private void deletedElsewhere(boolean in1x, String then) throws Exception
+	{
+		begin(809 + then.length());
+		if (in1x)
+		{
+			deletedIn1x();
+		}
+		else
+		{
+			login();
+			early();
+			TradeRecord t = trades(c, ITEM).get(0);
+			c.rt.engine().append(A, Collections.<LedgerRecord>singletonList(t.toBuilder().deleted(true).modifiedAt(now.get()).build())).join();
+		}
+		boolean out = then.endsWith("logged out");
+		if (out)
+		{
+			logout();
+		}
+		if (then.startsWith("a rebuild"))
+		{
+			assertTrue(c.rt.rebuild(A, MigrationMode.RECALC, null, null).join());
+			settle();
+		}
+		else if (then.equals("a new login"))
+		{
+			logout();
+			game.fill(0, 5);
+			login();
+		}
+		else if (then.equals("a restart"))
+		{
+			crash(c);
+			game.close();
+			c = client();
+			plugIn(c);
+			login();
+		}
+		if (out)
+		{
+			game.fill(0, 5);
+			login();
+		}
+		game.fill(0, 10);
+		pass(70);
+		game.fill(0, 1000 - (int) game.slots[0].filled);
+		pass(70);
+		logout();
+		String what = (in1x ? "in 1.x, then " : "on the site, then ") + then;
+		LedgerPosition p = c.rt.snapshot().position(A, ITEM);
+		assertEquals(what, 0, p == null ? 0 : p.getHeldQty());
+		assertEquals(what, 1, trades(c, ITEM).size());
+	}
+
+	/** An order that started in 1.x and went on here is deleted in 1.x, and the player says yes to that here. */
+	private void deletedIn1x() throws Exception
+	{
+		V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+		x.login(name);
+		GameSim.Order o = new GameSim.Order(ITEM, true, 1000, 50);
+		x.changed(0, o, now.addAndGet(600), false);
+		o.filled = 40;
+		o.spent = 2000;
+		x.changed(0, o, now.addAndGet(600), false);
+		x.logout();
+		game.slots[0] = o;
+		game.orders.add(o);
+		c.rt.checkV1Soon();
+		settle();
+		login();
+		game.fill(0, 5);
+		pass(70);
+		x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+		x.login(name);
+		x.delete(x.loaded.get(name).getTrades().get(0).getHistory().getCompressedOfferEvents().get(0).getUuid());
+		x.logout();
+		c.rt.checkV1Soon();
+		settle();
+		assertEquals(1, c.rt.pendingDeletions(A).join().getTrades().size());
+		c.rt.resolvePendingDeletions(A, true).join();
 	}
 
 	// ------------------------------------------------------------------ results

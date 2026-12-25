@@ -790,7 +790,8 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 		{
 			// without a file there is nothing of 1.x to tell about
 			FirstRunState.Upgrade u = m.getV1File() == null ? null : upgrade(m);
-			if (u != null && (scope.isAll() || m.equals(scoped)))
+			// (by its file: its progress can have moved since)
+			if (u != null && (scope.isAll() || scoped != null && m.getV1File().equals(scoped.getV1File())))
 			{
 				mine.add(u);
 			}
@@ -835,7 +836,7 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 		}
 		MigrationStatus.Found f = m.getFound();
 		return FirstRunState.Upgrade.builder().state(state).accountId(m.getAccountHash() == null ? m.getDisplayName() : m.getAccountHash())
-			.displayName(m.getDisplayName() == null ? m.getV1File() : m.getDisplayName()).offers(f == null ? 0 : f.getOffers())
+			.displayName(m.getDisplayName() == null ? m.getV1File() : m.getDisplayName()).oldName(m.getTakenFrom()).offers(f == null ? 0 : f.getOffers())
 			.sinceYear(f == null || f.getSince() == 0 ? 0 : Instant.ofEpochMilli(f.getSince()).atZone(host.zone()).getYear())
 			.backupOf(m.getBackupAt() == 0 ? null : UiFormat.date(m.getBackupAt(), host.zone()))
 			.v1AllTime(m.getV1AllTime()).v2AllTime(m.getV2AllTime()).kept(m.getMode() == MigrationMode.HYBRID)

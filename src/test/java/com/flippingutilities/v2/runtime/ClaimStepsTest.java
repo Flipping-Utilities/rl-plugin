@@ -256,7 +256,7 @@ public class ClaimStepsTest extends ClaimFixture
 				Client next = client();
 				next.rt.read(() -> null).join();
 				settle();
-				boolean claimed = next.rt.claimedFile(A).join() != null;
+				boolean claimed = next.rt.takenOver(A).join() != null;
 				assertTrue(how + ": once it is done it stays done", claimed || !any);
 				any |= claimed;
 				List<String> found = new ArrayList<>();

@@ -94,17 +94,21 @@ final class FirstRunCards
 			return;
 		}
 		boolean steps = s.isNewUser() && !trading;
-		if (s.equals(shown) && steps == stepsShown && live == liveShown)
+		boolean adds = DataScreen.ADDING.equals(ctl.busy());
+		if (s.equals(shown) && steps == stepsShown && live == liveShown && adds == addsShown)
 		{
 			return;
 		}
 		shown = s;
 		stepsShown = steps;
+		addsShown = adds;
 		liveShown = live;
 		build();
 	}
 
 	private boolean stepsShown;
+	/** An old name's history is being added: no upgrade says so until it is there. */
+	private boolean addsShown;
 	private boolean liveShown;
 
 	private static FirstRunState without(FirstRunState s)
@@ -138,6 +142,10 @@ final class FirstRunCards
 		if (loading != null)
 		{
 			loading(loading);
+		}
+		else if (addsShown)
+		{
+			adding();
 		}
 		else if (!loaded.isEmpty())
 		{
@@ -188,7 +196,9 @@ final class FirstRunCards
 		c.add(WrapText.small(list.size() == 1 ? "Log in to " + list.get(0).getDisplayName() + " to load it." : "Each one loads when it logs in.", Theme.TEXT));
 		if (others)
 		{
-			c.add(Ui.buttons(FlatButton.ghost("Got it", () -> dismiss(false))));
+			FlatButton ok = FlatButton.ghost("Got it", () -> dismiss(false));
+			String id = ctl.scope().getAccountId();
+			c.add(ctl.scope().isAll() || id == null ? Ui.buttons(ok) : Ui.buttons(ok, FlatButton.ghost("I was renamed", () -> nav.openOldName(id))));
 		}
 		card.add(c);
 		if (unseen || !liveShown && !others)
@@ -212,6 +222,15 @@ final class FirstRunCards
 		card.add(c);
 	}
 
+	private void adding()
+	{
+		inPlaceOfEmpty = true;
+		Stack c = history();
+		c.add(new Txt(Theme.bold(), Color.WHITE).text("Adding your 1.x history"));
+		c.add(WrapText.small("Keep playing, new offers count too.", Theme.DETAIL));
+		card.add(c);
+	}
+
 	private void progress(Upgrade u)
 	{
 		reached = Math.max(reached, u.getProgress());
@@ -226,10 +245,15 @@ final class FirstRunCards
 		shown.getMine().stream().filter(u -> u.getState() == Upgrade.State.WAITING).forEach(waiting::add);
 		Stack c = history();
 		c.add(title(!waiting.isEmpty() && ctl.scope().isAll() ? list.size() + " of " + (list.size() + waiting.size()) + " accounts loaded"
-			: unseen || list.size() > 1 ? "Your 1.x history is here" : list.get(0).getDisplayName() + " is loaded"));
+			: unseen || list.size() > 1 || list.get(0).getOldName() != null ? "Your 1.x history is here" : list.get(0).getDisplayName() + " is loaded"));
 		for (Upgrade u : list.subList(0, all ? list.size() : Math.min(SHOWN, list.size())))
 		{
-			c.add(Ui.row(Txt.small(ctl.scope().isAll() ? u.getDisplayName() : "All time", Theme.TEXT), figures(u), null, 8));
+			if (u.getOldName() != null)
+			{
+				// the figures are the old history's: the account can have more
+				c.add(WrapText.small((ctl.scope().isAll() ? u.getDisplayName() + ", old name: " : "Old name: ") + u.getOldName(), Theme.TEXT));
+			}
+			c.add(Ui.row(Txt.small(u.getOldName() != null ? "Its profit" : ctl.scope().isAll() ? u.getDisplayName() : "All time", Theme.TEXT), figures(u), null, 8));
 		}
 		more(c, list.size());
 		c.add(WrapText.small(moved(list) + "Your 1.x file is kept.", Theme.DETAIL));
@@ -237,7 +261,9 @@ final class FirstRunCards
 		if (!waiting.isEmpty())
 		{
 			int n = waiting.size();
-			c.add(WrapText.small(n == 1 ? waiting.get(0).getDisplayName() + " loads when it logs in." : n + " more accounts load when they log in.", Theme.DETAIL));
+			WrapText later = WrapText.small(n == 1 ? waiting.get(0).getDisplayName() + " loads when it logs in." : n + " more accounts load when they log in.", Theme.DETAIL);
+			boolean canBeMine = !ctl.scope().isAll() && list.stream().allMatch(u -> u.getOldName() == null);
+			c.add(canBeMine ? Ui.row(null, later, FlatButton.link("Renamed?", () -> nav.openOldName(ctl.scope().getAccountId())), 6) : later);
 		}
 		if (shown.getSends() != null && unseen)
 		{

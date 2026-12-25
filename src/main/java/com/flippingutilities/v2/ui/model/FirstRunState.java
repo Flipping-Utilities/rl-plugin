@@ -54,6 +54,8 @@ public class FirstRunState
 		State state;
 		String accountId;
 		String displayName;
+		/** The account's earlier name, when its history was saved under that; else null. */
+		String oldName;
 		/** What the file holds; 0 while unknown. */
 		int offers;
 		int sinceYear;
