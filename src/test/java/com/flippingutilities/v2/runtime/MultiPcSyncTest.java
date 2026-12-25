@@ -7472,6 +7472,215 @@ public class MultiPcSyncTest
 	}
 
 	/**
+	 * An account that keeps 1.x's figures takes over a file under its old name, with sales from before its upgrade and since: each sale of
+	 * the two files counts once, also when the account is calculated another way and back. The player can have copied the file to the new
+	 * name, and gone on in 1.x there.
+	 */
+	@Test
+	public void aFileTakenOverAfterTheUpgradeCountsOnce() throws Exception
+	{
+		String suffix = folderSuffix;
+		StringBuilder bad = new StringBuilder();
+		for (boolean synced : new boolean[]{false, true})
+		{
+			for (String has : new String[]{"a file of its own", "a copy of the file", "no file of its own"})
+			{
+				boolean ownFile = !has.startsWith("no");
+				boolean copied = has.startsWith("a copy");
+				folderSuffix = String.valueOf(folderRun++);
+				String msg = (synced ? "synced" : "never synced") + ", " + has + ": ";
+				String x = h(NEW_FOLDER);
+				String name = "New" + folderSuffix, before = "Old" + folderSuffix, id = folderSuffix + "-";
+				Pc a = pc("A"), b = synced ? pc("B") : null;
+				long day = 86_400_000L, t = site.now() - 100 * day;
+				String shared = offerOf(id + "b2", 2434, true, 10, 10, 2_000, t, 2) + "," + offerOf(id + "s2", 2434, false, 10, 10, 2_500, t + day, 2);
+				String cooked = offerOf(id + "p1", 4161, true, 2, 2, 1_000, t, 3), made = offerOf(id + "m1", 4163, false, 2, 2, 9_000, t + 2 * day, 4);
+				String recipe = recipeOf(t + 3 * day, id + "p1", 4161, id + "m1", 4163);
+				for (Pc p : synced ? Arrays.asList(a, b) : Collections.singletonList(a))
+				{
+					if (copied)
+					{
+						file(p, name, x, recipe, 4151, offerOf(id + "b1", 4151, true, 12, 12, 1_000, t, 1) + "," + offerOf(id + "s1", 4151, false, 10, 10, 1_200, t + day, 1),
+							2434, shared, 4161, cooked, 4163, made);
+					}
+					else if (ownFile)
+					{
+						file(p, name, x, "", 4151, offerOf(id + "b1", 4151, true, 12, 12, 1_000, t, 1) + "," + offerOf(id + "s1", 4151, false, 10, 10, 1_200, t + day, 1));
+					}
+					p.signedIn = synced;
+					if (ownFile)
+					{
+						upgradedAs(p, x, name, MigrationMode.HYBRID);
+					}
+					else
+					{
+						p.start();
+					}
+					rounds();
+				}
+				a.login(x, name);
+				awaitTrue("open", () -> a.rt.upgraded(x));
+				a.offer(x, 561, true, 10, 100);
+				a.offer(x, 561, false, 10, 120);
+				a.logout(x);
+				rounds();
+				long own = totalOf(a, x);
+				long inBoth = 10 * (2_500 - 50 - 2_000) + 2 * (9_000 - 180 - 1_000);
+				assertEquals(msg, (ownFile ? 10 * (1_200 - 24 - 1_000) : 0) + (copied ? inBoth : 0) + 10 * (120 - 2 - 100), own);
+				long since = site.now();
+				site.advance(3 * day);
+				// (and old stock of an item its own file has some of)
+				file(a, before, x, recipe, 4151, offerOf(id + "b4", 4151, true, 3, 3, 1_100, t + 2 * day, 1), 4161, cooked, 4163, made, 2434, shared + ","
+					+ offerOf(id + "b3", 2434, true, 10, 10, 3_000, since + day, 2) + "," + offerOf(id + "s3", 2434, false, 10, 10, 3_500, since + 2 * day, 2));
+				Path f = a.root.resolve(before + ".json");
+				Files.write(f, new String(Files.readAllBytes(f), StandardCharsets.UTF_8).replace(",\"accountId\":\"" + x + "\"", "").getBytes(StandardCharsets.UTF_8));
+				byte[] old = Files.readAllBytes(f);
+				a.stop();
+				a.restart();
+				awaitTrue("offered", () -> a.rt.claimable().stream().anyMatch(c -> c.getOrders() != null));
+				long all = own + (copied ? 0 : inBoth) + 10 * (3_500 - 70 - 3_000);
+				a.rt.claim(before + ".json", x).join();
+				rounds();
+				assertTrue(msg, !ownFile || a.rt.statusOf(x).getMode() == MigrationMode.HYBRID);
+				if (totalOf(a, x) != all)
+				{
+					bad.append(msg).append("claimed as ").append(a.rt.statusOf(x).getMode()).append(' ').append(totalOf(a, x)).append(" not ").append(all).append(NL);
+				}
+				for (MigrationMode mode : new MigrationMode[]{MigrationMode.HYBRID, MigrationMode.HYBRID, MigrationMode.RECALC, MigrationMode.HYBRID})
+				{
+					assertTrue(a.rt.rebuild(x, mode, null, null).join());
+					rounds();
+					if (totalOf(a, x) != all || ownFile && mode == MigrationMode.HYBRID && held(a, x) != 0)
+					{
+						bad.append(msg).append("then ").append(mode).append(' ').append(totalOf(a, x)).append(" not ").append(all).append(", held ").append(held(a, x)).append(NL);
+					}
+				}
+				if (synced)
+				{
+					check(msg);
+					// (without a file of its own B has nothing to calculate it from: it pulls)
+					assertTrue(msg, !ownFile || b.rt.statusOf(x).getMode() == a.rt.statusOf(x).getMode());
+					assertEquals(msg, all, totalOf(b, x));
+					// the other PC calculates the account again; then it takes over its copy of the old file as well
+					Files.write(b.root.resolve(before + ".json"), old);
+					b.stop();
+					b.restart();
+					rounds();
+					State there = siteState();
+					assertTrue(!ownFile || b.rt.rebuild(x, MigrationMode.HYBRID, null, null).join());
+					rounds();
+					rounds();
+					same(msg + ", calculated again on B", there);
+					awaitTrue("offered on B", () -> b.rt.claimable().stream().anyMatch(c -> c.getOrders() != null));
+					b.rt.claim(before + ".json", x).join();
+					rounds();
+					rounds();
+					assertEquals(msg + ", taken over on B too", all, totalOf(b, x));
+					check(msg + ", taken over on B too");
+					assertEquals(msg + ", taken over on B too", there.fills, siteState().fills);
+					assertEquals(msg + ", taken over on B too", all, siteState().profit);
+					if (ownFile)
+					{
+						same(msg + ", taken over on B too", there); // (calculated the 2.0 way they are the same with other ids)
+					}
+					if (siteState().profit != all)
+					{
+						bad.append(msg).append("the site ").append(siteState().profit).append(" not ").append(all).append(NL);
+					}
+					sameOnANewPc(msg, a, x);
+				}
+				startOver();
+			}
+		}
+		folderSuffix = suffix;
+		assertEquals("", bad.toString());
+	}
+
+	/**
+	 * 1.x saved a purchase days after the upgrade that is older than it. 1.x's results from before the upgrade don't change by it, whatever
+	 * the account is calculated as in between, and it stays in stock. A file taken over that has it too counted it, and still does.
+	 */
+	@Test
+	public void aLatePurchaseLeaves1xResultsAlone() throws Exception
+	{
+		String suffix = folderSuffix;
+		long day = 86_400_000L;
+		StringBuilder bad = new StringBuilder();
+		for (boolean synced : new boolean[]{false, true})
+		{
+			for (String old : new String[]{"", "takes over a file", "takes over a file that has it"})
+			{
+				folderSuffix = String.valueOf(folderRun++);
+				String msg = (synced ? "synced" : "never synced") + ", " + old + ": ";
+				String x = h(NEW_FOLDER), name = "Late" + folderSuffix, before = "Old" + folderSuffix, id = folderSuffix + "-";
+				Pc a = pc("A");
+				a.signedIn = synced;
+				long t = site.now() - 10 * day;
+				String offers = offerOf(id + "b1", 4151, true, 10, 10, 1_000, t, 1) + "," + offerOf(id + "b2", 4151, true, 10, 10, 2_000, t + 2 * day, 1) + ","
+					+ offerOf(id + "s1", 4151, false, 30, 30, 3_000, t + 3 * day, 1);
+				String late = offerOf(id + "late", 4151, true, 10, 10, 1_500, t + day, 2);
+				file(a, name, x, "", 4151, offers);
+				upgradedAs(a, x, name, MigrationMode.HYBRID);
+				rounds();
+				site.advance(2 * day);
+				file(a, name, x, "", 4151, offers + "," + late);
+				a.rt.checkV1Soon();
+				awaitTrue("the purchase came", () -> held(a, x) == 10);
+				rounds();
+				long all = 20 * (3_000 - 60) - 10 * 1_000 - 10 * 2_000;
+				long held = 10;
+				if (synced)
+				{
+					check(msg);
+				}
+				if (!old.isEmpty())
+				{
+					boolean has = old.endsWith("it");
+					file(a, before, x, "", 4151, offerOf(id + "o1", 4151, true, 5, 5, 1_000, t - 10 * day, 1) + "," + (has ? late + "," : "")
+						+ offerOf(id + "o2", 4151, false, 12, 12, 3_000, t + 3 * day, 1));
+					Path f = a.root.resolve(before + ".json");
+					Files.write(f, new String(Files.readAllBytes(f), StandardCharsets.UTF_8).replace(",\"accountId\":\"" + x + "\"", "").getBytes(StandardCharsets.UTF_8));
+					a.stop();
+					a.restart();
+					awaitTrue("offered", () -> a.rt.claimable().stream().anyMatch(c -> c.getOrders() != null));
+					a.rt.claim(before + ".json", x).join();
+					rounds();
+					all += (has ? 12 : 5) * (3_000 - 60) - 5 * 1_000 - (has ? 7 * 1_500 : 0);
+					held -= has ? 7 : 0;
+				}
+				for (MigrationMode mode : new MigrationMode[]{null, MigrationMode.HYBRID, MigrationMode.RECALC, MigrationMode.HYBRID, MigrationMode.HYBRID})
+				{
+					// (the site's way stands while the account is on it)
+					if (mode != null && (!synced || mode == MigrationMode.HYBRID))
+					{
+						assertTrue(a.rt.rebuild(x, mode, null, null).join());
+						rounds();
+					}
+					if (mode != MigrationMode.RECALC && (totalOf(a, x) != all || held(a, x) != held))
+					{
+						bad.append(msg).append(mode).append(' ').append(totalOf(a, x)).append(" not ").append(all).append(", held ").append(held(a, x)).append(" not ")
+							.append(held).append(NL);
+					}
+				}
+				a.stop();
+				a.signedIn = true;
+				a.restart();
+				rounds();
+				rounds();
+				check(msg + "synced");
+				if (siteState().profit != all)
+				{
+					bad.append(msg).append("the site ").append(siteState().profit).append(" not ").append(all).append(NL);
+				}
+				sameOnANewPc(msg, a, x);
+				startOver();
+			}
+		}
+		folderSuffix = suffix;
+		assertEquals("", bad.toString());
+	}
+
+	/**
 	 * The first PC's file has purchases and no sale, so its upgrade has no 1.x result to send. The second PC's copy has a sale from before
 	 * that upgrade: it counts when the account keeps 1.x's figures, and doesn't when it starts at zero.
 	 */
@@ -7594,6 +7803,153 @@ public class MultiPcSyncTest
 			sameOnANewPc(msg + "a new PC", a, x);
 			startOver();
 		}
+	}
+
+	/**
+	 * A released 1.x saves an average price without its fraction. A rebuild after a session in it changes no price 2.0 knows exactly: of its own
+	 * trades, which it wrote into the file or 1.x found finished in their GE slots, and of the file's from before the upgrade. The site refused
+	 * the other price, and with it the results made of those trades, which went off every PC.
+	 */
+	@Test
+	public void aRebuildKeepsThePrices1xDropped() throws Exception
+	{
+		int n = 0;
+		for (String how : new String[]{"2.0 wrote them into the file", "1.x found them in the slots"})
+		{
+			for (MigrationMode mode : new MigrationMode[]{MigrationMode.HYBRID, MigrationMode.RECALC})
+			{
+				for (String kind : new String[]{"synced", "synced, exact prices in the file", "never synced"})
+				{
+					String msg = how + ", " + mode + ", " + kind;
+					boolean synced = !kind.startsWith("never");
+					Pc a = pc("A"), b = pc("B");
+					String x = h(String.valueOf(8060 + n));
+					String name = a.seedFuzz(120 + n++, 60, x);
+					Path file = a.root.resolve(name + ".json");
+					if (!kind.contains("exact"))
+					{
+						String of1x = new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
+						for (String later : V1ClientSim.RELEASED_UNKNOWN_OFFER_FIELDS)
+						{
+							of1x = of1x.replaceAll("\"" + later + "\":[^,}]*,?", "").replace(",}", "}");
+						}
+						Files.write(file, of1x.getBytes(StandardCharsets.UTF_8));
+						giveIds(a, name);
+					}
+					boolean found = how.startsWith("1.x");
+					if (found)
+					{
+						// it notes what a slot holds at a login, and records what is another one at the next
+						in1x(a, name, old ->
+						{
+							for (int slot = 0; slot < 4; slot++)
+							{
+								old.changed(slot, finished(TradeRecord.builder().itemId(1_000 + slot).buy(true).offerPrice(5L).totalQty(1).filledQty(1).spent(5).build()), site.now(), true);
+							}
+						});
+						// (it drops whose file it is, which says here who upgrades it)
+						JsonObject saved = new JsonParser().parse(new String(Files.readAllBytes(file), StandardCharsets.UTF_8)).getAsJsonObject();
+						saved.addProperty("accountId", x);
+						Files.write(file, saved.toString().getBytes(StandardCharsets.UTF_8));
+					}
+					a.signedIn = synced;
+					upgradedAs(a, x, name, mode);
+					if (synced)
+					{
+						b.seedEmpty(name, x);
+						b.start();
+						b.awaitUpgraded(name);
+					}
+					long played = site.now();
+					a.login(x, name);
+					a.uneven(x, 561, true, 7, 0, 843);
+					a.uneven(x, 561, false, 7, 0, 919);
+					a.uneven(x, 4151, true, 9, 4, 9_005);
+					a.uneven(x, 4151, false, 8, 5, 9_907);
+					a.logout(x);
+					rounds();
+					check(msg);
+					State was = synced ? siteState() : null;
+					long profit = totalOf(a, x), held = held(a, x);
+					Map<String, String> fills = fillsOf(a, x);
+					site.advance(3_600_000L);
+					if (found)
+					{
+						List<TradeRecord> own = a.trades(x).stream().filter(t -> t.getUpdatedAt() >= played).collect(java.util.stream.Collectors.toList());
+						assertEquals(msg, 4, own.size());
+						in1x(a, name, old -> own.forEach(t -> assertTrue(msg, old.changed(t.getSlot(), finished(t), site.now(), true))));
+					}
+					else
+					{
+						assertEquals(msg, 1, a.rt.writeV1Copy(x).join().getWritten());
+						in1x(a, name, old ->
+						{
+						});
+					}
+					a.rt.checkV1Soon();
+					rounds();
+					assertEquals(msg + ": they are the same trades", held, held(a, x));
+					for (int i = 0; i < 2; i++)
+					{
+						site.advance(3_600_000L);
+						assertTrue(msg, a.rt.rebuild(x, mode, null, null).join());
+						rounds();
+						assertEquals(msg, fills, fillsOf(a, x));
+						assertEquals(msg, held, held(a, x));
+						assertEquals(msg, profit, totalOf(a, x));
+						assertEquals(msg, Collections.emptyList(), new ArrayList<>(refusals));
+						if (synced)
+						{
+							check(msg + ", rebuilt");
+							same(msg + ", rebuilt", was);
+							assertEquals(msg + ", the other PC", profit, totalOf(b, x));
+						}
+					}
+					if (synced)
+					{
+						sameOnANewPc(msg + ", a new PC", a, x);
+					}
+					startOver();
+				}
+			}
+		}
+	}
+
+	/** A session of a released 1.x client on this PC. */
+	private static void in1x(Pc p, String name, java.util.function.Consumer<V1ClientSim> session)
+	{
+		V1ClientSim old = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, p.root, GSON);
+		old.login(name);
+		session.accept(old);
+		old.logout();
+	}
+
+	private static GameSim.Order finished(TradeRecord t)
+	{
+		GameSim.Order o = new GameSim.Order(t.getItemId(), t.isBuy(), (int) t.getTotalQty(), t.getOfferPrice().intValue());
+		o.filled = (int) t.getFilledQty();
+		o.spent = t.getSpent();
+		o.state = t.isBuy() ? net.runelite.api.GrandExchangeOfferState.BOUGHT : net.runelite.api.GrandExchangeOfferState.SOLD;
+		return o;
+	}
+
+	/** By order and number: units and gp. */
+	private static Map<String, String> fillsOf(Pc p, String x)
+	{
+		return p.rt.read(() ->
+		{
+			Map<String, String> out = new TreeMap<>();
+			Set<Long> dead = p.rt.ledgerStore().dead(x);
+			p.rt.accountRuntime(x).store.loadAll(e ->
+			{
+				if (e.getRecord() instanceof FillRecord && !dead.contains(e.getPosition()))
+				{
+					FillRecord f = (FillRecord) e.getRecord();
+					out.put(f.ref(), f.getQty() + " for " + f.getSpent());
+				}
+			});
+			return out;
+		}).join();
 	}
 
 	/** A few minutes: whoever has results that wait gets the lease, and sends them. */
@@ -8648,6 +9004,23 @@ public class MultiPcSyncTest
 			rt.read(() -> null).join();
 			site.advanceQuietly(1_000);
 			return new long[]{qty, qty * price};
+		}
+
+		/** A complete GE offer for {@code spent} in all, its first {@code part} units seen by themselves. */
+		void uneven(String hash, int item, boolean buy, long qty, long part, long spent)
+		{
+			long at = site.now();
+			TradeRecord t = TradeRecord.builder().id(UUID.randomUUID().toString()).account(hash).itemId(item).buy(buy).slot(slot).offerPrice(spent / qty + (buy ? 1 : 0))
+				.totalQty(qty).filledQty(qty).spent(spent).state(TradeState.COMPLETE).createdAt(at - 1000).updatedAt(at).source("plugin").build();
+			if (part > 0)
+			{
+				rt.observe(hash, t.toBuilder().filledQty(part).spent(spent * part / qty).state(TradeState.ACTIVE).build(), at, at, Quality.LIVE);
+				site.advanceQuietly(1_000);
+			}
+			rt.observe(hash, t.toBuilder().updatedAt(site.now()).build(), site.now(), site.now(), Quality.LIVE);
+			slot = (slot + 1) % 8;
+			rt.read(() -> null).join();
+			site.advanceQuietly(1_000);
 		}
 
 		void flip(String hash, int item, long qty, long buyPrice, long sellPrice)

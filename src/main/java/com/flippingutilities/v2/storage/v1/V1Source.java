@@ -6,7 +6,10 @@ import java.io.EOFException;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.zip.ZipException;
 import lombok.Value;
@@ -23,33 +26,51 @@ public class V1Source
 	Map<String, String> orderIds;
 	/** When 2.0 heard of an order (its id there), where that was later than the order itself ({@link #withArrivals}). */
 	Map<String, Long> arrivals;
+	/** The account's own file, when this one is one it took over since ({@code V2Runtime.claim}); null otherwise. */
+	V1Source own;
 
 	public V1Source(String name, Filepath file)
 	{
-		this(name, file, Collections.emptyMap(), Collections.emptyMap());
+		this(name, file, Collections.emptyMap(), Collections.emptyMap(), null);
 	}
 
-	private V1Source(String name, Filepath file, Map<String, String> orderIds, Map<String, Long> arrivals)
+	private V1Source(String name, Filepath file, Map<String, String> orderIds, Map<String, Long> arrivals, V1Source own)
 	{
 		this.name = name;
 		this.file = file;
 		this.orderIds = orderIds;
 		this.arrivals = arrivals;
+		this.own = own;
 	}
 
 	public V1Source withOrderIds(Map<String, String> ids)
 	{
-		return new V1Source(name, file, ids, arrivals);
+		return new V1Source(name, file, ids, arrivals, own);
 	}
 
+	/** Those of the account's own file too. */
 	public V1Source withArrivals(Map<String, Long> at)
 	{
-		return new V1Source(name, file, orderIds, at);
+		return new V1Source(name, file, orderIds, at, own == null ? null : own.withArrivals(at));
 	}
 
-	long arrival(String id, long own)
+	long arrival(String id, long itself)
 	{
-		return Math.max(own, arrivals.getOrDefault(id, own));
+		return Math.max(itself, arrivals.getOrDefault(id, itself));
+	}
+
+	/** Both files are the account's history then. Reads both: an offer can have another id in each (old versions wrote none). */
+	public V1Source withOwn(V1Source own) throws IOException
+	{
+		Map<String, String> ids = new HashMap<>(orderIds);
+		V1BackupFile.sameOrders(this, own).forEach((id, there) -> ids.put(id, own.orderIds.getOrDefault(there, there)));
+		return new V1Source(name, file, ids, arrivals, own);
+	}
+
+	/** The files to read, the account's own one first. */
+	List<V1Source> files()
+	{
+		return own == null ? Collections.singletonList(this) : Arrays.asList(own, this);
 	}
 
 	void rename(V1Offer o)
