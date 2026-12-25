@@ -139,6 +139,20 @@ public class ClaimTest extends ClaimFixture
 	@Test
 	public void bothFilesBringTheir1xProfit() throws Exception
 	{
+		long oldAlone;
+		UpgradeScenes alone = new UpgradeScenes(now.get(), java.time.ZoneOffset.UTC);
+		try
+		{
+			alone.file("Old name", 12_000, 4, 10).start();
+			alone.login(A, "Old name");
+			alone.await(() -> alone.runtime().upgraded(A));
+			assertTrue(alone.runtime().rebuild(A, MigrationMode.RECALC, null, null).join());
+			oldAlone = profit(alone);
+		}
+		finally
+		{
+			alone.close();
+		}
 		for (MigrationMode picked : new MigrationMode[]{null, MigrationMode.RECALC, MigrationMode.HYBRID, MigrationMode.FRESH})
 		{
 			UpgradeScenes s = new UpgradeScenes(now.get(), java.time.ZoneOffset.UTC);
@@ -159,7 +173,7 @@ public class ClaimTest extends ClaimFixture
 				MigrationStatus shown = s.runtime().statusOf(A);
 				assertEquals(new MigrationStatus.Both(both, recalculated), shown.getBoth());
 				assertEquals(old, shown.getV1AllTime());
-				assertEquals(mode == MigrationMode.HYBRID ? old : mode == MigrationMode.FRESH ? 0 : recalculated - in1x(s, "Novitas"), shown.getV2AllTime());
+				assertEquals(mode == MigrationMode.HYBRID ? old : mode == MigrationMode.FRESH ? 0 : oldAlone, shown.getV2AllTime());
 				if (mode != MigrationMode.RECALC)
 				{
 					assertEquals(mode == MigrationMode.HYBRID ? both : 0, recalculated);
