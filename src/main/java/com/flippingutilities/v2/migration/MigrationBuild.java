@@ -64,24 +64,33 @@ public final class MigrationBuild implements V1Converter.Extra
 	{
 		public final long qty;
 		public final Pool pool;
-		/** Units by the purchase they are of. Null: the newest ones. */
-		private final Map<String, Long> of;
+		/** The units, by the purchase they are of. Null: the newest ones. */
+		private final Map<String, List<long[]>> of;
 
 		public CarryIn(long qty, Pool pool)
 		{
 			this(qty, pool, null);
 		}
 
-		public CarryIn(long qty, Pool pool, Map<String, Long> of)
+		public CarryIn(long qty, Pool pool, Map<String, List<long[]>> of)
 		{
 			this.qty = qty;
 			this.pool = pool == null ? Pool.FLIP : pool;
 			this.of = of;
 		}
 
-		private long of(String trade)
+		/** Which units of [from, to) of a purchase, the last ones first. */
+		private List<long[]> of(String trade, long from, long to)
 		{
-			return of == null ? qty : of.getOrDefault(trade, 0L);
+			List<long[]> out = new ArrayList<>();
+			for (long[] r : of == null ? Collections.singletonList(new long[]{from, to}) : of.getOrDefault(trade, Collections.emptyList()))
+			{
+				if (Math.max(from, r[0]) < Math.min(to, r[1]))
+				{
+					out.add(0, new long[]{Math.max(from, r[0]), Math.min(to, r[1])});
+				}
+			}
+			return out;
 		}
 	}
 
@@ -735,20 +744,18 @@ public final class MigrationBuild implements V1Converter.Extra
 				{
 					continue;
 				}
-				long q = Math.min(Math.min(want - got, e.getValue().of(f.tradeId)), p.getTo() - p.getFrom());
-				if (q <= 0)
+				for (long[] u : e.getValue().of(f.tradeId, p.getFrom(), p.getTo()))
 				{
-					continue;
-				}
-				for (long[] r : f.take(p.getTo() - q, p.getTo()))
-				{
-					got += r[1] - r[0];
-					if (e.getValue().pool != Pool.FLIP)
+					for (long[] r : f.take(Math.max(u[0], u[1] - (want - got)), u[1]))
 					{
-						summary.moves++;
-						add(builder, DecisionRecord.builder().id(id("ci", f.tradeId + "|" + r[0])).account(account)
-							.type(DecisionType.EDIT).op(DecisionOp.MOVE).ref(Refs.fill(f.tradeId, 0)).from(r[0]).to(r[1])
-							.pool(e.getValue().pool).pinned(true).madeAt(Math.min(f.atMax, cutover)).origin(Origin.MIGRATION).build(), cutover, null);
+						got += r[1] - r[0];
+						if (e.getValue().pool != Pool.FLIP)
+						{
+							summary.moves++;
+							add(builder, DecisionRecord.builder().id(id("ci", f.tradeId + "|" + r[0])).account(account)
+								.type(DecisionType.EDIT).op(DecisionOp.MOVE).ref(Refs.fill(f.tradeId, 0)).from(r[0]).to(r[1])
+								.pool(e.getValue().pool).pinned(true).madeAt(Math.min(f.atMax, cutover)).origin(Origin.MIGRATION).build(), cutover, null);
+						}
 					}
 				}
 			}
