@@ -90,11 +90,29 @@ public class OtherPcsTest extends RecordingFixture
 	/** The other PC placed the order and saw 300 of it. */
 	private void linesComeIn(String id, int slot, int filled) throws Exception
 	{
+		linesComeIn(c, id, slot, filled);
+	}
+
+	private void linesComeIn(Client to, String id, int slot, int filled) throws Exception
+	{
 		long at = now.get() - 60_000;
-		c.rt.engine().append(A, Arrays.asList(
+		to.rt.engine().append(A, Arrays.asList(
 			TradeRecord.builder().id(id).account(A).itemId(ITEM).buy(true).slot(slot).offerPrice(50L).totalQty(1000).filledQty(filled)
 				.spent(filled * 50).state(TradeState.ACTIVE).createdAt(at - 1000).updatedAt(at).source("plugin").build(),
 			FillRecord.builder().tradeId(id).seq(0).account(A).itemId(ITEM).buy(true).qty(filled).spent(filled * 50).atMin(at)
+				.atMax(at).quality(Quality.LIVE).build())).join();
+	}
+
+	/** The order went on there, or to its end. */
+	private void linesGoOn(Client to, String id, long had, long filled) throws Exception
+	{
+		long at = now.get() - 60_000;
+		TradeRecord t = trades(to, ITEM).get(0);
+		assertEquals(id, t.getId());
+		to.rt.engine().append(A, Arrays.asList(
+			t.toBuilder().filledQty(filled).spent(filled * 50).state(filled == t.getTotalQty() ? TradeState.COMPLETE : TradeState.ACTIVE)
+				.updatedAt(at).build(),
+			FillRecord.builder().tradeId(id).seq(1).account(A).itemId(ITEM).buy(true).qty(filled - had).spent((filled - had) * 50).atMin(at)
 				.atMax(at).quality(Quality.LIVE).build())).join();
 	}
 
@@ -766,6 +784,129 @@ public class OtherPcsTest extends RecordingFixture
 		logout();
 		assertUnits("one order", 1000, ITEM);
 		assertEquals(1, trades(c, ITEM).size());
+	}
+
+	/** Another client here writes the journal, and the other PC's lines are in it: the client that plays closes before it has read them. */
+	private Client closesWithTheAnswerUnread(Client writer) throws Exception
+	{
+		Client follower = client();
+		sync(follower);
+		settle();
+		assertTrue(writer.rt.isWriter() && !follower.rt.isWriter());
+		plugIn(follower);
+		runs(0, 300);
+		login();
+		linesComeIn(writer, "pc-b-1", 0, 300);
+		closesWhileBusy(follower, () -> pulls.get(pulls.size() - 1).complete(null));
+		return follower;
+	}
+
+	/** {@code meanwhile} happens while the ledger thread has something long to do, and the client is closing when that is over. */
+	private void closesWhileBusy(Client x, Runnable meanwhile) throws Exception
+	{
+		java.util.concurrent.CountDownLatch busy = busy(x);
+		meanwhile.run();
+		game.close();
+		CompletableFuture<Void> closed = CompletableFuture.runAsync(() -> close(x));
+		await("closing", x.rt::isClosing);
+		busy.countDown();
+		closed.join();
+		now.addAndGet(600_000);
+	}
+
+	/** What it left waits in a file, and is never a second order, whoever has it by then (random play, seed 5624). */
+	@Test
+	public void aClientClosesBeforeItReadWhatWasPulled() throws Exception
+	{
+		int seed = 91;
+		for (String then : new String[]{"it starts again", "the other client records it", "it went on here", "it ended here", "it went on there", "it ended there"})
+		{
+			start(seed++);
+			Client writer = c;
+			closesWithTheAnswerUnread(writer);
+			c = writer;
+			assertFalse(then, waitingFiles().isEmpty());
+			assertUnits(then + ", as the other PC has it", 300, ITEM);
+			long units = 300;
+			if (then.equals("it starts again"))
+			{
+				Client again = clientWith(V2Runtime::expectOtherPcs);
+				sync(again);
+				plugIn(again);
+				login();
+				pulls.forEach(f -> f.complete(null));
+				rest();
+				logout();
+				c = writer;
+			}
+			else if (then.endsWith("here"))
+			{
+				units = then.contains("ended") ? 1000 : 600;
+				plugIn(writer);
+				game.fill(0, (int) units - 300);
+				login();
+				answer();
+				logout();
+			}
+			else if (then.endsWith("there"))
+			{
+				units = then.contains("ended") ? 1000 : 600;
+				linesGoOn(writer, "pc-b-1", 300, units);
+			}
+			for (int i = 0; i < 2; i++)
+			{
+				writer.rt.foldOthersNowForTest().join();
+				writer.rt.read(() -> null).join();
+				answer();
+			}
+			assertUnits(then, units, ITEM);
+			assertEquals(then, 1, trades(writer, ITEM).size());
+			assertEquals(then, Collections.emptyList(), waitingFiles());
+			tearDownClients();
+			clients.clear();
+			setUpClients();
+			pulls.clear();
+		}
+	}
+
+	/** Without sync nothing is on its way: what the closing client saw is recorded at once. */
+	@Test
+	public void aClientWithoutSyncRecordsWhatItSawWhenItCloses() throws Exception
+	{
+		for (boolean signedOut : new boolean[]{false, true})
+		{
+			begin(signedOut ? 98 : 97);
+			Client writer = c, follower = client();
+			if (signedOut)
+			{
+				online = false;
+				sync(follower);
+			}
+			settle();
+			assertTrue(writer.rt.isWriter() && !follower.rt.isWriter());
+			plugIn(follower);
+			runs(0, 300);
+			closesWhileBusy(follower, () -> game.login(name, true));
+			c = writer;
+			writer.rt.tickNow().join();
+			settle();
+			assertUnits("recorded", 300, ITEM);
+			assertEquals(1, trades(writer, ITEM).size());
+			assertEquals(Collections.emptyList(), waitingFiles());
+			tearDownClients();
+			clients.clear();
+			setUpClients();
+		}
+	}
+
+	/** Files with offers that wait for a client to record them. */
+	private List<String> waitingFiles() throws Exception
+	{
+		try (java.util.stream.Stream<java.nio.file.Path> s = java.nio.file.Files.walk(root.resolve("accounts")))
+		{
+			return s.filter(java.nio.file.Files::isRegularFile).map(f -> root.relativize(f).toString())
+				.filter(f -> f.contains("pending") && f.endsWith(".json")).collect(java.util.stream.Collectors.toList());
+		}
 	}
 
 	/** The pull was over before the login was handled: a client that doesn't write the journal reads what the writer pulled first. */
