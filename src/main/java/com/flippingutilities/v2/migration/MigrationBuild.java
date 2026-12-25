@@ -272,17 +272,20 @@ public final class MigrationBuild implements V1Converter.Extra
 		}
 	}
 
-	/** Orders as 2.0 has them, by offer id, for those the file has with an estimated price only: a released 1.x drops the fraction of an average. */
+	/**
+	 * Orders as 2.0 has them, by offer id, for those the file knows less of: a released 1.x drops the fraction of an average, and none has more
+	 * than one time for an order.
+	 */
 	void setExact(Map<String, Then> exact)
 	{
 		this.exact = exact;
 	}
 
 	@Override
-	public TradeRecord exact(String id, long units, long price)
+	public TradeRecord exact(String id, long units, long price, Long spent)
 	{
 		Then t = exact.get(id);
-		if (t == null || t.getTrade().getFilledQty() != units || t.getTrade().getSpent() / units != price)
+		if (t == null || t.getTrade().getFilledQty() != units || (spent == null ? t.getTrade().getSpent() / units != price : t.getTrade().getSpent() != spent))
 		{
 			return null;
 		}

@@ -6254,14 +6254,16 @@ public final class V2Runtime implements AutoCloseable
 
 	/**
 	 * The orders this journal has the exact price of, and the file only an estimate ({@link Rebuild#exact}). A released 1.x saves an average
-	 * without its fraction, also of the trades 2.0 had written into the file. The site has the exact fills, and refuses others.
+	 * without its fraction, also of the trades 2.0 had written into the file. The site has the exact fills, and refuses others. And those 2.0
+	 * recorded, which the file has as one fill that began when the order was placed: then it could go to a sale from before it came.
 	 */
 	private static void noteExact(AccountRuntime a, Rebuild r, V1BackupFile.Content file, Set<Long> dead) throws IOException
 	{
 		Map<String, TradeRecord> trades = new HashMap<>();
 		a.store.loadAll(e ->
 		{
-			if (e.getRecord() instanceof TradeRecord && !dead.contains(e.getPosition()) && file.onlyEstimates((TradeRecord) e.getRecord()))
+			if (e.getRecord() instanceof TradeRecord && !dead.contains(e.getPosition()) && (file.onlyEstimates((TradeRecord) e.getRecord())
+				|| e.getArrivedAt() >= r.cutover && file.hasAllOf((TradeRecord) e.getRecord())))
 			{
 				trades.put(((TradeRecord) e.getRecord()).getId(), (TradeRecord) e.getRecord());
 			}
