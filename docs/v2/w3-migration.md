@@ -117,8 +117,7 @@ stale and refused their choices.
   has part of, the parts it lacks, each with its own time, arrival and number, `V2Runtime.missingParts`) and its choices put into the new journal as they were (`CarriedChoices`: decisions,
   policies; groups once they ship), with their own times, as the last of two choices counts, and the items of what they name.
   `LedgerEngine.carryChoices` recalculates those items once. A choice that doesn't fit the history (one about units 1.x's own
-  results used, once those are kept; or about a part of an order that 1.x saved since, as the file has the first units of an
-  order as one fill) stays in the journal without effect, and counts again after a rebuild it does fit. The log
+  results used, once those are kept) stays in the journal without effect, and counts again after a rebuild it does fit. The log
   has a warning for each, and the player gets their number as a notice until it is dismissed; the same ones aren't told again
   (`choicesLostAre`). An error other than that, such as a full disk, stops the rebuild and puts the old history back.
   What the upgrade decided by itself (1.x's recipes, ticked units) is made again from the file, unless the player changed it

@@ -118,8 +118,8 @@ from rev 0, as a repair does (`held`), and until it has all of it nothing of it 
   order that went on: this PC numbered its next fill as if the ones the site has weren't there. The site's fills stand, this PC's
   under those numbers are dropped, and what it saw beyond them becomes one more fill (`LedgerSync.overtaken`: 100 before the backup,
   300 on the site since, 1,000 seen here: a fill of 600). The same holds for two PCs that recorded one order without
-  knowing of each other's fills, when it has one id on both. And for an order 1.x saved more of after the upgrade, once its account
-  is rebuilt: the file has as one fill what the site has as two. `firstParts` keeps how many units its first fill had when it was
+  knowing of each other's fills, when it has one id on both. And for an order 1.x saved more of after the upgrade, when an
+  earlier build of 2.0 rebuilt its account: that made one fill of what the site has as two. `firstParts` keeps how many units its first fill had when it was
   sent; when the site's fill with those units comes, the site's fills stand.
 - **A failure keeps what was pulled**: `held` moves with every page, so a long history over a bad line, or into the site's rate
   limit, goes on where it stopped, after the usual backoff. The account asks for its next round itself.
