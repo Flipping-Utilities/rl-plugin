@@ -3057,7 +3057,7 @@ public class MultiPcSyncTest
 
 	// ================================================================== review 2 probes
 
-	private static final int PROBE_ITEM = 11802;
+	private static final int PROBE_ITEM = 21752;
 
 	/** A 1.x offer of PROBE_ITEM (an item of its own, so its stock is only what the probe adds). */
 	private static void addItemOffer(Path file, String uuid, boolean buy, int qty, int price, long at) throws IOException
@@ -6708,11 +6708,12 @@ public class MultiPcSyncTest
 			o.remove("accountId");
 			Files.write(f, o.toString().getBytes(StandardCharsets.UTF_8));
 			String cheaper = java.util.UUID.randomUUID().toString();
-			addItemOffer(f, cheaper, true, 5, 1_200_000, site.now() - 9 * 86_400_000L - 43_200_000L);
+			long now = site.now(), day = 86_400_000L;
+			addItemOffer(f, cheaper, true, 5, 1_200_000, now - 9 * day - day / 2);
 			String name = withALatePurchase(a, b, x, 88 + n++);
 			if (inBoth)
 			{
-				addItemOffer(f, latePurchase, true, 10, 1_500_000, site.now() - 9 * 86_400_000L);
+				addItemOffer(f, latePurchase, true, 10, 1_500_000, now - 9 * day);
 			}
 			assertFalse(when + "before", oldSaleUses(latePurchase));
 			a.rt.claim(old, x, name).join();
