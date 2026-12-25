@@ -7604,7 +7604,8 @@ public class MultiPcSyncTest
 
 	/**
 	 * A trade deleted in 1.x after the upgrade takes 1.x's result of it along, on this PC like on the site. The PC kept the result once: it
-	 * showed a sale's profit for good that was on no other PC.
+	 * showed a sale's profit for good that was on no other PC. When its purchase goes, the sale is asked about in "To review" like any sale
+	 * without one, or it would be missing without a word; the answer counts on every PC. What 1.x never had a purchase for isn't asked about.
 	 */
 	@Test
 	public void aTradeDeletedIn1xTakesItsResultAlong() throws Exception
@@ -7623,19 +7624,24 @@ public class MultiPcSyncTest
 				long t = 1_690_000_000_000L;
 				String b1 = offerOf("b1", 4151, true, 10, 10, 1_000, t, 1), s1 = offerOf("s1", 4151, false, 4, 4, 2_000, t + day, 1);
 				String rest = offerOf("s2", 4151, false, 6, 6, 2_500, t + 2 * day, 1);
-				file(a, name, x, "", 4151, b1 + "," + s1 + "," + rest);
+				String more = offerOf("b3", 4155, true, 5, 5, 600, t, 1) + "," + offerOf("s3", 4155, false, 9, 9, 700, t + day, 1);
+				file(a, name, x, "", 4151, b1 + "," + s1 + "," + rest, 4155, more);
 				upgradedAs(a, x, name, MigrationMode.HYBRID);
 				rounds();
-				long left = 6 * (2_500 - 25 - 1_000);
+				long other = 5 * (700 - 7 - 600);
+				long left = 6 * (2_500 - 25 - 1_000) + other;
 				assertEquals(msg, 4 * (2_000 - 20 - 1_000) + left, totalOf(a, x));
+				assertEquals(msg, "", asked(a, x, null));
 				site.advance(2 * day);
-				file(a, name, x, "", 4151, sale ? b1 + "," + rest : s1 + "," + rest);
+				file(a, name, x, "", 4151, sale ? b1 + "," + rest : s1 + "," + rest, 4155, more);
 				a.rt.checkV1Soon();
 				awaitTrue(msg + "the player is asked", () -> a.rt.resolvePendingDeletions(x, true).join() == 1);
 				a.rt.syncNow().join();
 				rounds();
-				long all = sale ? left : 0;
+				long all = sale ? left : other;
+				String asks = sale ? "" : "missing-buy:4151:s1 4, missing-buy:4151:s2 6, ";
 				assertEquals(msg, all, totalOf(a, x));
+				assertEquals(msg, asks, asked(a, x, null));
 				assertEquals(msg, sale ? 4 : 0, held(a, x));
 				if (synced)
 				{
@@ -7649,6 +7655,7 @@ public class MultiPcSyncTest
 				{
 					assertTrue(a.rt.rebuild(x, mode, null, null).join());
 					assertEquals(msg + mode, all, totalOf(a, x));
+					assertEquals(msg + mode, asks + (mode == MigrationMode.RECALC ? "missing-buy:4155:s3 4, " : ""), asked(a, x, null));
 				}
 				a.stop();
 				a.signedIn = true;
@@ -7658,11 +7665,65 @@ public class MultiPcSyncTest
 				check(msg + "synced");
 				assertEquals(msg, all, siteState().profit);
 				assertEquals(msg, all, totalOf(a, x));
+				assertEquals(msg, asks, asked(a, x, null));
 				sameOnANewPc(msg, a, x);
+				if (!sale)
+				{
+					asked(a, x, "1100");
+					rounds();
+					long now = 4 * (2_000 - 20 - 1_100) + 6 * (2_500 - 25 - 1_100) + other;
+					check(msg + "answered");
+					assertEquals(msg + "answered", now, siteState().profit);
+					assertEquals(msg + "answered", now, totalOf(a, x));
+					assertEquals(msg + "answered", "", asked(a, x, null));
+					a.stop();
+					a.signedIn = false;
+					a.restart();
+					assertTrue(a.rt.rebuild(x, MigrationMode.HYBRID, null, null).join());
+					assertEquals(msg + "answered and rebuilt", now, totalOf(a, x));
+					assertEquals(msg + "answered and rebuilt", "", asked(a, x, null));
+					a.stop();
+					a.signedIn = true;
+					a.restart();
+					rounds();
+					rounds();
+					check(msg + "answered and rebuilt");
+					assertEquals(msg + "answered and rebuilt", now, siteState().profit);
+					sameOnANewPc(msg + "answered", a, x);
+				}
 				startOver();
 			}
 		}
 		folderSuffix = suffix;
+	}
+
+	/**
+	 * What "To review" asks about sales without a purchase.
+	 *
+	 * @param cost what the player answers that one cost, or null: nothing
+	 */
+	private String asked(Pc p, String x, String cost)
+	{
+		StringBuilder out = new StringBuilder();
+		try (UnresolvedService review = new UnresolvedService(p.rt.engine(), UnresolvedService.Options.builder().clock(site::now).inline(true)
+			.recipes(new RecipeIndex(() -> null)).build()))
+		{
+			review.start();
+			review.fullPass();
+			Map<String, Long> units = new TreeMap<>();
+			review.view().getSuggestions().stream().filter(s -> s.getKey().startsWith("missing-buy")).forEach(s -> units.put(s.getKey(), s.getUncovered()));
+			for (Map.Entry<String, Long> s : units.entrySet())
+			{
+				out.append(s.getKey()).append(' ').append(s.getValue()).append(", ");
+				if (cost != null)
+				{
+					review.accept(s.getKey(), com.flippingutilities.v2.unresolved.AnswerId.COST, cost, false, false);
+				}
+			}
+		}
+		long[] none = p.rt.snapshot().getUnresolved().get(x);
+		assertEquals("the totals and To review agree", out.length() == 0 || cost != null, none == null || none[0] == 0);
+		return out.toString();
 	}
 
 	/**

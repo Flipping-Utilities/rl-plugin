@@ -108,6 +108,11 @@ stale and refused their choices.
   writer folds files a client left for an account nobody plays (`foldOthersWaiting`, every 2 s). A crash between
   folding and deleting folds again: the coalescer's identity rules record nothing twice. Folders starting with `.`
   are never accounts.
+- **Sales from before the upgrade, with 1.x's figures.** They stay as 1.x had them. One that 1.x had no purchase for isn't in the totals'
+  "without a cost", and "To review" doesn't ask about it (`KeptSales`). When a purchase from
+  before the upgrade is deleted, in 1.x or in 2.0, the 1.x result made with it goes, and its sales count like any later sale: they are matched
+  with what is in stock from before them, and "To review" asks about the rest. The same goes for the other sales of that item that 1.x had
+  no purchase for.
 - **Review and rebuild.** "Compare with 1.x" (or the Backup and data page's) recomputes the wizard's numbers from the
   frozen file (`V2Runtime.review`, status `REVIEW`); Apply calls `rebuild(hash, mode, carry, oldStock)`, which replaces
   1.x-era Redo: a backup, the folder moved aside (`<hash>.rebuild-<ms>`, gone once the rebuild finished and that backup

@@ -79,8 +79,8 @@ final class TradeEdits
 		private final Set<String> kept = new HashSet<>();
 		/** Units of each trade that a transaction has. */
 		private final Map<String, Long> matched = new HashMap<>();
-		/** When the kept 1.x history ends, or null: what was sold before isn't asked about. */
-		private final Long frozenBefore;
+		/** The trades of the sales that stay as 1.x had them: what it had no purchase for isn't asked about. */
+		private final Set<String> keptSales = new HashSet<>();
 		private final List<StoredRecord> facts;
 
 		private Item(String account, LedgerEngine.ItemHistory h)
@@ -88,7 +88,7 @@ final class TradeEdits
 			this.account = account;
 			this.transactions = h.getTransactions();
 			this.facts = h.getFacts();
-			this.frozenBefore = runtimes.get().engine().frozenBefore(account).join();
+			h.getKeptSales().forEach(ref -> keptSales.add(Refs.id(ref)));
 			Map<String, DecisionRecord> latest = new LinkedHashMap<>();
 			for (StoredRecord s : h.getFacts())
 			{
@@ -236,7 +236,7 @@ final class TradeEdits
 				{
 					out.add(ItemPages.tradeRow(DELETED, HistoryKind.DELETED, account, t, t.getFilledQty()));
 				}
-				else if (!t.isBuy() && open > 0 && counts(t) && (frozenBefore == null || t.getUpdatedAt() >= frozenBefore))
+				else if (!t.isBuy() && open > 0 && counts(t) && !keptSales.contains(t.getId()))
 				{
 					out.add(ItemPages.tradeRow(NO_BUY, HistoryKind.MISSING_BUY, account, t, open));
 				}

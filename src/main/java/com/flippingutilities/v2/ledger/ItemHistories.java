@@ -8,10 +8,12 @@ import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 
 /**
  * Item histories being read: the lines of a read in journal order, handed to each item they concern. The one place that
@@ -32,6 +34,8 @@ final class ItemHistories
 	{
 		final List<StoredRecord> lines = new ArrayList<>();
 		final LiveTransactions<TransactionRecord> tx = new LiveTransactions<>();
+		/** All results of 1.x, also those that ended. */
+		final List<TransactionRecord> of1x = new ArrayList<>();
 	}
 
 	/** One month of one account (every month at once when the store doesn't list them). */
@@ -68,14 +72,15 @@ final class ItemHistories
 	 *
 	 * @param journals the accounts whose journals to read: these and those they were linked with ({@link ComponentGraph#everLinked})
 	 */
-	static LedgerEngine.ItemHistory read(LedgerStore store, Set<String> accounts, Set<String> journals, int item) throws IOException
+	static LedgerEngine.ItemHistory read(LedgerStore store, Set<String> accounts, Set<String> journals, int item, Function<String, Long> frozenBefore)
+		throws IOException
 	{
 		ItemHistories h = new ItemHistories(store, accounts, Collections.singleton(item));
 		for (String a : journals)
 		{
 			store.loadItem(a, item, s -> h.add(s, a));
 		}
-		return h.all().get(item);
+		return h.all(frozenBefore).get(item);
 	}
 
 	/** The first of the items, in their order, that fit in {@link #MAX_LINES} together; at least one. Nothing is read yet. */
@@ -153,14 +158,31 @@ final class ItemHistories
 			{
 				o.lines.add(s);
 			}
+			else if (x != null && ItemTags.isLegacy(x))
+			{
+				o.of1x.add(x);
+			}
 		}
 	}
 
-	/** Each item's history: its facts and choices, and its transactions that weren't voided. */
-	Map<Integer, LedgerEngine.ItemHistory> all()
+	/**
+	 * Each item's history: its facts and choices, and its transactions that weren't voided.
+	 *
+	 * @param frozenBefore an account's freeze cutover, or null
+	 */
+	Map<Integer, LedgerEngine.ItemHistory> all(Function<String, Long> frozenBefore)
 	{
 		Map<Integer, LedgerEngine.ItemHistory> out = new LinkedHashMap<>();
-		byItem.forEach((item, o) -> out.put(item, new LedgerEngine.ItemHistory(o.lines, o.tx.all())));
+		byItem.forEach((item, o) ->
+		{
+			List<TransactionRecord> live = o.tx.all();
+			KeptSales old = new KeptSales(frozenBefore);
+			o.lines.forEach(s -> old.add(null, s.getRecord()));
+			Set<String> there = new HashSet<>();
+			live.forEach(x -> there.add(x.getId()));
+			o.of1x.stream().filter(x -> !there.contains(x.getId())).forEach(old::ended);
+			out.put(item, new LedgerEngine.ItemHistory(o.lines, live, old.kept()));
+		});
 		return out;
 	}
 }

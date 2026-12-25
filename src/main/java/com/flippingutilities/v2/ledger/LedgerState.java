@@ -317,9 +317,12 @@ final class LedgerState
 		return scope != null && scope.startsWith("g:") ? scope.substring(2) : null;
 	}
 
+	/** {@link KeptSales#lost}: sales from before the cutover that count like later ones. */
+	java.util.Set<String> lostPurchase = java.util.Collections.emptySet();
+
 	/**
 	 * Freeze cutover of an account ({@code acct.fz}, hybrid migration): its outflows ordered before it keep their v1
-	 * result and are never matched by the engine (nor listed as missing buys); inflow units its legacy transactions don't
+	 * result and are never matched by the engine (nor listed as missing buys), but for {@link #lostPurchase}; inflow units its legacy transactions don't
 	 * use stay open and fund later sales.
 	 */
 	Long freezeOf(String account)
@@ -335,7 +338,7 @@ final class LedgerState
 			return false;
 		}
 		Long fz = freezeOf(s.account);
-		return fz != null && s.orderTime < fz;
+		return fz != null && s.orderTime < fz && !lostPurchase.contains(s.ref);
 	}
 
 	String accountId(String account)

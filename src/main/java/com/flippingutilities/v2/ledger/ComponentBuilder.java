@@ -666,6 +666,21 @@ final class ComponentBuilder
 				legacy.add(o);
 			}
 		}
+		KeptSales old = new KeptSales(l.state::freezeOf);
+		v.trades.values().forEach(o -> old.add(o.account, o.line.getRecord()));
+		for (JournalLine o : lines)
+		{
+			LedgerRecord r = o.line.getRecord();
+			if (r instanceof FillRecord)
+			{
+				old.add(o.account, r);
+			}
+			else if (ItemTags.isLegacy(r) && v.gone.contains(((TransactionRecord) r).getId()))
+			{
+				old.ended((TransactionRecord) r);
+			}
+		}
+		l.state.lostPurchase = old.lost();
 		legacy.sort(ComponentBuilder::compareFacts);
 		l.claimLegacy(legacy.stream().map(o -> LedgerEngine.withAccount((TransactionRecord) o.line.getRecord(), o.account)).collect(java.util.stream.Collectors.toList()));
 		// a void ends its transaction whatever the order: the replay goes by arrival time, and a void journaled after its
