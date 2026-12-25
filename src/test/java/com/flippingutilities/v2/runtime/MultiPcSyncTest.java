@@ -8359,6 +8359,28 @@ public class MultiPcSyncTest
 						rounds();
 						rounds();
 					}
+					// "Not a recipe": it stays apart, though a rebuild finds it in the 1.x file
+					List<LedgerRecord> apart = new ArrayList<>();
+					for (com.flippingutilities.v2.ledger.StoredRecord s : a.rt.engine().itemHistory(x, 4163).join().getFacts())
+					{
+						if (s.getRecord() instanceof DecisionRecord && ((DecisionRecord) s.getRecord()).getOp() == DecisionOp.RECIPE
+							&& ((DecisionRecord) s.getRecord()).getOrigin() == Origin.USER)
+						{
+							site.advance(60_000);
+							apart.clear();
+							apart.add(((DecisionRecord) s.getRecord()).toBuilder().revertedAt(site.now()).modifiedAt(site.now()).build());
+						}
+					}
+					a.rt.engine().append(x, apart).join();
+					rounds();
+					long left = totalOf(a, x);
+					assertEquals(msg + "taken apart", sells ? 2 * (1_500 - 30 - 1_000) : 0, left);
+					assertTrue(a.rt.rebuild(x, MigrationMode.HYBRID, null, null).join());
+					rounds();
+					rounds();
+					assertEquals(msg + "taken apart and rebuilt", left, totalOf(a, x));
+					assertEquals(msg + "taken apart and rebuilt, the site", left, siteState().profit);
+					check(msg + "taken apart");
 					synchronized (refusals)
 					{
 						assertEquals(msg, Collections.emptyList(), new ArrayList<>(refusals));
@@ -8374,6 +8396,40 @@ public class MultiPcSyncTest
 		}
 		folderSuffix = suffix;
 		assertEquals("", bad.toString());
+	}
+
+	/** Part of the sale has a recipe choice the player made in "The 2.0 way": that one stays, and the flip that is back has the rest. */
+	@Test
+	public void aRecipeOf1xIsBackNextToThePlayersOwnChoice() throws Exception
+	{
+		long day = 86_400_000L, t = 1_690_000_000_000L;
+		String x = h(NEW_FOLDER), name = "Own";
+		Pc a = pc("A");
+		a.signedIn = false;
+		file(a, name, x, recipeOf(t + 3 * day, "p1", 4161, "m1", 4163), 4161, offerOf("p1", 4161, true, 5, 5, 1_000, t, 3),
+			4163, offerOf("m1", 4163, false, 2, 2, 9_000, t + 2 * day, 4));
+		upgradedAs(a, x, name, MigrationMode.HYBRID);
+		long all = totalOf(a, x);
+		assertTrue(a.rt.rebuild(x, MigrationMode.RECALC, null, null).join());
+		site.advance(60_000);
+		a.rt.engine().append(x, Collections.singletonList(DecisionRecord.builder().id("mine").account(x).type(DecisionType.EDIT).op(DecisionOp.RECIPE)
+			.ref("f:m1:0").from(0L).to(1L).refs(Collections.singletonList("f:p1:0")).tree(RecipeNode.builder().itemId(4163).qty(1).otherCost(500)
+				.child(RecipeNode.builder().itemId(4161).qty(1).leg(0).build()).build()).pinned(true).madeAt(site.now()).modifiedAt(site.now())
+			.origin(Origin.USER).build())).join();
+		assertTrue(a.rt.rebuild(x, MigrationMode.HYBRID, null, null).join());
+		rounds();
+		assertEquals("1.x's figures", all, totalOf(a, x));
+		marked(a, x, "m1", true);
+		rounds();
+		assertEquals("deleted", 0, totalOf(a, x));
+		back(a, x, "m1");
+		rounds();
+		assertEquals("back", all - 500, totalOf(a, x));
+		assertEquals("back", 0, held(a, x));
+		signsIn(a);
+		assertEquals("the site", all - 500, siteState().profit);
+		check("back");
+		sameOnANewPc("back", a, x);
 	}
 
 	private void signsIn(Pc p) throws Exception
