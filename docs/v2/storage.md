@@ -239,7 +239,7 @@ start of the offer that was last in the slot. So:
 
 - An offer placed there isn't in its history until something of it fills, nor one it found at a login until it changes. The upgrade
   and each import keep those, from the file's `lastOffers`, in the link (`lastOffers`: item, side, size, filled, when), also from a
-  file under another name of the account, when 1.x looked at the slots later there than in any other (`V1Sync.reimport`). The first
+  file under another name of the account, when 1.x looked at the slots later there than in any other, whichever it saved last (`V1LastOffers.isNewest`). The first
   look at a slot after a login is asked against them (`V1LastOffers.withStart`), when 1.x saw the offer after 2.0 last watched the
   account: if it can be that one further along, it was seen running, and with nothing filled then, any order that had fills by
   then is another one (rule 2). A look that waited for the other PCs' lines is judged by when the account was watched before
@@ -460,9 +460,15 @@ groups are decoded. Closing a month costs about 27 µs a line, most of it checki
   trades, is somebody else's who has the name now, and waits for a login like any other. So is one that says it is another account's. A
   rebuild keeps the note. A restore of a backup from before the import keeps it without size and time: its trades come in once more, if
   the file is still that one. A deleted account's files are left alone, and are its own again when it is brought back. When the note is
-  lost (`account.json` was read from its `.bak`), the file waits until the next login under its name, which brings nothing in twice. Known
-  limit: when somebody else has the name now and 1.x goes on in the old holder's file, that player's trades go into the account that took
-  it in, as with a claimed one.
+  lost (`account.json` was read from its `.bak`), the file waits until the next login under its name, which brings nothing in twice. A
+  file that can't be read at the login that says whose it is (half written, or held by another program) is that account's all the same,
+  and comes in at the next look (`broughtIn`). Known limits:
+  - Somebody else has the name now and 1.x goes on in the old holder's file: that player's trades go into the account that took it in, as
+    with a claimed one.
+  - Two accounts had the name one after the other. The second one's is deleted here, 1.x still saved its file after that, and the first
+    one has the name again and logs in: the file goes into the first one. It doesn't say whose it is, and it waited for a login.
+  - A deleted account that logs in before it is brought back starts a new history. Bringing it back is refused then, with a sentence that
+    says how to restore the old one.
 
 ## Copies 2.0 removes
 

@@ -360,6 +360,46 @@ public class ImportedFileTest extends ClaimFixture
 		assertEquals(Collections.singletonMap(theirs, 7L), filled(w.rt, B));
 	}
 
+	/** The same at the first login under the name, which says whose the file is. Half of it is written then, or another program holds it. */
+	@Test
+	public void theFileCantBeReadAtTheFirstLogin() throws Exception
+	{
+		for (boolean half : new boolean[]{true, false})
+		{
+			old = seed(9041, 12, A);
+			Client w = client();
+			awaitUpgraded(w, old);
+			all = filled(w.rt, A);
+			String id = trade(true, 4);
+			looksAgain(w);
+			Path f = root.resolve(FILE);
+			byte[] saved = Files.readAllBytes(f);
+			try (FileChannel held = FileChannel.open(f, StandardOpenOption.READ, StandardOpenOption.WRITE))
+			{
+				if (half)
+				{
+					held.truncate(saved.length / 2);
+				}
+				else
+				{
+					held.lock();
+				}
+				w.rt.onLogin(A, NEW, now.addAndGet(60_000));
+				settle();
+			}
+			if (half)
+			{
+				Files.write(f, saved);
+			}
+			v1MayChange(f);
+			w.rt.onLogout(A);
+			settle();
+			all.put(id, 4L);
+			assertIts(half ? "written" : "let go", w);
+			again();
+		}
+	}
+
 	/** Another program holds the file for a moment, just when the login would read it. */
 	@Test
 	public void theFileIsHeldAtTheLogin() throws Exception
