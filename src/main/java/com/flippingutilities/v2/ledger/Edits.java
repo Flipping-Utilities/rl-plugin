@@ -60,7 +60,7 @@ public final class Edits
 	}
 
 	/** The trade both lines say: what the later one says the offer did, and the marks set last. */
-	static TradeRecord latest(TradeRecord earlier, TradeRecord later)
+	public static TradeRecord latest(TradeRecord earlier, TradeRecord later)
 	{
 		return markedAt(earlier) > markedAt(later) && !sameMarks(earlier, later) ? withMarksOf(later, earlier) : later;
 	}

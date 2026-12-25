@@ -97,7 +97,7 @@ final class TradeEdits
 					TradeRecord t = (TradeRecord) s.getRecord();
 					if (account.equals(t.getAccount()))
 					{
-						trades.put(t.getId(), t);
+						trades.merge(t.getId(), t, Edits::latest);
 					}
 				}
 				else if (s.getRecord() instanceof DecisionRecord)

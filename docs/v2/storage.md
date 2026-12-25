@@ -206,7 +206,7 @@ only grow; it ends once; a slot holds one order at a time.
 | The same, and the order before it in the slot was just like it | two (2) |
 | An order part-filled at the upgrade ends in 2.0, 1.x drops it from its file, and the account is rebuilt | one: a trade the file lacks is carried over whole, with what the upgrade read of it |
 | An order placed in 2.0 went on in a 1.x client, and the account is rebuilt from the 1.x file | one: the file's ids of 2.0's orders (`aliases`) are read as those orders' (`V1Source.orderIds`) and kept for the next import |
-| An order is deleted while it runs (in 2.0, on the site or in 1.x), and fills further, also after a rebuild | one, and it stays deleted |
+| An order is deleted while it runs (in 2.0, on the site or in 1.x), and fills further, also after a rebuild | one, and it stays deleted. What it fills is recorded: bringing it back on its item's page brings all of it |
 | An offer that waited in a file is older than what its slot has now | recorded, and it ends nothing that came later |
 | 2.0 went on with an order before it read the 1.x file that has it: the file was locked, or waited for a login under another name | one: the order 2.0 had in the slot when 1.x looked, or the first one it saw there since, if that was running already with as many units or more, and nothing came after it in the file (`V1Sync.wentOn`; a claim asks the same, `V1OpenOrders.goesOn`) |
 | The same, but in the file the order had ended, and 2.0 saw it run or fill further since | two (1): it was placed again |

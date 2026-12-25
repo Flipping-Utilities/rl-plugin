@@ -142,8 +142,8 @@ public final class SameOrder
 		}
 		if (known.isDeleted())
 		{
-			// (deleted while it ran: what fills since is of that order, and as unwanted)
-			return grew && known.getState() != TradeState.ACTIVE ? Is.ANOTHER : Is.KNOWN;
+			// (deleted while it ran: what fills since is of that order, and stays deleted with it. Recorded, or bringing it back lacks that)
+			return !grew ? Is.KNOWN : known.getState() == TradeState.ACTIVE ? Is.IT : Is.ANOTHER;
 		}
 		if (guessed && further)
 		{
