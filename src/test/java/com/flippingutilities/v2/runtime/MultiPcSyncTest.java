@@ -834,6 +834,93 @@ public class MultiPcSyncTest
 	}
 
 	/**
+	 * The same, and Main was played on the other PC since, and may be still: then this PC no longer writes the journal Alt's result is in.
+	 * Once the site has Alt again, the result is there soon, or never when the move was taken back meanwhile.
+	 */
+	@Test
+	public void anotherAccountsResultWhileMainIsPlayedElsewhere() throws Exception
+	{
+		int id = 3_540;
+		StringBuilder bad = new StringBuilder();
+		for (int n = 0; n < 4; n++)
+		{
+			boolean undone = n % 2 == 1, still = n < 2;
+			String what = (undone ? "taken back" : "moved") + (still ? "" : ", nobody plays Main now");
+			linkedPcs(id += 10, true);
+			other.stop();
+			one.stop();
+			one.signedIn = false;
+			one.restart();
+			awaitTrue("opened", () -> one.rt.upgraded(main) && one.rt.upgraded(alt));
+			one.login(main, "Name " + main);
+			one.offer(main, WHIP, true, 5, 900);
+			String buy = one.lastTrade;
+			site.advance(10_000);
+			long before = site.now() - 1;
+			one.logout(main);
+			one.login(alt, "Name " + alt);
+			one.offer(alt, WHIP, false, 2, 1_000);
+			DecisionRecord move = moved(main, "f:" + buy + ":0", 2, alt, before);
+			one.rt.engine().apply(main, move, WHIP).join();
+			one.logout(alt);
+			one.stop();
+			one.net.removed.add(alt);
+			other.net.removed.add(alt);
+			one.signedIn = true;
+			one.restart();
+			one.login(main, "Name " + main);
+			rounds(3, 20_000);
+			if (undone)
+			{
+				one.rt.engine().apply(main, move.toBuilder().revertedAt(site.now()).modifiedAt(site.now()).build(), WHIP).join();
+				settle();
+			}
+			one.logout(main);
+			settle();
+			site.advance(LEASE_OVER_MS);
+			other.restart();
+			other.login(main, "Name " + main);
+			other.offer(main, WHIP, true, 1, 905);
+			rounds(3, LEASE_OVER_MS);
+			if (!still)
+			{
+				other.logout(main);
+				settle();
+				other.stop();
+				rounds(2, LEASE_OVER_MS);
+			}
+			one.net.removed.remove(alt);
+			other.net.removed.remove(alt);
+			one.engine.sendAgain(alt);
+			rounds(6, 20_000);
+			rounds(4, LEASE_OVER_MS);
+			String there = undone ? "" : "FLIP 160";
+			if (!there.equals(siteResults(alt)))
+			{
+				bad.append(what).append(": ").append(siteResults(alt)).append("; ");
+				startOver();
+				continue;
+			}
+			one.stop();
+			other.stop();
+			one.restart();
+			other.restart();
+			rounds(4, LEASE_OVER_MS);
+			if (!there.equals(siteResults(alt)))
+			{
+				bad.append(what).append(", both restarted: ").append(siteResults(alt)).append("; ");
+			}
+			else
+			{
+				refusals.clear();
+				linkedAgree(what);
+			}
+			startOver();
+		}
+		assertEquals("", bad.toString());
+	}
+
+	/**
 	 * Units moved to Alt, which is then removed on the site and deleted on this PC: nothing here hears when the site takes Alt again. Main's
 	 * line about it is tried once a day and at a start, and goes up once the site has Alt.
 	 */
