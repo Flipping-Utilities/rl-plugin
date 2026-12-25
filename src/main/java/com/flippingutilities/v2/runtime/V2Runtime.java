@@ -591,7 +591,7 @@ public final class V2Runtime implements AutoCloseable
 				pendingChoices.remove(file);
 				baselines.remove(file);
 				MigrationStatus s = statuses.get(file);
-				attachNow(file, a, s == null ? a.displayName() : s.getDisplayName());
+				attachAgain(file, a, s == null ? a.displayName() : s.getDisplayName());
 				if (a.player != null)
 				{
 					tryLeasePlayer(a);
@@ -3183,8 +3183,6 @@ public final class V2Runtime implements AutoCloseable
 		}
 		try
 		{
-			JsonObject seen = new JsonObject();
-			Claims.read(seen, profile.gameRoot().joinSegment(c.getFile()));
 			JsonObject claim = a.store.state().claim();
 			boolean claimed = claim != null && c.getFile().equals(claim.get("file").getAsString());
 			if (claimed ? V1Archive.has(profile.gameRoot(), a.hash, a.v1.fileName())
@@ -3199,17 +3197,33 @@ public final class V2Runtime implements AutoCloseable
 				askThenFold();
 				return true;
 			}
-			if (attachNow(c.getFile(), a, c.getDisplayName()) && claimed)
-			{
-				seen.entrySet().forEach(e -> a.store.state().claim().add(e.getKey(), e.getValue()));
-				a.store.saveState();
-			}
+			attachAgain(c.getFile(), a, c.getDisplayName());
 		}
 		catch (IOException | RuntimeException e)
 		{
 			log.debug("{} can't be read now (1.x may be saving it): looked at again in a minute", c.getFile(), e);
 		}
 		return true;
+	}
+
+	/** {@link #attachNow}, also of a file the account took over with {@link #claim}: as it is now, that one is in its history. */
+	private void attachAgain(String file, AccountRuntime a, String name)
+	{
+		try
+		{
+			JsonObject seen = new JsonObject();
+			Claims.read(seen, profile.gameRoot().joinSegment(file));
+			JsonObject claim = a.store.state().claim();
+			if (attachNow(file, a, name) && claim != null && file.equals(claim.get("file").getAsString()))
+			{
+				seen.entrySet().forEach(e -> a.store.state().claim().add(e.getKey(), e.getValue()));
+				a.store.saveState();
+			}
+		}
+		catch (IOException e)
+		{
+			log.debug("{} can't be read now (1.x may be saving it): looked at again in a minute", file, e);
+		}
 	}
 
 	/** The 1.x files the writer hasn't upgraded, for {@link #statuses()} of a client that doesn't write. Ledger thread. */
@@ -3604,18 +3618,46 @@ public final class V2Runtime implements AutoCloseable
 		}
 	}
 
-	/** {@link AccountRuntime#fileAtLogin}: one that waits for a login under its name. (One that is being read now takes the usual way.) */
+	/**
+	 * {@link AccountRuntime#fileAtLogin}: one that waits for a login under its name, or one of that name the account took in before, that
+	 * 1.x saved since. (One that is being read now takes the usual way.)
+	 */
 	private void takeFileAtLogin(AccountRuntime a, String displayName)
 	{
 		String name = displayName == null ? null : displayName.toLowerCase(java.util.Locale.ROOT);
 		String file = name == null || !primary || closed ? null : waiting.get(name);
 		MigrationStatus s = file == null ? null : statuses.get(file);
-		if (s == null || s.getState() != MigrationStatus.State.WAITING || a.v1.fileName() == null || a.player != null
+		if (s == null || s.getState() != MigrationStatus.State.WAITING)
+		{
+			file = name == null || !primary || closed ? null : savedSince(a, displayName + ".json");
+		}
+		if (file == null || a.v1.fileName() == null || a.player != null
 			|| converting.contains(a.hash) || suspended.containsKey(a.hash) || a.store.isReadOnly() || !a.store.holdsLease())
 		{
 			return;
 		}
 		a.fileAtLogin = file;
+	}
+
+	/** The file of this name, when the account took one in and 1.x saved it since. */
+	private String savedSince(AccountRuntime a, String name)
+	{
+		for (Map.Entry<String, JsonObject> e : a.store.state().tookIn().entrySet())
+		{
+			Filepath f = profile.gameRoot().joinSegment(e.getKey());
+			try
+			{
+				if (name.equalsIgnoreCase(e.getKey()) && f.exists() && !V1Files.isAsTaken(f, e.getValue()) && !attached.contains(attachKey(e.getKey())))
+				{
+					return e.getKey();
+				}
+			}
+			catch (IOException x)
+			{
+				log.debug("{} can't be read now: looked at again in a minute", e.getKey(), x);
+			}
+		}
+		return null;
 	}
 
 	/**

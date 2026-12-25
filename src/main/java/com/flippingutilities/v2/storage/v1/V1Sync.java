@@ -1313,6 +1313,11 @@ public final class V1Sync
 		return reimport(file, null, false, null);
 	}
 
+	private static long newest(long[] slots)
+	{
+		return Arrays.stream(slots).max().getAsLong();
+	}
+
 	/** When 1.x last saw an offer change, as far as its files that were imported say; 0: not known. */
 	public long lastLook()
 	{
@@ -1526,12 +1531,14 @@ public final class V1Sync
 			});
 			report.fileVersion = s.version;
 			stamp[0] = s.lastModifiedAt;
-			if (latest)
+			// (one of another name the account had is what 1.x goes on in, when it looked later than in any other)
+			if (latest || !linked && Math.max(newest(slotNewest), V1LastOffers.newest(s.lastOffers)) >= Math.max(lastLook(),
+				V1LastOffers.newest(store.state().v1())))
 			{
 				V1LastOffers.keep(store.state().v1(), s.lastOffers, fileIds::contains);
 			}
 		}
-		store.state().v1().addProperty(LAST_LOOK, Math.max(lastLook(), Arrays.stream(slotNewest).max().getAsLong()));
+		store.state().v1().addProperty(LAST_LOOK, Math.max(lastLook(), newest(slotNewest)));
 		if (linked)
 		{
 			named.forEach((id, trade) -> alias(store.state().v1(), id, trade));
