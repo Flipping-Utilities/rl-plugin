@@ -6773,6 +6773,62 @@ public class MultiPcSyncTest
 		folderSuffix = suffix;
 	}
 
+	/**
+	 * After a rebuild the site doesn't know the results of the old folder, and refuses each of their voids: over a thousand in one answer.
+	 * They are all dead at once, and the account's state is written once, not once each.
+	 */
+	@Test
+	public void refusedVoidsAreSavedOnce() throws Exception
+	{
+		onePlaysTwoHaveIt(2_500);
+		String hash = h(NEW_FOLDER);
+		settle();
+		List<StoredRecord> voids = new ArrayList<>();
+		for (int i = 0; i < 1_200; i++)
+		{
+			voids.add(StoredRecord.of(site.now(), new int[]{LOGS}, VoidRecord.builder().transactionId("gone-" + i).at(site.now()).reason("test").build()));
+		}
+		List<SyncLedger.Outgoing> sent = new ArrayList<>();
+		List<SyncResult> answers = new ArrayList<>();
+		Set<Long> positions = new TreeSet<>();
+		for (StoredRecord v : one.rt.read(() -> one.rt.ledgerStore().append(hash, voids)).join())
+		{
+			positions.add(v.getPosition());
+			sent.add(new SyncLedger.Outgoing(hash, v.getRecord(), v.getPosition(), v.getArrivedAt(), v.getItems()));
+			answers.add(SyncResult.rejected("v", "x", "UNKNOWN_TRANSACTION", null));
+		}
+		one.ledger.acknowledged(sent, answers);
+		assertTrue(one.rt.read(() -> one.rt.ledgerStore().dead(hash)).join().containsAll(positions));
+		assertTrue("saved", deadIn(one, hash, "account.json").containsAll(positions));
+		assertTrue("the save before had none of them", Collections.disjoint(deadIn(one, hash, "account.json.bak"), positions));
+		settle();
+		check("after it");
+		one.stop();
+		one.restart();
+		settle();
+		check("after a restart");
+	}
+
+	private static Set<Long> deadIn(Pc p, String hash, String file) throws IOException
+	{
+		Set<Long> out = new TreeSet<>();
+		try (java.util.stream.Stream<Path> all = Files.walk(p.root))
+		{
+			for (Path f : all.filter(x -> x.getFileName().toString().equals(file) && x.getParent().getFileName().toString().equals(hash))
+				.collect(java.util.stream.Collectors.toList()))
+			{
+				com.google.gson.JsonObject o = new com.google.gson.Gson().fromJson(new String(Files.readAllBytes(f), java.nio.charset.StandardCharsets.UTF_8),
+					com.google.gson.JsonObject.class);
+				com.google.gson.JsonArray dead = o.getAsJsonObject("sync").getAsJsonArray("dead");
+				if (dead != null)
+				{
+					dead.forEach(x -> out.add(x.getAsLong()));
+				}
+			}
+		}
+		return out;
+	}
+
 	// ================================================================== accounts linked by a transfer
 
 	/** Main ({@link #main}) and Alt: units bought on one and sold on the other. */
