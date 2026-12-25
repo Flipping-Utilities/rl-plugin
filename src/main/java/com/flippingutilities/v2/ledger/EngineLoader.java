@@ -16,6 +16,7 @@ import java.time.Instant;
 import java.time.YearMonth;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -324,7 +325,8 @@ final class EngineLoader
 		}
 	}
 
-	void doFollow(String a, List<StoredRecord> lines) throws IOException
+	/** @param changed items whose lines another client replaced ({@code JournalLedgerStore.replacedElsewhere}) */
+	void doFollow(String a, List<StoredRecord> lines, Collection<Integer> changed) throws IOException
 	{
 		settler.settledAll();
 		if (!state.accounts.contains(a))
@@ -334,7 +336,8 @@ final class EngineLoader
 			rebuilds.rebuildCluster(graph.cluster(Collections.singleton(a)));
 			return;
 		}
-		Set<Integer> tail = new TreeSet<>();
+		Set<Integer> tail = new TreeSet<>(changed);
+		publisher.bumpItems(changed);
 		boolean wide = false;
 		long maxPos = state.lastPosition.getOrDefault(a, 0L);
 		Set<Long> held = null;

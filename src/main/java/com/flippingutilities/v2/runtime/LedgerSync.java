@@ -28,6 +28,7 @@ import com.flippingutilities.v2.storage.JournalEntry;
 import com.flippingutilities.v2.storage.JournalLedgerStore;
 import com.flippingutilities.v2.storage.JournalLines;
 import com.flippingutilities.v2.storage.Months;
+import com.flippingutilities.v2.storage.fills.EstimatedFills;
 import com.flippingutilities.v2.sync.SyncLedger;
 import com.flippingutilities.v2.sync.SyncResult;
 import com.flippingutilities.v2.sync.SyncWire;
@@ -845,6 +846,11 @@ public final class LedgerSync implements SyncLedger
 		{
 			return;
 		}
+		Set<Long> dead = runtime.ledgerStore().dead(hash);
+		if (s.retry.keySet().removeIf(dead::contains) | s.refused.removeIf(dead::contains))
+		{
+			s.dirty = true; // an estimate that got its exact price here: that line goes instead
+		}
 		Hashes h = derivedPhase ? hashesOf(hash, a, Long.MAX_VALUE) : null;
 		List<Long> gone = new ArrayList<>();
 		List<Long> done = new ArrayList<>();
@@ -1654,6 +1660,11 @@ public final class LedgerSync implements SyncLedger
 			s.dirty = true;
 			return;
 		}
+		if (rec instanceof FillRecord && "FILLS_EXCEED_TRADE".equals(code) && ExactPrices.lower(runtime, hash, (FillRecord) rec))
+		{
+			// (the lowered price goes up first: this fill fits after it)
+			reloadItems(reload, hash, g.getItems());
+		}
 		long[] prev = s.retry.get(p);
 		long attempts = prev == null ? 0 : prev[1];
 		// results in the way that this PC voided go with their voids, in the next round (the site takes a push's voids first, so
@@ -2392,6 +2403,10 @@ public final class LedgerSync implements SyncLedger
 			}
 			return false;
 		}
+		if (r instanceof FillRecord && exactPrice(a, s, h, (FillRecord) r, replaced))
+		{
+			return false;
+		}
 		skipped++;
 		// (a fill the site has otherwise, one it made up for a 1.x trade: ours goes up and replaces it)
 		if (s.onSite != null && (!(r instanceof FillRecord) || h.ownUnits.contains(units((FillRecord) r))))
@@ -2420,6 +2435,38 @@ public final class LedgerSync implements SyncLedger
 		}
 		JsonElement units = section.getAsJsonObject(FIRST_PARTS).get(f.getTradeId());
 		return units != null && units.getAsLong() == f.getQty();
+	}
+
+	/** What a fill cost, as an estimate or not. */
+	private static long price(FillRecord f)
+	{
+		return fnv(f.getTradeId() + "|" + f.getSeq() + "|" + f.getSpent() + (EstimatedFills.isEstimate(f) ? "~" : ""));
+	}
+
+	/**
+	 * Whether the site knows better what units 1.x saw cost: then its fill replaces the one here, which is dropped. An estimate that is
+	 * still on the site never does: the exact one from here goes there. Ledger thread.
+	 */
+	private boolean exactPrice(AccountRuntime a, Acct s, Hashes h, FillRecord site, List<Long> replaced) throws IOException
+	{
+		if (!EstimatedFills.isCorrection(site) || h.prices.contains(price(site)))
+		{
+			return false;
+		}
+		int before = replaced.size();
+		runtime.ledgerStore().loadItem(a.hash, site.getItemId(), e ->
+		{
+			if (e.getRecord() instanceof FillRecord && ((FillRecord) e.getRecord()).ref().equals(site.ref())
+				&& !replaced.contains(e.getPosition()) && EstimatedFills.stands(site, (FillRecord) e.getRecord()))
+			{
+				replaced.add(e.getPosition());
+				s.retry.remove(e.getPosition());
+				s.refused.remove(e.getPosition());
+				s.dirty = true;
+			}
+		});
+		h.prices.add(price(site));
+		return replaced.size() > before;
 	}
 
 	/** A fill and what it says: another under its number, with other units or times, gives another value. */
@@ -3885,6 +3932,10 @@ public final class LedgerSync implements SyncLedger
 				LedgerRecord r = en.getRecord();
 				long hash = hash(r);
 				hh.add(hash);
+				if (r instanceof FillRecord && ((FillRecord) r).getQuality() == com.flippingutilities.v2.model.Quality.LEGACY)
+				{
+					hh.prices.add(price((FillRecord) r));
+				}
 				hh.edits.line(r, !en.isRemote(), en.getArrivedAt(), p, en.getItems());
 				if (!en.isRemote())
 				{
@@ -3969,6 +4020,8 @@ public final class LedgerSync implements SyncLedger
 		 */
 		final LongLongMap ownFills = new LongLongMap();
 		final LongSet ownUnits = new LongSet();
+		/** What the units 1.x saw cost, by fill: the site can have another price for them ({@link LedgerSync#exactPrice}). */
+		final LongSet prices = new LongSet();
 		final LatestEdits edits = new LatestEdits();
 		/** The item of every trade, movement and result, and those of results on several. */
 		final com.flippingutilities.v2.storage.ItemResolver items = new com.flippingutilities.v2.storage.ItemResolver();

@@ -1378,8 +1378,13 @@ public final class V2Runtime implements AutoCloseable
 		}
 	}
 
-	private void journalBatch(AccountRuntime a, List<AccountStore.Append> batch) throws IOException
+	private void journalBatch(AccountRuntime a, List<AccountStore.Append> all) throws IOException
 	{
+		List<AccountStore.Append> batch = ExactPrices.apply(this, a.hash, all);
+		if (batch.isEmpty())
+		{
+			return;
+		}
 		List<LedgerRecord> recs = new ArrayList<>(batch.size());
 		List<Long> arrivals = new ArrayList<>(batch.size());
 		for (AccountStore.Append x : batch)
@@ -1958,6 +1963,7 @@ public final class V2Runtime implements AutoCloseable
 			engine.followProfile(groups).join();
 		}
 		Map<String, List<com.flippingutilities.v2.ledger.StoredRecord>> round = new LinkedHashMap<>();
+		Map<String, Set<Integer>> replaced = new LinkedHashMap<>();
 		AccountRuntime wentOn = null;
 		for (AccountRuntime a : new ArrayList<>(accounts.values()))
 		{
@@ -1968,6 +1974,11 @@ public final class V2Runtime implements AutoCloseable
 					a.relinkName();
 					publishUpgraded(a);
 					notice(a);
+					Set<Integer> items = store.replacedElsewhere(a.hash);
+					if (!items.isEmpty())
+					{
+						replaced.put(a.hash, items);
+					}
 				}
 				List<com.flippingutilities.v2.storage.JournalEntry> lines = journals ? a.store.poll()
 					: Collections.<com.flippingutilities.v2.storage.JournalEntry>emptyList();
@@ -1994,10 +2005,10 @@ public final class V2Runtime implements AutoCloseable
 				log.warn("couldn't follow account {}; retried", a.hash, e);
 			}
 		}
-		if (!round.isEmpty())
+		if (!round.isEmpty() || !replaced.isEmpty())
 		{
 			// one engine call: a void and its transaction may be in two accounts' lines
-			engine.followAll(round).join();
+			engine.followAll(round, replaced).join();
 		}
 		if (wentOn != null)
 		{

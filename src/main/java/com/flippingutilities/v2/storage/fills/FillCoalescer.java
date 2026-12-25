@@ -114,6 +114,8 @@ public final class FillCoalescer
 		long journaledQty;
 		long journaledSpent;
 		int nextSeq;
+		/** Every fill of the order in the journal while one of them has an estimated price ({@link EstimatedFills}), else null. */
+		List<FillRecord> estimated;
 		/** Encoded trade line last journaled, to know whether the trade line changed. */
 		String journaledLine;
 		long bufMin = Long.MAX_VALUE;
@@ -143,6 +145,23 @@ public final class FillCoalescer
 			nextSeq = j.nextSeq;
 			recordedAt = j.recordedAt;
 			journaledLine = j.tradeLine;
+			estimated = j.fills.values().stream().anyMatch(EstimatedFills::isEstimate) ? new ArrayList<>(j.fills.values()) : null;
+		}
+
+		/** The estimated fills that get another price now that the GE shows this. */
+		List<FillRecord> corrected(TradeRecord now)
+		{
+			return estimated == null ? Collections.emptyList() : EstimatedFills.corrected(estimated, now);
+		}
+
+		/** Its fills in the journal, with these in the place of the ones under their numbers. */
+		void correct(List<FillRecord> by)
+		{
+			for (FillRecord f : by)
+			{
+				estimated.replaceAll(x -> x.getSeq() == f.getSeq() ? f : x);
+			}
+			journaledSpent = estimated.stream().mapToLong(FillRecord::getSpent).sum();
 		}
 	}
 
@@ -213,7 +232,7 @@ public final class FillCoalescer
 			Identity id = identify(snapshot, fillAtMax, quality, waited);
 			if (id.drop)
 			{
-				return Collections.emptyList();
+				return id.ended == null ? Collections.emptyList() : priceOfEnded(id.ended, snapshot);
 			}
 			snapshot = id.snapshot;
 			if (pending.containsKey(snapshot.getId()))
@@ -248,8 +267,8 @@ public final class FillCoalescer
 			}
 		}
 		long prevQty = p.trade == null ? p.journaledQty : p.trade.getFilledQty();
-		if (snapshot.getFilledQty() < prevQty || snapshot.getSpent() < (p.trade == null ? p.journaledSpent
-			: p.trade.getSpent()))
+		if ((snapshot.getFilledQty() < prevQty || snapshot.getSpent() < (p.trade == null ? p.journaledSpent
+			: p.trade.getSpent())) && p.corrected(snapshot).isEmpty())
 		{
 			// fills never go backwards for one order id: keep what we have and journal the snapshot's other fields
 			log.warn("trade {} went backwards ({} -> {} filled); keeping the larger fill", snapshot.getId(), prevQty,
@@ -273,6 +292,11 @@ public final class FillCoalescer
 		List<LedgerRecord> out = Collections.emptyList();
 		if (snapshot.getState() != TradeState.ACTIVE || snapshot.isBuy() && quality == Quality.OFFLINE && sold.contains(snapshot.getItemId()))
 		{
+			out = flush(snapshot.getId());
+		}
+		else if (!p.hasBufferedFill() && !p.corrected(snapshot).isEmpty())
+		{
+			// the GE shows what the units 1.x saw really cost
 			out = flush(snapshot.getId());
 		}
 		persist();
@@ -391,6 +415,12 @@ public final class FillCoalescer
 			p.covers(journaled(id, t.getItemId()));
 			p.resync = false;
 		}
+		// (before the fill that comes: the rest of the total is that fill's)
+		List<FillRecord> corrections = p.corrected(t);
+		if (!corrections.isEmpty())
+		{
+			p.correct(corrections);
+		}
 		FillRecord fill = null;
 		if (p.hasBufferedFill())
 		{
@@ -404,11 +434,12 @@ public final class FillCoalescer
 		}
 		String line = RecordCodec.encode(t);
 		List<LedgerRecord> batch = new ArrayList<>(2);
-		if (fill != null || !line.equals(p.journaledLine))
+		if (fill != null || !corrections.isEmpty() || !line.equals(p.journaledLine))
 		{
 			// trade line first, then its fill: one append, so both or neither reach the journal
 			batch.add(t);
 		}
+		batch.addAll(corrections);
 		if (fill != null)
 		{
 			batch.add(fill);
@@ -440,6 +471,10 @@ public final class FillCoalescer
 		{
 			p.nextSeq++;
 			p.recordedAt = Math.max(p.recordedAt, fill.getAtMax());
+			if (p.estimated != null)
+			{
+				p.estimated.add(fill);
+			}
 		}
 		p.retryAt = 0;
 		p.journaledQty = t.getFilledQty();
@@ -984,6 +1019,26 @@ public final class FillCoalescer
 		return out;
 	}
 
+	/**
+	 * An order that had ended shows its end again (it wasn't collected yet), as {@link #knows} or {@link #finishedAlready} say: the GE
+	 * still tells what it really cost, when that was an estimate.
+	 */
+	public List<LedgerRecord> priceOfEnded(TradeRecord known, TradeRecord seen) throws IOException
+	{
+		Journaled j = journaled(known.getId(), known.getItemId());
+		List<FillRecord> corrections = j.trade == null || j.trade.isDeleted() || seen.getFilledQty() != j.trade.getFilledQty()
+			|| seen.getFilledQty() != j.qty ? Collections.emptyList() : EstimatedFills.corrected(j.fills.values(), seen);
+		if (corrections.isEmpty())
+		{
+			return Collections.emptyList();
+		}
+		List<LedgerRecord> batch = new ArrayList<>();
+		batch.add(j.trade.toBuilder().spent(seen.getSpent()).extra(EstimatedFills.exact(j.trade.getExtra())).build());
+		batch.addAll(corrections);
+		store.append(batch);
+		return batch;
+	}
+
 	/** What the journal holds of one trade: its fills' Σq, Σsp and next seq, and its last trade line. */
 	private static final class Journaled
 	{
@@ -997,6 +1052,8 @@ public final class FillCoalescer
 		String tradeLine;
 		/** The last trade line under this id. */
 		TradeRecord trade;
+		/** By number. */
+		final Map<Integer, FillRecord> fills = new java.util.TreeMap<>();
 	}
 
 	/** The item's trades as last recorded, by id. */
@@ -1028,7 +1085,6 @@ public final class FillCoalescer
 	private Map<String, Journaled> journaledFamily(String tradeId, int itemId, boolean family) throws IOException
 	{
 		Map<String, Journaled> out = new LinkedHashMap<>();
-		Map<String, Set<Integer>> seqs = new HashMap<>();
 		String prefix = tradeId + ALIAS_SEPARATOR;
 		store.loadItem(itemId, e ->
 		{
@@ -1047,11 +1103,19 @@ public final class FillCoalescer
 				FillRecord f = (FillRecord) e.getRecord();
 				if (f.getTradeId().equals(tradeId) || (family && f.getTradeId().startsWith(prefix)))
 				{
-					if (!seqs.computeIfAbsent(f.getTradeId(), k -> new HashSet<>()).add(f.getSeq()))
-					{
-						return; // the same (trade, seq) again: the first line is the fact
-					}
 					Journaled j = out.computeIfAbsent(f.getTradeId(), k -> new Journaled());
+					FillRecord first = j.fills.get(f.getSeq());
+					if (first != null)
+					{
+						// the same (trade, seq) again: the first line is the fact, unless this one has its exact price
+						if (EstimatedFills.corrects(first, f))
+						{
+							j.fills.put(f.getSeq(), f);
+							j.spent += f.getSpent() - first.getSpent();
+						}
+						return;
+					}
+					j.fills.put(f.getSeq(), f);
 					j.qty += f.getQty();
 					j.spent += f.getSpent();
 					j.nextSeq = Math.max(j.nextSeq, f.getSeq() + 1);
@@ -1071,8 +1135,10 @@ public final class FillCoalescer
 	{
 		TradeRecord snapshot;
 		Journaled covered = new Journaled();
-		/** A finished trade observed again: nothing to record, and a finished trade is never rewritten. */
+		/** A finished trade observed again: nothing to record, and a finished trade is never rewritten but for an estimated price. */
 		boolean drop;
+		/** That trade. */
+		TradeRecord ended;
 	}
 
 	/** An order keeps when it was created: a later sight of it may only know when it was seen again. */
@@ -1127,7 +1193,11 @@ public final class FillCoalescer
 				out.drop = false;
 				return out;
 			}
-			out.drop |= is == SameOrder.Is.KNOWN;
+			if (is == SameOrder.Is.KNOWN)
+			{
+				out.drop = true;
+				out.ended = known;
+			}
 		}
 		if (out.drop)
 		{

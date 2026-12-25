@@ -641,21 +641,39 @@ public final class FakeSyncServer
 				}
 				voidUsersOf(d, refs, "sync", sideVoids);
 			}
-			if (d.fills.containsKey(f.ref()))
+			FillRecord prev = d.fills.get(f.ref());
+			if (prev != null)
 			{
-				return pushing.equals(d.records.get("f:" + f.ref()).json)
-					? new SyncResult("f", id, SyncResult.UNCHANGED, null, null, Collections.emptyList())
-					: SyncResult.rejected("f", id, "FILLS_INCONSISTENT", null);
+				com.google.gson.JsonObject was = d.records.get("f:" + f.ref()).json;
+				if (pushing.equals(was))
+				{
+					return new SyncResult("f", id, SyncResult.UNCHANGED, null, null, Collections.emptyList());
+				}
+				if (corrects(pushing, was))
+				{
+					return new SyncResult("f", id, SyncResult.MERGED, null, null, Collections.emptyList()); // the estimate again
+				}
+				if (!corrects(was, pushing))
+				{
+					return SyncResult.rejected("f", id, "FILLS_INCONSISTENT", null);
+				}
 			}
 			long qty = f.getQty(), spent = f.getSpent();
 			for (FillRecord o : d.fillsOf.getOrDefault(f.getTradeId(), Collections.emptyList()))
 			{
-				qty += o.getQty();
-				spent += o.getSpent();
+				qty += o == prev ? 0 : o.getQty();
+				spent += o == prev ? 0 : o.getSpent();
 			}
-			if (qty > t.getFilledQty() || spent > t.getSpent())
+			if (qty > t.getFilledQty() || spent > t.getSpent() + t.getFilledQty())
 			{
 				return SyncResult.rejected("f", id, "FILLS_EXCEED_TRADE", null);
+			}
+			if (prev != null)
+			{
+				// the results it makes wrong are voided at the end of the push
+				d.fillsOf.get(f.getTradeId()).remove(prev);
+				d.doubtful.add(f.ref());
+				corrected++;
 			}
 			d.fillsOf.computeIfAbsent(f.getTradeId(), k -> new ArrayList<>()).add(f);
 			d.fills.put(f.ref(), f);
@@ -766,6 +784,24 @@ public final class FakeSyncServer
 		return o.has("mt") ? o.get("mt").getAsLong() : !mtOnly && o.has("a") ? o.get("a").getAsLong() : 0;
 	}
 
+	/** Fills whose estimated price was put right. */
+	int corrected;
+
+	/** push.ts isCorrection: the same fill without the mark, and maybe another price. */
+	private static boolean corrects(com.google.gson.JsonObject was, com.google.gson.JsonObject now)
+	{
+		return was.has("est") && !now.has("est") && facts(was).equals(facts(now));
+	}
+
+	private static com.google.gson.JsonObject facts(com.google.gson.JsonObject fill)
+	{
+		com.google.gson.JsonObject o = fill.deepCopy();
+		o.remove("est");
+		o.remove("sp");
+		new ArrayList<>(o.keySet()).stream().filter(k -> k.startsWith("@")).forEach(o::remove);
+		return o;
+	}
+
 	/** merge.ts mergeTradeRecord: the fuller offer's facts, the later edit's user fields, everything else kept. */
 	private SyncResult applyTrade(UserData d, TradeRecord t, List<String> sideVoids)
 	{
@@ -791,6 +827,8 @@ public final class FakeSyncServer
 		boolean facts = t.getFilledQty() != old.getFilledQty() ? t.getFilledQty() > old.getFilledQty()
 			: ended != had ? ended : t.getUpdatedAt() > old.getUpdatedAt();
 		pick(out, facts ? b : a, facts ? a : b, true, "f", "sp", "st", "u", "q", "p", "tk", "sl");
+		com.google.gson.JsonObject priced = facts ? b : a, other = facts ? a : b;
+		pick(out, t.getFilledQty() == old.getFilledQty() && priced.has("est") && !other.has("est") ? other : priced, null, false, "sp", "est");
 		boolean user = (b.has("mt") ? editedAt(b) : 0) > (a.has("mt") ? editedAt(a) : 0);
 		pick(out, user ? b : a, null, false, "n", "x", "del", "pl", "mt");
 		pick(out, a, b, true, "src");

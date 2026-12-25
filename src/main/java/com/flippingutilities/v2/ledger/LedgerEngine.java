@@ -474,7 +474,7 @@ public final class LedgerEngine implements AutoCloseable
 	public CompletableFuture<LedgerSnapshot> follow(String account, List<StoredRecord> lines)
 	{
 		return run(() -> {
-			loader.doFollow(account, lines);
+			loader.doFollow(account, lines, Collections.emptySet());
 			return publisher.publish();
 		});
 	}
@@ -484,6 +484,12 @@ public final class LedgerEngine implements AutoCloseable
 	 * transaction in another's are matched whatever the order.
 	 */
 	public CompletableFuture<LedgerSnapshot> followAll(Map<String, List<StoredRecord>> lines)
+	{
+		return followAll(lines, Collections.emptyMap());
+	}
+
+	/** @param changed by account: items whose lines another client replaced, so they are calculated again without a new line */
+	public CompletableFuture<LedgerSnapshot> followAll(Map<String, List<StoredRecord>> lines, Map<String, Set<Integer>> changed)
 	{
 		return run(() -> {
 			settler.settledAll();
@@ -496,7 +502,14 @@ public final class LedgerEngine implements AutoCloseable
 			{
 				for (Map.Entry<String, List<StoredRecord>> e : lines.entrySet())
 				{
-					loader.doFollow(e.getKey(), e.getValue());
+					loader.doFollow(e.getKey(), e.getValue(), changed.getOrDefault(e.getKey(), Collections.emptySet()));
+				}
+				for (Map.Entry<String, Set<Integer>> e : changed.entrySet())
+				{
+					if (!lines.containsKey(e.getKey()))
+					{
+						loader.doFollow(e.getKey(), Collections.emptyList(), e.getValue());
+					}
 				}
 			}
 			finally

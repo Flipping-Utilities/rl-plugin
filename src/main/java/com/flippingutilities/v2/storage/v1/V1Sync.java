@@ -1783,6 +1783,7 @@ public final class V1Sync
 			TradeRecord prev = full.get(id);
 			long oTime = o.time == null ? prev.getUpdatedAt() : o.time;
 			TradeRecord.TradeRecordBuilder b = prev.toBuilder().updatedAt(Math.max(prev.getUpdatedAt(), oTime));
+			String tradeExtra = prev.getExtra();
 			boolean edited = false;
 			if (editable.contains(id) && o.note != null && !o.note.equals(k.note))
 			{
@@ -1804,7 +1805,8 @@ public final class V1Sync
 				b.state(V1Mapping.state(o.state));
 				if (k.guessed)
 				{
-					b.extra(without(prev.getExtra(), FillCoalescer.UNOBSERVED));
+					tradeExtra = without(prev.getExtra(), FillCoalescer.UNOBSERVED);
+					b.extra(tradeExtra);
 				}
 				report.stateChanges++;
 			}
@@ -1817,15 +1819,20 @@ public final class V1Sync
 				// the GE says, and 2.0 took the order for another one)
 				if (!exact && ds > (o.price + 1) * dq)
 				{
-					// a floored average can't be differenced reliably: the delta at the average is the best estimate
-					ds = o.price * dq;
+					// dearer than the average. What is known can be an estimate, up to 1 gp each too low: a few new units aren't charged
+					// for that. The rest is what they really cost more
+					ds = Math.max(o.price * dq, ds - (V1Mapping.isEstimate(prev.getExtra()) ? k.filled : 0));
 				}
 				ds = Math.max(0, ds);
 				JsonObject extra = new JsonObject();
-				if (!exact && dq > 1)
+				if (!exact && o.filled > 1)
 				{
+					// (one unit more than known has an estimated price as well: it is what an average gained)
 					extra.addProperty(V1Mapping.EST, 1);
 					report.estimates++;
+					JsonObject of = tradeExtra == null ? new JsonObject() : new com.google.gson.JsonParser().parse(tradeExtra).getAsJsonObject();
+					of.addProperty(V1Mapping.EST, 1);
+					b.extra(of.toString());
 				}
 				out.add(FillRecord.builder().tradeId(id).seq(k.nextSeq).account(prev.getAccount())
 					.itemId(prev.getItemId()).buy(prev.isBuy()).qty(dq).spent(ds)

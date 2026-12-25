@@ -4242,9 +4242,18 @@ public class MultiPcSyncTest
 		final Map<String, String> liveJson = new TreeMap<>();
 		final Set<String> voided = new TreeSet<>();
 		final Map<String, Long> fills = new TreeMap<>();
+		/** What every fill cost, with a "~" when that is estimated. */
+		final Map<String, String> prices = new TreeMap<>();
 		final Set<String> accounts = new TreeSet<>();
 		final List<String> duplicates = new ArrayList<>();
 		long profit;
+
+		void fill(FillRecord f)
+		{
+			fills.merge(f.getTradeId(), f.getQty(), Long::sum);
+			prices.put(f.getTradeId() + ":" + f.getSeq(), f.getQty() + " for " + f.getSpent()
+				+ (com.flippingutilities.v2.storage.fills.EstimatedFills.isEstimate(f) ? "~" : ""));
+		}
 	}
 
 	/**
@@ -4291,6 +4300,10 @@ public class MultiPcSyncTest
 					}
 				}
 				fail(when + ": " + p + " fills differ from the site's\n" + diff(s.fills, l.fills) + NL + p.dump(s.accounts, odd));
+			}
+			if (!s.prices.equals(l.prices))
+			{
+				fail(when + ": " + p + " prices differ from the site's\n" + diff(s.prices, l.prices));
 			}
 			if (!s.liveJson.equals(l.liveJson))
 			{
@@ -4446,7 +4459,7 @@ public class MultiPcSyncTest
 			throw new IOException(e);
 		}
 		s.voided.removeAll(othersTxns); // a void doesn't name its account
-		fills.values().forEach(f -> s.fills.merge(f.getTradeId(), f.getQty(), Long::sum));
+		fills.values().forEach(s::fill);
 		txns.forEach((id, x) ->
 		{
 			if (!s.voided.contains(id))
@@ -10011,7 +10024,7 @@ public class MultiPcSyncTest
 							}
 							else
 							{
-								s.fills.merge(f.getTradeId(), f.getQty(), Long::sum);
+								s.fill(f);
 							}
 						}
 					});
@@ -10255,7 +10268,7 @@ public class MultiPcSyncTest
 		/** Account records the site refused because of that, and pushes with a line it refused. */
 		final java.util.concurrent.atomic.AtomicInteger refusedRecords = new java.util.concurrent.atomic.AtomicInteger();
 		final java.util.concurrent.atomic.AtomicInteger refusedPushes = new java.util.concurrent.atomic.AtomicInteger();
-		/** Trades the site refuses whatever this PC does, and how often it was asked to take one. */
+		/** Trades, and exact prices by their fill, that the site refuses whatever this PC does, and how often it was asked to take one. */
 		final Set<String> neverTakes = ConcurrentHashMap.newKeySet();
 		final java.util.concurrent.atomic.AtomicInteger triesOfRefused = new java.util.concurrent.atomic.AtomicInteger();
 		/** How many account records this PC sent. */
@@ -10430,7 +10443,9 @@ public class MultiPcSyncTest
 			throws IOException, SyncException
 		{
 			List<SyncLedger.Outgoing> sent = new ArrayList<>(records);
-			sent.removeIf(o -> o.getRecord() instanceof TradeRecord && neverTakes.contains(((TradeRecord) o.getRecord()).getId()));
+			sent.removeIf(o -> o.getRecord() instanceof TradeRecord && neverTakes.contains(((TradeRecord) o.getRecord()).getId())
+				|| o.getRecord() instanceof FillRecord && neverTakes.contains(SyncWire.idOf(o.getRecord()))
+				&& com.flippingutilities.v2.storage.fills.EstimatedFills.isCorrection((FillRecord) o.getRecord()));
 			if (sent.size() == records.size())
 			{
 				return inner.push(game, deviceId, since, seen, records);
@@ -10440,7 +10455,8 @@ public class MultiPcSyncTest
 			List<SyncResult> out = new ArrayList<>();
 			for (SyncLedger.Outgoing o : records)
 			{
-				out.add(sent.contains(o) ? taken.next() : SyncResult.rejected("t", SyncWire.idOf(o.getRecord()), "INVALID: not this one (test)", null));
+				out.add(sent.contains(o) ? taken.next() : SyncResult.rejected(o.getRecord().kind(), SyncWire.idOf(o.getRecord()),
+					"INVALID: not this one (test)", null));
 			}
 			return SyncWire.PushResponse.builder().results(out).build();
 		}
@@ -13294,5 +13310,384 @@ public class MultiPcSyncTest
 		linkedAgree("calculated again");
 		assertEquals("both ask the same, calculated again", asks(one), asks(other));
 		return given;
+	}
+
+	// ================================================================== the exact price of what 1.x estimated
+
+	private static final int PRICED = 1761;
+	private static final long LISTED = 1_000;
+
+	/** 1.x saved an order as far as it saw it, and the import put it in this PC's journal: {@code units} more for {@code gp}, estimated. */
+	private void savedBy1x(Pc p, String id, boolean buy, int seq, long units, long gp, long filled, long spent, TradeState state)
+	{
+		savedBy1x(p, id, buy, seq, units, gp, filled, spent, state, site.now());
+	}
+
+	private void savedBy1x(Pc p, String id, boolean buy, int seq, long units, long gp, long filled, long spent, TradeState state, long at)
+	{
+		p.rt.engine().append(main, Arrays.asList(
+			TradeRecord.builder().id(id).account(main).itemId(PRICED).buy(buy).slot(buy ? 1 : 2).totalQty(1_000).filledQty(filled).spent(spent)
+				.state(state).createdAt(at - 60_000).updatedAt(at).source("plugin").build(),
+			FillRecord.builder().tradeId(id).seq(seq).account(main).itemId(PRICED).buy(buy).qty(units).spent(gp).atMin(at - 30_000).atMax(at)
+				.quality(Quality.LEGACY).extra("{\"est\":1}").build())).join();
+		site.advanceQuietly(1_000);
+	}
+
+	/** What the GE shows of it on a PC, whose tracker gives it an id of its own. */
+	private void geShows(Pc p, String id, boolean buy, long filled, long spent, TradeState state)
+	{
+		long at = site.now();
+		p.rt.observe(main, TradeRecord.builder().id(id).account(main).itemId(PRICED).buy(buy).slot(buy ? 1 : 2).offerPrice(LISTED).totalQty(1_000)
+			.filledQty(filled).spent(spent).state(state).createdAt(at).updatedAt(at).source("plugin").build(), at, at, Quality.LIVE);
+		p.rt.read(() -> null).join();
+		site.advanceQuietly(1_000);
+	}
+
+	/** Units and gp of an item's fills on the site, by order, an estimate with a "~"; every PC has the same. */
+	private Map<String, String> prices(String when) throws Exception
+	{
+		Map<String, String> out = siteState().prices;
+		for (Pc p : pcs)
+		{
+			if (!p.down)
+			{
+				assertEquals(when + ": " + p, out, p.localState(new HashSet<>(Arrays.asList(main, alt))).prices);
+			}
+		}
+		out.keySet().removeIf(k -> !k.startsWith("1x-") && !k.startsWith("ge-"));
+		return out;
+	}
+
+	private static Map<String, String> of(String... refsAndPrices)
+	{
+		Map<String, String> out = new TreeMap<>();
+		for (int i = 0; i < refsAndPrices.length; i += 2)
+		{
+			out.put(refsAndPrices[i], refsAndPrices[i + 1]);
+		}
+		return out;
+	}
+
+	/**
+	 * A purchase and a sale that ran in 1.x, on both PCs already with what was made of them. Then 2.0 sees them: the GE's totals replace the
+	 * estimates once, everywhere, the flips are calculated again, and what the player chose about the units stays.
+	 */
+	@Test
+	public void theGePutsAnEstimateRight() throws Exception
+	{
+		int id = 8_100;
+		for (boolean onTheOther : new boolean[]{false, true})
+		{
+			for (boolean unsent : new boolean[]{false, true})
+			{
+				String what = (onTheOther ? "seen on the other PC" : "seen where it was imported") + (unsent ? ", before anything went up" : "");
+				if (unsent && onTheOther)
+				{
+					continue;
+				}
+				linkedPcs(id += 10, true);
+				one.login(main, "Name " + main);
+				settle();
+				one.net.offline = unsent;
+				savedBy1x(one, "1x-b", true, 0, 100, 98_000, 100, 98_000, TradeState.ACTIVE);
+				savedBy1x(one, "1x-s", false, 0, 60, 66_000, 60, 66_000, TradeState.ACTIVE);
+				keep(one, "1x-b", 80, 90);
+				Pc p = one;
+				if (!unsent)
+				{
+					settle();
+					check(what + ", estimated");
+					assertEquals(of("1x-b:0", "100 for 98000~", "1x-s:0", "60 for 66000~"), prices(what));
+					if (onTheOther)
+					{
+						one.logout(main);
+						settle();
+						site.advance(LEASE_OVER_MS);
+						p = other;
+						p.login(main, "Name " + main);
+						settle();
+					}
+				}
+				geShows(p, "ge-b", true, 100, 98_050, TradeState.ACTIVE);
+				geShows(p, "ge-s", false, 60, 66_030, TradeState.ACTIVE);
+				one.net.offline = false;
+				rounds(2, 20_000);
+				assertEquals(what, of("1x-b:0", "100 for 98050", "1x-s:0", "60 for 66030"), prices(what));
+				linkedAgree(what);
+				for (Pc x : new Pc[]{one, other})
+				{
+					LedgerPosition pos = x.rt.snapshot().position(main, PRICED);
+					assertEquals(what + ": " + x + ", kept", 10, (long) pos.getByPool().get(Pool.PERSONAL));
+					assertEquals(what + ": " + x + ", still there", 40, pos.getHeldQty());
+				}
+				// the rest of the order is recorded as ever, and what is known now isn't sent again
+				geShows(p, "ge-b", true, 150, 147_100, TradeState.CANCELLED);
+				geShows(p, "ge-s", false, 80, 88_050, TradeState.CANCELLED);
+				rounds(2, 20_000);
+				assertEquals(what, of("1x-b:0", "100 for 98050", "1x-b:1", "50 for 49050", "1x-s:0", "60 for 66030", "1x-s:1", "20 for 22020"),
+					prices(what));
+				int pushes = one.net.routes.getOrDefault("push", 0) + other.net.routes.getOrDefault("push", 0);
+				one.crash();
+				one.restart();
+				rounds(3, 20_000);
+				linkedAgree(what + ", restarted");
+				assertEquals(what + ": sent again", pushes, one.net.routes.getOrDefault("push", 0) + other.net.routes.getOrDefault("push", 0));
+				one.rt.engine().rebuild(main).join();
+				other.rt.engine().rebuild(main).join();
+				rounds(2, LEASE_OVER_MS);
+				linkedAgree(what + ", calculated again");
+				startOver();
+			}
+		}
+	}
+
+	/** Units {@code from} to {@code to} of a purchase aren't for sale. */
+	private void keep(Pc p, String trade, long from, long to)
+	{
+		DecisionRecord d = Guesses.move(main, PRICED, "f:" + trade + ":0", from, to, Pool.PERSONAL, site.now()).toBuilder()
+			.id(UUID.randomUUID().toString()).type(DecisionType.EDIT).origin(Origin.USER).build();
+		p.rt.engine().apply(main, d, PRICED).join();
+	}
+
+	/** Both PCs put the same estimate right from another sight of the order, without the site: the first one there stands on both. */
+	@Test
+	public void twoPcsPutOneEstimateRight() throws Exception
+	{
+		linkedPcs(8_200, true);
+		one.login(main, "Name " + main);
+		settle();
+		savedBy1x(one, "1x-b", true, 0, 100, 98_000, 100, 98_000, TradeState.ACTIVE);
+		settle();
+		check("estimated");
+		one.net.offline = true;
+		other.net.offline = true;
+		geShows(one, "ge-one", true, 100, 98_050, TradeState.ACTIVE);
+		one.logout(main);
+		site.advance(LEASE_OVER_MS);
+		other.login(main, "Name " + main);
+		// (as if its clock or its GE had it otherwise: whatever the reason, the two mustn't stay apart)
+		geShows(other, "ge-other", true, 100, 98_060, TradeState.ACTIVE);
+		savedBy1x(other, "1x-s", false, 0, 60, 66_000, 60, 66_000, TradeState.ACTIVE);
+		one.net.offline = false;
+		rounds(2, 20_000);
+		other.net.offline = false;
+		rounds(3, LEASE_OVER_MS);
+		refusals.removeIf(r -> r.contains("FILLS_INCONSISTENT"));
+		rounds(3, LEASE_OVER_MS);
+		assertEquals(of("1x-b:0", "100 for 98050", "1x-s:0", "60 for 66000~"), prices("the first one"));
+		linkedAgree("the first one");
+	}
+
+	/** Another PC with its own import of the same 1.x file sends the estimate after the exact price is there: that one stands. */
+	@Test
+	public void theEstimateComesAfterItsExactPrice() throws Exception
+	{
+		linkedPcs(8_300, true);
+		one.login(main, "Name " + main);
+		settle();
+		site.advance(1_000);
+		other.net.offline = true;
+		long at = site.now();
+		savedBy1x(one, "1x-b", true, 0, 100, 98_000, 100, 98_000, TradeState.ACTIVE, at);
+		savedBy1x(other, "1x-b", true, 0, 100, 98_000, 100, 98_000, TradeState.ACTIVE, at); // the same 1.x file on both
+		geShows(one, "ge-one", true, 100, 98_050, TradeState.ACTIVE);
+		settle();
+		other.net.offline = false;
+		rounds(3, 20_000);
+		assertEquals(of("1x-b:0", "100 for 98050"), prices("the exact one"));
+		linkedAgree("the exact one");
+	}
+
+	/** A site that refuses the exact price: the order goes on, the price is offered once a day, and goes there when the site takes it. */
+	@Test
+	public void aRefusedPriceBlocksNothing() throws Exception
+	{
+		linkedPcs(8_400, true);
+		one.login(main, "Name " + main);
+		settle();
+		savedBy1x(one, "1x-b", true, 0, 100, 98_000, 100, 98_000, TradeState.ACTIVE);
+		settle();
+		one.net.neverTakes.add("1x-b:0");
+		geShows(one, "ge-b", true, 100, 98_050, TradeState.ACTIVE);
+		settle();
+		for (int i = 1; i <= 5; i++)
+		{
+			geShows(one, "ge-b", true, 100 + i * 10, 98_050 + i * 9_900, i == 5 ? TradeState.CANCELLED : TradeState.ACTIVE);
+			rounds(1, 60_000);
+		}
+		rounds(30, 1_800_000);
+		State s = siteState();
+		assertEquals("the later units are there", 150, (long) s.fills.get("1x-b"));
+		assertEquals("the first still estimated", "100 for 98000~", s.prices.get("1x-b:0"));
+		int tries = one.net.triesOfRefused.get();
+		rounds(72, 3_600_000);
+		int more = one.net.triesOfRefused.get() - tries;
+		assertTrue("once a day, not " + more + " times in three days", more > 0 && more <= 4);
+		one.net.neverTakes.clear();
+		rounds(30, 3_600_000);
+		refusals.clear();
+		assertEquals("100 for 98050", prices("taken").get("1x-b:0"));
+		linkedAgree("taken");
+	}
+
+	/** An older 2.0 gave units a cost of 0 when an estimate was above the order's total: the site refused them. Both add up again. */
+	@Test
+	public void anOrderAboveItsTotalIsPutRight() throws Exception
+	{
+		linkedPcs(8_500, true);
+		one.login(main, "Name " + main);
+		settle();
+		savedBy1x(one, "1x-b", true, 0, 7, 9_000, 7, 9_000, TradeState.ACTIVE);
+		long at = site.now();
+		TradeRecord end = TradeRecord.builder().id("1x-b").account(main).itemId(PRICED).buy(true).slot(1).offerPrice(LISTED).totalQty(1_000)
+			.filledQty(9).spent(8_800).state(TradeState.CANCELLED).createdAt(at - 60_000).updatedAt(at).source("plugin").build();
+		one.rt.engine().append(main, Arrays.asList(end, FillRecord.builder().tradeId("1x-b").seq(1).account(main).itemId(PRICED).buy(true).qty(2)
+			.spent(0).atMin(at).atMax(at).quality(Quality.LIVE).build())).join();
+		rounds(6, 600_000);
+		assertTrue("the site refused it at first: " + refusals, !refusals.isEmpty() && refusals.stream().allMatch(r -> r.contains("FILLS_EXCEED_TRADE")));
+		refusals.clear();
+		assertEquals(of("1x-b:0", "7 for 8800", "1x-b:1", "2 for 0"), prices("fits"));
+		linkedAgree("fits");
+	}
+
+	@Test
+	public void randomEstimatesOnTwoPcs() throws Exception
+	{
+		int right = 0;
+		for (int seed = Integer.getInteger("v2.prices.seed", 1), left = Integer.getInteger("v2.prices.runs", 12); left > 0; seed++, left--)
+		{
+			StringBuilder story = new StringBuilder("seed " + seed);
+			try
+			{
+				right += randomEstimates(new Random(seed), story, 8_600 + seed * 2);
+			}
+			catch (Exception | AssertionError e)
+			{
+				throw new AssertionError(story + NL + e.getMessage(), e);
+			}
+			startOver();
+		}
+		assertTrue("prices put right: " + right, right > 0);
+	}
+
+	/** @return how many estimates got their price */
+	private int randomEstimates(Random rnd, StringBuilder story, int id) throws Exception
+	{
+		linkedPcs(id, true);
+		Pc plays = one;
+		plays.login(main, "Name " + main);
+		settle();
+		String[] ids = {null, null};
+		long[] units = {0, 0}, cost = {0, 0}, known = {0, 0}, knownCost = {0, 0};
+		for (int step = 0; step < 16; step++)
+		{
+			int side = rnd.nextInt(2);
+			boolean buy = side == 0;
+			int what = rnd.nextInt(10);
+			story.append(NL).append(step).append(' ');
+			if (what < 3 && (ids[side] == null || units[side] == known[side]))
+			{
+				// 1.x plays on for a moment: what the GE has it knows by its rounded average
+				if (ids[side] == null)
+				{
+					ids[side] = "1x-" + (buy ? "b" : "s") + step;
+				}
+				long n = 1 + rnd.nextInt(40);
+				units[side] += n;
+				cost[side] += n * (buy ? 900 : LISTED) + rnd.nextInt((int) n * 90);
+				long spent = Math.max(knownCost[side], cost[side] / units[side] * units[side]);
+				plays.logout(main); // (an account is in one game at a time)
+				savedBy1x(plays, ids[side], buy, partsOf(plays, ids[side]), n, spent - knownCost[side], units[side], spent, TradeState.ACTIVE);
+				plays.login(main, "Name " + main);
+				known[side] = units[side];
+				knownCost[side] = spent;
+				story.append("1.x: ").append(buy ? "bought " : "sold ").append(n).append(", ").append(units[side]).append(" for ").append(cost[side]);
+			}
+			else if (what < 6 && ids[side] != null)
+			{
+				long n = rnd.nextInt(3) == 0 ? 1 + rnd.nextInt(40) : 0;
+				units[side] += n;
+				cost[side] += n * (buy ? 900 : LISTED) + (n == 0 ? 0 : rnd.nextInt((int) n * 90));
+				boolean ends = rnd.nextInt(5) == 0;
+				geShows(plays, "ge-" + plays + step, buy, units[side], cost[side], ends ? TradeState.CANCELLED : TradeState.ACTIVE);
+				known[side] = units[side];
+				knownCost[side] = cost[side];
+				story.append(plays).append(" sees ").append(buy ? "bought " : "sold ").append(units[side]).append(" for ").append(cost[side])
+					.append(ends ? ", the end" : "");
+				if (ends)
+				{
+					ids[side] = null;
+					units[side] = cost[side] = known[side] = knownCost[side] = 0;
+				}
+			}
+			else if (what == 6)
+			{
+				Pc p = rnd.nextBoolean() ? one : other;
+				p.net.offline = !p.net.offline;
+				story.append(p).append(p.net.offline ? " is offline" : " is online");
+			}
+			else if (what == 7)
+			{
+				Pc p = rnd.nextBoolean() ? one : other;
+				story.append(p).append(" restarts");
+				p.crash();
+				p.restart();
+				if (p == plays)
+				{
+					p.login(main, "Name " + main);
+				}
+			}
+			else if (what == 8 && !one.net.offline && !other.net.offline)
+			{
+				plays.logout(main);
+				settle();
+				site.advance(LEASE_OVER_MS);
+				plays = other(plays);
+				plays.login(main, "Name " + main);
+				settle();
+				story.append("the player goes to ").append(plays);
+			}
+			if (rnd.nextInt(3) > 0)
+			{
+				settle();
+				story.append(", rounds");
+			}
+			site.advance(20_000);
+		}
+		one.net.offline = false;
+		other.net.offline = false;
+		settle();
+		for (int side = 0; side < 2; side++)
+		{
+			if (ids[side] != null)
+			{
+				geShows(plays, "ge-end" + side, side == 0, units[side], cost[side], TradeState.CANCELLED);
+			}
+		}
+		rounds(4, LEASE_OVER_MS);
+		linkedAgree("at the end");
+		Map<String, String> end = prices("at the end");
+		one.rt.engine().rebuild(main).join();
+		other.rt.engine().rebuild(main).join();
+		rounds(3, LEASE_OVER_MS);
+		linkedAgree("calculated again");
+		// what the orders in the slots at the end cost is what the GE said
+		State s = siteState();
+		for (int side = 0; side < 2; side++)
+		{
+			if (ids[side] != null)
+			{
+				String order = ids[side];
+				assertEquals(order + " units", units[side], (long) s.fills.get(order));
+				assertEquals(order + " gp " + end, cost[side], end.entrySet().stream().filter(e -> e.getKey().startsWith(order + ":"))
+					.mapToLong(e -> Long.parseLong(e.getValue().replaceAll(".* for |~", ""))).sum());
+			}
+		}
+		return (int) s.prices.entrySet().stream().filter(e -> e.getKey().startsWith("1x-") && !e.getValue().endsWith("~")).count();
+	}
+
+	private int partsOf(Pc p, String trade)
+	{
+		return (int) p.localState(Collections.singleton(main)).prices.keySet().stream().filter(k -> k.startsWith(trade + ":")).count();
 	}
 }

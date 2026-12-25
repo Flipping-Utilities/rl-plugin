@@ -4,6 +4,7 @@ import com.flippingutilities.v2.ledger.DerivedState;
 import com.flippingutilities.v2.ledger.LedgerStore;
 import com.flippingutilities.v2.ledger.StoredRecord;
 import com.flippingutilities.v2.ledger.TimeSpan;
+import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -266,6 +267,12 @@ public final class JournalLedgerStore implements LedgerStore
 	/** {@link #DEAD} as an account's state has it, with those in its file. */
 	public static java.util.Set<Long> deadIn(AccountStore store)
 	{
+		return deadIn(store, 0);
+	}
+
+	/** @param known the file whose lines the caller has already ({@link #DEAD_FILE}), or 0 */
+	private static java.util.Set<Long> deadIn(AccountStore store, int known)
+	{
 		java.util.Set<Long> out = new java.util.HashSet<>();
 		JsonObject state = store.state().json();
 		if (state.has(SYNC_SECTION) && state.get(SYNC_SECTION).isJsonObject())
@@ -275,7 +282,7 @@ public final class JournalLedgerStore implements LedgerStore
 			{
 				sync.getAsJsonArray(DEAD).forEach(e -> out.add(e.getAsLong()));
 			}
-			if (sync.has(DEAD_FILE))
+			if (sync.has(DEAD_FILE) && sync.get(DEAD_FILE).getAsInt() != known)
 			{
 				String name = deadFile(sync.get(DEAD_FILE).getAsInt());
 				try
@@ -313,9 +320,16 @@ public final class JournalLedgerStore implements LedgerStore
 			return (java.util.Set<Long>) d[1];
 		}
 		java.util.Set<Long> loaded = java.util.concurrent.ConcurrentHashMap.newKeySet();
+		int file = fileOf(store); // (before it is read: one that can't be is forgotten)
 		loaded.addAll(deadIn(store));
-		dead.put(account, new Object[]{store, loaded});
+		dead.put(account, new Object[]{store, loaded, file});
 		return loaded;
+	}
+
+	private static int fileOf(AccountStore store)
+	{
+		JsonObject sync = store.state().section(SYNC_SECTION);
+		return sync.has(DEAD_FILE) ? sync.get(DEAD_FILE).getAsInt() : 0;
 	}
 
 	/** Marks lines dead (saved in the account state at once). Ledger thread; the engine reloads their items. */
@@ -344,7 +358,7 @@ public final class JournalLedgerStore implements LedgerStore
 		}
 		// a new file each time: until the state that names it is saved, and after a fall back to the state before that, the earlier
 		// one counts
-		int number = sync.has(DEAD_FILE) ? sync.get(DEAD_FILE).getAsInt() + 1 : 1;
+		int number = fileOf(store) + 1;
 		JsonObject o = new JsonObject();
 		o.addProperty("v", DERIVED_VERSION);
 		o.add(DEAD, array(new java.util.TreeSet<>(d)));
@@ -359,6 +373,50 @@ public final class JournalLedgerStore implements LedgerStore
 		JsonArray a = new JsonArray();
 		positions.forEach(a::add);
 		return a;
+	}
+
+	/**
+	 * The items of the fills another client marked dead since: it replaced them (a price put right, the site's fill for the same units), so
+	 * what this client calculated from them is wrong. For a client that follows, after its state was read again.
+	 */
+	public java.util.Set<Integer> replacedElsewhere(String account) throws IOException
+	{
+		AccountStore store = profile.account(account);
+		Object[] d = dead.get(account);
+		if (d == null || d[0] != store)
+		{
+			return java.util.Collections.emptySet(); // nothing of it was read yet
+		}
+		java.util.Map<YearMonth, java.util.Set<Long>> added = new java.util.TreeMap<>();
+		java.util.Set<Long> now = deadIn(store, (int) d[2]);
+		d[2] = fileOf(store);
+		for (long p : now)
+		{
+			if (dead(account).add(p))
+			{
+				added.computeIfAbsent(JournalLines.monthOf(p), k -> new java.util.TreeSet<>()).add(p);
+			}
+		}
+		java.util.Set<Integer> items = new java.util.TreeSet<>();
+		for (java.util.Map.Entry<YearMonth, java.util.Set<Long>> e : added.entrySet())
+		{
+			int[] left = {e.getValue().size()};
+			store.scanMonthFrom(e.getKey(), JournalLines.offsetOf(e.getValue().iterator().next()), en ->
+			{
+				if (e.getValue().contains(en.getPosition()))
+				{
+					if (en.getRecord() instanceof FillRecord)
+					{
+						items.add(((FillRecord) en.getRecord()).getItemId());
+					}
+					if (--left[0] == 0)
+					{
+						throw AccountStore.StopScan.INSTANCE;
+					}
+				}
+			});
+		}
+		return items;
 	}
 
 	private AccountStore.Sink live(String account, RecordSink sink) throws IOException

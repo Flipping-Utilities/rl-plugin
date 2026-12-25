@@ -749,6 +749,10 @@ final class AccountRuntime
 			TradeRecord finished = coalescer.finishedAlready(offer, elsewhere, waited);
 			if (finished != null || offer.getStart() == OfferSeen.Start.OVER)
 			{
+				if (finished != null)
+				{
+					coalescer.priceOfEnded(finished, offer.getTrade());
+				}
 				coalescer.endOthers(slot, null, elsewhere, offer.getAtMax(), waited);
 				return null;
 			}

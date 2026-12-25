@@ -1,5 +1,6 @@
 package com.flippingutilities.v2.storage.fills;
 
+import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.storage.AccountStore;
 import com.flippingutilities.v2.storage.Inbox;
@@ -79,7 +80,8 @@ public final class InboxFactLog implements FactLog
 		{
 			batch.add(new AccountStore.Append(r, now, null));
 		}
-		if (direct != null && !batch.isEmpty())
+		// (a price put right is two steps in the journal: it stays in the inbox until both are done)
+		if (direct != null && !batch.isEmpty() && records.stream().noneMatch(r -> r instanceof FillRecord && EstimatedFills.isCorrection((FillRecord) r)))
 		{
 			Inbox.validate(batch);
 			if (direct.journal(batch))
