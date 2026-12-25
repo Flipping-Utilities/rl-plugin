@@ -34,7 +34,9 @@ import net.runelite.client.util.Filepath;
  * what it lacks was never deleted ({@link V1Sync}), and it is never compressed over the copy.</li>
  * </ul>
  * Copies that no longer stand in are {@code <hash>-<ms>.json.gz} (it was put back) and {@code <hash>-<ms>-since.json.gz} (a file
- * 1.x started since, whose place the first one took). Nothing deletes them.
+ * 1.x started since, whose place the first one took). Nothing deletes them. {@code kept-<hash>-<ms>.json.gz} was never the account's: a
+ * file it couldn't take over after all ({@link #standNoMore}). {@code claimed-<hash>-<ms>.json.gz} is a file the account took over, as it
+ * was then ({@link #original}): a copy that stands in can be put back, and 1.x saves over a file that is used itself.
  * <p>
  * <b>A file that lacks trades of a copy that was put back never counts for it</b> ({@link #fuller}): a 1.x client that was open
  * then saved its own short copy over the file. The copy stands in again, as if 1.x had started another file.
@@ -49,6 +51,8 @@ public final class V1Archive
 	public static final long AFTER_MS = 90L * 24 * 3600_000L;
 	private static final String GZ = ".json.gz";
 	private static final String SINCE = "-since";
+	private static final String KEPT = "kept-";
+	private static final String CLAIMED = "claimed-";
 	/** The v1 file, taken out of 1.x's reach to be deleted / while the copy takes its name again. A stop leaves it: {@link #settle}. */
 	private static final String LEAVING = ".leaving", REPLACED = ".replaced";
 	/** What a stop left of a copy being written. */
@@ -78,7 +82,7 @@ public final class V1Archive
 	}
 
 	/** The account has a copy of its v1 file, standing in for it or not. */
-	static boolean hasCopies(Filepath gameRoot, String hash) throws IOException
+	public static boolean hasCopies(Filepath gameRoot, String hash) throws IOException
 	{
 		return standsIn(gameRoot, hash) || !others(gameRoot, hash).isEmpty();
 	}
@@ -188,7 +192,7 @@ public final class V1Archive
 		StoreOptions options = profile.options();
 		Filepath root = profile.gameRoot();
 		Filepath file = root.joinSegment(name);
-		if (!file.exists() || root.joinSegment(name.substring(0, name.length() - ".json".length()) + ".backup.json").exists())
+		if (!file.exists() || root.joinSegment(V1BackupFile.nameOf(name)).exists())
 		{
 			return null; // with 1.x's backup there, a 1.x client would start from that one
 		}
@@ -493,6 +497,136 @@ public final class V1Archive
 		log.info("a file a 1.x client started since is kept as {}", kept.getFileName());
 	}
 
+	/**
+	 * Another file becomes the account's 1.x original: its compressed copy stands in, so the account's own file counts as started
+	 * since ({@code V2Runtime.claim}). The file itself stays where it is.
+	 */
+	public static void standFor(Filepath gameRoot, String hash, Filepath file, StoreOptions options) throws IOException
+	{
+		standFor(gameRoot, hash, copyToStand(gameRoot, hash, file, options));
+	}
+
+	/** The second part of it: one rename. */
+	public static void standFor(Filepath gameRoot, String hash, Filepath copyToStand) throws IOException
+	{
+		Dirs.move(copyToStand, copy(gameRoot, hash));
+	}
+
+	/**
+	 * A file an account takes over is kept byte for byte, for a way back (docs/v2/w3-migration.md, "A file under an old name"). This writes
+	 * the compressed copy and compares it. It gets its name with {@link #originalStays}; without that it goes by itself.
+	 *
+	 * @return its name, which nothing here reads
+	 */
+	public static String original(Filepath gameRoot, String hash, Filepath file, StoreOptions options) throws IOException
+	{
+		long n = options.now();
+		while (dir(gameRoot).joinSegment(CLAIMED + hash + "-" + n + GZ).exists())
+		{
+			n++;
+		}
+		String name = CLAIMED + hash + "-" + n + GZ;
+		Filepath copy = RollingBackups.compress(file, dir(gameRoot), name + AtomicFiles.TMP_SUFFIX, options.isFsync());
+		if (!same(file, copy))
+		{
+			copy.deleteIfExists();
+			throw new IOException(file.getFileName() + " changed while it was copied");
+		}
+		return name;
+	}
+
+	/** Right before the claim is saved. */
+	public static void originalStays(Filepath gameRoot, String original) throws IOException
+	{
+		Dirs.move(dir(gameRoot).joinSegment(original + AtomicFiles.TMP_SUFFIX), dir(gameRoot).joinSegment(original));
+	}
+
+	/** The claim failed. */
+	public static void originalGoes(Filepath gameRoot, String original)
+	{
+		for (String name : new String[]{original + AtomicFiles.TMP_SUFFIX, original})
+		{
+			try
+			{
+				dir(gameRoot).joinSegment(name).deleteIfExists();
+			}
+			catch (IOException e)
+			{
+				log.debug("{} stays; nothing reads it", name, e);
+			}
+		}
+	}
+
+	/**
+	 * The first part of it, which takes time and room on the disk: the copy, compared with the file. Under this name it stands in for
+	 * nothing, and a stop leaves it to {@link #removeStaleTmp}.
+	 */
+	public static Filepath copyToStand(Filepath gameRoot, String hash, Filepath file, StoreOptions options) throws IOException
+	{
+		if (hasCopies(gameRoot, hash))
+		{
+			throw new IOException("account " + hash + " has a copy of its own 1.x file");
+		}
+		Filepath copy = RollingBackups.compress(file, dir(gameRoot), hash + ".claims" + AtomicFiles.TMP_SUFFIX, options.isFsync());
+		if (!same(file, copy))
+		{
+			copy.deleteIfExists();
+			throw new IOException(file.getFileName() + " changed while it was copied");
+		}
+		return copy;
+	}
+
+	/** The 1.x file the copy that stands in was made of, or null: gone, or changed since. */
+	public static Filepath copiedFrom(Filepath gameRoot, String hash) throws IOException
+	{
+		if (!standsIn(gameRoot, hash))
+		{
+			return null;
+		}
+		List<Filepath> files = new ArrayList<>();
+		try (Stream<Filepath> s = Dirs.listing(gameRoot))
+		{
+			s.filter(f -> f.getFileName().endsWith(".json")).forEach(files::add);
+		}
+		for (Filepath f : files)
+		{
+			if (isCopied(gameRoot, hash, f))
+			{
+				return f;
+			}
+		}
+		return null;
+	}
+
+	/** The copy that stands in is this very file's. */
+	public static boolean isCopied(Filepath gameRoot, String hash, Filepath file)
+	{
+		return standsIn(gameRoot, hash) && file.exists() && same(file, copy(gameRoot, hash));
+	}
+
+	/**
+	 * Undoes {@link #standFor}. Nothing of the file stays under the account's id, where a rebuild would read it. When the file is gone or
+	 * was changed meanwhile, the copy is kept under a name nothing reads.
+	 */
+	public static void standNoMore(Filepath gameRoot, String hash, StoreOptions options) throws IOException
+	{
+		if (!standsIn(gameRoot, hash))
+		{
+			return;
+		}
+		if (copiedFrom(gameRoot, hash) != null)
+		{
+			copy(gameRoot, hash).delete();
+			return;
+		}
+		long n = options.now();
+		while (dir(gameRoot).joinSegment(KEPT + hash + "-" + n + GZ).exists())
+		{
+			n++;
+		}
+		Dirs.move(copy(gameRoot, hash), dir(gameRoot).joinSegment(KEPT + hash + "-" + n + GZ));
+	}
+
 	/** The file is back: the copy stays, but no longer stands in for it. */
 	static void retire(Filepath gameRoot, String hash, StoreOptions options) throws IOException
 	{
@@ -507,7 +641,8 @@ public final class V1Archive
 		{
 			try (Stream<Filepath> s = Dirs.listing(dir(gameRoot)))
 			{
-				s.filter(f -> f.getFileName().startsWith(hash + "-") || f.getFileName().startsWith(hash + ".")).forEach(all::add);
+				s.filter(f -> f.getFileName().startsWith(hash + "-") || f.getFileName().startsWith(hash + ".")
+					|| f.getFileName().startsWith(CLAIMED + hash + "-")).forEach(all::add);
 			}
 		}
 		for (Filepath f : all)

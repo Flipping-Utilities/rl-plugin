@@ -56,8 +56,10 @@ public final class V1Files
 		String accountId;
 		/** The file doesn't say whose it is, its name does. */
 		boolean byName;
-		/** Account whose account.json links this file, or null when unclaimed. */
+		/** Account that has this file: its account.json links it, or it took it over and has all that is in it. Null: none. */
 		String linkedTo;
+		/** Account that took over a file of this name which was saved again since, or null. */
+		String takenBy;
 
 		public boolean isClaimed()
 		{
@@ -69,8 +71,16 @@ public final class V1Files
 	public static List<Candidate> scan(ProfileStore profile) throws IOException
 	{
 		Map<String, String> links = new HashMap<>();
+		Map<String, String> takers = new HashMap<>();
+		Map<String, JsonObject> claims = new HashMap<>();
 		for (String hash : profile.accounts())
 		{
+			JsonObject claim = profile.account(hash).state().claim();
+			if (claim != null)
+			{
+				takers.put(claim.get("file").getAsString(), hash);
+				claims.put(claim.get("file").getAsString(), claim);
+			}
 			JsonObject v1 = profile.account(hash).state().v1();
 			if (v1 != null && v1.has("file"))
 			{
@@ -90,14 +100,26 @@ public final class V1Files
 					continue;
 				}
 				String displayName = name.substring(0, name.length() - ".json".length());
+				String link = links.get(name);
+				String taker = link == null ? takers.get(name) : null;
+				if (taker != null && isAsTaken(f, claims.get(name)))
+				{
+					link = taker;
+					taker = null;
+				}
 				String recorded = accountIdOf(f);
-				String id = recorded != null || links.containsKey(name) ? recorded : profile.characterId(displayName);
+				String id = recorded != null || link != null ? recorded : profile.characterId(displayName);
 				out.add(new Candidate(name, displayName, f.size(), f.getLastModifiedTime().toMillis(), id,
-					recorded == null && id != null, links.get(name)));
+					recorded == null && id != null, link, taker));
 			}
 		}
 		out.sort((a, b) -> a.getFile().compareToIgnoreCase(b.getFile()));
 		return out;
+	}
+
+	private static boolean isAsTaken(Filepath f, JsonObject claim) throws IOException
+	{
+		return claim.has("size") && f.size() == claim.get("size").getAsLong() && f.getLastModifiedTime().toMillis() == claim.get("mtime").getAsLong();
 	}
 
 	/** The other account that is linked to this file name (its file may be kept compressed), or null. */
@@ -114,7 +136,7 @@ public final class V1Files
 		return null;
 	}
 
-	/** Whether the file at the game root under this name is another account's: that one is linked to it, or the file says so. */
+	/** Whether the file at the game root under this name is another account's: that one is linked to it or took it over, or the file says so. */
 	public static boolean isAnothers(ProfileStore profile, String hash, String file) throws IOException
 	{
 		if (linkedToAnother(profile, hash, file) != null)
@@ -122,6 +144,14 @@ public final class V1Files
 			return true;
 		}
 		Filepath f = profile.gameRoot().joinSegment(file);
+		for (String other : f.exists() ? profile.accounts() : java.util.Collections.<String>emptyList())
+		{
+			JsonObject claim = other.equals(hash) ? null : profile.account(other).state().claim();
+			if (claim != null && file.equalsIgnoreCase(claim.get("file").getAsString()) && isAsTaken(f, claim))
+			{
+				return true;
+			}
+		}
 		String id = f.exists() ? accountIdOf(f) : null;
 		return id != null && !id.equals(hash);
 	}
@@ -168,9 +198,9 @@ public final class V1Files
 		Candidate byName = null;
 		for (Candidate c : scan(profile))
 		{
-			if (c.isClaimed())
+			if (c.isClaimed() || c.getTakenBy() != null)
 			{
-				continue;
+				continue; // (whose the second is, is found out when the files are looked at: V2Runtime.savedAgain)
 			}
 			if (accountHash.equals(c.getAccountId()) && !c.isByName())
 			{

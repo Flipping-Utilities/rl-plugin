@@ -1,5 +1,8 @@
 package com.flippingutilities.v2.ui;
 
+import com.flippingutilities.v2.ui.components.FlatButton;
+import com.flippingutilities.v2.ui.components.Glyph;
+import com.flippingutilities.v2.ui.components.Notice;
 import com.flippingutilities.v2.ui.components.Stack;
 import com.flippingutilities.v2.ui.components.Theme;
 import com.flippingutilities.v2.ui.components.Ui;
@@ -10,6 +13,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import javax.swing.JCheckBox;
 import javax.swing.border.EmptyBorder;
@@ -17,7 +21,21 @@ import javax.swing.border.EmptyBorder;
 /** The accounts of this computer by name, a switch for each; then what isn't sent, and why. */
 final class CloudAccounts extends Stack
 {
+	/** For an account that osrs.cloud doesn't have any more: why, and the way back. */
+	private static final class Back
+	{
+		final Notice why = new Notice();
+		final FlatButton again;
+
+		Back(Runnable onAgain)
+		{
+			again = FlatButton.outline("Send again", onAgain);
+			again.getAccessibleContext().setAccessibleDescription("Send everything of this account to osrs.cloud again");
+		}
+	}
+
 	private final BiConsumer<String, Boolean> onSwitch;
+	private final Consumer<String> onAgain;
 	private final WrapText head;
 	private final Stack rows = new Stack(0);
 	private final WrapText off = WrapText.small("", Theme.LIGHT);
@@ -25,13 +43,15 @@ final class CloudAccounts extends Stack
 	private final WrapText files = WrapText.small("", Theme.LIGHT);
 	private final WrapText later = WrapText.small("Accounts you log in to later are synced too.", Theme.LIGHT);
 	private final Map<String, JCheckBox> boxes = new LinkedHashMap<>();
+	private final Map<String, Back> backs = new LinkedHashMap<>();
 	private List<String> shown = new ArrayList<>();
 
 	/** @param head above the names, or null */
-	CloudAccounts(String head, BiConsumer<String, Boolean> onSwitch)
+	CloudAccounts(String head, BiConsumer<String, Boolean> onSwitch, Consumer<String> onAgain)
 	{
 		super(4);
 		this.onSwitch = onSwitch;
+		this.onAgain = onAgain;
 		this.head = head == null ? null : WrapText.small(head, Theme.LIGHT);
 		if (head != null)
 		{
@@ -50,6 +70,7 @@ final class CloudAccounts extends Stack
 			shown = now;
 			rows.removeAll();
 			boxes.clear();
+			backs.clear();
 			for (CloudSnapshot.Account a : c.getAccounts())
 			{
 				JCheckBox box = Ui.check(new JCheckBox(a.getName()));
@@ -58,10 +79,24 @@ final class CloudAccounts extends Stack
 				box.getAccessibleContext().setAccessibleDescription("Sync this account with osrs.cloud");
 				box.addActionListener(e -> onSwitch.accept(a.getId(), box.isSelected()));
 				boxes.put(a.getId(), box);
-				rows.add(box);
+				Back back = new Back(() -> onAgain.accept(a.getId()));
+				backs.put(a.getId(), back);
+				rows.with(box, back.why, back.again);
 			}
 		}
-		c.getAccounts().forEach(a -> boxes.get(a.getId()).setSelected(a.isSynced()));
+		for (CloudSnapshot.Account a : c.getAccounts())
+		{
+			JCheckBox box = boxes.get(a.getId());
+			box.setSelected(a.isSynced());
+			Back back = backs.get(a.getId());
+			back.why.set(Glyph.ALERT, Theme.WARN, a.getGone() == null ? null : a.getGone() == CloudSnapshot.Gone.REMOVED
+				? "You removed it on osrs.cloud. Allow it there, then send it again." : "It isn't on osrs.cloud any more.");
+			if (a.getGone() == null && back.again.isFocusOwner())
+			{
+				box.requestFocusInWindow();
+			}
+			back.again.setVisible(a.getGone() != null);
+		}
 		if (head != null)
 		{
 			head.setVisible(!c.getAccounts().isEmpty());
@@ -81,6 +116,13 @@ final class CloudAccounts extends Stack
 	{
 		line.setVisible(words != null);
 		line.rich(words == null ? "" : words);
+	}
+
+	/** The button of an account that is gone, else null. */
+	FlatButton again(String accountId)
+	{
+		FlatButton b = backs.get(accountId).again;
+		return b.isVisible() ? b : null;
 	}
 
 	Map<String, JCheckBox> boxes()

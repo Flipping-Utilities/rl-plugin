@@ -97,6 +97,8 @@ final class RemoteSettler
 		final java.util.ArrayDeque<String> wide;
 		final Map<String, Set<Integer>> tail;
 		final Set<String> done_ = new HashSet<>();
+		/** Items with pulled trades or choices ({@link SyncRoles#changedElsewhere}). */
+		final Set<Integer> facts;
 		int phase;
 		// a whole-cluster rebuild
 		Set<String> accts;
@@ -131,8 +133,9 @@ final class RemoteSettler
 		/** The batches are {@link #tailComps}, not a whole cluster. */
 		boolean batchedTail;
 
-		SettleJob(Collection<String> wide, Map<String, Set<Integer>> tail)
+		SettleJob(Collection<String> wide, Map<String, Set<Integer>> tail, Set<Integer> facts)
 		{
+			this.facts = facts;
 			this.wide = new java.util.ArrayDeque<>(wide);
 			this.tail = tail;
 		}
@@ -152,7 +155,8 @@ final class RemoteSettler
 		{
 			return null;
 		}
-		SettleJob j = new SettleJob(sync.remoteWide, new LinkedHashMap<>(sync.remoteTail));
+		SettleJob j = new SettleJob(sync.remoteWide, new LinkedHashMap<>(sync.remoteTail), new HashSet<>(sync.pulledFacts));
+		sync.pulledFacts.clear();
 		sync.remoteTail.clear();
 		sync.remoteWide.clear();
 		for (String a : j.wide)
@@ -314,6 +318,12 @@ final class RemoteSettler
 		{
 			state.settle = null;
 		}
+		if (notWritten(e))
+		{
+			// the disk was full, say, while its accounts were half calculated: the next settle calculates them whole
+			sync.remoteWide.addAll(state.settling);
+			sync.pulledFacts.addAll(j.facts);
+		}
 		state.settling.clear();
 		try
 		{
@@ -342,6 +352,18 @@ final class RemoteSettler
 		{
 			j.done.complete(j.journaled);
 		}
+	}
+
+	private static boolean notWritten(Throwable e)
+	{
+		for (Throwable c = e; c != null; c = c.getCause())
+		{
+			if (c instanceof IOException)
+			{
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/** Advances the job until the deadline; false when it is done. Ledger thread. */

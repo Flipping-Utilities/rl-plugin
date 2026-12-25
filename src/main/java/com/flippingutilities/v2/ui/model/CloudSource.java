@@ -54,6 +54,11 @@ public interface CloudSource
 	{
 	}
 
+	/** Everything of an account that is {@link CloudSnapshot.Account#getGone gone} from osrs.cloud goes up again, if it takes it. */
+	default void sendAgain(String accountId)
+	{
+	}
+
 	CloudSource NONE = new CloudSource()
 	{
 	};

@@ -237,6 +237,11 @@ alternated on a quiet machine (recalculate 3 pairs, keep past 2 pairs):
 A recalculated Novitas now fits the 30 MB budget. W4's first pass adds 2.5 MB on it (2.0 MB on keep past).
 `IntegratedMemoryTest` holds a recalculation to 26 MB and keep past to 22 MB.
 
+Since then two caches are held softly: the open lots that were read last (`StubLots`) and the last item page (`ItemPages`). Right after
+they are read they are 13 MB on a recalculated Novitas (36.6 MB in all). The JVM drops them when nothing has read them for a while (a
+second for every free MB), or when memory runs short. The test counts what stays without them (`-XX:SoftRefLRUPolicyMSPerMB=0`): 23.4 MB
+on a recalculation, 19.2 MB on keep past.
+
 ## What caused the regressions
 
 The first-parent merges since `b8078958` were probed one by one, twice, in opposite orders.

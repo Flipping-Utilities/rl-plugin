@@ -54,6 +54,8 @@ final class EngineState
 	IndexMath.Acc index;
 	/** Every choice (d, pol, acct) with its journal account, in arrival order. */
 	final List<Held> choices = new ArrayList<>();
+	/** Id -> why, of the choices the components taken in don't let apply; null unless {@link LedgerEngine#carryChoices} asks. */
+	Map<String, String> refused;
 	/**
 	 * The {@link #choices} that tie accounts (a transfer) or items (a line of several items), in the same order: what
 	 * {@link ComponentGraph#cluster} and {@link ComponentGraph#components} look at, without a pass over every choice of the profile per command.
@@ -62,6 +64,10 @@ final class EngineState
 	/** The {@link #choices} by item tag, and those with none (or an account record): what {@link ComponentBuilder#gather} reads. */
 	final Map<Integer, List<Held>> choicesByItem = new HashMap<>();
 	final List<Held> itemless = new ArrayList<>();
+	/** The {@link #choices} (without account records) by id: the last version of each. */
+	final Map<String, Held> latestChoices = new HashMap<>();
+	/** Choices that can't apply now, by id: the player sees them ({@link LedgerSnapshot#getNotApplied}). */
+	final Map<String, NotApplied> notApplied = new java.util.TreeMap<>();
 	/** {@link #answers()} folded over the first {@code answersSeen} choices (reset when choices are dropped). */
 	final Map<String, DecisionRecord> latestAnswers = new LinkedHashMap<>();
 	int answersSeen;
@@ -123,6 +129,21 @@ final class EngineState
 		});
 	}
 
+	/** A choice that can't apply now. */
+	static final class NotApplied
+	{
+		/** What it is about (0: no item). */
+		final int item;
+		/** When it was made, as a replay takes it: a fact from before then can make it possible. */
+		final long at;
+
+		NotApplied(int item, long at)
+		{
+			this.item = item;
+			this.at = at;
+		}
+	}
+
 	/** A choice with the account whose journal it came from. */
 	static final class Held
 	{
@@ -175,8 +196,12 @@ final class EngineState
 				DecisionRecord d = (DecisionRecord) h.line.getRecord();
 				if (d.getType() == DecisionType.ANSWER || d.getType() == DecisionType.DISMISS || d.getType() == DecisionType.RULE)
 				{
-					latest.remove(d.getId());
-					latest.put(d.getId(), d);
+					DecisionRecord old = latest.get(d.getId());
+					if (old == null || Edits.changedAt(old) <= Edits.changedAt(d))
+					{
+						latest.remove(d.getId());
+						latest.put(d.getId(), d);
+					}
 				}
 			}
 		}

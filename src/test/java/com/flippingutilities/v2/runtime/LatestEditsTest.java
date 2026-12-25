@@ -6,6 +6,7 @@ import com.flippingutilities.v2.model.DecisionType;
 import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.Leg;
 import com.flippingutilities.v2.model.Method;
+import com.flippingutilities.v2.model.RecipeNode;
 import com.flippingutilities.v2.model.RecordValidator;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TradeState;
@@ -100,19 +101,104 @@ public class LatestEditsTest
 		assertNull(again());
 	}
 
+	private static DecisionRecord recipe(boolean several)
+	{
+		RecipeNode.RecipeNodeBuilder part = RecipeNode.builder().itemId(1).qty(2).leg(0), tree = RecipeNode.builder().itemId(2).qty(2);
+		if (several)
+		{
+			part.weight(3).coProduct(new RecipeNode.CoProduct(3, 1, "m:d.co1", 5));
+			tree.weight(1).coProduct(new RecipeNode.CoProduct(4, 1, "m:d.co0", 7));
+		}
+		return DecisionRecord.builder().id("d").type(DecisionType.EDIT).op(DecisionOp.RECIPE).ref("f:t:0").from(0L).to(2L).madeAt(5_000)
+			.tree(tree.child(part.build()).build()).build();
+	}
+
 	/** The same edit, cut or older: ours is written again as it was. */
 	@Test
 	public void aCutOrOlderChoiceDoesntStand()
 	{
-		DecisionRecord ours = DecisionRecord.builder().id("d").type(DecisionType.EDIT).op(DecisionOp.RECIPE).ref("f:t:0").from(0L).to(2L)
-			.madeAt(5_000).build();
+		DecisionRecord ours = recipe(true);
 		line(ours, true, 5_000);
-		line(ours.toBuilder().to(1L).build(), false, 6_000);
+		line(recipe(false), false, 6_000);
 		assertEquals(ours, edits.overruled().get(0).record);
+		assertTrue(edits.overruled().get(0).cut);
 		line(ours, true, 7_000);
 		assertTrue(edits.overruled().isEmpty());
+		line(recipe(false).toBuilder().madeAt(4_000).build(), false, 7_500);
+		assertEquals("older", ours, edits.overruled().get(0).record);
+		assertFalse(edits.overruled().get(0).cut);
 		line(ours.toBuilder().to(1L).modifiedAt(6_000L).build(), false, 8_000);
 		assertTrue("edited since", edits.overruled().isEmpty());
+	}
+
+	/** The recipe is whole wherever it is read first, also when another PC made it and the site read it whole later. */
+	@Test
+	public void theWholeRecipeStandsOverItsCutCopy()
+	{
+		for (boolean own : new boolean[]{true, false})
+		{
+			for (boolean cutFirst : new boolean[]{true, false})
+			{
+				LatestEdits e = new LatestEdits();
+				e.line(recipe(!cutFirst), !cutFirst && own, 5_000, 0, ITEM);
+				e.line(recipe(cutFirst), cutFirst && own, 6_000, 1, ITEM);
+				List<LatestEdits.Again> out = e.overruled();
+				assertEquals(cutFirst, out.isEmpty());
+				if (!cutFirst)
+				{
+					assertEquals(recipe(true), out.get(0).record);
+				}
+			}
+		}
+	}
+
+	/** Two PCs changed the same version at the same moment: the site has the one it got first, and that one stands on both. */
+	@Test
+	public void ofTwoEditsOfOneMomentTheSitesStands()
+	{
+		DecisionRecord ours = recipe(false).toBuilder().to(1L).modifiedAt(9_000L).build(), sites = ours.toBuilder().revertedAt(9_000L).build();
+		for (boolean oursFirst : new boolean[]{true, false})
+		{
+			for (long arrived : new long[]{8_000, 9_500})
+			{
+				LatestEdits e = new LatestEdits();
+				e.line(oursFirst ? ours : sites, oursFirst, oursFirst ? 9_000 : arrived, 0, ITEM);
+				e.line(oursFirst ? sites : ours, !oursFirst, oursFirst ? arrived : 9_000, 1, ITEM);
+				assertEquals("only when ours is the last line", arrived == 9_500, e.overruled().isEmpty());
+				if (arrived == 8_000)
+				{
+					LatestEdits.Again x = e.overruled().get(0);
+					assertEquals(sites, x.record);
+					assertFalse("not a cut copy of ours", x.cut);
+					// written again, by a clock that is behind that line
+					e.line(x.record, true, Math.max(1_000, x.after), 2, ITEM);
+					assertTrue("once", e.overruled().isEmpty());
+				}
+				e.line(ours.toBuilder().modifiedAt(9_001L).build(), true, 9_600, 3, ITEM);
+				assertTrue("what we say after that counts", e.overruled().isEmpty());
+			}
+		}
+		line(trade().excluded(true).modifiedAt(9_000L).build(), true, 9_000);
+		line(trade().note("n").modifiedAt(9_000L).build(), false, 8_000);
+		line(trade().excluded(true).modifiedAt(9_000L).filledQty(7).totalQty(7).spent(70).build(), true, 9_100);
+		TradeRecord x = again();
+		assertFalse(x.isExcluded());
+		assertEquals("n", x.getNote());
+		assertEquals("what the offer did here stays", 7, x.getFilledQty());
+		line(x, true, 9_200);
+		assertNull(again());
+	}
+
+	/** Lines from a PC whose clock is ahead arrived in the future: what is written again after them comes after them, so once. */
+	@Test
+	public void afterALineFromTheFuture()
+	{
+		line(trade().excluded(true).modifiedAt(2_000L).build(), true, 2_000);
+		line(trade().filledQty(5).build(), false, 90_000_000);
+		LatestEdits.Again x = edits.overruled().get(0);
+		assertEquals(90_000_000, x.after);
+		line(x.record, true, x.after);
+		assertTrue(edits.overruled().isEmpty());
 	}
 
 	/** 1.x's closing of old stock has no numbers to keep without its lots: it closes the units nobody else holds. */

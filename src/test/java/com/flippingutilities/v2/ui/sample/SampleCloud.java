@@ -36,8 +36,23 @@ public final class SampleCloud implements CloudSource
 	/** Two accounts, and a file nobody knows the account of. */
 	public SampleCloud accounts()
 	{
-		return set(b -> b.accounts(java.util.Arrays.asList(new CloudSnapshot.Account("11", "Novitas", true),
-			new CloudSnapshot.Account("22", "Old main", true))).unknownFiles(java.util.Collections.singletonList("Zezima")));
+		return set(b -> b.accounts(java.util.Arrays.asList(new CloudSnapshot.Account("11", "Novitas", true, null),
+			new CloudSnapshot.Account("22", "Old main", true, null))).unknownFiles(java.util.Collections.singletonList("Zezima")));
+	}
+
+	/** "Old main" isn't on osrs.cloud any more. */
+	public SampleCloud gone(CloudSnapshot.Gone why)
+	{
+		return accounts().signedIn(CloudSnapshot.Sync.SYNCED).set(b -> b.accounts(java.util.Arrays.asList(
+			new CloudSnapshot.Account("11", "Novitas", true, null), new CloudSnapshot.Account("22", "Old main", true, why)))
+			.unknownFiles(java.util.Collections.emptyList()));
+	}
+
+	@Override
+	public void sendAgain(String accountId)
+	{
+		calls.add("again " + accountId);
+		gone(null).set(b -> b.sync(CloudSnapshot.Sync.STARTING));
 	}
 
 	public SampleCloud withCode()
@@ -95,7 +110,7 @@ public final class SampleCloud implements CloudSource
 	{
 		calls.add(accountId + "=" + on);
 		set(b -> b.accounts(shown.getAccounts().stream().map(a -> a.getId().equals(accountId)
-			? new CloudSnapshot.Account(a.getId(), a.getName(), on) : a).collect(java.util.stream.Collectors.toList())));
+			? new CloudSnapshot.Account(a.getId(), a.getName(), on, null) : a).collect(java.util.stream.Collectors.toList())));
 	}
 
 	@Override

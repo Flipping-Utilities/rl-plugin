@@ -595,7 +595,7 @@ public final class MigrationBuild implements V1Converter.Extra
 						summary.moves++;
 						add(builder, DecisionRecord.builder().id(id("ci", f.tradeId + "|" + r[0])).account(account)
 							.type(DecisionType.EDIT).op(DecisionOp.MOVE).ref(Refs.fill(f.tradeId, 0)).from(r[0]).to(r[1])
-							.pool(e.getValue().pool).pinned(true).madeAt(cutover).origin(Origin.MIGRATION).build(), cutover, null);
+							.pool(e.getValue().pool).pinned(true).madeAt(Math.min(f.atMax, cutover)).origin(Origin.MIGRATION).build(), cutover, null);
 					}
 				}
 			}
@@ -922,9 +922,12 @@ public final class MigrationBuild implements V1Converter.Extra
 			summary.recipeOutputsDropped++;
 			return false;
 		}
+		// dated when it could be made first, not now: another PC upgrades its copy of the 1.x file later, with the same id, and what the
+		// player chose in 2.0 since is newer than what 1.x said
+		long made = Math.min(arrival, now);
 		add(builder, DecisionRecord.builder().id(id).account(account).type(DecisionType.EDIT).op(DecisionOp.RECIPE)
 			.ref(Refs.fill(o.fill.tradeId, 0)).from(o.part.getFrom()).to(o.part.getTo()).refs(refs).tree(root.build())
-			.pinned(true).madeAt(cutover).origin(Origin.MIGRATION).build(), Math.min(arrival, now), null);
+			.pinned(true).madeAt(made).origin(Origin.MIGRATION).build(), made, null);
 		summary.recipeDecisions++;
 		return true;
 	}

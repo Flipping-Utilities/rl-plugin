@@ -62,8 +62,8 @@ public class CloudScreen extends Screen
 		add(header, BorderLayout.NORTH);
 
 		signIn = FlatButton.primary("Sign in with Discord", () -> act(() -> source().signIn()));
-		toSend = new CloudAccounts("These accounts are synced. Switch one off to keep it on this computer:", this::sync);
-		synced = new CloudAccounts(null, this::sync);
+		toSend = new CloudAccounts("These accounts are synced. Switch one off to keep it on this computer:", this::sync, id -> { });
+		synced = new CloudAccounts(null, this::sync, id -> act(() -> source().sendAgain(id)));
 		signedOut.with(sent(SENT, WHAT), WrapText.small(EVERY_PC, Theme.LIGHT), toSend, signIn);
 		body.add(signedOut);
 

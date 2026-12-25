@@ -312,6 +312,16 @@ public class OsrsCloudSession
 		}
 	}
 
+	/** Everything of an account goes to the site again ({@link SyncControl#sendAgain}). Never blocks. */
+	public void sendAgain(String account)
+	{
+		SyncControl s = sync;
+		if (s != null)
+		{
+			s.sendAgain(account);
+		}
+	}
+
 	// ------------------------------------------------------------------ live slots
 
 	/** Whether live slots can be sent now: signed in, on the game the site shows them for (it refuses any other). */

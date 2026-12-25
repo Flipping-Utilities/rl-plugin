@@ -14,6 +14,7 @@ import com.flippingutilities.v2.model.TxKind;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 
@@ -83,6 +84,10 @@ final class RecipeMatcher
 	{
 		RecipeBatch batch = RecipeBatch.of(d);
 		boolean made = batch != null ? batches(d, batch, sale, a, b) : tree(d, sale, a, b);
+		if (made)
+		{
+			state.recipeMade(sale);
+		}
 		if (!made && state.strictRecipes.contains(d.getId()) && sale.ref.equals(d.getRef()) && !sameAnswerMade(d, sale))
 		{
 			// the decision being made now: refused (decision-time validation)
@@ -312,6 +317,7 @@ final class RecipeMatcher
 			}
 			for (Tx.L l : legs)
 			{
+				state.touch(l.src);
 				for (Seg g : l.src.cut(l.from, l.to))
 				{
 					g.reservedBy = null;
@@ -343,6 +349,7 @@ final class RecipeMatcher
 			{
 				for (Tx.L l : legs)
 				{
+					state.touch(l.src);
 					for (Seg g : l.src.cut(l.from, l.to))
 					{
 						lots.index(g);
@@ -428,6 +435,10 @@ final class RecipeMatcher
 			Book b = sources.book(rb.sale.book.scope, n.getItemId());
 			OKey at = rb.sale.key;
 			// the recipe uses the ingredient at the sale: a late ingredient fact before it must recalculate (review B3)
+			if (state.undo != null)
+			{
+				state.undo.save(b);
+			}
 			b.consumedTo = OKey.max(b.consumedTo, at);
 			b.lastOutflow = OKey.max(b.lastOutflow, at);
 			List<Tx.L> legs = matcher.fifo(b, Pool.FLIP, n.getQty(), at, null);
@@ -445,6 +456,7 @@ final class RecipeMatcher
 			}
 			for (Tx.L l : legs)
 			{
+				state.touch(l.src);
 				for (Seg g : l.src.cut(l.from, l.to))
 				{
 					g.reservedBy = null;
@@ -453,6 +465,7 @@ final class RecipeMatcher
 			if (got < n.getQty())
 			{
 				rb.unknown = true;
+				state.wanting.computeIfAbsent(rb.sale, k -> new HashSet<>()).add(b);
 			}
 			batch = sumValues(legs, batch);
 			for (Tx.L l : legs)
@@ -622,9 +635,9 @@ final class RecipeMatcher
 		long qty = Shares.share(n.getQty(), a, b, q);
 		long produced = n.getProduced() > 0 ? Shares.share(n.getProduced(), a, b, q) : 0;
 		x.qty(qty).produced(produced > qty ? produced : 0).otherCost(Shares.share(n.getOtherCost(), a, b, q));
-		if (n.getLeftover() != null && a > 0)
+		if (n.getLeftover() != null && (a > 0 || produced <= qty))
 		{
-			x.leftover(n.getLeftover() + ".u" + a);
+			x.leftover(produced <= qty ? null : n.getLeftover() + ".u" + a); // a part that leaves nothing over has no lot
 		}
 		x.clearCoProducts();
 		for (RecipeNode.CoProduct co : n.getCoProducts())
@@ -663,6 +676,11 @@ final class RecipeMatcher
 		Book b = sources.book(state.scopeOf(craft.account), craft.item);
 		craft.book = b;
 		b.srcs.add(craft);
+		if (state.undo != null)
+		{
+			state.undo.added(craft);
+		}
+		state.newLot(craft);
 		craft.basePool = policies.resolvePool(craft);
 		Seg seg = new Seg(craft, 0, craft.qty, craft.inflow ? craft.basePool : null, craft.orderTime);
 		craft.segs.add(seg);

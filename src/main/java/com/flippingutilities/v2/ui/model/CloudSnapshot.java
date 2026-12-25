@@ -66,6 +66,16 @@ public class CloudSnapshot
 		String name;
 		/** Synced once the player signs in; else it stays on this computer. */
 		boolean synced;
+		/** Why osrs.cloud doesn't have it any more, so nothing of it is synced until it is sent again; null: it does, or it never had it. */
+		Gone gone;
+	}
+
+	public enum Gone
+	{
+		/** The player removed it there, and has to allow it there first. */
+		REMOVED,
+		/** It was there and isn't any more, for whatever reason. */
+		VANISHED,
 	}
 
 	@Builder.Default

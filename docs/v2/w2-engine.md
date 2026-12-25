@@ -33,7 +33,7 @@ The parts of `Ledger` and `LedgerEngine` are package-private classes, one concer
 | `Reservations` | The units each decision holds in one recalculation, worked out only for the decisions it reaches. |
 | `Choices` | Decisions and policies: validation, scope and change. |
 | `Facts` | Fills, trades and movements. |
-| `LedgerBatch`, `LedgerUndo` | `applyAll` (batches, quiet mode) and its undo snapshot. |
+| `LedgerBatch`, `LedgerUndo` | `applyAll` (batches, quiet mode); what a recalculation changed, saved as it goes, to put a refused recipe or a batch back. |
 
 | `LedgerEngine` part | role |
 |---|---|
@@ -65,7 +65,7 @@ The parts of `Ledger` and `LedgerEngine` are package-private classes, one concer
 
 What follows from a command is written into the journal of the account it was applied to, also when it is another account's: after
 "Bought on Main", the flip of Alt's sale and what it replaced are in Main's journal. So a transaction and its void can be in
-different journals, and when the accounts are no longer linked (the answer taken back, the group split), those lines stay where they
+different journals (with sync, each goes into its own account's journal: [sync.md](sync.md), "Linked accounts"), and when the accounts are no longer linked (the answer taken back, the group split), those lines stay where they
 are. Whoever reads an account's transactions from journals has to:
 
 - read every journal of `LedgerEngine.journalsOf(account)`: the accounts it is or ever was linked with, also over a third one;

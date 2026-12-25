@@ -42,6 +42,7 @@ public class CloudAccountTest
 	private CloudAccount cloud;
 
 	private volatile boolean turnedOff;
+	private final List<String> sentAgain = new CopyOnWriteArrayList<>();
 
 	@Before
 	public void setUp() throws Exception
@@ -60,6 +61,12 @@ public class CloudAccountTest
 			public void syncNow()
 			{
 				syncs++;
+			}
+
+			@Override
+			public void sendAgain(String account)
+			{
+				sentAgain.add(account);
 			}
 
 			@Override
@@ -296,9 +303,43 @@ public class CloudAccountTest
 		status = SyncV2Status.builder().state(SyncV2Status.State.WRITER).syncedAt(now)
 			.accounts(Collections.singletonMap("7", SyncV2Status.AccountState.OTHER_USER)).build();
 		assertEquals(Collections.singletonList("Pak hem"), cloud.cloud().getOthersAccounts());
+		status = status.toBuilder().accounts(Collections.singletonMap("7", SyncV2Status.AccountState.REMOVED)).build();
+		assertEquals(Collections.emptyList(), cloud.cloud().getOthersAccounts());
+		assertEquals("listed, though only another computer plays it", "[Pak hem REMOVED]", gone());
+		status = status.toBuilder().accounts(Collections.singletonMap("7", SyncV2Status.AccountState.VANISHED)).build();
+		assertEquals("[Pak hem VANISHED]", gone());
 
 		cloud.set(Option.SYNC_TRADES, false);
 		assertEquals(CloudSnapshot.Sync.OFF, cloud.cloud().getSync());
+	}
+
+	private String gone()
+	{
+		return cloud.cloud().getAccounts().stream().map(a -> a.getName() + (a.getGone() == null ? "" : " " + a.getGone()))
+			.collect(java.util.stream.Collectors.toList()).toString();
+	}
+
+	@Test
+	public void aGoneAccountIsSentAgainOnce() throws Exception
+	{
+		signIn();
+		accounts.add(new V2Runtime.Synced("11", "Main", false));
+		accounts.add(new V2Runtime.Synced("22", "Alt", false));
+		sync(SyncV2Status.State.WRITER, null);
+		Map<String, SyncV2Status.AccountState> states = new java.util.TreeMap<>();
+		states.put("11", SyncV2Status.AccountState.WRITER);
+		states.put("22", SyncV2Status.AccountState.VANISHED);
+		status = status.toBuilder().accounts(states).build();
+		assertEquals("[Main, Alt VANISHED]", gone());
+		cloud.sendAgain("22");
+		assertEquals(Collections.singletonList("22"), sentAgain);
+		assertEquals("until the next round", "[Main, Alt]", gone());
+		assertEquals(CloudSnapshot.Sync.STARTING, cloud.cloud().getSync());
+		now += 1_000;
+		status = status.toBuilder().syncedAt(now).build();
+		assertEquals("the site still doesn't take it", "[Main, Alt VANISHED]", gone());
+		cloud.sync("22", false);
+		assertEquals("one that stays here isn't sent, so nothing is wrong with it", "[Main, Alt]", gone());
 	}
 
 	@Test

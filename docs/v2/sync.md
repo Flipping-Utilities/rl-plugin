@@ -91,6 +91,8 @@ results and its name go up by themselves.
   (`linkedWaiting`). Section key `linked` holds them. Once the other account is switched on and all of it is on the site, they go.
 - An account all of whose lines were pulled, never played here, stays that: no switch sends it (`playedHere`). So folders of
   accounts that were removed on the site don't go up again.
+- **Off, and gone from the site** ("An account removed on the site"): the two don't touch each other. Off and on again brings nothing
+  back. "Send again" pressed while it is off counts from the moment it is on.
 
 **Trades pushed by sync v1.** Only 2.0 beta builds had sync v1 (no Plugin Hub release did). What such a build pushes
 lands in the site's `trades` table, which the v2 pull reads (same rev sequence, the v1 uuid as id), so 2.0 PCs get its
@@ -120,7 +122,8 @@ here until that PC's lines come, and then count twice. So:
   offers are recorded.
 - A client that stops or crashes during the wait keeps the offers in `.pending`. The next start waits for a pull of its own before it
   records them (`V2Runtime.expectOtherPcs`, the same 15 s). A client that is still open here asks for a new pull before it records
-  what the closed one left (`V2Runtime.foldOthersWaiting`).
+  what the closed one left (`V2Runtime.foldOthersWaiting`). So does a client that is closing when the pull is over, unless it writes the
+  journal itself: it doesn't read the pulled lines any more (`V2Runtime.leavesThemWaiting`).
 - The GE history can't be added from meanwhile ("Still syncing"): what waits looks untracked there.
 
 **What remains**, where an order placed on another PC and recorded here before its lines come counts twice:
@@ -151,7 +154,9 @@ from rev 0, as a repair does (`held`), and until it has all of it nothing of it 
   order that went on: this PC numbered its next fill as if the ones the site has weren't there. The site's fills stand, this PC's
   under those numbers are dropped, and what it saw beyond them becomes one more fill (`LedgerSync.overtaken`: 100 before the backup,
   300 on the site since, 1,000 seen here: a fill of 600). The same holds for two PCs that recorded one order without
-  knowing of each other's fills, when it has one id on both.
+  knowing of each other's fills, when it has one id on both. And for an order 1.x saved more of after the upgrade, once its account
+  is rebuilt: the file has as one fill what the site has as two. `firstParts` keeps how many units its first fill had when it was
+  sent; when the site's fill with those units comes, the site's fills stand.
 - **A failure keeps what was pulled**: `held` moves with every page, so a long history over a bad line, or into the site's rate
   limit, goes on where it stopped, after the usual backoff. The account asks for its next round itself.
 - **The position only moves over lines that are on disk.** A page fails, and is pulled again, when 2.0 closes or the account's folder
@@ -177,6 +182,9 @@ changing those. Rules (`LatestEdits`, `LedgerSync.keepLatestEdits`, before the p
 
 - **The latest edit stands**, wherever it was made: the marks of a trade (excluded, deleted, pool, note) and the choices. A line of
   the site that is older than ours, or the same edit with something cut out, is followed by ours again, which also goes up.
+  Edit times count as they are, on the site too, also those of a PC whose clock is ahead: an edit is dated after the version it
+  replaces. Two PCs that change the same version apart from each other can both date theirs right after it. The site keeps the one it
+  gets first, and so does every PC: on the one that made the other, the site's line is written again behind it.
 - **1.x didn't say when it marked a trade.** Such a mark counts from the offer's own time: it wins over a value nobody ever set, and
   loses to any edit made since. Without a time the site kept its own "not excluded" (a tie), the pull brought that back, and the
   duplicates 1.x had saved twice were traded again.
@@ -199,10 +207,14 @@ changing those. Rules (`LatestEdits`, `LedgerSync.keepLatestEdits`, before the p
   one's was set back: else the result would go up without its lot, and the site refuses it.
 - **Made and voided before it went up.** Such a result isn't sent. Its void is, in case an answer was lost and the site has it. The site
   answers `UNKNOWN_TRANSACTION` when it never had the result, and the void is dropped: the plugin relies on that code.
-- **Which results stand.** Only the account's writer replaces results, and what it calculates follows from the trades, fills and choices
-  alone. PCs with the same `ENGINE_VERSION` agree after one recalculation, whoever writes next. Until then a sale that found its
-  purchases in two steps can be two results where that happened and one where the account was calculated in one go: one flip more or
-  fewer, with the same units and profit. A PC whose plugin has an older engine version can bring its own results back when it writes.
+- **Which results stand.** Only the account's writer replaces results, and what it calculates follows from the last versions of the
+  trades, fills and choices alone (records.md §7, "Replay"), whoever writes next. A PC whose plugin has an older engine version can
+  bring its own results back when it writes.
+- **A kill in between.** What is still to do about pulled lines is in the folder before they are (`look`): the marks to look over, and
+  the check after voids. The check after a refused result is in the same save as the refused line that dies (`LedgerSync.acknowledged`):
+  the folder has both or neither. The next round or start goes on with it. If the state can't be saved (a full disk), the plugin still
+  knows both, and the next save has them. If the lines calculated after that can't be written, the account is calculated whole in the
+  next round (`RemoteSettler.endSettle`).
 
 **Recipes with several products** (a set taken apart: `co`, records.md 6.3) need record format 2 on the site (`schema` of its hello). An
 older site cuts them out of the choice and refuses the result. Until the hello says 2, the choice, its result, the lots it makes and
@@ -224,8 +236,22 @@ of the account's site lease (`POST lease`) once its pull reached the lease's `ac
 - Remote lines (`appendRemote`) are journaled verbatim, marked `@s` (pulled: never pushed back), at their original
   arrival time. Legacy v1 results are kept (L2). `settleRemote` then recalculates the components they touch. So a
   follower's book equals a clean open of the same journal, and equals the writer's.
+- **Linked accounts.** After a transfer ("Bought on another account") the results of each account are written by the PC that writes
+  *that* account, in that account's journal. A transfer gives the receiver a lot of its own, so no automatic result uses
+  another account's units, and the site checks only the lease of the result's own account. So Main can be played on one PC and Alt
+  on another at the same time. A trade or choice of one account can change the other's results: this PC journals the part of the accounts
+  it writes (`Journal.ownLines`), the rest waits for its writer (`SyncRoles.resultsWait`; the lease is asked for if this PC
+  played that account). The owner is read from the line, not from the known links: the first link is in the same batch. It waited
+  for a PC with every lease before, and two PCs that each played one account never got them: the site missed those flips.
+  A PC can also change the results of a linked account it never played (it has Alt, and takes a move to Main back). It can't write
+  those, so a PC that did play Main asks for its lease when a *pulled* trade or choice touches linked accounts
+  (`SyncRoles.changedElsewhere`), also when nobody is logged in to Main. The site kept Main's old result until its next login before.
+- **Groups** share units, so their members' results are still written only by a PC that writes all of them
+  (`SyncRoles.writesResults`). Groups aren't in 2.0's sync (`GROUPS_READY`), the engine's rule is held by
+  `LinkedAccountsWriterTest.aGroupIsWrittenByOnePcOnly`.
 - The lease is wanted for accounts played on this PC (`V2Runtime.playedAccounts`), and for accounts that have work
-  waiting for a writer. Others are released, and `logout()` releases everything.
+  waiting for a writer (after a rebuild: whatever the new folder has and the site lacks). Others are released, and `logout()`
+  releases everything.
 - **Only accounts this PC plays** (`SyncLedger.playedHere`: logged in here, or an offer, a local trade or fill line,
   in its journal; a 1.x history upgraded here counts) are ever leased or have derived lines pushed. An account whose
   lines all came from the site or other devices stays a follower whatever the ledger says waits: its writer, or the
@@ -239,6 +265,11 @@ of the account's site lease (`POST lease`) once its pull reached the lease's `ac
   writes. Derived lines made meanwhile are pushed if this PC gets the lease. If another device holds it, they are marked
   dead (`JournalLedgerStore.markDead`, kept in `account.json`; reads skip them) and their items recalculated:
   the writer's results arrive with the pull.
+- **A result left to the writer isn't forgotten.** That writer can give the lease back before it pulls the trades of this PC, and a PC
+  leaves what pulled trades need to whoever made them: the site then never got the result. So the PC that drops a result asks for the
+  lease (`LedgerSync.waitsForItsWriter`), as often as after any refused lease (15, 30, 60 s, then at each renewal), until the site's
+  results are what it calculates or it wrote them itself. It is saved, so it goes on after a restart. If that PC never comes back,
+  the next one that plays the account writes the result: it knows since its pull that one is missing (`SyncRoles.waitingItems`).
 
 ## One round
 
@@ -335,7 +366,7 @@ Saved with the offsets:
 - `registered`, `reconciled`, `merge` (counts of what a reconcile replaced, below).
 - `leased`: the lease of the account was asked for once. The site matches the trades of an account no plugin ever leased, whenever
   somebody looks at them, so every account that is sent gets one, also one with nothing but results from 1.x.
-- `pull` and `overtaken` (above); `leftOut` and `linked` ("Every account of this computer").
+- `pull`, `overtaken` and `firstParts` (above); `leftOut` and `linked` ("Every account of this computer").
 
 In a folder made anew (a rebuild) the lines are others, at other places: the offsets, `acked`, `retry`, `refused`, the kept and
 replaced positions, `overtaken` and `pull` stay behind, everything else goes along (`LedgerSync.forNewFolder`). The lines the pull
@@ -385,9 +416,15 @@ A page went to the month of its first line before, and item reads that start at 
 
 - `ok` / `merged` / `unchanged`: out of the outbox.
 - `LEASE_NOT_HELD` / `PULL_REQUIRED`: the writer flag goes off and the lease is checked again.
+- `LEASE_NOT_HELD` for a result of *another* account in this journal (made without sync, where a choice's results all go into the
+  journal it was made in), when this PC doesn't write that account: the line is marked dead and its items wait for that
+  account's writer, maybe this PC later (`LedgerSync.leaveToItsWriter`). It was sent and refused every round before. Never a line
+  the site has: it answers `unchanged` for that one before it looks at leases.
 - `ACCOUNT_OWNED_BY_OTHER_USER`: the account belongs to another site user (below).
+- `ACCOUNT_REMOVED`: the player removed the account on the site (below).
 - `UNKNOWN_TRANSACTION` on a void, whose transaction never reached the site (dead, refused, or never pushed): settled
   here (M4). Both sides agree it doesn't count.
+- `FILLS_INCONSISTENT` on a fill whose number the site has: the first one stays there.
 - A refused result this PC has voided meanwhile (its fill has the site's version now): the result and its void are marked dead.
 - `OVER_ALLOCATED` where this PC voided every result in the way: sent again. The site takes a push's voids first, so a result
   that goes up together with its void is there for one more round.
@@ -406,7 +443,8 @@ A page went to the month of its first line before, and item reads that start at 
 - A 1.x result refused `IMMUTABLE`: the site has the same result from another PC's upgrade of the same file (only the
   conversion time `cr` differs). This PC's copy dies; the site's comes with the pull (`merge.legacyAdopted`).
 - Any other rejection: retried after 30 s, doubling up to an hour, then **refused for good** after 10 tries
-  (`refusedForGood` in the status). The lists survive restarts.
+  (`refusedForGood` in the status). The lists survive restarts. An account record is never refused for good, as nothing of the account
+  would go up: after 10 tries it goes once a day, and at every start.
 - A push that fails (offline, 5xx, lost answer): its lines are pending again at once (`unsent`).
 
 Failures back off 5 s to 5 min, or `Retry-After`, plus the random part. An unexpected exception in a round backs off too.
@@ -432,9 +470,65 @@ A lease or push answered `409 ACCOUNT_OWNED_BY_OTHER_USER` concerns one account:
 first. That account is written locally on this PC (as in local mode), its lease is asked again after an hour, and its
 lines aren't counted as rejected. Every other account syncs on. An account's first line is its account record, alone,
 until the site has it, so a foreign account costs one refused line, not its whole history. The status lists each
-account's state (`SyncV2Status.accounts`: `WRITER`, `FOLLOWER`, `OTHER_USER`, `CATCHING_UP`, `REGISTERING`, `MERGING`,
+account's state (`SyncV2Status.accounts`: `WRITER`, `FOLLOWER`, `OTHER_USER`, `REMOVED`, `VANISHED`, `CATCHING_UP`, `REGISTERING`, `MERGING`,
 `REPAIRS_STOPPED`). It stays written here across its hourly lease check (it flipped to follower and back every hour,
 m-new-6). Pulled voids of transactions this PC doesn't have are ignored and counted (`SyncV2Status.orphanVoids`, m4).
+
+## An account removed on the site
+
+The player can remove an account on osrs.cloud. The site then refuses each of its lines with `ACCOUNT_REMOVED`, and answers its lease
+with 404, `ACCOUNT_NOT_REGISTERED` and `removed: true`. Its history here stays, and goes on:
+
+- This PC writes its results itself, as for an account of another user. The page says so at the account's name,
+  with a "Send again" button (`AccountState.REMOVED`, `CloudSnapshot.Gone`; also for an account only another PC plays).
+- **Nothing of it is sent but its account record**, once a day and at every start (`REGISTER_AGAIN_MS`). That doesn't bring it back
+  there: only the player does, on the site. `removedThere` and `registered` in the account's `sync` section say so over a restart. An
+  account that came from the site has no record of this PC: its newest one is sent then.
+- **Allowed again**, the site takes the record, and everything that waited goes up: what was recorded meanwhile, and what was refused.
+- **"Send again"** (`SyncControl.sendAgain(hash)`, `SyncV2Engine.sendAgain`) doesn't wait for the daily try. Contract:
+  - Call it after the site allowed the account again (`POST /restore`). It returns at once and never waits; any thread.
+  - At the next tick everything this PC has of the account goes back into the outbox, the account record first: also what was sent,
+    refused for good or waited. The sync's own order holds: record, trades and fills, then results once this PC has the lease.
+  - Lines that came from the site or from another PC aren't sent, only the account record. The site has them after a removal on its
+    page. After a deletion by hand it doesn't: see below.
+  - It is safe at any time and more than once. The site knows each line by its id, so nothing counts twice; it costs the traffic of a
+    first upload.
+  - Still removed on the site: one refused record, and the account waits as before.
+  - It is kept over a restart (`sendAgain` in the account's `sync` section, until the site takes the account record), so it may be
+    pressed offline. Only an account that isn't open at that moment is forgotten when the client closes.
+  - The result shows in `SyncV2Status.accounts`: `REMOVED` or `VANISHED`, then `REGISTERING`, then `WRITER` or `FOLLOWER`.
+
+**Deleted there by hand** (its rows are gone, nobody "removed" it). The site then answers `ACCOUNT_NOT_REGISTERED` for an account it had
+(`registered` is true here), to a lease or a push:
+
+- The account is treated as removed, and its record isn't sent either, not even at a start (`vanishedThere`, `AccountState.VANISHED`).
+  The site would take that as a new account's. It waits for "Send again", or until another PC sends it.
+- **A new account record of an account the site had** (a rename, a rebuild) waits until the site says that it still has the account
+  (`LedgerSync.isThere`): the lease is asked first, by a PC that doesn't want it as a release. Otherwise a rename would bring the
+  account back, with only what is played from then on. The answer holds for a minute.
+- After a `resync` (the site lost data) it goes up again. `resendAll` clears `registered` in every folder that is open and writable,
+  before the cursor is saved, so a session that ends in between is told `resync` again. An account that wasn't open then is put back when
+  the site doesn't know it, in the same session only. If it opens in a later one, it is shown as `VANISHED`.
+- **After a restored backup of the site** a PC can also miss the `resync`, when another PC came first and sent more than it knew of. Its
+  accounts that the backup didn't have are shown as `VANISHED` too. In both cases "Send again" is the way out.
+- **"Send again" on one of two PCs** sends what that PC recorded. What the other one recorded stays away from the site, and nothing says
+  so: that PC sends it when "Send again" is pressed there too. With both pressed, a sale of the second PC can be missing on the site until
+  a restart. Only somebody who deletes rows in the site's database gets there.
+- An account that never went up isn't meant: `registered` is false. Neither is one that the same push registers.
+- Another PC that had pulled the account keeps what it has. If the account is recalculated before it is sent again, that PC has the old
+  results as well until it writes the account or calculates it again.
+
+Tests: `aRemovedAccountIsAllowedAgain` (never sent, sent before, only pulled before; for 1, 12 and 60 hours; restarted or not),
+`everythingIsSentAgain`, `anAccountDeletedOnTheSiteByHand`, `sendAgainIsKeptOverARestart`, `anotherAccountsResultWaitsForThatAccount`,
+`theSiteLostItsData`.
+
+**Only the account a line names is gone.** Without sync, a result of Alt can be in Main's journal (units moved between them). The site
+judges each line by its own account, so its answer is about Alt:
+
+- Alt is marked, not Main. Main syncs on.
+- Alt's lines in Main's journal wait there without being sent (`LedgerSync.waitsForItsAccount`), also while Alt isn't registered yet or
+  belongs to another user. They go once the site takes Alt's account record.
+- When Alt isn't on this PC, nothing here hears of that: its lines are tried once a day, and at every start.
 
 ## Held accounts never write (M3)
 
@@ -528,7 +622,12 @@ Checked against prices.osrs.cloud `origin/main` (2026-12-22): v2-only clients ne
   offline uploads (`SyncV2EngineTest.neverLeasesAnAccountThisPcNeverPlayed` covers the guard over the stub).
   `SyncV2EngineTest` covers M1 and M3 over the stub, and no writer before a merge is reconciled (N2), no hourly flip of
   a foreign account, a stop after an incompatible round, and an offline stop's single release.
-  An account with a new folder: `restored*`, `deleted*`, `rebuiltWithSyncOn`, `crashBetweenTheRestoreAndThePull`,
+  Accounts linked by a transfer: `eachPcPlaysOneOfTwoLinkedAccounts`, `theOtherAccountsPcIsOff`,
+  `aMoveTakenBackByThePcThatNeverPlayedMain`, `bothPcsUseTheSameUnits`, `aRecipeChangesAfterItsPieceWasMoved`, `linkedWithSyncOffThenOn`, `madeOfflineForAnAccountWrittenElsewhere`, and
+  `randomPlayOfLinkedAccounts` (`-Dv2.linked.runs`, `-Dv2.linked.seed`).
+  An account with a new folder: `restored*`, `deleted*`, `rebuiltWithSyncOn`, `choicesStayAfterARebuild`, `anOrderInPartsStaysAfterARebuild`,
+  `anOrder1xFilledFurtherCountsOnce`, `onlyOnePcMakesTheHistoryAgain`,
+  `aRecipeOf1xTakenApartStaysApart`, `deletedOnTwoPcsAndRebuilt`, `crashBetweenTheRestoreAndThePull`,
   `aSwapTriedAgainOrUndoneIsPulledAgain`,
   `aDeletedAccountStaysDeleted`, `aDeletedAccountFrom1xStaysDeleted`, `deletedWhileItsLinesArrive`,
   `aBackupFromBeforeItsLinesWentUp`, `aLargeHistoryIsPulledAgain` (prints time, requests, memory), and in `SyncV2EngineTest` the
@@ -567,8 +666,6 @@ Checked against prices.osrs.cloud `origin/main` (2026-12-22): v2-only clients ne
 - Device identity: a cloned VM or disk image with the same host name and user keeps the same device id.
 - A site restore (`resync`) doesn't push again lines this PC holds as pulled (`@s`): a result another PC wrote goes up
   again only when that PC writes the account again.
-- Ties in arrival time replay in the site's kind order on a puller (m3): not fixed, it needs a per-batch sequence on the
-  wire.
 - Profile groups (`GroupRecord`) aren't synced (`GROUPS_READY` is false).
 - Signing in as another site user on the same PC: the pull cursor and the pushed offsets aren't per site user. The new
   user's accounts are refused as `ACCOUNT_OWNED_BY_OTHER_USER` until the first user releases them on the site, and lines

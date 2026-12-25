@@ -249,6 +249,26 @@ public final class FakeSyncServer
 		store(d, "t:" + tradeId, bare);
 	}
 
+	/** So many of the next results are refused, as if others held their units. */
+	public volatile int refuseResults;
+
+	/** The site voids about one in {@code n} of the account's results, as it did when it replaced the fills they were on. */
+	public synchronized List<VoidRecord> voidSome(String user, String account, java.util.Random rnd, int n)
+	{
+		UserData d = data(user);
+		List<VoidRecord> out = new ArrayList<>();
+		for (TransactionRecord x : new ArrayList<>(d.txns.values()))
+		{
+			if (!d.voided.contains(x.getId()) && account.equals(x.getAccount()) && x.getMethod() == Method.V2 && rnd.nextInt(n) == 0)
+			{
+				VoidRecord v = VoidRecord.builder().transactionId(x.getId()).at(clock.getAsLong()).reason("sync").build();
+				end(d, x.getId(), v, null, new ArrayList<>());
+				out.add(v);
+			}
+		}
+		return out;
+	}
+
 	private void refuseOld() throws SyncException
 	{
 		if (needsProtocol != 0 && !SyncWire.PROTOCOLS.contains(needsProtocol))
@@ -338,6 +358,8 @@ public final class FakeSyncServer
 		/** What the site stores and returns: the pushed JSON, unknown keys (the journal's @a, @i) included. */
 		com.google.gson.JsonObject json;
 		long rev;
+		/** When it was written here: its edit counts as at most an hour later, also once the clock has passed that. */
+		long at;
 	}
 
 	private static final class Lease
@@ -386,6 +408,7 @@ public final class FakeSyncServer
 		s.record = r;
 		s.json = json;
 		s.rev = ++d.rev;
+		s.at = clock.getAsLong();
 	}
 
 	/** The JSON of the record being applied (push), stored with it. */
@@ -737,10 +760,10 @@ public final class FakeSyncServer
 		return editedAt(o, false);
 	}
 
-	private long editedAt(com.google.gson.JsonObject o, boolean mtOnly)
+	/** The time of the edit as it is, whatever the site's clock says (push.ts mtOf). */
+	private static long editedAt(com.google.gson.JsonObject o, boolean mtOnly)
 	{
-		long at = o.has("mt") ? o.get("mt").getAsLong() : !mtOnly && o.has("a") ? o.get("a").getAsLong() : 0;
-		return Math.min(at, clock.getAsLong() + 3_600_000L);
+		return o.has("mt") ? o.get("mt").getAsLong() : !mtOnly && o.has("a") ? o.get("a").getAsLong() : 0;
 	}
 
 	/** merge.ts mergeTradeRecord: the fuller offer's facts, the later edit's user fields, everything else kept. */
@@ -846,10 +869,11 @@ public final class FakeSyncServer
 		}
 	}
 
-	/** Every craft lot it uses has a live recipe that makes it. */
+	/** Every craft lot it uses has a live recipe that makes it (validate.ts: only those, not the lot a transfer gives). */
 	private static boolean made(UserData d, TransactionRecord x)
 	{
 		return x.getInputs().stream().filter(l -> l.getRef().startsWith("m:")).filter(l -> engineMade(d.records.get(l.getRef())))
+			.filter(l -> ((MovementRecord) d.records.get(l.getRef()).record).getType() == com.flippingutilities.v2.model.MovementKind.CRAFT)
 			.allMatch(l -> d.txns.values().stream().anyMatch(p -> !d.voided.contains(p.getId())
 				&& p.getMakes().stream().anyMatch(m -> m.getRef().equals(l.getRef()))));
 	}
@@ -889,6 +913,11 @@ public final class FakeSyncServer
 			if (problem != null)
 			{
 				return SyncResult.rejected("x", id, problem, null);
+			}
+			if (refuseResults > 0)
+			{
+				refuseResults--;
+				return SyncResult.rejected("x", id, SyncResult.OVER_ALLOCATED, null);
 			}
 		}
 		String lots = x.getMethod() == Method.LEGACY ? null : lotProblem(d, x);

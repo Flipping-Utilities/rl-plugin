@@ -7,6 +7,8 @@ import com.flippingutilities.v2.model.MovementRecord;
 import com.flippingutilities.v2.model.PolicyRecord;
 import com.flippingutilities.v2.model.TradeRecord;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -42,16 +44,22 @@ final class LedgerState
 	final Map<String, AccountRecord> accounts = new LinkedHashMap<>();
 	final Map<String, GroupRecord> groups = new LinkedHashMap<>();
 	final Map<String, String> scopeOfAccount = new HashMap<>();
-	/** Non-deleted policies, oldest write first. */
+	/** Non-deleted policies in the order of their last edit ({@link Edits#compare}). */
 	final LinkedHashMap<String, PolicyRecord> policies = new LinkedHashMap<>();
-	/** Latest version of every decision, in first-seen (journal) order. */
-	final LinkedHashMap<String, DecisionRecord> decisions = new LinkedHashMap<>();
-	final Map<String, Integer> decisionOrder = new HashMap<>();
-	/**
-	 * Where each decision is in the iteration of {@link #decisions}, once that isn't {@link #decisionOrder} any more: a
-	 * decision that was refused (taken out) and made again counts from the second time. Null until there is one.
-	 */
-	private Map<String, Integer> decisionPlace;
+	/** The last edit of every policy there was, deleted ones included. */
+	final Map<String, Long> policyEdits = new HashMap<>();
+	/** Latest version of every decision, by id. In order: {@link #inOrder}. */
+	final Map<String, DecisionRecord> decisions = new HashMap<>();
+	/** The arrival each decision's and policy's line carries. */
+	private final Map<String, Long> arrivals = new HashMap<>();
+	/** Arrivals of choices still to come, when they aren't applied at them (a replay). */
+	final Map<String, Long> arrivalOf = new HashMap<>();
+	/** {@link #decisions} in the order of their last edit; null when one came in between. */
+	private LinkedHashMap<String, DecisionRecord> ordered = new LinkedHashMap<>();
+	/** The last of {@link #ordered}. */
+	private DecisionRecord last;
+	/** Where each is in {@link #ordered}: increasing, not dense. */
+	private final Map<String, Integer> places = new HashMap<>();
 	private int nextPlace;
 	/**
 	 * Unpinned decisions dropped by a later rematch, per rematch decision: undoing the rematch brings them back
@@ -80,7 +88,7 @@ final class LedgerState
 	/** Decision reservations in force during a replay: decision id → reserved segments. */
 	final Map<String, List<Seg>> reservations = new HashMap<>();
 	boolean replaying;
-	/** Set while a run of a batch recalculates: {@link Rematcher#rematch} saves the books it is about to change into it. */
+	/** Set while a recalculation runs that may have to be put back: whatever changes a lot or a book saves it there first. */
 	LedgerUndo undo;
 	/**
 	 * The recipe decisions being applied by the current line (or run of a batch). A recipe that none of its ingredients can fund is
@@ -88,6 +96,16 @@ final class LedgerState
 	 * later recalculation it degrades: its sale is a missing buy again (review B3).
 	 */
 	final Set<String> strictRecipes = new HashSet<>();
+	/**
+	 * Recipes that nothing could fund when they were tried last, by id. Trying one costs a recalculation from its sale on, so a
+	 * replay does it again only when something changed there ({@link Unfunded}).
+	 */
+	final Map<String, Unfunded> unfunded = new HashMap<>();
+	/**
+	 * Sales whose recipe didn't get all of a part, and the books of those parts. The sale has no result there, or one of unknown cost, so
+	 * nothing else leads a recalculation to it when another choice lets units of that part go ({@link Rematcher}).
+	 */
+	final Map<Src, Set<Book>> wanting = new LinkedHashMap<>();
 	/** Legacy transactions restored by the last command (journal input, not engine output). */
 	final List<Tx> lastLegacy = new ArrayList<>();
 	final List<Tx> lastAdded = new ArrayList<>();
@@ -103,34 +121,164 @@ final class LedgerState
 		this.prices = prices;
 	}
 
-	/** Stores the latest version of a decision (its {@link #decisionOrder} is set); returns the one before it, or null. */
-	DecisionRecord putDecision(DecisionRecord d)
+	/** What a refused recipe depends on. */
+	static final class Unfunded
+	{
+		/** Of its sale and everything it is made of. */
+		private final Set<Book> books;
+		private final Src sale;
+		boolean changed;
+
+		Unfunded(Collection<Book> books, Src sale)
+		{
+			this.books = new HashSet<>(books);
+			this.sale = sale;
+		}
+	}
+
+	/** Called before a source's units change ({@link LotIndex} does it by itself). */
+	void touch(Src s)
+	{
+		if (undo != null)
+		{
+			undo.touch(s);
+		}
+	}
+
+	/** Something changed in these books from {@code from} on: what a recipe of a sale after that can take. */
+	void changed(Collection<Book> bs, OKey from)
+	{
+		for (Unfunded u : unfunded.values())
+		{
+			u.changed |= from.compareTo(u.sale.key) <= 0 && !Collections.disjoint(u.books, bs);
+		}
+	}
+
+	/** A lot that wasn't there, wherever the recalculation that made it began. */
+	void newLot(Src s)
+	{
+		if (!unfunded.isEmpty() && s.inflow)
+		{
+			changed(Collections.singleton(s.book), s.key);
+		}
+	}
+
+	/** A part of an order has its recipe: the others of the same answer don't need units of their own then. */
+	void recipeMade(Src sale)
+	{
+		for (Unfunded u : unfunded.values())
+		{
+			u.changed |= u.sale.id.equals(sale.id);
+		}
+	}
+
+	/** Stores the latest version of a decision, whose line carries this arrival; returns the one before it, or null. */
+	DecisionRecord putDecision(DecisionRecord d, long arrivedAt)
 	{
 		DecisionRecord old = decisions.put(d.getId(), d);
-		if (old != null)
+		Long was = arrivals.put(d.getId(), arrivedAt);
+		if (ordered == null)
 		{
 			return old;
 		}
-		if (decisionPlace != null)
+		if (old != null)
 		{
-			decisionPlace.put(d.getId(), nextPlace++);
-		}
-		else if (decisionOrder.get(d.getId()) != decisionOrder.size() - 1)
-		{
-			// not a new id: it was here before, and later ones came meanwhile
-			decisionPlace = new HashMap<>();
-			for (String id : decisions.keySet())
+			if (was == arrivedAt && Edits.changedAt(old) == Edits.changedAt(d))
 			{
-				decisionPlace.put(id, nextPlace++);
+				ordered.put(d.getId(), d); // in its place
+				last = last == old ? d : last;
+				return old;
+			}
+			ordered.remove(d.getId());
+			if (last == old)
+			{
+				// (the one before it isn't known: a later edit of the last one is still the last)
+				if (Edits.compare(old, was, "", d, arrivedAt, "") > 0)
+				{
+					ordered = null;
+					return old;
+				}
+				last = null;
 			}
 		}
-		return null;
+		if (last == null && old == null && !ordered.isEmpty() || last != null && compare(last, d) > 0)
+		{
+			ordered = null;
+			return old;
+		}
+		ordered.put(d.getId(), d);
+		places.put(d.getId(), nextPlace++);
+		last = d;
+		return old;
 	}
 
-	/** Its place among {@link #decisions}, to compare with another's. */
+	/** Takes a decision out again (it was refused). */
+	DecisionRecord removeDecision(String id)
+	{
+		DecisionRecord old = decisions.remove(id);
+		arrivals.remove(id);
+		if (old != null)
+		{
+			ordered = null;
+		}
+		return old;
+	}
+
+	/** The arrival a stored decision's line carries. */
+	long arrivalOf(String id)
+	{
+		return arrivals.getOrDefault(id, 0L);
+	}
+
+	/** The latest version of every decision, in the order of their last edit. */
+	java.util.Collection<DecisionRecord> inOrder()
+	{
+		if (ordered == null)
+		{
+			List<DecisionRecord> all = new ArrayList<>(decisions.values());
+			all.sort(this::compare);
+			ordered = new LinkedHashMap<>();
+			nextPlace = 0;
+			last = null;
+			for (DecisionRecord d : all)
+			{
+				ordered.put(d.getId(), d);
+				places.put(d.getId(), nextPlace++);
+				last = d;
+			}
+		}
+		return ordered.values();
+	}
+
+	/** Which of two stored decisions was edited last: the later one counts, the earlier one has its lots first. */
+	int compare(DecisionRecord a, DecisionRecord b)
+	{
+		return Edits.compare(a, arrivalOf(a.getId()), a.getId(), b, arrivalOf(b.getId()), b.getId());
+	}
+
+	/** Its place {@link #inOrder}, to compare with another's. */
 	int placeOf(DecisionRecord d)
 	{
-		return (decisionPlace != null ? decisionPlace : decisionOrder).get(d.getId());
+		inOrder();
+		return places.get(d.getId());
+	}
+
+	/** Stores a policy (a deleted one goes); returns the one before it, or null. */
+	PolicyRecord putPolicy(PolicyRecord p, long arrivedAt)
+	{
+		policyEdits.put(p.getId(), Edits.changedAt(p));
+		PolicyRecord old = policies.remove(p.getId());
+		if (p.isDeleted())
+		{
+			return old;
+		}
+		arrivals.put(p.getId(), arrivedAt);
+		policies.put(p.getId(), p);
+		List<PolicyRecord> all = new ArrayList<>(policies.values());
+		all.sort((a, b) -> Edits.compare(a, arrivalOf(a.getId()), a.getId(), b, arrivalOf(b.getId()), b.getId()));
+		policies.clear();
+		all.forEach(x -> policies.put(x.getId(), x));
+		return old;
 	}
 
 	/** Starts a command (what {@link Ledger#apply} resets before a line). */
@@ -148,7 +296,14 @@ final class LedgerState
 	/** The book as it is (watermarks only: its lots may still be compact). */
 	Book bookRaw(String scope, int item)
 	{
-		return books.computeIfAbsent(Book.key(scope, item), k -> new Book(scope, item));
+		return books.computeIfAbsent(Book.key(scope, item), k ->
+		{
+			if (undo != null)
+			{
+				undo.newBook(k);
+			}
+			return new Book(scope, item);
+		});
 	}
 
 	String scopeOf(String account)

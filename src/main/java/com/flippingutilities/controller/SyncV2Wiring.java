@@ -201,6 +201,12 @@ final class SyncV2Wiring implements AutoCloseable, SyncControl, V2Runtime.OtherP
 		engine.syncNow();
 	}
 
+	@Override
+	public void sendAgain(String account)
+	{
+		engine.sendAgain(account);
+	}
+
 	/**
 	 * The user signs out (osrs.cloud thread, between ticks): the last push and every lease released while the session is
 	 * still valid. The next tick finds sync off and goes local.

@@ -86,7 +86,6 @@ public final class Ledger
 		public long rematches;
 		public long replayedEvents;
 		public long gapFills;
-		public long restoreDivergences;
 		/** Units recipe nodes with explicit lots took from FIFO because their refs no longer held them. */
 		public long explicitShort;
 		/** Runs of a batch applied with one recalculation ({@link #applyAll}). */
@@ -111,15 +110,28 @@ public final class Ledger
 		reconciler = new Reconciler(state);
 		txs = new Transactions(state, lots, sources);
 		legacy = new LegacyFreeze(state, lots, sources);
-		matcher = new Matcher(state, lots, sources, decisionIndex, policies, txs);
+		matcher = new Matcher(state, lots, sources, decisionIndex, policies, txs, legacy);
 		recipes = matcher.recipes;
 		rematcher = new Rematcher(state, lots, sources, decisionIndex, policies, txs, matcher, recipes, legacy);
-		choices = new Choices(state, sources, decisionIndex, policies, txs, rematcher);
+		choices = new Choices(state, sources, decisionIndex, policies, rematcher);
 		batches = new LedgerBatch(this, state, decisionIndex, txs, rematcher, choices);
 		facts = new Facts(state, lots, sources, decisionIndex, policies, legacy, matcher, rematcher);
 	}
 
 	// ================================================================== commands
+
+	/** Whether trying a refused choice again can give another answer. False only when it certainly can't. */
+	boolean worthTrying(String id)
+	{
+		LedgerState.Unfunded u = state.unfunded.get(id);
+		return u == null || u.changed;
+	}
+
+	/** The arrival the line of a choice carries, when it is applied at another time (a replay). */
+	void arrives(String id, long arrivedAt)
+	{
+		state.arrivalOf.put(id, arrivedAt);
+	}
 
 	/**
 	 * Applies one journal line (a fact or a choice) that arrived at {@code arrivedAt}. Returns the records the engine
@@ -161,7 +173,7 @@ public final class Ledger
 	 *                loop of {@link #apply}); else the line is skipped (nothing of it changed) and handed to it
 	 */
 	public List<LedgerRecord> applyAll(String journalAccount, List<? extends LedgerRecord> rs, long arrivedAt,
-		java.util.function.Consumer<LedgerException> refused)
+		java.util.function.BiConsumer<LedgerRecord, LedgerException> refused)
 	{
 		return batches.applyAll(journalAccount, rs, arrivedAt, refused);
 	}
@@ -531,20 +543,29 @@ public final class Ledger
 		state.merchProgress.put(policyId, units);
 	}
 
-	/** Loads a choice (or account/group/trade) without recalculating anything: its effects are already journaled. */
-	void restoreChoice(LedgerRecord r)
+	/**
+	 * Loads a choice (or account/group/trade) without recalculating anything: its effects are already journaled. An older version
+	 * than the one it has changes nothing, whatever the order of the lines.
+	 *
+	 * @param arrivedAt the arrival its line carries
+	 */
+	void restoreChoice(LedgerRecord r, long arrivedAt)
 	{
 		if (r instanceof DecisionRecord)
 		{
-			choices.store((DecisionRecord) r);
+			DecisionRecord d = (DecisionRecord) r;
+			DecisionRecord old = state.decisions.get(d.getId());
+			if (old == null || Edits.changedAt(old) <= Edits.changedAt(d))
+			{
+				choices.store(d, d.equals(old) ? Math.min(arrivedAt, state.arrivalOf(d.getId())) : arrivedAt);
+			}
 		}
 		else if (r instanceof PolicyRecord)
 		{
 			PolicyRecord p = (PolicyRecord) r;
-			state.policies.remove(p.getId());
-			if (!p.isDeleted())
+			if (state.policyEdits.getOrDefault(p.getId(), 0L) <= Edits.changedAt(p))
 			{
-				state.policies.put(p.getId(), p);
+				state.putPolicy(p, arrivedAt);
 			}
 		}
 		else if (r instanceof AccountRecord)
@@ -577,12 +598,26 @@ public final class Ledger
 		}
 		else if (r instanceof TradeRecord)
 		{
-			state.trades.put(((TradeRecord) r).getId(), (TradeRecord) r);
+			state.trades.merge(((TradeRecord) r).getId(), (TradeRecord) r, Edits::latest);
 		}
 		else if (r instanceof MovementRecord && ((MovementRecord) r).getOrigin() != Origin.ENGINE)
 		{
-			state.movements.put(((MovementRecord) r).getId(), (MovementRecord) r);
+			state.movements.merge(((MovementRecord) r).getId(), (MovementRecord) r, (a, b) -> Edits.changedAt(a) > Edits.changedAt(b) ? a : b);
 		}
+	}
+
+	/** Forgets a choice, to be loaded again from the lines there are now. */
+	void forgetChoice(String id)
+	{
+		decisionIndex.decisionChanged(state.removeDecision(id), null);
+		state.policies.remove(id);
+		state.policyEdits.remove(id);
+	}
+
+	/** Whether a choice names this fill or movement: it was made for one that wasn't here yet. */
+	private boolean named(String ref)
+	{
+		return !decisionIndex.targeting(ref).isEmpty() || decisionIndex.entries().byRef.containsKey(ref);
 	}
 
 	/**
@@ -608,7 +643,7 @@ public final class Ledger
 			{
 				return false;
 			}
-			if (!f.isBuy() && f.getSeq() > 0 && decisionIndex.followed(f.getTradeId(), f.getSeq()) != null)
+			if (named(f.ref()) || (!f.isBuy() && f.getSeq() > 0 && decisionIndex.followed(f.getTradeId(), f.getSeq()) != null))
 			{
 				return true;
 			}
@@ -623,7 +658,8 @@ public final class Ledger
 			TradeRecord old = state.trades.get(t.getId());
 			if (old == null)
 			{
-				return t.isExcluded() || t.isDeleted() || t.getPool() != null;
+				// (an edited one isn't new: it closed too long ago to be in memory)
+				return t.isExcluded() || t.isDeleted() || t.getPool() != null || t.getModifiedAt() != null;
 			}
 			return old.isExcluded() != t.isExcluded() || old.isDeleted() != t.isDeleted() || old.getPool() != t.getPool();
 		}
@@ -634,7 +670,7 @@ public final class Ledger
 			{
 				return false;
 			}
-			if (state.movements.containsKey(m.getId()) || m.isDeleted())
+			if (state.movements.containsKey(m.getId()) || m.isDeleted() || m.getModifiedAt() != null || named(m.ref()))
 			{
 				return true;
 			}
@@ -817,6 +853,7 @@ public final class Ledger
 				}
 			}
 		}
+		state.wanting.keySet().removeIf(s -> state.srcs.get(s.ref) != s);
 	}
 
 	// ------------------------------------------------------------------ per-command results for the engine
@@ -875,7 +912,7 @@ public final class Ledger
 
 	Collection<DecisionRecord> decisions()
 	{
-		return state.decisions.values();
+		return state.inOrder();
 	}
 
 	Collection<PolicyRecord> policies()

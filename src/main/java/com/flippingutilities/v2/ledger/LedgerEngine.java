@@ -82,8 +82,9 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 public final class LedgerEngine implements AutoCloseable
 {
-	/** Bump when derived state written by an older engine must be rebuilt. 2: repairs write the lots recipes make. 4: the months count each sale once. */
-	public static final int ENGINE_VERSION = 4;
+	/** Bump when derived state written by an older engine must be rebuilt. 2: repairs write the lots recipes make. 4: the months count each sale once.
+	 * 5: results depend on the last version of every record. */
+	public static final int ENGINE_VERSION = 5;
 
 	static final String STUB_RECALC = "recalculation on a book seeded";
 
@@ -155,7 +156,7 @@ public final class LedgerEngine implements AutoCloseable
 		state = new EngineState(store, options);
 		stats = state.stats;
 		graph = new ComponentGraph(state);
-		sync = new SyncRoles(state);
+		sync = new SyncRoles(state, graph);
 		publisher = new SnapshotPublisher(state);
 		reports = new PeriodReports(state, graph, publisher);
 		journal = new Journal(state, sync, graph, publisher);
@@ -271,10 +272,11 @@ public final class LedgerEngine implements AutoCloseable
 			settler.settled(account);
 			sync.syncWriters.add(account);
 			Set<String> accts = graph.cluster(Collections.singleton(account));
-			if (state.readOnly || !state.accounts.contains(account) || !sync.writesAll(accts))
+			if (state.readOnly || !state.accounts.contains(account))
 			{
 				return null;
 			}
+			accts.removeIf(a -> !sync.writesResults(a));
 			for (String a : accts)
 			{
 				if (sync.waitingWide.remove(a))
@@ -361,13 +363,44 @@ public final class LedgerEngine implements AutoCloseable
 		return ComponentBuilder.newerLot(aArrived, aPosition, bArrived, bPosition);
 	}
 
+	/** Results of an account made here that aren't in its journal: they wait for its writer, or for this PC to become it. */
+	public CompletableFuture<Void> waitForWriter(String account, int[] items)
+	{
+		return run(() -> {
+			sync.resultsWait(account, items);
+			return null;
+		});
+	}
+
 	/** Follower accounts whose automatic work waits for a writer (sync v2 asks for their lease). Any thread. */
 	public Set<String> waitingForWriter()
 	{
 		return new TreeSet<>(sync.waitingAccounts);
 	}
 
-	/** Recalculates and repairs what waited for a writer in the account's cluster, once every member writes. */
+	/**
+	 * What waits for a writer of this account is this PC's own, not only what the site sent: its history was made anew here, with
+	 * trades and choices the site may not have yet. This PC asks for the lease, also when nobody plays the account; what the site
+	 * has too stops waiting once it is pulled.
+	 */
+	public CompletableFuture<Void> askForWriter(String account)
+	{
+		return run(() -> {
+			settler.settled(account);
+			if (!sync.writes(account))
+			{
+				if (!sync.waitingItems.containsKey(account))
+				{
+					// it has no result: perhaps because the player deleted what the site's results are about
+					sync.waitingWide.add(account);
+				}
+				sync.waitingAccounts.add(account);
+			}
+			return null;
+		});
+	}
+
+	/** Recalculates and repairs what waited for a writer in the account's cluster, of the accounts whose results this PC writes. */
 	private List<StoredRecord> settleWaiting(String account) throws IOException
 	{
 		if (state.readOnly || !state.accounts.contains(account))
@@ -375,13 +408,11 @@ public final class LedgerEngine implements AutoCloseable
 			return Collections.emptyList();
 		}
 		Set<String> accts = graph.cluster(Collections.singleton(account));
-		if (!sync.writesAll(accts))
-		{
-			return Collections.emptyList();
-		}
+		Set<String> written = new TreeSet<>(accts);
+		written.removeIf(a -> !sync.writesResults(a));
 		boolean wide = false;
 		Set<Integer> items = new TreeSet<>();
-		for (String a : accts)
+		for (String a : written)
 		{
 			wide |= sync.waitingWide.contains(a);
 			items.addAll(sync.waitingItems.getOrDefault(a, Collections.emptySet()));
@@ -403,7 +434,7 @@ public final class LedgerEngine implements AutoCloseable
 					builder.reseed(c);
 				}
 			}
-			for (String a : accts)
+			for (String a : written)
 			{
 				sync.waitingWide.remove(a);
 				sync.waitingItems.remove(a);
@@ -473,7 +504,7 @@ public final class LedgerEngine implements AutoCloseable
 					affected.addAll(g.getMembers());
 					affected.addAll(graph.cluster(g.getMembers()));
 					graph.noteGroup(g);
-					state.hot.restoreChoice(g);
+					state.hot.restoreChoice(g, s.getArrivedAt());
 					affected.addAll(graph.cluster(affected));
 				}
 			}
@@ -552,6 +583,30 @@ public final class LedgerEngine implements AutoCloseable
 		return append(account, lines, false);
 	}
 
+	/**
+	 * What the player chose in a history of the account that was made anew since: journaled as it was, each line with its time and its
+	 * items, and applied by one recalculation of those. The order of the choices, and so their results, stays the same.
+	 *
+	 * @return the choices that don't fit the new history: id -> why. They stay in the journal, without effect
+	 */
+	public CompletableFuture<Map<String, String>> carryChoices(String account, List<StoredRecord> choices)
+	{
+		return run(() -> {
+			settler.settledAll();
+			state.refused = new LinkedHashMap<>();
+			try
+			{
+				join(append(account, choices, false));
+				join(settleRemote());
+				return state.refused;
+			}
+			finally
+			{
+				state.refused = null;
+			}
+		});
+	}
+
 	private CompletableFuture<List<StoredRecord>> append(String account, List<StoredRecord> lines, boolean remote)
 	{
 		return run(() -> {
@@ -602,7 +657,7 @@ public final class LedgerEngine implements AutoCloseable
 				LedgerRecord r = s.getRecord();
 				if (r instanceof DecisionRecord || r instanceof PolicyRecord || r instanceof AccountRecord)
 				{
-					state.hot.restoreChoice(r);
+					state.hot.restoreChoice(r, s.getArrivedAt());
 					// account records (freeze cutover) and choices on no item concern the whole account
 					if (r instanceof AccountRecord || s.getItems().length == 0)
 					{
@@ -611,7 +666,7 @@ public final class LedgerEngine implements AutoCloseable
 				}
 				else if (r instanceof TradeRecord || (r instanceof MovementRecord && ((MovementRecord) r).getOrigin() != Origin.ENGINE))
 				{
-					state.hot.restoreChoice(r);
+					state.hot.restoreChoice(r, s.getArrivedAt());
 				}
 				else if (ItemTags.isLegacy(r) && ItemTags.legless((TransactionRecord) r))
 				{
@@ -619,9 +674,14 @@ public final class LedgerEngine implements AutoCloseable
 					state.index.add((TransactionRecord) r, 0, +1);
 				}
 				graph.noteTie(r, s.getItems());
+				boolean fact = remote && !SyncRoles.derived(r) && !(r instanceof TransactionRecord);
 				for (int i : s.getItems())
 				{
 					tail.add(i);
+					if (fact)
+					{
+						sync.pulledFacts.add(i);
+					}
 				}
 			}
 			return done;
@@ -1284,7 +1344,7 @@ public final class LedgerEngine implements AutoCloseable
 		@lombok.Getter
 		final String account;
 		@lombok.Getter
-		final List<LedgerRecord> records;
+		List<LedgerRecord> records;
 		final int[] hint;
 		/** What the group does (null until prepared, or when the ledger refused it). */
 		@lombok.Getter
@@ -1304,6 +1364,8 @@ public final class LedgerEngine implements AutoCloseable
 		Set<Integer> comp;
 		int[] tag;
 		boolean wide;
+		/** The component before the group's choices, and with them. */
+		Comp was;
 		Comp c;
 		State before;
 		State after;

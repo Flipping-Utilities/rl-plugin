@@ -213,6 +213,28 @@ public class SettingsPagesTest
 		});
 	}
 
+	@Test
+	public void anAccountThatIsGoneFromTheSiteCanBeSentAgain() throws Exception
+	{
+		edt(() ->
+		{
+			SettingsRenders.Run r = opened();
+			r.cloud.gone(CloudSnapshot.Gone.REMOVED);
+			CloudScreen s = r.cloud();
+			s.refresh();
+			String words = text(s);
+			assertTrue(words, words.contains("You removed it on osrs.cloud. Allow it there, then send it again."));
+			assertNull("the other one is there", s.accounts().again("11"));
+			r.cloud.gone(CloudSnapshot.Gone.VANISHED);
+			s.refresh();
+			assertTrue(text(s), text(s).contains("It isn't on osrs.cloud any more."));
+			s.accounts().again("22").doClick();
+			assertEquals(Collections.singletonList("again 22"), r.cloud.calls);
+			assertNull("until the site answers", s.accounts().again("22"));
+			assertFalse(text(s), text(s).contains("any more"));
+		});
+	}
+
 	// ------------------------------------------------------------------ backup and data
 
 	@Test

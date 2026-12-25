@@ -4,7 +4,10 @@ import com.flippingutilities.v2.model.AccountRecord;
 import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
+import com.flippingutilities.v2.model.MovementRecord;
+import com.flippingutilities.v2.model.Origin;
 import com.flippingutilities.v2.model.PolicyRecord;
+import com.flippingutilities.v2.model.RecordValidator;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TransactionRecord;
 import com.flippingutilities.v2.model.VoidRecord;
@@ -12,14 +15,19 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
+import lombok.extern.slf4j.Slf4j;
 
 /**
  * Writes lines to the accounts' journals and keeps the engine's view in step with what was written: choices are
  * held, the hot window takes the transactions and voids, item change counters move. A follower account holds back
- * what it derives ({@link #heldBack}); local mode makes an account a writer once an offer is recorded.
+ * what it derives ({@link #ownLines}); local mode makes an account a writer once an offer is recorded.
  */
+@Slf4j
 final class Journal
 {
 	// All fields belong to the ledger thread, like the ledger (not thread-safe).
@@ -66,13 +74,41 @@ final class Journal
 				// local mode: an offer recorded here makes this PC play the account; it writes it like any it plays
 				sync.syncWriters.add(account);
 			}
-			lines = heldBack(account, lines);
-			if (lines.isEmpty())
+			Map<String, List<StoredRecord>> others = new LinkedHashMap<>();
+			List<StoredRecord> done = write(account, ownLines(account, lines, others));
+			for (Map.Entry<String, List<StoredRecord>> e : others.entrySet())
 			{
-				return lines;
+				write(e.getKey(), e.getValue());
 			}
+			return done;
 		}
-		List<StoredRecord> done = sync.journalingRemote ? state.store.appendRemote(account, lines) : state.store.append(account, lines);
+		return write(account, lines);
+	}
+
+	private List<StoredRecord> write(String account, List<StoredRecord> lines) throws IOException
+	{
+		if (lines.isEmpty())
+		{
+			return lines;
+		}
+		List<StoredRecord> done;
+		try
+		{
+			done = append(account, lines);
+		}
+		catch (IllegalArgumentException e)
+		{
+			// a result this engine made that the files refuse: left out, or this account couldn't be opened or changed any more. It is
+			// made again at every start, so a version that makes it right writes it
+			List<StoredRecord> good = lines.stream().filter(s -> !derived(s.getRecord()) || RecordValidator.isValid(s.getRecord()))
+				.collect(Collectors.toList());
+			if (good.size() == lines.size())
+			{
+				throw e;
+			}
+			log.error("{} results couldn't be written: {}", lines.size() - good.size(), e.getMessage());
+			done = good.isEmpty() ? Collections.emptyList() : append(account, good);
+		}
 		if (sync.journaledSince != null)
 		{
 			sync.journaledSince.addAll(done);
@@ -92,6 +128,17 @@ final class Journal
 		return done;
 	}
 
+	private List<StoredRecord> append(String account, List<StoredRecord> lines) throws IOException
+	{
+		return sync.journalingRemote ? state.store.appendRemote(account, lines) : state.store.append(account, lines);
+	}
+
+	private static boolean derived(LedgerRecord r)
+	{
+		return r instanceof TransactionRecord && !ItemTags.isLegacy(r)
+			|| r instanceof MovementRecord && ((MovementRecord) r).getOrigin() == Origin.ENGINE;
+	}
+
 	List<StoredRecord> flushPending(String account, List<StoredRecord> pending) throws IOException
 	{
 		if (pending.isEmpty())
@@ -104,34 +151,83 @@ final class Journal
 	}
 
 	/**
-	 * Sync v2: the lines a follower account doesn't journal (what it derived: the writer's come with the pull), taken
-	 * out of a batch and remembered as work waiting for a writer.
+	 * Sync v2: each result goes by the account it belongs to, whatever it follows from: a trade or a choice of one account can change
+	 * the results of another one that is linked with it. The lines that go into this account's journal are returned, those of the other
+	 * accounts written here are put in {@code others}, for their own journals, and what another PC writes waits for that ({@link
+	 * SyncRoles}). The owner comes from the line, not from the links known here: the first line that links two accounts is in the batch.
 	 */
-	private List<StoredRecord> heldBack(String account, List<StoredRecord> lines)
+	private List<StoredRecord> ownLines(String account, List<StoredRecord> lines, Map<String, List<StoredRecord>> others) throws IOException
 	{
-		boolean any = false;
+		List<StoredRecord> own = new ArrayList<>(lines.size());
 		for (StoredRecord s : lines)
 		{
-			any |= SyncRoles.derived(s.getRecord());
-		}
-		if (!any || sync.writesAll(graph.cluster(Collections.singleton(account))))
-		{
-			return lines;
-		}
-		List<StoredRecord> kept = new ArrayList<>(lines.size());
-		for (StoredRecord s : lines)
-		{
-			if (SyncRoles.derived(s.getRecord()))
+			String owner = SyncRoles.derived(s.getRecord()) ? ownerOf(account, s, lines) : null;
+			if (owner == null || owner.equals(account) && sync.writesResults(owner))
 			{
-				sync.followerHeld++;
-				sync.waitFor(account, s.getItems());
+				own.add(s);
+			}
+			else if (sync.writesResults(owner) && state.store.isHere(owner))
+			{
+				others.computeIfAbsent(owner, k -> new ArrayList<>()).add(s);
 			}
 			else
 			{
-				kept.add(s);
+				sync.followerHeld++;
+				sync.resultsWait(owner, s.getItems());
 			}
 		}
-		return kept;
+		return own;
+	}
+
+	/** Whose result a derived line is. A void names only the result, and one older than the hot window is looked up in the journals. */
+	private String ownerOf(String account, StoredRecord line, List<StoredRecord> batch) throws IOException
+	{
+		LedgerRecord r = line.getRecord();
+		if (r instanceof MovementRecord)
+		{
+			return orElse(((MovementRecord) r).getAccount(), account);
+		}
+		if (r instanceof TransactionRecord)
+		{
+			return orElse(((TransactionRecord) r).getAccount(), account);
+		}
+		Set<String> linked = graph.everLinked(Collections.singleton(account));
+		if (linked.size() == 1)
+		{
+			return account;
+		}
+		String id = ((VoidRecord) r).getTransactionId();
+		TransactionRecord x = state.hotTx.get(id);
+		for (StoredRecord s : batch)
+		{
+			if (x == null && s.getRecord() instanceof TransactionRecord && ((TransactionRecord) s.getRecord()).getId().equals(id))
+			{
+				x = (TransactionRecord) s.getRecord();
+			}
+		}
+		if (x != null)
+		{
+			return orElse(x.getAccount(), account);
+		}
+		String[] found = {account};
+		for (String a : linked)
+		{
+			for (int item : line.getItems())
+			{
+				state.store.loadItem(a, item, s -> {
+					if (s.getRecord() instanceof TransactionRecord && ((TransactionRecord) s.getRecord()).getId().equals(id))
+					{
+						found[0] = orElse(((TransactionRecord) s.getRecord()).getAccount(), account);
+					}
+				});
+			}
+		}
+		return found[0];
+	}
+
+	private static String orElse(String account, String other)
+	{
+		return account != null ? account : other;
 	}
 
 	/** Whether a batch journaled here records an offer (a trade or a fill: the account is played on this PC). */

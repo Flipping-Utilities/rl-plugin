@@ -837,6 +837,7 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 		return FirstRunState.Upgrade.builder().state(state).accountId(m.getAccountHash() == null ? m.getDisplayName() : m.getAccountHash())
 			.displayName(m.getDisplayName() == null ? m.getV1File() : m.getDisplayName()).offers(f == null ? 0 : f.getOffers())
 			.sinceYear(f == null || f.getSince() == 0 ? 0 : Instant.ofEpochMilli(f.getSince()).atZone(host.zone()).getYear())
+			.backupOf(m.getBackupAt() == 0 ? null : UiFormat.date(m.getBackupAt(), host.zone()))
 			.v1AllTime(m.getV1AllTime()).v2AllTime(m.getV2AllTime()).kept(m.getMode() == MigrationMode.HYBRID)
 			.confirmed(m.getState() == MigrationStatus.State.CONFIRMED).progress(progress(m))
 			.addingUp(m.getState() == MigrationStatus.State.RUNNING && m.getProgress() > 0 && m.getTotal() > 0 && m.getDone() >= m.getTotal()).error(m.getError()).details(m.getDetails()).build();
@@ -883,6 +884,9 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 					break;
 				case ONE_X_FILE_SHRANK:
 					kind = FirstRunState.Notice.Kind.ONE_X_FILE_SHRANK;
+					break;
+				case CHOICES_LOST:
+					kind = FirstRunState.Notice.Kind.CHOICES_LOST;
 					break;
 				default:
 					kind = FirstRunState.Notice.Kind.DELETIONS_PENDING;
