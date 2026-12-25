@@ -5021,6 +5021,93 @@ public class MultiPcSyncTest
 	}
 
 	/**
+	 * Two PCs recorded one order apart on an account with a 1.x past, and then it is calculated again on one of them, or on both. The past
+	 * keeps the way it counts, and the order stays one, with every unit once.
+	 */
+	@Test
+	public void anOrderTwoPcsRecordedThenCalculatedAgain() throws Exception
+	{
+		int n = 6700;
+		for (MigrationMode mode : new MigrationMode[]{MigrationMode.HYBRID, MigrationMode.RECALC})
+		{
+			for (String how : new String[]{"A, then B", "B, then A"})
+			{
+				String x = h(String.valueOf(n)), when = mode + ", again on " + how + ": ";
+				Pc a = pc("A"), b = pc("B");
+				a.waitsForOthers = true;
+				b.waitsForOthers = true;
+				String name = a.seedFuzz(n++, 60, x);
+				b.seedEmpty(name, x);
+				upgradedAs(a, x, name, mode);
+				b.start();
+				b.awaitUpgraded(name);
+				settle();
+				a.net.offline = true;
+				b.net.offline = true;
+				a.login(x, name);
+				sees(a, x, x + "-a", false, 99, false);
+				sees(a, x, x + "-a", false, 300, false);
+				trades(a, x, THREE, false, 120, 140, site.now());
+				a.logout(x);
+				a.tick();
+				site.advance(60_000);
+				b.rt.otherPcsMs = 1;
+				b.login(x, name);
+				b.tick();
+				sees(b, x, x + "-b", false, 402, true);
+				trades(b, x, THREE, false, 330, 150, site.now());
+				sees(b, x, x + "-b", false, ORDER, false);
+				b.logout(x);
+				b.tick();
+				a.net.offline = false;
+				b.net.offline = false;
+				rounds();
+				site.advance(LEASE_OVER_MS);
+				settle();
+				check(when + "synced");
+				for (String pc : how.split(", then "))
+				{
+					Pc p = pc.equals("A") ? a : b;
+					for (MigrationMode asked : new MigrationMode[]{mode, mode == MigrationMode.HYBRID ? MigrationMode.RECALC : MigrationMode.HYBRID})
+					{
+						String step = when + pc + " " + asked;
+						Map<String, String> was = siteState().liveJson;
+						String figures = calculated(a, x);
+						assertEquals(step + ", before", figures, calculated(b, x));
+						assertTrue(step, p.rt.rebuild(x, asked, null, null).join());
+						rounds();
+						site.advance(LEASE_OVER_MS);
+						settle();
+						check(step);
+						assertEquals(step, "", mapDiff(was, siteState().liveJson));
+						for (Pc q : new Pc[]{a, b})
+						{
+							assertEquals(step + ", " + q, figures, calculated(q, x));
+							assertEquals(step + ", " + q, Long.valueOf(ORDER), counted(q, x, THREE).get(x + "-a"));
+							assertFalse(step + ", " + q, counted(q, x, THREE).containsKey(x + "-b"));
+							assertEquals(step + ", " + q, mode, q.rt.statusOf(x).getMode());
+						}
+					}
+				}
+				for (Pc p : new Pc[]{b, a})
+				{
+					p.login(x, name);
+					settle();
+					trades(p, x, THREE, false, 100, 160, site.now());
+					p.logout(x);
+					settle();
+					site.advance(LEASE_OVER_MS);
+					check(when + "played on " + p);
+				}
+				Pc c = brandNew();
+				check(when + "a new PC");
+				assertEquals(when + "a new PC", calculated(a, x), calculated(c, x));
+				startOver();
+			}
+		}
+	}
+
+	/**
 	 * Random play in the simulated game, through the real recorder, on PCs that are offline for some of their sessions: every order counts
 	 * once, with all the units and gp a PC that knew it was shown. {@code -Dv2.apart.seeds=1,2} replays, {@code -Dv2.apart.from=1
 	 * -Dv2.apart.count=100} plays a range and lists what failed.
