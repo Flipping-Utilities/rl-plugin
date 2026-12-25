@@ -61,7 +61,7 @@ final class GivenBack
 	private final Set<String> under2;
 	/** The account's own 1.x file, null: it has none. It is read without the trades that go. */
 	private String own;
-	/** That one is gone, and the claim kept this copy of it. Else null. */
+	/** What the claim kept of the file the account had by then: that is read, and what 1.x saved since is known. Null: it had none. */
 	private Filepath ownCopy;
 	private long size;
 	private long mtime;
@@ -97,11 +97,13 @@ final class GivenBack
 		Filepath root = profile.gameRoot();
 		V1Source copy = V1Archive.originalSource(root, file, original);
 		Filepath was = claim.has("was") ? profile.accountsDir().joinSegment(claim.get("was").getAsString()) : null;
-		if (!copy.getFile().exists() || was != null && !was.exists())
+		Filepath ownCopy = claim.has(Claims.OWN) ? V1Archive.ownCopy(root, claim.get(Claims.OWN).getAsString()) : null;
+		if (!copy.getFile().exists() || was != null && !was.exists() || ownCopy != null && !ownCopy.exists())
 		{
 			throw new IllegalStateException("What 2.0 kept to take this history out again isn't here any more, so nothing changed");
 		}
 		GivenBack b = new GivenBack(claim, copy.orders(), new HashSet<>(orderIds.keySet()));
+		b.ownCopy = ownCopy;
 		Filepath now = link == null ? null : root.joinSegment(link);
 		boolean isCopy = claim.has(COPY) && claim.get(COPY).getAsBoolean();
 		if (now != null && now.exists())
@@ -142,12 +144,10 @@ final class GivenBack
 						b.resultsBefore.add(unmoved(((TransactionRecord) e.getRecord()).getId()));
 					}
 				});
-				JsonObject link1 = s.state().v1();
-				if (b.own == null && claim.has(Claims.OWN) && link1 != null && link1.has("file"))
+				JsonObject linked = s.state().v1();
+				if (b.own == null && ownCopy != null && linked != null && linked.has("file"))
 				{
-					Filepath kept = V1Archive.ownCopy(root, claim.get(Claims.OWN).getAsString());
-					b.own = kept.exists() ? link1.get("file").getAsString() : null;
-					b.ownCopy = kept.exists() ? kept : null;
+					b.own = linked.get("file").getAsString(); // (it was gone when the account took the other one over)
 				}
 				JsonObject m = s.state().section("migration");
 				b.mode = m.has(Migrator.MODE) ? MigrationMode.fromWire(m.get(Migrator.MODE).getAsString()) : MigrationMode.RECALC;

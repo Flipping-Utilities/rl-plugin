@@ -191,6 +191,68 @@ public class UnclaimTest extends ClaimFixture
 		}
 	}
 
+	/** Its own file was deleted, or cut short, before it took the other one over: 2.0's copy of it says what 1.x had shown. */
+	@Test
+	public void itsOwnFileIsNotWhatItWas() throws Exception
+	{
+		for (String since : new String[]{"gone", "gone, saved again since", "put back since"})
+		{
+			for (MigrationMode mode : new MigrationMode[]{MigrationMode.RECALC, MigrationMode.HYBRID})
+			{
+				String what = "own file " + since + ", " + mode;
+				Files.move(file(9022), root.resolve(NEW + ".json"));
+				v1MayChange(root.resolve(NEW + ".json"));
+				byte[] ownBytes = Files.readAllBytes(root.resolve(NEW + ".json"));
+				file(9009);
+				byte[] was = Files.readAllBytes(root.resolve(old + ".json"));
+				Client w = waiting();
+				trade2(w, "before", NEW);
+				assertTrue(what, w.rt.rebuild(A, mode, null, null).join());
+				settle();
+				own = filled(w.rt, A);
+				figures = figures(w, A);
+				Files.delete(root.resolve(NEW + ".json"));
+				looksAgain(w);
+				w.rt.claim(old + ".json", A, NEW).join();
+				settle();
+				assertTrue(what, filled(w.rt, A).size() > own.size() + 20);
+				if (since.startsWith("put back"))
+				{
+					// (its place is taken when the file it took over got that name)
+					Path back = root.resolve(Files.exists(root.resolve(NEW + ".json")) ? "Copy.json" : NEW + ".json");
+					Files.write(back, ownBytes);
+					v1MayChange(back);
+				}
+				else if (since.endsWith("since"))
+				{
+					V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+					x.login(NEW);
+					V1ClientSim.Order o = x.place(1333, true, 5, 9_000, 5, now.addAndGet(60_000));
+					x.logout();
+					looksAgain(w);
+					own.put(o.uuids.iterator().next(), 5L);
+				}
+				w.rt.unclaim(A).join();
+				settle();
+				looksAgain(w);
+				assertEquals(what, own, filled(w.rt, A));
+				if (!since.endsWith("again since"))
+				{
+					assertEquals(what, figures, figures(w, A));
+				}
+				assertArrayEquals(what, was, Files.readAllBytes(root.resolve(old + ".json")));
+				v1MayChange(root.resolve(old + ".json")); // (1.x saved over it: it is written anew)
+				assertEquals(what, Collections.emptyList(), copies().stream().filter(c -> c.startsWith("own-")).collect(Collectors.toList()));
+				close(w);
+				w = client();
+				w.rt.read(() -> null).join();
+				looksAgain(w);
+				assertEquals(what + ", started again", own, filled(w.rt, A));
+				again();
+			}
+		}
+	}
+
 	private static String upgraded(Client w)
 	{
 		return w.rt.statuses().values().stream().filter(s -> A.equals(s.getAccountHash())).map(s -> s.getV1File() + " " + s.getState() + " " + s.getMode()
