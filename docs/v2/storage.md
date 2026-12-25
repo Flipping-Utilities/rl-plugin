@@ -441,6 +441,16 @@ groups are decoded. Closing a month costs about 27 µs a line, most of it checki
   which merges it into the open account at that login). `attachNow` imports it into the account's journal
   (`importOnce`, never deleting) while the linked file exists, and relinks the account to it (`attach`) when the linked
   file is gone. `RenamedWhileAwayTest`.
+- **A file that was imported is the account's** (`ImportedFileTest`). `account.json` keeps its name, size and time (`imports`), as a claim
+  does, and `V1Files.scan` answers for both: `linkedTo` while the file is as it was then, `takenBy` once 1.x saved it again. So it is
+  offered to nobody, and no other account can claim it. What 1.x adds comes in without a login. The note also has the file's last 20
+  finished orders and its open ones (`marks`, `V1Marks`): a file with none of those, and none of the account's trades, is somebody
+  else's who has the name now, and waits for a login like any other. So is one that says it is another account's. A rebuild keeps the
+  note. A restore of a backup from before the import keeps it without size and time: its trades come in once more, if the file is still
+  that one. A deleted account's files are left alone, and are its own again when it is brought back. When the note is lost
+  (`account.json` was read from its `.bak`), the file waits until the next login under its name, which brings nothing in twice.
+  Known limit: when somebody else has the name now and 1.x goes on in the old holder's file, that player's trades go into the account that
+  took it in, as with a claimed one.
 
 ## Copies 2.0 removes
 

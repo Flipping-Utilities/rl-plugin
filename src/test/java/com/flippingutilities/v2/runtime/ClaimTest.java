@@ -1053,14 +1053,6 @@ public class ClaimTest extends ClaimFixture
 		}
 	}
 
-	private void looksAgain(Client w) throws Exception
-	{
-		now.addAndGet(120_000);
-		w.rt.tickNow().join();
-		w.rt.checkV1Soon();
-		settle();
-	}
-
 	/** The PC's clock was an hour ahead at the claim. A crash during a later rebuild brings back the history from just before that one. */
 	@Test
 	public void theClockWasAheadAtTheClaim() throws Exception

@@ -2927,6 +2927,8 @@ public final class V2Runtime implements AutoCloseable
 					// restored or not (a failed restore puts the old folder back), the account is opened again, still
 					// written here (review N2: no other client can take it meanwhile, only the writer holds account leases)
 					reopen(hash, wasPlaying, linked);
+					// (the backup can lack trades of the files it took in: they are looked at again)
+					a.store.state().tookIn().keySet().forEach(f -> attached.removeIf(k -> k.startsWith(f + "|")));
 				}
 			}
 			cleanUpLater();
@@ -3161,9 +3163,9 @@ public final class V2Runtime implements AutoCloseable
 	}
 
 	/**
-	 * A file of the name one was taken over under ({@link #claim}), saved since: by a 1.x client that had it open, usually. What is new in
-	 * it is that account's too, and it is offered to no other, where its trades would count again. Without any trade of that account it is
-	 * somebody else's, who has the name now.
+	 * A file of the name one was taken in under ({@link #claim}, {@link #attachNow}), saved since: by a 1.x client that had it open, usually.
+	 * What is new in it is that account's too, and it is offered to no other, where its trades would count again. Without any trade of that
+	 * account it is somebody else's, who has the name now.
 	 *
 	 * @return false: somebody else's
 	 */
@@ -3183,8 +3185,11 @@ public final class V2Runtime implements AutoCloseable
 		{
 			JsonObject seen = new JsonObject();
 			Claims.read(seen, profile.gameRoot().joinSegment(c.getFile()));
-			if (V1Archive.has(profile.gameRoot(), a.hash, a.v1.fileName())
-				&& !V1BackupFile.share(V1Archive.source(profile.gameRoot(), a.hash, a.v1.fileName()), V1Source.file(profile, c.getFile())))
+			JsonObject claim = a.store.state().claim();
+			boolean claimed = claim != null && c.getFile().equals(claim.get("file").getAsString());
+			if (claimed ? V1Archive.has(profile.gameRoot(), a.hash, a.v1.fileName())
+				&& !V1BackupFile.share(V1Archive.source(profile.gameRoot(), a.hash, a.v1.fileName()), V1Source.file(profile, c.getFile()))
+				: !a.v1.hasSomeOf(V1Source.file(profile, c.getFile())))
 			{
 				somebodyElses.add(key);
 				return false;
@@ -3194,7 +3199,7 @@ public final class V2Runtime implements AutoCloseable
 				askThenFold();
 				return true;
 			}
-			if (attachNow(c.getFile(), a, c.getDisplayName()) && a.store.state().claim() != null)
+			if (attachNow(c.getFile(), a, c.getDisplayName()) && claimed)
 			{
 				seen.entrySet().forEach(e -> a.store.state().claim().add(e.getKey(), e.getValue()));
 				a.store.saveState();
@@ -5520,6 +5525,8 @@ public final class V2Runtime implements AutoCloseable
 		String claims;
 		/** What the account has of that, or of a claim before ({@link Claims#claim}). Null: none. */
 		JsonObject claimed;
+		/** What it had imported from other 1.x files ({@link AccountState#IMPORTS}). Null: nothing. */
+		JsonObject imports;
 		/** It stands in as a compressed copy: the account has a file of its own. */
 		boolean claimsCopy;
 		/** The claimed file as it was, for a way back ({@link V1Archive#original}). */
@@ -5634,6 +5641,7 @@ public final class V2Runtime implements AutoCloseable
 		// a history the site has too comes back from there (and holds trades that never were in this file)
 		// (nor does an account that took its file over hold only what came from it)
 		r.claimed = a.store.state().claim();
+		r.imports = state.has(AccountState.IMPORTS) ? state.getAsJsonObject(AccountState.IMPORTS) : null;
 		if (claims == null && r.claimed == null && !m.has("merged") && !(r.sync != null && r.sync.has(LedgerSync.RECONCILED) && r.sync.get(LedgerSync.RECONCILED).getAsBoolean()))
 		{
 			int missing = a.v1.missingFrom(file, r.cutover);
@@ -6196,6 +6204,10 @@ public final class V2Runtime implements AutoCloseable
 		if (r.claimed != null)
 		{
 			a.store.state().section("migration").add(AccountState.CLAIM, r.claimed);
+		}
+		if (r.imports != null)
+		{
+			a.store.state().json().add(AccountState.IMPORTS, r.imports);
 		}
 		engine.flush().join();
 		a.store.state().section("migration").remove(Migrator.PENDING);
@@ -7889,6 +7901,16 @@ public final class V2Runtime implements AutoCloseable
 			}
 			String v1File = a.v1.fileName();
 			boolean anothers = v1File != null && a.v1.archived() && V1Files.isAnothers(profile, id, v1File);
+			// files it took in that stayed under their names: this account's too
+			List<String> taken = new ArrayList<>();
+			for (V1Files.Candidate c : V1Files.scan(profile))
+			{
+				if (!c.getFile().equals(v1File) && (id.equals(c.getLinkedTo())
+					|| id.equals(c.getTakenBy()) && !somebodyElses.contains(attachKey(c.getFile()))))
+				{
+					taken.add(c.getFile());
+				}
+			}
 			boolean wasPlaying = a.player != null;
 			stopPlaying(a, options.now());
 			backup(a, "before-delete");
@@ -7896,9 +7918,6 @@ public final class V2Runtime implements AutoCloseable
 			Filepath dir = profile.accountsDir().joinSegment(id);
 			Filepath to = deleted.joinSegment(id + "-" + stamp);
 			boolean hasV1 = v1File != null && !anothers && profile.gameRoot().joinSegment(v1File).exists();
-			String taken = a.store.state().claim() == null ? null : a.store.state().claim().get("file").getAsString();
-			// a file it took over that stayed under its old name: this account's too
-			boolean hasTaken = taken != null && !taken.equals(v1File) && profile.gameRoot().joinSegment(taken).exists();
 			boolean moved = false;
 			try
 			{
@@ -7907,9 +7926,9 @@ public final class V2Runtime implements AutoCloseable
 					// before the folder goes: whatever happens next, the account is never upgraded from this file again
 					skipV1(v1File);
 				}
-				if (hasTaken)
+				for (String file : taken)
 				{
-					skipV1(taken);
+					skipV1(file);
 				}
 				folderOperation(a, () ->
 				{
@@ -7936,10 +7955,7 @@ public final class V2Runtime implements AutoCloseable
 					{
 						unskipV1(v1File);
 					}
-					if (hasTaken)
-					{
-						unskipV1(taken);
-					}
+					taken.forEach(this::unskipV1);
 				}
 			}
 			accounts.remove(id);
@@ -8027,10 +8043,10 @@ public final class V2Runtime implements AutoCloseable
 			}
 			openAgain(hash);
 			AccountRuntime back = accounts.get(hash);
-			if (back != null && back.store.state().claim() != null)
+			if (back != null)
 			{
-				// (a file it took over: whose it is says the claim again, and it has to be found once that is taken back)
-				unskipV1(back.store.state().claim().get("file").getAsString());
+				// (files it took in: whose they are says its state again, and one it took over has to be found once that is taken back)
+				back.store.state().tookIn().keySet().forEach(this::unskipV1);
 			}
 			log.info("account {} is back from {}", hash, d.getKey());
 			return null;
