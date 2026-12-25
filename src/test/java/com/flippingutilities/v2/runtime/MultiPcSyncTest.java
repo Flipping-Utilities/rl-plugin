@@ -43,6 +43,8 @@ import com.flippingutilities.v2.sync.SyncV2Engine;
 import com.flippingutilities.v2.sync.SyncV2Host;
 import com.flippingutilities.v2.sync.SyncWire;
 import com.flippingutilities.v2.unresolved.Guesses;
+import com.flippingutilities.v2.unresolved.RecipeIndex;
+import com.flippingutilities.v2.unresolved.UnresolvedService;
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -5659,40 +5661,17 @@ public class MultiPcSyncTest
 		for (boolean onSite : new boolean[]{true, false})
 		{
 			String when = onSite ? "the site has it: " : "never synced: ", x = h(onSite ? "8011" : "8012");
-			long day = 86_400_000L, now = site.now();
 			Pc a = pc("A" + onSite), b = pc("B" + onSite);
-			String name = a.seedFuzz(onSite ? 83 : 84, 20, x), late = java.util.UUID.randomUUID().toString();
-			Path file = a.root.resolve(name + ".json");
-			addItemOffer(file, java.util.UUID.randomUUID().toString(), true, 10, 1_000_000, now - 10 * day);
-			addItemOffer(file, java.util.UUID.randomUUID().toString(), true, 10, 2_000_000, now - 8 * day);
-			addItemOffer(file, java.util.UUID.randomUUID().toString(), false, 20, 3_000_000, now - 7 * day);
-			b.seedEmpty(name, x);
 			a.net.offline = !onSite;
-			a.start();
-			a.awaitUpgraded(name);
-			assertTrue(a.rt.rebuild(x, MigrationMode.RECALC, null, null).join());
-			settle();
-			addItemOffer(file, late, true, 10, 1_500_000, now - 9 * day);
-			a.rt.checkV1Soon();
-			for (int i = 0; i < 100 && a.trades(x).stream().noneMatch(t -> t.getId().equals(late)); i++)
-			{
-				Thread.sleep(50);
-			}
-			assertTrue(when + "2.0 has the purchase", a.trades(x).stream().anyMatch(t -> t.getId().equals(late)));
+			String name = withALatePurchase(a, onSite ? b : null, x, onSite ? 83 : 84);
 			long before = allTime(a, x);
-			if (onSite)
-			{
-				b.start();
-				b.awaitUpgraded(name);
-				settle();
-				check(when + "the purchase came");
-			}
 			assertTrue(a.rt.rebuild(x, MigrationMode.RECALC, null, null).join());
 			// what no other PC has yet can go where it belongs
-			assertEquals(when + "calculated again", before + (onSite ? 0 : 5_000_000), allTime(a, x));
+			assertEquals(when + "calculated again", before + (onSite ? 0 : LATE_GAINS), allTime(a, x));
 			if (!onSite)
 			{
 				a.net.offline = false;
+				b.seedEmpty(name, x);
 				b.start();
 				b.awaitUpgraded(name);
 			}
@@ -5712,6 +5691,143 @@ public class MultiPcSyncTest
 			sameOnANewPc(when + "a new PC", a, x);
 			a.stop();
 			b.stop();
+		}
+	}
+
+	/** "Late trades: recalculate?" is how such a purchase gets to its sale once the site has the account: pressed on one PC, it counts on all. */
+	@Test
+	public void lateTradesAreRecalculatedOnEveryPc() throws Exception
+	{
+		int n = 0;
+		for (String how : new String[]{"both online, A calculated again before", "B offline", "B offline, and plays the item", "pressed on B",
+			"pressed on B, which never played it"})
+		{
+			String x = h("803" + n);
+			Pc a = pc("A" + n), b = pc("B" + n);
+			String name = withALatePurchase(a, b, x, 85 + n++);
+			if (how.contains("before"))
+			{
+				assertTrue(a.rt.rebuild(x, MigrationMode.RECALC, null, null).join());
+				settle();
+			}
+			if (how.equals("pressed on B"))
+			{
+				b.login(x, name);
+				b.flip(x, 561, 10, 118, 125);
+				b.logout(x);
+				settle();
+			}
+			check(how + ": before");
+			long before = allTime(a, x);
+			assertFalse(how + ": before", oldSaleUsesTheLatePurchase());
+			b.net.offline = how.contains("offline");
+			if (how.contains("plays"))
+			{
+				b.login(x, name);
+				b.flip(x, PROBE_ITEM, 1, 1_000_000, 1_100_000);
+				b.logout(x);
+				b.tick();
+			}
+			Pc on = how.contains("on B") ? b : a;
+			recalculateLateTrades(how, on, x);
+			assertEquals(how + ": here", before + LATE_GAINS, allTime(on, x));
+			settle();
+			b.net.offline = false;
+			site.advance(FakeSyncServer.TTL_MS + 60_000);
+			settle();
+			if (how.contains("never played"))
+			{
+				// a PC writes no results of an account it never played: the one that plays it does, at its next login
+				assertEquals(how + ": A counts it", before + LATE_GAINS, allTime(a, x));
+				a.login(x, name);
+				settle();
+				a.logout(x);
+				settle();
+			}
+			check(how);
+			assertTrue(how, oldSaleUsesTheLatePurchase());
+			long after = siteState().profit;
+			for (Pc p : new Pc[]{a, b})
+			{
+				assertTrue(p.rt.rebuild(x, MigrationMode.RECALC, null, null).join());
+				settle();
+				check(how + ": calculated again on " + p);
+				assertEquals(how + ": calculated again on " + p, after, siteState().profit);
+			}
+			for (Pc p : new Pc[]{b, a})
+			{
+				p.login(x, name);
+				p.flip(x, PROBE_ITEM, 1, 1_000_000, 1_100_000);
+				p.logout(x);
+				settle();
+				check(how + ": " + p + " played it");
+			}
+			assertTrue(how, oldSaleUsesTheLatePurchase());
+			sameOnANewPc(how + ": a new PC", a, x);
+			a.stop();
+			b.stop();
+		}
+	}
+
+	/** What the sale of {@link #withALatePurchase} makes more with the late purchase than with the dearer one after it. */
+	private static final long LATE_GAINS = 5_000_000;
+
+	private String latePurchase;
+	private String oldSale;
+
+	private boolean oldSaleUsesTheLatePurchase() throws Exception
+	{
+		return siteState().live.values().stream().anyMatch(t -> t.getOutputs().stream().anyMatch(l -> l.getRef().contains(oldSale))
+			&& t.getInputs().stream().anyMatch(l -> l.getRef().contains(latePurchase)));
+	}
+
+	/** Ten bought at 1M, ten at 2M, twenty sold; then 1.x saves that ten were bought at 1.5M between those two. */
+	private String withALatePurchase(Pc a, Pc b, String x, long seed) throws Exception
+	{
+		long day = 86_400_000L, now = site.now();
+		String name = a.seedFuzz(seed, 20, x), late = java.util.UUID.randomUUID().toString();
+		latePurchase = late;
+		oldSale = java.util.UUID.randomUUID().toString();
+		Path file = a.root.resolve(name + ".json");
+		addItemOffer(file, java.util.UUID.randomUUID().toString(), true, 10, 1_000_000, now - 10 * day);
+		addItemOffer(file, java.util.UUID.randomUUID().toString(), true, 10, 2_000_000, now - 8 * day);
+		addItemOffer(file, oldSale, false, 20, 3_000_000, now - 7 * day);
+		a.start();
+		a.awaitUpgraded(name);
+		assertTrue(a.rt.rebuild(x, MigrationMode.RECALC, null, null).join());
+		settle();
+		addItemOffer(file, late, true, 10, 1_500_000, now - 9 * day);
+		a.rt.checkV1Soon();
+		for (int i = 0; i < 100 && a.trades(x).stream().noneMatch(t -> t.getId().equals(late)); i++)
+		{
+			Thread.sleep(50);
+		}
+		assertTrue("2.0 has the purchase", a.trades(x).stream().anyMatch(t -> t.getId().equals(late)));
+		if (b != null)
+		{
+			b.seedEmpty(name, x);
+			b.start();
+			b.awaitUpgraded(name);
+			settle();
+			check("the purchase came");
+		}
+		return name;
+	}
+
+	/** Answers the suggestion as the player does. */
+	private void recalculateLateTrades(String how, Pc p, String x)
+	{
+		try (UnresolvedService review = new UnresolvedService(p.rt.engine(), UnresolvedService.Options.builder().clock(site::now).inline(true)
+			.recipes(new RecipeIndex(() -> null)).build()))
+		{
+			review.start();
+			review.fullPass();
+			List<com.flippingutilities.v2.unresolved.Suggestion> late = new ArrayList<>();
+			review.view().getSuggestions().stream().filter(s -> s.getKey().startsWith("rematch:" + PROBE_ITEM)).forEach(late::add);
+			assertEquals(how + ": " + p + " asks about the late trades", 1, late.size());
+			review.accept(late.get(0).getKey(), late.get(0).getGuessChoice(), null, false, false);
+			review.fullPass();
+			assertTrue(how + ": answered", review.view().getSuggestions().stream().noneMatch(s -> s.getKey().startsWith("rematch:" + PROBE_ITEM)));
 		}
 	}
 
