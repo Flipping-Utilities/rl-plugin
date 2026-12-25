@@ -177,7 +177,7 @@ public final class V1BackupFile
 		}
 	}
 
-	/** The two have a finished order in common. */
+	/** The two have an order in common: a finished one, or one that was open in the first file and can have gone on in the other. */
 	public static boolean share(V1Source a, V1Source b) throws IOException
 	{
 		Content one = new Content(a);
@@ -196,7 +196,7 @@ public final class V1BackupFile
 		{
 			throw new IOException(b.getFile().getFileName() + " can't be read", e);
 		}
-		return any[0];
+		return any[0] || V1OpenOrders.share(a, b);
 	}
 
 	/** @throws IOException when one of the two can't be read */

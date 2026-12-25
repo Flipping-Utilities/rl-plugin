@@ -3683,7 +3683,8 @@ public final class V2Runtime implements AutoCloseable
 		try
 		{
 			V1Files.Candidate c = V1Files.unclaimedFor(profile, a.hash, displayName == null ? "" : displayName);
-			if (c == null || statuses.containsKey(c.getFile()) || GivenBack.has(a.store.state(), c.getFile()) || attached.contains(attachKey(c.getFile())))
+			if (c == null || beingClaimed.contains(c.getFile()) || statuses.containsKey(c.getFile())
+				|| GivenBack.has(a.store.state(), c.getFile()) || attached.contains(attachKey(c.getFile())))
 			{
 				return;
 			}
@@ -8307,6 +8308,12 @@ public final class V2Runtime implements AutoCloseable
 				dropStatuses(null, d.getV1File());
 			}
 			openAgain(hash);
+			AccountRuntime back = accounts.get(hash);
+			if (back != null && back.store.state().claim() != null)
+			{
+				// (a file it took over: whose it is says the claim again, and it has to be found once that is taken back)
+				unskipV1(back.store.state().claim().get("file").getAsString());
+			}
 			log.info("account {} is back from {}", hash, d.getKey());
 			return null;
 		});

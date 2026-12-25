@@ -1101,55 +1101,21 @@ public final class LedgerSync implements SyncLedger
 		{
 			long now = runtime.options().now();
 			Map<String, AccountRuntime> touched = new LinkedHashMap<>();
-			for (int i = 0; i < sent.size(); i++)
+			try
 			{
-				Outgoing g = sent.get(i);
-				SyncResult r = results.get(i);
-				AccountRuntime a = writable(g.getAccount());
-				if (a == null || !whole(a.store.state().section(SECTION)))
-				{
-					continue; // the lines were another folder's: these positions mean nothing in this one
-				}
-				Acct s = acct(g.getAccount(), a);
-				touched.put(g.getAccount(), a);
-				long p = g.getToken();
-				if (r.isAccepted())
-				{
-					if (derived(g.getRecord()))
-					{
-						s.acked.add(p);
-						s.dirty = true;
-					}
-					else
-					{
-						s.answered.add(p);
-					}
-					if (g.getRecord() instanceof AccountRecord)
-					{
-						setRegistered(a);
-					}
-					if (g.getRecord() instanceof TradeRecord)
-					{
-						s.elsewhere.remove(((TradeRecord) g.getRecord()).getId());
-					}
-					if (s.retry.remove(p) != null)
-					{
-						s.dirty = true;
-					}
-				}
-				else if (SyncResult.LEASE_NOT_HELD.equals(r.code()) && derived(g.getRecord()) && ofAnother(g, a))
-				{
-					leaveToItsWriter(g, s, reload);
-				}
-				else if (!r.isLeaseProblem())
-				{
-					rejected++;
-					refusedLine(g.getAccount(), a, s, g, r, now, reload);
-				}
+				answers(sent, results, now, touched, reload);
 			}
-			for (Map.Entry<String, AccountRuntime> e : touched.entrySet())
+			finally
 			{
-				save(e.getValue(), acct(e.getKey(), e.getValue()));
+				for (Map.Entry<String, Set<Long>> e : dying.entrySet())
+				{
+					runtime.ledgerStore().noteDead(e.getKey(), e.getValue());
+				}
+				dying.clear();
+				for (Map.Entry<String, AccountRuntime> e : touched.entrySet())
+				{
+					save(e.getValue(), acct(e.getKey(), e.getValue()));
+				}
 			}
 			return null;
 		})).join();
@@ -1162,6 +1128,71 @@ public final class LedgerSync implements SyncLedger
 			// lines journaled by a refusal (a 1.x result kept for its numbers) are taken in like pulled ones
 			runtime.engine().settleRemote().join();
 		}
+	}
+
+	/** What the site said about each line it got. Ledger thread. */
+	private void answers(List<Outgoing> sent, List<SyncResult> results, long now, Map<String, AccountRuntime> touched,
+		Map<String, Set<Integer>> reload) throws IOException
+	{
+		for (int i = 0; i < sent.size(); i++)
+		{
+			Outgoing g = sent.get(i);
+			SyncResult r = results.get(i);
+			AccountRuntime a = writable(g.getAccount());
+			if (a == null || !whole(a.store.state().section(SECTION)))
+			{
+				continue; // the lines were another folder's: these positions mean nothing in this one
+			}
+			Acct s = acct(g.getAccount(), a);
+			touched.put(g.getAccount(), a);
+			long p = g.getToken();
+			if (r.isAccepted())
+			{
+				if (derived(g.getRecord()))
+				{
+					s.acked.add(p);
+					s.dirty = true;
+				}
+				else
+				{
+					s.answered.add(p);
+				}
+				if (g.getRecord() instanceof AccountRecord)
+				{
+					setRegistered(a);
+				}
+				if (g.getRecord() instanceof TradeRecord)
+				{
+					s.elsewhere.remove(((TradeRecord) g.getRecord()).getId());
+				}
+				if (s.retry.remove(p) != null)
+				{
+					s.dirty = true;
+				}
+			}
+			else if (SyncResult.LEASE_NOT_HELD.equals(r.code()) && derived(g.getRecord()) && ofAnother(g, a))
+			{
+				leaveToItsWriter(g, s, reload);
+			}
+			else if (!r.isLeaseProblem())
+			{
+				rejected++;
+				refusedLine(g.getAccount(), a, s, g, r, now, reload);
+			}
+		}
+	}
+
+	/** Lines that die with the answers being gone through: no read returns them any more, and they are saved with the rest. Ledger thread. */
+	private final Map<String, Set<Long>> dying = new TreeMap<>();
+
+	/**
+	 * A refused line dies. The account's state is saved once for all of an answer: after a rebuild the site can refuse over a thousand
+	 * voids, and a save for each kept the ledger thread busy for a minute.
+	 */
+	private void dies(String hash, long position) throws IOException
+	{
+		runtime.ledgerStore().dead(hash).add(position);
+		dying.computeIfAbsent(hash, k -> new HashSet<>()).add(position);
 	}
 
 	/**
@@ -1187,7 +1218,7 @@ public final class LedgerSync implements SyncLedger
 	private void leaveToItsWriter(Outgoing g, Acct s, Map<String, Set<Integer>> reload) throws IOException
 	{
 		long p = g.getToken();
-		runtime.ledgerStore().markDead(g.getAccount(), Collections.singleton(p));
+		dies(g.getAccount(), p);
 		s.retry.remove(p);
 		s.dirty = true;
 		dropped++;
@@ -1273,7 +1304,7 @@ public final class LedgerSync implements SyncLedger
 			long of = hashesNow(hash, a).txPos.get(idHash(((VoidRecord) rec).getTransactionId()));
 			if (of == LongLongMap.MISSING || runtime.ledgerStore().dead(hash).contains(of))
 			{
-				runtime.ledgerStore().markDead(hash, Collections.singleton(p));
+				dies(hash, p);
 			}
 			else
 			{
@@ -1303,7 +1334,8 @@ public final class LedgerSync implements SyncLedger
 		{
 			// made from a fill the site's version replaced since, and voided for it: the site doesn't have it and needn't. Sending
 			// it again would end in a repair, a pull of the whole history
-			runtime.ledgerStore().markDead(hash, java.util.Arrays.asList(p, voidedAt));
+			dies(hash, p);
+			dies(hash, voidedAt);
 			s.retry.remove(p);
 			s.retry.remove(voidedAt);
 			s.dirty = true;
@@ -1351,7 +1383,7 @@ public final class LedgerSync implements SyncLedger
 			{
 				// another result holds these units on the site: drop this one, pull the account again and recalculate
 				log.info("sync v2: {} {} of {} refused ({}); repairing the account", rec.kind(), r.getId(), hash, r.getReason());
-				runtime.ledgerStore().markDead(hash, Collections.singleton(p));
+				dies(hash, p);
 				s.retry.remove(p);
 				s.dirty = true;
 				s.repairAfter = now + REPAIR_FIRST_MS * (1L << (2 * Math.min(s.repairCount, 10)));
@@ -1369,7 +1401,7 @@ public final class LedgerSync implements SyncLedger
 		{
 			// the site has this 1.x result already, from another PC's upgrade of the same file (its conversion time
 			// differs): the site's copy counts, and it comes with the pull (N1)
-			runtime.ledgerStore().markDead(hash, Collections.singleton(p));
+			dies(hash, p);
 			s.retry.remove(p);
 			s.dirty = true;
 			hashes.remove(hash);

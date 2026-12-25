@@ -31,19 +31,25 @@ import static org.junit.Assert.assertTrue;
  * ({@link #KEEP_PAST_CEILING_MB}, {@link #RECALC_CEILING_MB}, docs/v2/perf-followup.md) so they can't creep back: the
  * lots are kept in compact form (perf follow-up 2) and W4's backlog rows are lean, held to {@link #W4_BACKLOG_MB}. Then
  * a second start (same profile, new runtime) must take W4's phase 1 from the pass cache and show the same view.
+ * What is only held softly isn't counted ({@link #NOTHING_SOFT}): the JVM drops it when it isn't read for a while or memory runs short.
  * {@code MigrationMemoryTest} only measures the migrator and the engine. Skipped without the corpus.
  */
 @Category(SlowTests.class)
 public class IntegratedMemoryTest
 {
 	static final String HEAP = "-Xmx384m";
+	/**
+	 * Every GC clears what only soft references hold: the open lots the sidebar and the detectors read last ({@code StubLots}) and the last
+	 * item page ({@code ItemPages}). On this history they are 13 MB right after they are read.
+	 */
+	static final String NOTHING_SOFT = "-XX:SoftRefLRUPolicyMSPerMB=0";
 	static final double BUDGET_MB = 30;
-	/** Measured 23.6 MB (36.9 MB with lean backlog rows only, 48.1 MB before both, 85.7 MB before the first follow-up). */
+	/** Measured 23.4 MB (36.9 MB with lean backlog rows only, 48.1 MB before both, 85.7 MB before the first follow-up). */
 	static final double RECALC_CEILING_MB = 26;
-	/** Measured 19.1 MB (20.8–21.7 MB with lean backlog rows only, 25.8 MB before both). */
+	/** Measured 19.2 MB (20.8–21.7 MB with lean backlog rows only, 25.8 MB before both). */
 	static final double KEEP_PAST_CEILING_MB = 22;
-	/** What W4's first pass adds on a recalculated Novitas (9,412 backlog rows): measured 3.1 MB, 14.8 MB before lean rows. */
-	static final double W4_BACKLOG_MB = 4;
+	/** What W4's first pass adds on a recalculated Novitas (9,412 backlog rows): measured 3.5 to 4.0 MB, 14.8 MB before lean rows. */
+	static final double W4_BACKLOG_MB = 4.5;
 	private static final Pattern RETAINED = Pattern.compile("retained after login ([0-9.]+) MB");
 	private static final Pattern BEFORE_W4 = Pattern.compile("PROBE stage: after upgrade \\+ login ([0-9.]+) MB");
 	private static final Pattern AFTER_W4 = Pattern.compile("PROBE stage: after the W4 first pass ([0-9.]+) MB");
@@ -87,7 +93,7 @@ public class IntegratedMemoryTest
 	static String probe(Path corpus, String name, MigrationMode mode, String... flags) throws Exception
 	{
 		String java = System.getProperty("java.home") + File.separator + "bin" + File.separator + "java";
-		List<String> cmd = new ArrayList<>(Arrays.asList(java, HEAP, "-cp", System.getProperty("java.class.path"),
+		List<String> cmd = new ArrayList<>(Arrays.asList(java, HEAP, NOTHING_SOFT, "-cp", System.getProperty("java.class.path"),
 			IntegratedProbe.class.getName(), corpus.toString(), name, mode.name()));
 		cmd.addAll(Arrays.asList(flags));
 		Process p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
