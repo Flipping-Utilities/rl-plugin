@@ -3569,12 +3569,7 @@ public final class V2Runtime implements AutoCloseable
 			AccountRuntime a = accounts.get(hash);
 			if (a != null)
 			{
-				takeFileAtLogin(a, displayName);
-				startPlaying(a, loginAt);
-				if (a.fileAtLogin != null)
-				{
-					catchUpUnsettled();
-				}
+				playAtLogin(a, displayName, loginAt);
 			}
 			loginSeen(hash, displayName, at, Login.NOW);
 			return a == null ? null : a.v1Name;
@@ -3590,6 +3585,17 @@ public final class V2Runtime implements AutoCloseable
 			}
 		});
 		changed();
+	}
+
+	/** The player's offers are recorded in this account from now on, after a 1.x file this login brings in. */
+	private void playAtLogin(AccountRuntime a, String displayName, long loginAt)
+	{
+		takeFileAtLogin(a, displayName);
+		startPlaying(a, loginAt);
+		if (a.fileAtLogin != null)
+		{
+			catchUpUnsettled();
+		}
 	}
 
 	/** {@link AccountRuntime#fileAtLogin}: one that waits for a login under its name. (One that is being read now takes the usual way.) */
@@ -3630,7 +3636,8 @@ public final class V2Runtime implements AutoCloseable
 		}
 		AccountRuntime known = accounts.get(hash);
 		String under = displayName == null ? null : waiting.get(displayName.toLowerCase(java.util.Locale.ROOT));
-		String file = under == null || known != null && under.equals(known.fileAtLogin) ? null
+		// (an account that is being made anew gets it once that is over: playAtLogin, or this again in a minute)
+		String file = under == null || converting.contains(hash) || known != null && under.equals(known.fileAtLogin) ? null
 			: waiting.remove(displayName.toLowerCase(java.util.Locale.ROOT));
 		if (file != null)
 		{
@@ -6090,7 +6097,7 @@ public final class V2Runtime implements AutoCloseable
 			pullAgain(a);
 			if (r.hash.equals(loggedIn))
 			{
-				startPlaying(a, options.now());
+				playAtLogin(a, loggedInName, options.now());
 			}
 		});
 		log.info("rebuilt {} as {}: {} lines and {} lines of choices carried over, {} choices without effect now", r.hash, mode.wire(), facts,

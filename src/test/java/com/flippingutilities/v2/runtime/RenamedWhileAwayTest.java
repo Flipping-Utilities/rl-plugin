@@ -220,6 +220,29 @@ public class RenamedWhileAwayTest extends MultiClientFixture
 		assertEquals(3, units(w));
 	}
 
+	/**
+	 * The same login comes in this client while the account is rebuilt, and shows an order that is open in both: the file goes in front of
+	 * the offers that waited for the rebuild, too.
+	 */
+	@Test
+	public void thePlayerLogsInHereDuringARebuild() throws Exception
+	{
+		Client w = withAnOrderUnder("Renamed Five", 605);
+		CompletableFuture<Void> gate = new CompletableFuture<>();
+		w.rt.holdMigrationForTest(gate);
+		CompletableFuture<Boolean> rebuilt = w.rt.rebuild(A, MigrationMode.RECALC, null, null);
+		w.rt.read(() -> null).join();
+		w.rt.onLogin(A, "Renamed Five", now.get());
+		shown(w);
+		gate.complete(null);
+		assertTrue(rebuilt.join());
+		w.rt.tickNow().join();
+		settle();
+		w.rt.onLogout(A);
+		settle();
+		assertEquals(5, units(w));
+	}
+
 	static MigrationStatus queuedOrWaiting(V2Runtime r, String file)
 	{
 		MigrationStatus s = r.statuses().get(file);
