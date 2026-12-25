@@ -55,7 +55,7 @@ final class StillHeld
 			else if (r instanceof FillRecord)
 			{
 				FillRecord f = (FillRecord) r;
-				if (f.getSeq() == 0 && f.isBuy() && f.getAtMin() < cutover)
+				if (f.getSeq() == 0 && f.isBuy() && f.getAtMax() < cutover)
 				{
 					bought.put(f.getTradeId(), f);
 				}

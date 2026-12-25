@@ -766,7 +766,8 @@ public final class MigrationBuild implements V1Converter.Extra
 		for (Fill f : fills.values())
 		{
 			TradeRecord t = trades.get(f.tradeId);
-			if (!f.buy || f.claimed != claimed || t == null || t.isExcluded() || t.isDeleted() || f.atMin >= cutover
+			if (!f.buy || f.claimed != claimed || t == null || t.isExcluded() || t.isDeleted()
+				|| f.atMax >= cutover // (one that was only placed before it: no unit had come yet, or its first fill has what had)
 				|| then.get(f.tradeId) == Then.NOT_YET && !f.claimed) // (2.0 has had that open since it came)
 			{
 				continue;
