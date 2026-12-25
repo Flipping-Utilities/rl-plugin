@@ -485,7 +485,7 @@ public final class V1Sync
 		data.setLastModifiedAt(Instant.ofEpochMilli(stamp));
 		new TradePersister(gson, gameRoot).writeToFile(baseName(), data);
 		fromFile.clear();
-		recordFile(v1, file, null);
+		recordFile(v1, Seen.of(file));
 		addBase(v1, stamp, ends, next);
 		saveCursor(next);
 		v1.remove(REMIRROR);
@@ -594,7 +594,7 @@ public final class V1Sync
 			fromFile.clear();
 		}
 		Filepath file = gameRoot.joinSegment(fileName());
-		recordFile(v1, file, new Seen(file.size(), file.getLastModifiedTime().toMillis(), sha));
+		recordFile(v1, new Seen(file.size(), file.getLastModifiedTime().toMillis(), sha));
 		v1.remove(SHRANK_AT);
 		v1.remove(KEPT);
 		v1.remove(IMPORTED);
@@ -1320,6 +1320,11 @@ public final class V1Sync
 			this.mtime = mtime;
 			this.sha256 = sha256;
 		}
+
+		static Seen of(Filepath file) throws IOException
+		{
+			return new Seen(file.size(), file.getLastModifiedTime().toMillis(), V1Converter.sha256(file));
+		}
 	}
 
 	/**
@@ -1455,6 +1460,10 @@ public final class V1Sync
 		report.file = file.getFileName();
 		report.fileBytes = file.size();
 		long mtime = file.getLastModifiedTime().toMillis();
+		if (seen == null)
+		{
+			seen = Seen.of(file); // (before it is read: 1.x can save it again meanwhile)
+		}
 
 		Map<String, Known> known = new HashMap<>();
 		Map<YearMonth, Long> held = mirrored == null ? Collections.emptyMap() : mirrored;
@@ -1570,11 +1579,11 @@ public final class V1Sync
 			});
 			report.fileVersion = s.version;
 			stamp[0] = s.lastModifiedAt;
-			// (one of another name the account had is what 1.x goes on in, when it looked later than in any other)
-			if (latest || !linked && Math.max(newest(slotNewest), V1LastOffers.newest(s.lastOffers)) >= Math.max(lastLook(),
-				V1LastOffers.newest(store.state().v1())))
+			String of = linked ? "" : file.getFileName();
+			if ((latest || !linked) && V1LastOffers.isNewest(store.state().v1(), of, Math.max(newest(slotNewest), V1LastOffers.newest(s.lastOffers)),
+				lastLook()))
 			{
-				V1LastOffers.keep(store.state().v1(), s.lastOffers, fileIds::contains);
+				V1LastOffers.keep(store.state().v1(), of, s.lastOffers, fileIds::contains);
 			}
 		}
 		store.state().v1().addProperty(LAST_LOOK, Math.max(lastLook(), newest(slotNewest)));
@@ -1910,7 +1919,7 @@ public final class V1Sync
 		if (linked)
 		{
 			JsonObject v1 = store.state().v1();
-			recordFile(v1, file, seen);
+			recordFile(v1, seen);
 			v1.addProperty("importedAt", store.options().now());
 			store.state().section("migration").add("lastReimport", report.toJson());
 		}
@@ -1918,9 +1927,9 @@ public final class V1Sync
 		{
 			JsonObject imports = store.state().section(AccountState.IMPORTS);
 			JsonObject one = report.toJson();
-			one.addProperty("size", report.fileBytes);
-			one.addProperty("mtime", mtime);
-			one.addProperty("sha256", V1Converter.sha256(file));
+			one.addProperty("size", seen.size);
+			one.addProperty("mtime", seen.mtime);
+			one.addProperty("sha256", seen.sha256);
 			one.addProperty("at", store.options().now());
 			one.add(MARKS, marks);
 			imports.add(file.getFileName(), one);
@@ -2361,13 +2370,8 @@ public final class V1Sync
 		}
 	}
 
-	/** @param seen the file as already hashed, or null to look at it now */
-	private void recordFile(JsonObject v1, Filepath file, Seen seen) throws IOException
+	private void recordFile(JsonObject v1, Seen seen)
 	{
-		if (seen == null)
-		{
-			seen = new Seen(file.size(), file.getLastModifiedTime().toMillis(), V1Converter.sha256(file));
-		}
 		v1.addProperty("size", seen.size);
 		v1.addProperty("mtime", seen.mtime);
 		v1.addProperty("sha256", seen.sha256);

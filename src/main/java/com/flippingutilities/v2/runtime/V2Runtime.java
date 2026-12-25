@@ -264,6 +264,8 @@ public final class V2Runtime implements AutoCloseable
 	private final java.util.Set<String> leftUnfinished = ConcurrentHashMap.newKeySet();
 	/** Files attached to an open account this session (a copy 1.x saved under another name): not upgraded again. */
 	private final java.util.Set<String> attached = ConcurrentHashMap.newKeySet();
+	/** Files that a login said whose they are, but that couldn't be read then; with the account. */
+	private final Map<String, String> broughtIn = new ConcurrentHashMap<>();
 	private final AtomicLong version = new AtomicLong();
 	private final CompletableFuture<Void> ready = new CompletableFuture<>();
 	private final List<Consumer<V2Runtime>> listeners = new java.util.concurrent.CopyOnWriteArrayList<>();
@@ -3127,7 +3129,8 @@ public final class V2Runtime implements AutoCloseable
 			{
 				continue;
 			}
-			AccountRuntime owner = c.getAccountId() == null ? null : accounts.get(c.getAccountId());
+			String whose = c.getAccountId() == null ? broughtIn.get(file) : c.getAccountId();
+			AccountRuntime owner = whose == null ? null : accounts.get(whose);
 			if (owner != null && owner.v1.fileName() != null && !converting.contains(owner.hash))
 			{
 				MigrationStatus st = statuses.get(file);
@@ -3238,6 +3241,7 @@ public final class V2Runtime implements AutoCloseable
 		catch (IOException e)
 		{
 			log.debug("{} can't be read now (1.x may be saving it): looked at again in a minute", file, e);
+			broughtIn.put(file, a.hash);
 		}
 	}
 
@@ -5223,8 +5227,9 @@ public final class V2Runtime implements AutoCloseable
 				freeze(a);
 			}
 			statuses.remove(file);
-			attached.add(attachKey(file));
+			broughtIn.remove(file);
 			done = true;
+			openOrdersChanged(a); // (a player that logged in before the file was found records already)
 			oneXSaved(a, r);
 			log.info("account {}: imported {} (1.x saved it under another name): {}", a.hash, file, r);
 		}
@@ -5236,6 +5241,7 @@ public final class V2Runtime implements AutoCloseable
 			{
 				attached.remove(key);
 			}
+			broughtIn.put(file, a.hash);
 			statuses.remove(file);
 		}
 		publishUpgraded(a);
@@ -5597,6 +5603,7 @@ public final class V2Runtime implements AutoCloseable
 		com.google.gson.JsonElement remirror;
 		/** What 1.x saw in the GE slots last ({@link V1LastOffers}): the file read again can be an older copy. */
 		com.google.gson.JsonElement lastOffers;
+		com.google.gson.JsonElement lastOffersOf;
 		final List<StoredRecord> facts = new ArrayList<>();
 		final List<StoredRecord> choices = new ArrayList<>();
 		/** The file the account takes over ({@link #claim}), or null. */
@@ -5795,6 +5802,7 @@ public final class V2Runtime implements AutoCloseable
 				r.kept = v1.get(V1Sync.KEPT);
 				r.remirror = v1.get(V1Sync.REMIRROR);
 				r.lastOffers = v1.get(V1LastOffers.KEY);
+				r.lastOffersOf = v1.get(V1LastOffers.OF);
 				a.store.loadAll(e ->
 				{
 					LedgerRecord rec = e.getRecord();
@@ -6441,6 +6449,10 @@ public final class V2Runtime implements AutoCloseable
 		else if (r.claims == null)
 		{
 			a.store.state().v1().remove(V1LastOffers.KEY);
+		}
+		if (r.lastOffersOf != null)
+		{
+			a.store.state().v1().add(V1LastOffers.OF, r.lastOffersOf);
 		}
 		if (r.orderIds != null)
 		{
