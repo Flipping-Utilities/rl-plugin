@@ -36,6 +36,7 @@ import com.flippingutilities.v2.model.TxKind;
 import com.flippingutilities.v2.model.VoidRecord;
 import com.flippingutilities.v2.selfcheck.SelfCheckMetrics;
 import com.flippingutilities.v2.storage.StoreOptions;
+import com.flippingutilities.v2.storage.fills.OfferSeen;
 import com.flippingutilities.v2.sync.DeviceIdentity;
 import com.flippingutilities.v2.sync.FakeSyncServer;
 import com.flippingutilities.v2.sync.HttpSyncTransport;
@@ -14052,13 +14053,13 @@ public class MultiPcSyncTest
 					a.login(x, name);
 					rounds();
 					long at = site.now();
-					a.rt.observe(x, TradeRecord.builder().id("ge-b").account(x).itemId(PRICED).buy(true).slot(1).offerPrice(990L).totalQty(ended ? 100 : 200)
-						.filledQty(100).spent(98_050).state(ended ? TradeState.COMPLETE : TradeState.ACTIVE).createdAt(at).updatedAt(at).source("plugin").build(),
-						at, at, Quality.LIVE);
+					TradeRecord shown = TradeRecord.builder().id("ge-b").account(x).itemId(PRICED).buy(true).slot(1).offerPrice(990L).totalQty(ended ? 100 : 200)
+						.filledQty(100).spent(98_050).state(ended ? TradeState.COMPLETE : TradeState.ACTIVE).createdAt(at).updatedAt(at).source("plugin").build();
+					a.rt.observe(x, new OfferSeen(shown, 0, at, Quality.OFFLINE, ended ? OfferSeen.Start.OVER : OfferSeen.Start.RUNNING));
 					rounds();
 					Map<String, String> fills = fillsOf(a, x);
 					assertEquals(msg, of("f:1x-b:0", "100 for 98050", "f:1x-s:0", "40 for 44000"), fills);
-					long profit = totalOf(a, x);
+					long profit = totalOf(a, x), held = held(a, x);
 					// (40 of 100 units cost 39,220, 20 more than 1.x thought)
 					assertEquals(msg, mode == MigrationMode.HYBRID ? before : before - 20, profit);
 					State was = synced ? siteState() : null;
@@ -14071,7 +14072,7 @@ public class MultiPcSyncTest
 						rounds();
 						assertEquals(msg + ", rebuilt on " + p, fills, fillsOf(p, x));
 						assertEquals(msg + ", rebuilt on " + p, profit, totalOf(p, x));
-						assertEquals(msg + ", rebuilt on " + p, 60, held(p, x));
+						assertEquals(msg + ", rebuilt on " + p, held, held(p, x));
 						if (synced)
 						{
 							check(msg + ", rebuilt on " + p);

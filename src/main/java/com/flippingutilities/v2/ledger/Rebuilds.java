@@ -306,7 +306,8 @@ final class Rebuilds
 			{
 				if (!(r instanceof TradeRecord) || s.getArrivedAt() >= state.hotStart)
 				{
-					state.hot.restoreChoice(r, s.getArrivedAt());
+					// (1.x's orders don't repeat the account, and the slots are asked for by it: EngineLoader.openAccount)
+					state.hot.restoreChoice(LedgerEngine.withAccount(s, a).getRecord(), s.getArrivedAt());
 				}
 				for (int i : s.getItems())
 				{
