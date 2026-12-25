@@ -3680,7 +3680,8 @@ public final class V2Runtime implements AutoCloseable
 		{
 			file = name == null || !primary || closed ? null : savedSince(a, displayName + ".json");
 		}
-		if (file == null || a.v1.fileName() == null || a.player != null
+		// (one it gave back stays for the account it is of)
+		if (file == null || a.v1.fileName() == null || a.player != null || GivenBack.has(a.store.state(), file)
 			|| converting.contains(a.hash) || suspended.containsKey(a.hash) || a.store.isReadOnly() || !a.store.holdsLease())
 		{
 			return;
