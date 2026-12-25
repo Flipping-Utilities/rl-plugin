@@ -61,6 +61,18 @@ public final class V1Converter
 		{
 		}
 
+		/** An order of the file as an earlier conversion read it, when it went on since; null: as the file has it. */
+		default TradeRecord tradeThen(String id)
+		{
+			return null;
+		}
+
+		/** The fill that belongs to {@link #tradeThen}, null when nothing had filled. */
+		default FillRecord fillThen(String id)
+		{
+			return null;
+		}
+
 		/** Called after the facts and the account record, before the build is finished. */
 		void emit(JournalBuilder builder, ConversionReport report, AccountRecord account) throws IOException;
 
@@ -238,6 +250,11 @@ public final class V1Converter
 			boolean isStuck = stuck.get(i);
 			TradeRecord t = V1Mapping.trade(o, id, o.itemId, isStuck, dupOf[i]);
 			FillRecord f = V1Mapping.fill(o, id, o.itemId, 0);
+			if (extra != null && extra.tradeThen(id) != null)
+			{
+				t = extra.tradeThen(id);
+				f = extra.fillThen(id);
+			}
 			// arrival never after the conversion: one offer dated in the future (a wrong PC clock once) would open a
 			// future month above every live append (review M1). The record keeps its own times.
 			if (t.getUpdatedAt() > now)

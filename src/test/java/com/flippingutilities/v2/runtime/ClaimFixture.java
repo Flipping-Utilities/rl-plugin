@@ -35,6 +35,10 @@ abstract class ClaimFixture extends MultiClientFixture
 		JsonObject o = new JsonParser().parse(new String(Files.readAllBytes(f), StandardCharsets.UTF_8)).getAsJsonObject();
 		o.remove("accountId");
 		Files.write(f, o.toString().getBytes(StandardCharsets.UTF_8));
+		// it gives each offer an id, also those of files from before it did
+		V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+		x.login(old);
+		x.logout();
 		v1MayChange(f);
 		return f;
 	}

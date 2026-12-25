@@ -119,8 +119,8 @@ from rev 0, as a repair does (`held`), and until it has all of it nothing of it 
   order that went on: this PC numbered its next fill as if the ones the site has weren't there. The site's fills stand, this PC's
   under those numbers are dropped, and what it saw beyond them becomes one more fill (`LedgerSync.overtaken`: 100 before the backup,
   300 on the site since, 1,000 seen here: a fill of 600). The same holds for two PCs that recorded one order without
-  knowing of each other's fills, when it has one id on both. And for an order 1.x saved more of after the upgrade, once its account
-  is rebuilt: the file has as one fill what the site has as two. `firstParts` keeps how many units its first fill had when it was
+  knowing of each other's fills, when it has one id on both. And for an order 1.x saved more of after the upgrade, when an
+  earlier build of 2.0 rebuilt its account: that made one fill of what the site has as two. `firstParts` keeps how many units its first fill had when it was
   sent; when the site's fill with those units comes, the site's fills stand.
 - **A failure keeps what was pulled**: `held` moves with every page, so a long history over a bad line, or into the site's rate
   limit, goes on where it stopped, after the usual backoff. The account asks for its next round itself.
@@ -509,7 +509,13 @@ goes up before it):
 - This PC's account record is dropped when the site has one. The site's freeze cutover stands; a later one would
   freeze the other PC's 2.0 results.
 - This PC's 1.x results sold at or after the site's cutover, or all of them if the site has no cutover, are dropped:
-  2.0 matches those sales from the fills.
+  2.0 matches those sales from the fills. Not when the site's cutover is this PC's own: then a rebuild made them again, just as the
+  site has them, and the pull skipped the site's copies. Old stock is closed at that very moment, so its closings were dropped here:
+  this PC had more units than the site, used them for later sales, and the site refused those (`OVER_ALLOCATED`).
+- This PC's 1.x flips and recipes are dropped when the site counts the past from zero. The old stock such an upgrade closed says so
+  (`pv: fresh@1`, not `legacy@1`). That the site has no result of 1.x doesn't: the first PC's file may just have no sale.
+- The other way round, this PC started at zero while sync was off, and the site has the same upgrade in another way: this PC's
+  closings are dropped. They hold units that are in results or open on the site.
 - A 1.x result whose id the site has (the same sale, from the shared part of both files) is dropped: the site's counts.
 - A 1.x result on units the site's live results already use (both files sold the same stock after they diverged, or
   the other PC's 2.0 sold units this file's 1.x sold: carried-in stock) is moved onto units of the same buys that
@@ -517,8 +523,31 @@ goes up before it):
   sold more of those buys than they hold), it is kept as a numbers-only result on no lot (`merge.legacyNumbersOnly`),
   as 1.x does with a sale it can't match.
 
+**The way the past counts is the site's.** The account says so from then on (`V2Runtime.countsLike`), also when its upgrade here chose
+another. When the site has nothing of 1.x that tells, the choice stored here stays (`V2Runtime.modeOf`). A rebuild in another way would come undone at the next pull, so the window offers none for an account the site has
+(`MigrationStatus.onSite`). Changing it on the site too isn't built.
+
+**What 1.x did after the upgrade is 2.0's to count** (`V1Baseline.compute(data, until, then)`). The file goes on: a 1.x client can
+trade on the same profile, and 2.0 writes its own trades into the file when asked. Its trades come in as facts, and a rebuild makes
+1.x's results only of what was there at the original cutover. It made them of every sale once: those counted twice, as the site and
+the engine match a sale after the cutover themselves.
+
+- 1.x keeps only an order's last snapshot. An order that was running at the upgrade and went on is therefore taken as the upgrade read
+  it, from the journal (`V2Runtime.noteThen`), and keeps 1.x's result and closing of those units. Its later parts are carried over
+  like all else 2.0 recorded since. A folder an older build calculated again has the order as one: it counts as one from after the upgrade.
+- A recipe made in 1.x after the upgrade isn't a recipe in 2.0, as before the rebuild: its purchases and sales count by themselves.
+  Only "The 2.0 way" reads all of the file's recipes, whenever they were made.
+
+**Offers without an id** (files from before 1.x had them) get one made from what they hold, for the trade (`V1Mapping.tradeId`) and for
+1.x's results of it (`V1Sync.nameTheNameless`, in `V1Baseline.load`). They got a random one at every load before, and so did their
+results: each rebuild, and each PC that upgraded the file, added them to the site once more. A 1.x client does the same and saves it.
+When 2.0 reads such a file again it knows the offers by what they hold (`V1Mapping.madeId`) and remembers 1.x's ids as `aliases`.
+
 So nothing is lost and nothing counts twice. The cost is that a moved result's cost basis is 1.x's FIFO guess, as for
 any 1.x result.
+
+Known limit: a second PC that upgraded "The 2.0 way" has no 1.x results. A sale that only its 1.x file has, from before the site's
+cutover, then counts nowhere when the site keeps 1.x's figures: it is frozen, and nobody made a result of it.
 
 The reconcile only knows what the site has at that pull. When the other PC's first upload was cut short (RuneLite
 closed, offline) and resumes after this one reconciled, its pushes are answered by the refusal rules above: a 1.x result
@@ -610,7 +639,8 @@ Checked against prices.osrs.cloud `origin/main` (2026-12-22): v2-only clients ne
   An account with a new folder: `restored*`, `deleted*`, `rebuiltWithSyncOn`, `choicesStayAfterARebuild`, `anOrderInPartsStaysAfterARebuild`,
   `anOrder1xFilledFurtherCountsOnce`, `onlyOnePcMakesTheHistoryAgain`,
   `aRecipeOf1xTakenApartStaysApart`, `deletedOnTwoPcsAndRebuilt`, `crashBetweenTheRestoreAndThePull`,
-  `aSwapTriedAgainOrUndoneIsPulledAgain`, `aFileIsGivenBack`, `aFileIsGivenBackAndTakenOnAnotherPc`, `theSiteCannotMoveTradesYet`,
+  `keptResultsStayAfterARebuild`, `twoPcsCountOnePastInTwoWays`, `oneXGaveTheOffersIdsAfterTheUpgrade`, `aSwapTriedAgainOrUndoneIsPulledAgain`,
+  `aFileIsGivenBack`, `aFileIsGivenBackAndTakenOnAnotherPc`, `theSiteCannotMoveTradesYet`, `theOwnFileCountsAsBeforeOnceTheOtherIsGivenBack`,
   `whateverFailsWhenAFileIsGivenBack`, `aMoveOfUnitsOfAFileThatIsGivenBack`,
   `aDeletedAccountStaysDeleted`, `aDeletedAccountFrom1xStaysDeleted`, `deletedWhileItsLinesArrive`,
   `aBackupFromBeforeItsLinesWentUp`, `aLargeHistoryIsPulledAgain` (prints time, requests, memory), and in `SyncV2EngineTest` the

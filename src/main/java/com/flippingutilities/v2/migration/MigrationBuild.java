@@ -54,6 +54,8 @@ import lombok.extern.slf4j.Slf4j;
 public final class MigrationBuild implements V1Converter.Extra
 {
 	public static final String WHY_OLDER = "older-than-2.0";
+	/** What made the old stock's records of an upgrade that starts at zero: another PC knows the choice by it. */
+	public static final String STARTS_AT_ZERO = "fresh@1";
 
 	/** What the user carries into 2.0 for one item. */
 	public static final class CarryIn
@@ -181,6 +183,7 @@ public final class MigrationBuild implements V1Converter.Extra
 	private final List<LedgerRecord> emitted = new ArrayList<>();
 	private final Summary summary = new Summary();
 	private String account;
+	private Map<String, Then> then = Collections.emptyMap();
 	private java.util.function.LongConsumer progress;
 	private long tradesSeen;
 
@@ -190,6 +193,34 @@ public final class MigrationBuild implements V1Converter.Extra
 		this.progress = progress;
 	}
 
+	/** An order of the file that went on after the upgrade, as the upgrade read it: 1.x keeps only its last snapshot. */
+	@lombok.Value
+	public static class Then
+	{
+		TradeRecord trade;
+		/** Null when nothing had filled. */
+		FillRecord fill;
+	}
+
+	/** @param then by offer id; what came after it is carried over by the rebuild, like all 2.0 recorded since */
+	void setThen(Map<String, Then> then)
+	{
+		this.then = then;
+	}
+
+	@Override
+	public TradeRecord tradeThen(String id)
+	{
+		return then.containsKey(id) ? then.get(id).getTrade() : null;
+	}
+
+	@Override
+	public FillRecord fillThen(String id)
+	{
+		return then.get(id).getFill();
+	}
+
+	/** @param baseline the file's numbers at the cutover; recalculated, all of them */
 	public MigrationBuild(MigrationMode mode, V1Baseline.Result baseline, long cutover, Map<Integer, CarryIn> carryIn)
 	{
 		this.mode = mode;
@@ -655,7 +686,7 @@ public final class MigrationBuild implements V1Converter.Extra
 				}
 				TransactionRecord.TransactionRecordBuilder x = TransactionRecord.builder()
 					.id(id("lc", e.getKey() + "|" + part)).account(account).type(TxKind.WRITEOFF).method(Method.LEGACY)
-					.provenance("legacy@1").writeoffMode(WriteoffMode.CLOSE).reason(WHY_OLDER).cost(cost).proceeds(0L)
+					.provenance(mode == MigrationMode.FRESH ? STARTS_AT_ZERO : "legacy@1").writeoffMode(WriteoffMode.CLOSE).reason(WHY_OLDER).cost(cost).proceeds(0L)
 					.profit(0L).openedAt(Math.min(c[2], cutover)).closedAt(cutover).createdAt(cutover);
 				for (Leg l : chunk)
 				{
