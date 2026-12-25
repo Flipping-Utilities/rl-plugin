@@ -98,11 +98,15 @@ final class CloudAccount implements CloudSource
 		b.sync(syncState(s));
 		if (s != null)
 		{
-			List<String> others = s.getAccounts().entrySet().stream()
-				.filter(e -> e.getValue() == SyncV2Status.AccountState.OTHER_USER).map(e -> accountNames.apply(e.getKey())).sorted()
-				.collect(Collectors.toList());
-			b.syncedAt(s.getSyncedAt()).nextAt(s.getNextAttemptAt()).othersAccounts(others);
+			b.syncedAt(s.getSyncedAt()).nextAt(s.getNextAttemptAt()).othersAccounts(accounts(s, SyncV2Status.AccountState.OTHER_USER))
+				.removedAccounts(accounts(s, SyncV2Status.AccountState.REMOVED)).vanishedAccounts(accounts(s, SyncV2Status.AccountState.VANISHED));
 		}
+	}
+
+	private List<String> accounts(SyncV2Status s, SyncV2Status.AccountState in)
+	{
+		return s.getAccounts().entrySet().stream().filter(e -> e.getValue() == in).map(e -> accountNames.apply(e.getKey())).sorted()
+			.collect(Collectors.toList());
 	}
 
 	private CloudSnapshot.Sync syncState(SyncV2Status s)

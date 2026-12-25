@@ -315,7 +315,7 @@ public class MultiPcSyncTest
 	/** Months of rounds, a login on both, and a restart: nothing is sent or written again. */
 	private void stops(Pc... of) throws Exception
 	{
-		int sent = Arrays.stream(of).mapToInt(p -> p.net.accountRecords.get()).sum();
+		int sent = Arrays.stream(of).mapToInt(Pc::recordsTaken).sum();
 		for (int i = 0; i < 5; i++)
 		{
 			site.advance(24 * 3_600_000L);
@@ -325,7 +325,7 @@ public class MultiPcSyncTest
 			}
 			settle();
 		}
-		assertEquals("no account record is sent again", sent, Arrays.stream(of).mapToInt(p -> p.net.accountRecords.get()).sum());
+		assertEquals("no account record is sent again", sent, Arrays.stream(of).mapToInt(Pc::recordsTaken).sum());
 	}
 
 	/** The account's names on the site. */
@@ -463,6 +463,587 @@ public class MultiPcSyncTest
 		}
 	}
 
+	/**
+	 * What this PC recorded while another one had the lease, and closed before that ran out: its results go up after the next login,
+	 * also when the engine saved its state in between.
+	 */
+	@Test
+	public void closedBeforeTheLeaseWasFree() throws Exception
+	{
+		String x = h("1331");
+		Pc a = pc("A");
+		Pc b = pc("B");
+		String name = a.seedFuzz(2_351, 30, x);
+		a.start();
+		a.awaitUpgraded(name);
+		settle();
+		b.start();
+		settle();
+		b.login(x, name);
+		b.flip(x, 4151, 1, 1_500, 1_560);
+		settle();
+		site.advance(LEASE_OVER_MS);
+		settle();
+		check("B writes");
+		b.net.offline = true; // that computer was switched off: it gave nothing back
+		b.stop();
+		a.login(x, name);
+		for (int i = 0; i < 3; i++)
+		{
+			a.flip(x, 4151, 1, 1_500, 1_560);
+			settle(a);
+		}
+		a.logout(x);
+		a.rt.tickNow().join(); // the engine's state is saved every few minutes
+		assertEquals(Collections.singleton(x), a.rt.engine().waitingForWriter());
+		a.stop();
+		site.advance(LEASE_OVER_MS);
+		a.restart();
+		settle(a);
+		site.advance(LEASE_OVER_MS);
+		settle(a);
+		check("closed and opened, without a login");
+	}
+
+	/**
+	 * An account the player removed on osrs.cloud, and allowed again hours or days later: nothing but its record is sent meanwhile, now and
+	 * then, and everything it has goes up once the site takes that.
+	 */
+	@Test
+	public void aRemovedAccountIsAllowedAgain() throws Exception
+	{
+		String suffix = folderSuffix;
+		for (String what : new String[]{"never sent", "sent before", "only pulled before"})
+		{
+			for (int hours : new int[]{1, 12, 60})
+			{
+				for (boolean restart : new boolean[]{false, true})
+				{
+					folderSuffix = String.valueOf(folderRun++);
+					String when = what + ", removed for " + hours + " h" + (restart ? ", then restarted" : "");
+					String x = h(NEW_FOLDER);
+					String kept = "7" + x;
+					Pc a = pc("A");
+					String name = null;
+					if (what.equals("only pulled before"))
+					{
+						Pc b = pc("B");
+						b.start();
+						b.login(x, "Gone " + x);
+						awaitTrue("opened", () -> b.rt.upgraded(x));
+						b.flip(x, 4151, 2, 1_500, 1_560);
+						settle();
+						site.advance(LEASE_OVER_MS);
+						settle();
+						b.logout(x);
+						settle();
+						b.stop();
+						name = "Gone " + x;
+					}
+					else
+					{
+						name = a.seedFuzz(2_350 + folderRun, 30, x);
+					}
+					if (what.equals("never sent"))
+					{
+						a.net.removed.add(x);
+					}
+					a.start();
+					a.login(x, name);
+					awaitTrue("opened", () -> a.rt.upgraded(x));
+					settle();
+					a.net.removed.add(x);
+					for (int i = 0; i < hours; i++)
+					{
+						if (i < 20)
+						{
+							a.flip(x, 4151, 1, 1_500, 1_560);
+						}
+						settle();
+						site.advance(3_600_000);
+						settle();
+					}
+					assertEquals(when, com.flippingutilities.v2.sync.SyncV2Status.AccountState.REMOVED, a.engine.status().getAccounts().get(x));
+					assertEquals(when, 0, a.engine.status().getRefusedForGood());
+					int tries = a.net.refusedRecords.get();
+					assertTrue(when + ": " + tries + " tries", tries >= 1 && tries <= 2 + hours / 24);
+					assertTrue(when + ": pushes refused " + a.net.refusedPushes, a.net.refusedPushes.get() <= tries + 2);
+					if (hours == 12)
+					{
+						a.logout(x);
+						a.login(kept, "Kept " + kept); // another one syncs on
+						awaitTrue("opened", () -> a.rt.upgraded(kept));
+						a.flip(kept, 561, 3, 200, 210);
+						settle();
+						assertTrue(when, siteState().accounts.contains(kept));
+						a.logout(kept);
+						a.login(x, name);
+						settle();
+					}
+					if (hours == 60)
+					{
+						a.stop();
+						a.restart(); // while it is removed still
+						a.login(x, name);
+						settle();
+						assertEquals(when, com.flippingutilities.v2.sync.SyncV2Status.AccountState.REMOVED, a.engine.status().getAccounts().get(x));
+						assertEquals("asked again at the start", tries + 1, a.net.refusedRecords.get());
+					}
+
+					a.net.removed.remove(x);
+					if (restart)
+					{
+						a.stop();
+						a.restart();
+						a.login(x, name);
+						settle();
+						site.advance(LEASE_OVER_MS);
+						settle();
+					}
+					for (int i = 0; i < (restart ? 0 : 25); i++)
+					{
+						site.advance(3_600_000);
+						settle();
+					}
+					assertEquals(when, com.flippingutilities.v2.sync.SyncV2Status.AccountState.WRITER, a.engine.status().getAccounts().get(x));
+					check(when);
+					assertEquals(when, 0, a.engine.status().getRefusedForGood());
+					a.flip(x, 4151, 1, 1_500, 1_560);
+					settle();
+					check(when + ", played on");
+					sameOnANewPc(when + ", a new PC", a, x);
+					startOver();
+				}
+			}
+		}
+		folderSuffix = suffix;
+	}
+
+	/**
+	 * Played and synced here, then deleted from the site's database by hand: no PC puts it back by itself, whatever happens to it here,
+	 * and the other accounts sync on.
+	 */
+	@Test
+	public void anAccountDeletedOnTheSiteByHand() throws Exception
+	{
+		Assume.assumeTrue("the test server can't delete", isFake());
+		Pc a = pc("A");
+		String gone = h("3175"), kept = h("3176");
+		String name = a.seedFuzz(375, 30, gone), other = a.seedFuzz(376, 30, kept);
+		a.start();
+		a.awaitUpgraded(name);
+		a.awaitUpgraded(other);
+		a.login(gone, name);
+		a.flip(gone, 561, 100, 120, 130);
+		settle();
+		Pc b = pc("B");
+		b.start();
+		settle();
+		check("both are there");
+		fake().delete(user, gone);
+		assertEquals(Set.of(kept), siteState().accounts);
+		for (int i = 0; i < 4; i++)
+		{
+			a.flip(gone, 561, 100, 120, 130);
+			settle();
+			site.advance(24 * 3_600_000L);
+		}
+		assertEquals("played on", Set.of(kept), siteState().accounts);
+		a.logout(gone);
+		a.login(gone, name + "2");
+		settle();
+		assertEquals("renamed", Set.of(kept), siteState().accounts);
+		a.stop();
+		a.restart();
+		settle();
+		site.advance(24 * 3_600_000L);
+		a.login(gone, name + "2");
+		a.flip(gone, 561, 100, 120, 130);
+		settle();
+		assertEquals("restarted", Set.of(kept), siteState().accounts);
+		a.logout(gone);
+		a.login(kept, other);
+		a.flip(kept, 561, 100, 120, 130);
+		String last = a.lastTrade;
+		settle();
+		assertTrue("the other one syncs on", siteState().fills.containsKey(last));
+		assertEquals(Set.of(kept), siteState().accounts);
+		assertEquals(com.flippingutilities.v2.sync.SyncV2Status.AccountState.VANISHED, a.engine.status().getAccounts().get(gone));
+		a.engine.sendAgain(gone);
+		settle();
+		site.advance(LEASE_OVER_MS);
+		settle();
+		assertEquals(Set.of(gone, kept), siteState().accounts);
+		refusals.clear(); // the first push after it was deleted
+		check("sent again");
+		sameOnANewPc("a new PC", a, gone);
+		// a rebuild, with its pull from the start, doesn't put it back either
+		fake().delete(user, gone);
+		a.logout(kept);
+		a.login(gone, name + "2");
+		a.flip(gone, 561, 100, 120, 130);
+		settle();
+		assertTrue(a.rt.rebuild(gone, MigrationMode.RECALC, null, null).join());
+		settle();
+		site.advance(24 * 3_600_000L);
+		settle();
+		assertEquals("rebuilt", Set.of(kept), siteState().accounts);
+		// the first this PC does after it was deleted is to send a new record of the account
+		for (String first : new String[]{"renamed", "rebuilt"})
+		{
+			a.engine.sendAgain(gone);
+			settle();
+			site.advance(LEASE_OVER_MS);
+			settle();
+			assertEquals(Set.of(gone, kept), siteState().accounts);
+			a.logout(gone);
+			settle();
+			fake().delete(user, gone);
+			if (first.equals("rebuilt"))
+			{
+				assertTrue(a.rt.rebuild(gone, MigrationMode.RECALC, null, null).join());
+			}
+			a.login(gone, name + "3");
+			settle();
+			a.flip(gone, 561, 100, 120, 130);
+			settle();
+			assertEquals("first " + first, Set.of(kept), siteState().accounts);
+		}
+	}
+
+	/** Pressed offline, or right before the client closes: it goes up at the next start. Also by a PC that has the account from the site only. */
+	@Test
+	public void sendAgainIsKeptOverARestart() throws Exception
+	{
+		Assume.assumeTrue("the test server can't delete", isFake());
+		int id = 3_180;
+		for (boolean pulled : new boolean[]{false, true})
+		{
+			for (boolean offline : new boolean[]{true, false})
+			{
+				String what = (pulled ? "from the site, " : "its own, ") + (offline ? "offline" : "closed at once");
+				String x = h(String.valueOf(id++));
+				Pc a = pc("A"), b = pc("B");
+				String name = a.seedFuzz(id, 20, x);
+				a.start();
+				b.start();
+				a.awaitUpgraded(name);
+				a.login(x, name);
+				a.flip(x, 561, 100, 120, 130);
+				settle();
+				a.logout(x);
+				settle();
+				site.advance(LEASE_OVER_MS);
+				settle();
+				Pc p = pulled ? b : a;
+				(pulled ? a : b).stop();
+				fake().delete(user, x);
+				p.login(x, name);
+				p.flip(x, 561, 100, 120, 130);
+				settle();
+				assertEquals(what, com.flippingutilities.v2.sync.SyncV2Status.AccountState.VANISHED, p.engine.status().getAccounts().get(x));
+				p.net.offline = offline;
+				p.engine.sendAgain(x);
+				if (offline)
+				{
+					p.tick();
+				}
+				p.stop();
+				p.net.offline = false;
+				p.restart();
+				settle();
+				assertEquals(what, Set.of(x), siteState().accounts);
+				site.advance(LEASE_OVER_MS);
+				settle();
+				if (!pulled)
+				{
+					refusals.clear();
+					check(what);
+				}
+				p.stop();
+				p.restart();
+				long pushed = p.engine.counters()[1];
+				settle();
+				assertEquals(what + ": not once more", pushed, p.engine.counters()[1]);
+				startOver();
+			}
+		}
+	}
+
+	/** A result of Alt in Main's journal, made while signed out, and Alt is gone on the site: it waits for Alt, and Main syncs on. */
+	@Test
+	public void anotherAccountsResultWaitsForThatAccount() throws Exception
+	{
+		int id = 3_500;
+		for (boolean deleted : new boolean[]{false, true})
+		{
+			if (deleted && !isFake())
+			{
+				continue; // the test server can't delete
+			}
+			String what = deleted ? "deleted by hand" : "removed";
+			linkedPcs(id += 10, true);
+			other.stop();
+			one.stop();
+			one.signedIn = false;
+			one.restart();
+			awaitTrue("opened", () -> one.rt.upgraded(main) && one.rt.upgraded(alt));
+			one.login(main, "Name " + main);
+			one.offer(main, WHIP, true, 5, 900);
+			String buy = one.lastTrade;
+			site.advance(10_000);
+			long before = site.now() - 1;
+			one.logout(main);
+			one.login(alt, "Name " + alt);
+			one.offer(alt, WHIP, false, 2, 1_000);
+			one.rt.engine().apply(main, moved(main, "f:" + buy + ":0", 2, alt, before), WHIP).join();
+			one.logout(alt);
+			one.stop();
+			if (deleted)
+			{
+				fake().delete(user, alt);
+			}
+			else
+			{
+				one.net.removed.add(alt);
+			}
+			one.signedIn = true;
+			one.restart();
+			one.login(main, "Name " + main);
+			int pushes = one.net.routes.getOrDefault("push", 0);
+			rounds(60, 20_000);
+			assertTrue(what + ": comes to rest", one.net.routes.getOrDefault("push", 0) - pushes < 10);
+			one.flip(main, 561, 10, 100, 110);
+			String last = one.lastTrade;
+			rounds(4, 20_000);
+			assertTrue(what + ": Main syncs on", siteState().fills.containsKey(last));
+			assertEquals(what, com.flippingutilities.v2.sync.SyncV2Status.AccountState.WRITER, one.engine.status().getAccounts().get(main));
+			assertEquals(what, "", siteResults(alt));
+			one.net.removed.remove(alt);
+			one.engine.sendAgain(alt);
+			rounds(6, 20_000);
+			assertEquals(what, "FLIP 160", siteResults(alt));
+			refusals.clear();
+			if (!deleted) // (what the other PC recorded of Alt only that one can send again)
+			{
+				linkedAgree(what);
+			}
+			startOver();
+		}
+	}
+
+	/**
+	 * Units moved to Alt, which is then removed on the site and deleted on this PC: nothing here hears when the site takes Alt again. Main's
+	 * line about it is tried once a day and at a start, and goes up once the site has Alt.
+	 */
+	@Test
+	public void theOtherAccountIsRemovedAndNotOnThisPc() throws Exception
+	{
+		linkedPcs(3_600, true);
+		one.login(main, "Name " + main);
+		one.offer(main, WHIP, true, 5, 900);
+		String buy = one.lastTrade;
+		site.advance(10_000);
+		long before = site.now() - 1;
+		one.logout(main);
+		one.login(alt, "Name " + alt);
+		one.offer(alt, WHIP, false, 2, 1_000);
+		one.logout(alt);
+		rounds(4, 20_000);
+		other.stop();
+		one.stop();
+		one.signedIn = false;
+		one.restart();
+		awaitTrue("opened", () -> one.rt.upgraded(main) && one.rt.upgraded(alt));
+		one.rt.engine().apply(main, moved(main, "f:" + buy + ":0", 2, alt, before), WHIP).join();
+		one.rt.deleteAccount(alt, false).join();
+		one.stop();
+		one.net.removed.add(alt);
+		other.net.removed.add(alt);
+		one.signedIn = true;
+		for (int start = 0; start < 2; start++)
+		{
+			one.restart();
+			one.login(main, "Name " + main);
+			int pushes = one.net.routes.getOrDefault("push", 0);
+			for (int i = 0; i < 240; i++)
+			{
+				one.tick();
+				one.rt.read(() -> null).join();
+				site.advance(5_000);
+			}
+			assertTrue("start " + start + ": " + (one.net.routes.getOrDefault("push", 0) - pushes) + " pushes in 20 minutes",
+				one.net.routes.getOrDefault("push", 0) - pushes < 10);
+			one.flip(main, 561, 10, 100, 110);
+			String last = one.lastTrade;
+			rounds(4, 20_000);
+			assertTrue("Main syncs on", siteState().fills.containsKey(last));
+			one.logout(main);
+			settle();
+			if (start == 0)
+			{
+				one.stop();
+			}
+		}
+		int pushes = one.net.routes.getOrDefault("push", 0);
+		rounds(100, 30 * 60_000);
+		assertTrue("once a day", one.net.routes.getOrDefault("push", 0) - pushes <= 4);
+		assertEquals("", siteResults(alt));
+		one.net.removed.remove(alt);
+		other.net.removed.remove(alt);
+		rounds(60, 30 * 60_000);
+		// the moved units are there, so the PC that has Alt makes the result of them
+		other.restart();
+		other.login(alt, "Name " + alt);
+		rounds(6, 20_000);
+		assertEquals("FLIP 160", siteResults(alt));
+	}
+
+	/** The only sale is deleted offline, and the account rebuilt: it has no result left that says so, yet the site has to hear of it without a login. */
+	@Test
+	public void theLastSaleIsDeletedOfflineAndTheAccountRebuilt() throws Exception
+	{
+		String suffix = folderSuffix;
+		for (boolean second : new boolean[]{false, true})
+		{
+			folderSuffix = String.valueOf(folderRun++);
+			String x = h(NEW_FOLDER);
+			Pc a = pc("A");
+			a.seedEmpty("Last", x);
+			a.start();
+			a.awaitUpgraded("Last");
+			a.login(x, "Last");
+			a.flip(x, 1333, 10, 9_000, 9_700);
+			String sold = a.lastTrade;
+			a.logout(x);
+			settle();
+			if (second)
+			{
+				pc("B").start();
+				settle();
+			}
+			site.advance(LEASE_OVER_MS);
+			settle();
+			check("sold");
+			assertEquals(1, siteState().live.size());
+			a.net.offline = true;
+			site.advance(60_000);
+			a.rt.engine().apply(x, decision(x, DecisionOp.DELETE_TRADE).tradeId(sold).build(), 1333).join();
+			assertTrue(a.rt.rebuild(x, MigrationMode.RECALC, null, null).join());
+			settle();
+			site.advance(LEASE_OVER_MS);
+			a.net.offline = false;
+			settle();
+			site.advance(LEASE_OVER_MS);
+			settle();
+			assertEquals(Collections.emptyMap(), siteState().liveJson);
+			check("deleted");
+			sameOnANewPc("a new PC", a, x);
+			assertEquals(Collections.emptySet(), a.rt.engine().waitingForWriter());
+			anotherUser();
+		}
+		folderSuffix = suffix;
+	}
+
+	/**
+	 * The site lost its data, which isn't a delete: everything goes up again. Also when the session that heard of it sent nothing, and for
+	 * an account that wasn't open then.
+	 */
+	@Test
+	public void theSiteLostItsData() throws Exception
+	{
+		Assume.assumeTrue("the test server can't forget", isFake());
+		String suffix = folderSuffix;
+		for (String how : new String[]{"at once", "the first session sends nothing", "one account isn't open"})
+		{
+			folderSuffix = String.valueOf(folderRun++);
+			String x = h(NEW_FOLDER), y = h("8" + NEW_FOLDER + folderSuffix);
+			Pc a = pc("A");
+			String name = a.seedFuzz(2_400 + folderRun, 25, x), other = a.seedFuzz(2_450 + folderRun, 25, y);
+			a.start();
+			a.awaitUpgraded(name);
+			a.awaitUpgraded(other);
+			a.login(x, name);
+			a.flip(x, 4151, 1, 1_500, 1_560);
+			settle();
+			check(how);
+			a.stop();
+			fake().forget(user);
+			a.net.failPushes = how.contains("sends nothing");
+			a.restart();
+			settle();
+			if (how.contains("sends nothing"))
+			{
+				assertEquals(Set.of(), siteState().accounts);
+				a.stop();
+				a.net.failPushes = false;
+				a.restart();
+				settle();
+			}
+			if (how.contains("isn't open"))
+			{
+				// as if it had been away (a rebuild, a restore) while the others were put back: it still says that the site has it
+				fake().delete(user, y);
+				a.rt.read(() -> a.rt.accountRuntime(y).store.state().section(LedgerSync.SECTION)).join().addProperty(LedgerSync.REGISTERED, true);
+				a.logout(x);
+				a.login(y, other);
+				a.flip(y, 4151, 1, 1_500, 1_560);
+				settle();
+				a.logout(y);
+				refusals.clear(); // the first push heard of it
+			}
+			a.login(x, name);
+			a.flip(x, 4151, 1, 1_500, 1_560);
+			for (int i = 0; i < 3; i++)
+			{
+				settle();
+				site.advance(3_600_000);
+			}
+			assertEquals(how, Set.of(x, y), siteState().accounts);
+			check(how + ", all of it is back");
+			startOver();
+		}
+		folderSuffix = suffix;
+	}
+
+	/** "Send again": nothing waits for the daily try, and of an account the site has already nothing counts twice. */
+	@Test
+	public void everythingIsSentAgain() throws Exception
+	{
+		String x = h("1341");
+		Pc a = pc("A");
+		String name = a.seedFuzz(2_352, 30, x);
+		a.net.removed.add(x);
+		a.start();
+		a.login(x, name);
+		awaitTrue("opened", () -> a.rt.upgraded(x));
+		a.flip(x, 4151, 2, 1_500, 1_560);
+		settle();
+		site.advance(3 * 3_600_000);
+		settle();
+		a.engine.sendAgain(x);
+		settle();
+		assertEquals("still removed", com.flippingutilities.v2.sync.SyncV2Status.AccountState.REMOVED, a.engine.status().getAccounts().get(x));
+		assertEquals(2, a.net.refusedRecords.get());
+		a.net.removed.remove(x);
+		settle();
+		assertEquals("the site isn't asked again before a day is over", 0, siteState().fills.size());
+		a.engine.sendAgain(x);
+		settle();
+		check("allowed again");
+		assertTrue(siteState().fills.size() > 20);
+		for (int i = 0; i < 2; i++)
+		{
+			a.flip(x, 4151, 2, 1_500, 1_560);
+			a.engine.sendAgain(x);
+			settle();
+			site.advance(LEASE_OVER_MS);
+			settle();
+			check("sent once more " + i);
+		}
+		sameOnANewPc("a new PC", a, x);
+	}
+
 	/** Its record doesn't bring an account back: not one the site removed, and not on a PC where it was deleted. */
 	@Test
 	public void aDeletedAccountStaysDeleted() throws Exception
@@ -491,7 +1072,7 @@ public class MultiPcSyncTest
 		}
 		assertEquals("only the other one is there", Collections.singleton(x), siteState().accounts);
 		int sent = b.net.accountRecords.get();
-		assertTrue(sent + " tries", sent <= 1 + LedgerSync.GIVE_UP_AFTER);
+		assertTrue(sent + " tries in 30 hours, one of them of the other account", sent <= 3);
 		stops(b);
 		// deleted on A, and played on here
 		a.rt.deleteAccount(x, false).join();
@@ -5324,6 +5905,12 @@ public class MultiPcSyncTest
 
 	final class Pc
 	{
+		/** Account records it sent, without those of an account the site refuses for being removed: that one is asked about daily. */
+		int recordsTaken()
+		{
+			return net.accountRecords.get() - net.refusedRecords.get();
+		}
+
 		final String name;
 		final Path root;
 		/** The plugin install id (osrscloud.special) and this PC's machine fingerprint. */
@@ -5908,6 +6495,9 @@ public class MultiPcSyncTest
 		volatile Runnable afterPush;
 		/** Accounts the user removed on the site: it refuses everything of them (its {@code removed} feature). */
 		final Set<String> removed = ConcurrentHashMap.newKeySet();
+		/** Account records the site refused because of that, and pushes with a line it refused. */
+		final java.util.concurrent.atomic.AtomicInteger refusedRecords = new java.util.concurrent.atomic.AtomicInteger();
+		final java.util.concurrent.atomic.AtomicInteger refusedPushes = new java.util.concurrent.atomic.AtomicInteger();
 		/** How many account records this PC sent. */
 		final java.util.concurrent.atomic.AtomicInteger accountRecords = new java.util.concurrent.atomic.AtomicInteger();
 		/** Accounts whose lease this PC asked for (not releases). */
@@ -5954,7 +6544,18 @@ public class MultiPcSyncTest
 			{
 				leaseAsks.add(accountId);
 			}
+			if (removed.contains(accountId))
+			{
+				throw new SyncException(404, "ACCOUNT_NOT_REGISTERED", "This account isn't on osrs.cloud", 0, true);
+			}
 			return inner.lease(game, accountId, deviceId, release, playing, idle);
+		}
+
+		/** The account the site judges a line by: the one it names, not that of the journal it is in. */
+		private String judged(SyncLedger.Outgoing o)
+		{
+			String of = LedgerSync.accountOf(o.getRecord());
+			return of == null ? o.getAccount() : of;
 		}
 
 		@Override
@@ -5988,11 +6589,20 @@ public class MultiPcSyncTest
 				first.run();
 			}
 			accountRecords.addAndGet((int) records.stream().filter(o -> o.getRecord() instanceof AccountRecord).count());
-			if (records.stream().anyMatch(o -> removed.contains(o.getAccount())))
+			if (records.stream().anyMatch(o -> removed.contains(judged(o))))
 			{
-				assertEquals("a removed account sends its record alone", 1, records.size());
-				return SyncWire.PushResponse.builder().results(Collections.singletonList(
-					SyncResult.rejected("acct", SyncWire.idOf(records.get(0).getRecord()), "ACCOUNT_REMOVED", null))).build();
+				refusedPushes.incrementAndGet();
+				List<SyncLedger.Outgoing> others = records.stream().filter(o -> !removed.contains(judged(o))).collect(java.util.stream.Collectors.toList());
+				SyncWire.PushResponse taken = others.isEmpty() ? SyncWire.PushResponse.builder().build() : inner.push(game, deviceId, since, seen, others);
+				List<SyncResult> results = new ArrayList<>();
+				for (SyncLedger.Outgoing o : records)
+				{
+					boolean gone = removed.contains(judged(o));
+					refusedRecords.addAndGet(gone && o.getRecord() instanceof AccountRecord ? 1 : 0);
+					results.add(gone ? SyncResult.rejected(o.getRecord().kind(), SyncWire.idOf(o.getRecord()), "ACCOUNT_REMOVED", null)
+						: taken.getResults().get(others.indexOf(o)));
+				}
+				return SyncWire.PushResponse.builder().results(results).sideVoids(taken.getSideVoids()).base(taken.getBase()).cursor(taken.getCursor()).build();
 			}
 			for (SyncLedger.Outgoing o : records)
 			{

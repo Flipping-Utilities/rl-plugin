@@ -208,6 +208,11 @@ public class OsrsCloudSessionTest
 		}
 
 		@Override
+		public void sendAgain(String account)
+		{
+		}
+
+		@Override
 		public void signingOut()
 		{
 			calls.add("signingOut, signed in: " + cloud.isLoggedIn());
