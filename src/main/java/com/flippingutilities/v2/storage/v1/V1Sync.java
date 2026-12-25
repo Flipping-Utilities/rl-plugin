@@ -146,6 +146,8 @@ public final class V1Sync
 	public static final String CONFIRMED_AT = "confirmedAt";
 	/** {@code migration} key: 2.0 noted the confirmation itself, there was nothing to ask (a new account, a merged history). */
 	public static final String CONFIRMED_BY_2 = "confirmedBy2";
+	/** In the claim of an account with a file of its own: a copy of the claimed one stands in ({@link V1Archive#standFor}). */
+	public static final String CLAIMED_COPY = "copy";
 	/** {@code v1} key: when a 1.x client saved a shorter copy over the file that was put back. */
 	public static final String SHRANK_AT = "shrankAt";
 
@@ -797,6 +799,11 @@ public final class V1Sync
 			}
 			return null;
 		}
+		JsonObject claim = store.state().claim();
+		if (claim != null && claim.has(CLAIMED_COPY))
+		{
+			return null; // the conversion read another file, which can have the same stamp: 1.x loaded both in one millisecond
+		}
 		// not written by 2.0 yet: the linked file is the one the conversion read
 		return v1.has(STAMP0) && v1.get(STAMP0).getAsLong() == stamp ? cursor() : null;
 	}
@@ -1313,6 +1320,11 @@ public final class V1Sync
 		return reimport(file, null, false, null);
 	}
 
+	private static long newest(long[] slots)
+	{
+		return Arrays.stream(slots).max().getAsLong();
+	}
+
 	/** When 1.x last saw an offer change, as far as its files that were imported say; 0: not known. */
 	public long lastLook()
 	{
@@ -1526,12 +1538,14 @@ public final class V1Sync
 			});
 			report.fileVersion = s.version;
 			stamp[0] = s.lastModifiedAt;
-			if (latest)
+			// (one of another name the account had is what 1.x goes on in, when it looked later than in any other)
+			if (latest || !linked && Math.max(newest(slotNewest), V1LastOffers.newest(s.lastOffers)) >= Math.max(lastLook(),
+				V1LastOffers.newest(store.state().v1())))
 			{
 				V1LastOffers.keep(store.state().v1(), s.lastOffers, fileIds::contains);
 			}
 		}
-		store.state().v1().addProperty(LAST_LOOK, Math.max(lastLook(), Arrays.stream(slotNewest).max().getAsLong()));
+		store.state().v1().addProperty(LAST_LOOK, Math.max(lastLook(), newest(slotNewest)));
 		if (linked)
 		{
 			named.forEach((id, trade) -> alias(store.state().v1(), id, trade));

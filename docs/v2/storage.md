@@ -34,6 +34,7 @@ every file access, Gson tree API only (no `new Gson()`).
     .1x/<hash>-<ms>.json.gz        a copy whose file was put back; <hash>-<ms>-since.json.gz: a file 1.x started meanwhile
     .1x/kept-<hash>-<ms>.json.gz   a copy of a file the account couldn't take over after all, when that file is gone; never read
     .1x/claimed-<hash>-<ms>.json.gz  a file under an old name as it was when the account took it over; never read, never deleted
+    .1x/own-<hash>-<ms>.json.gz    the account's own file as it was then: a rebuild reads both; never deleted
 ```
 
 `<ms>` is the clock's time, or the last such folder's of the account with one more `-n` when the clock was set back since: the names
@@ -233,7 +234,8 @@ exactly that last offer is recorded, whoever placed it, also when it is over and
 start of the offer that was last in the slot. So:
 
 - An offer placed there isn't in its history until something of it fills, nor one it found at a login until it changes. The upgrade
-  and each import keep those, from the file's `lastOffers`, in the link (`lastOffers`: item, side, size, filled, when). The first
+  and each import keep those, from the file's `lastOffers`, in the link (`lastOffers`: item, side, size, filled, when), also from a
+  file under another name of the account, when 1.x looked at the slots later there than in any other (`V1Sync.reimport`). The first
   look at a slot after a login is asked against them (`V1LastOffers.withStart`), when 1.x saw the offer after 2.0 last watched the
   account: if it can be that one further along, it was seen running, and with nothing filled then, any order that had fills by
   then is another one (rule 2). A look that waited for the other PCs' lines is judged by when the account was watched before
@@ -449,14 +451,14 @@ groups are decoded. Closing a month costs about 27 µs a line, most of it checki
   file is gone. `RenamedWhileAwayTest`.
 - **A file that was imported is the account's** (`ImportedFileTest`). `account.json` keeps its name, size and time (`imports`), as a claim
   does, and `V1Files.scan` answers for both: `linkedTo` while the file is as it was then, `takenBy` once 1.x saved it again. So it is
-  offered to nobody, and no other account can claim it. What 1.x adds comes in without a login. The note also has the file's last 20
-  finished orders and its open ones (`marks`, `V1Marks`): a file with none of those, and none of the account's trades, is somebody
-  else's who has the name now, and waits for a login like any other. So is one that says it is another account's. A rebuild keeps the
-  note. A restore of a backup from before the import keeps it without size and time: its trades come in once more, if the file is still
-  that one. A deleted account's files are left alone, and are its own again when it is brought back. When the note is lost
-  (`account.json` was read from its `.bak`), the file waits until the next login under its name, which brings nothing in twice.
-  Known limit: when somebody else has the name now and 1.x goes on in the old holder's file, that player's trades go into the account that
-  took it in, as with a claimed one.
+  offered to nobody, and no other account can claim it. What 1.x adds comes in within a minute, or at a login under its name. The note
+  also has the file's last 20 finished orders and its open ones (`marks`, `V1Marks`): a file with none of those, and none of the account's
+  trades, is somebody else's who has the name now, and waits for a login like any other. So is one that says it is another account's. A
+  rebuild keeps the note. A restore of a backup from before the import keeps it without size and time: its trades come in once more, if
+  the file is still that one. A deleted account's files are left alone, and are its own again when it is brought back. When the note is
+  lost (`account.json` was read from its `.bak`), the file waits until the next login under its name, which brings nothing in twice. Known
+  limit: when somebody else has the name now and 1.x goes on in the old holder's file, that player's trades go into the account that took
+  it in, as with a claimed one.
 
 ## Copies 2.0 removes
 

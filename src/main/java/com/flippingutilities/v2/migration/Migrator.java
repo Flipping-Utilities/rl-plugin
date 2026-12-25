@@ -95,13 +95,24 @@ public final class Migrator
 		com.flippingutilities.v2.live.SessionState liveSeed;
 		/** When the file's first offer was, epoch ms; 0 when it has none. */
 		long since;
-		/** The same numbers as they were at {@link #until}: without what 1.x, or 2.0 into its file, saved since. */
+		/** When its last one was, 0 when it has none. */
+		long until;
+		/** The same numbers as they were at {@link #upTo}: without what 1.x, or 2.0 into its file, saved since. */
 		V1Baseline.Result before;
 		/** The upgrade, or right after the file's last trade when that was earlier, epoch ms. */
-		long until;
+		long upTo;
 		/** The orders that went on since, as the upgrade read them, by offer id. */
 		Map<String, MigrationBuild.Then> then;
+		/** Orders 2.0 has the exact price of, and the file only an estimate, by offer id. */
+		Map<String, MigrationBuild.Then> exact;
+		/** The all-time profit of the file the account took over alone, when it has one of its own too; else null. */
+		Long claimedAllTime;
 	}
+
+	/** {@code migration} key: ids of orders from before the upgrade that 1.x only saved after it ({@link MigrationBuild.Then#NOT_YET}). */
+	public static final String CAME_LATER = "cameLater";
+	/** {@code migration} key: {@link MigrationStatus.Both}, {@code [1.x, 2.0]}. */
+	public static final String BOTH = "both";
 
 	public static final long DAY_MS = 86_400_000L;
 
@@ -117,26 +128,27 @@ public final class Migrator
 	/** {@link #baseline(ProfileStore, String, Gson)} of a v1 file, or of the compressed copy that stands in for it. */
 	public static Baseline baseline(ProfileStore profile, V1Source source, Gson gson) throws IOException
 	{
-		return baselineAt(profile, source, gson, Long.MAX_VALUE, Collections.emptyMap());
+		return baselineAt(profile, source, gson, Long.MAX_VALUE, Collections.emptyMap(), Collections.emptyMap());
 	}
 
 	/**
 	 * With what the file showed at an earlier upgrade too, for calculating the account again: 1.x can have gone on since, and 2.0
 	 * writes its own trades into the file when asked. 2.0 counts all of that itself.
 	 *
-	 * @param then the orders of the file that went on since, as they were
+	 * @param then  the orders of the file that went on since, as they were
+	 * @param exact {@link Baseline#exact}
 	 */
-	public static Baseline baselineAt(ProfileStore profile, V1Source source, Gson gson, long cutover, Map<String, MigrationBuild.Then> then)
-		throws IOException
+	public static Baseline baselineAt(ProfileStore profile, V1Source source, Gson gson, long cutover, Map<String, MigrationBuild.Then> then,
+		Map<String, MigrationBuild.Then> exact) throws IOException
 	{
 		String sha = source.sha256();
-		AccountData data = V1Baseline.load(source, gson);
+		AccountData data = V1Baseline.load(source, gson, then);
 		long now = profile.options().now();
 		V1Baseline.Result all = V1Baseline.compute(data);
-		long until = Math.min(cutover, V1Baseline.last(data) + 1);
+		long upTo = Math.min(cutover, V1Baseline.last(data) + 1);
 		return new Baseline(all, sha, now, V1Baseline.periodTotal(data, now - 90 * DAY_MS),
-			V1Baseline.periodTotal(data, now - 30 * DAY_MS), LiveSeed.of(data), V1Baseline.since(data),
-			until == cutover ? V1Baseline.compute(data, until, then) : all, until, then);
+			V1Baseline.periodTotal(data, now - 30 * DAY_MS), LiveSeed.of(data), V1Baseline.since(data), V1Baseline.until(data),
+			upTo == cutover || !then.isEmpty() ? V1Baseline.compute(data, upTo, then) : all, upTo, then, exact, V1Baseline.claimedAllTime(data));
 	}
 
 	/**
@@ -198,10 +210,10 @@ public final class Migrator
 		{
 			baseline = baseline(profile, source, gson);
 		}
-		if (baseline.getUntil() > cutover)
+		if (baseline.getUpTo() > cutover)
 		{
 			// (the clock was put back since)
-			baseline = baselineAt(profile, source, gson, cutover, baseline.getThen());
+			baseline = baselineAt(profile, source, gson, cutover, baseline.getThen(), baseline.getExact());
 		}
 		// what an earlier attempt left behind: an interrupted folder swap, or the journal of an upgrade that failed
 		// after its conversion (Retry must work: review recheck N3)
@@ -213,6 +225,7 @@ public final class Migrator
 		MigrationBuild build = new MigrationBuild(mode, mode == MigrationMode.RECALC ? baseline.getResult() : baseline.getBefore(),
 			cutover, carryIn);
 		build.setThen(baseline.getThen());
+		build.setExact(baseline.getExact());
 		build.setProgress(progress);
 		ConversionReport report = V1Converter.convert(profile, source, hash, displayName, game, build);
 		try
@@ -260,7 +273,7 @@ public final class Migrator
 		JsonObject m = store.state().section("migration");
 		m.addProperty(MODE, mode.wire());
 		m.addProperty(CUTOVER, cutover);
-		m.addProperty(V1_ALL_TIME, b.getAllTime());
+		m.addProperty(V1_ALL_TIME, baseline.getClaimedAllTime() != null ? baseline.getClaimedAllTime() : b.getAllTime());
 		m.addProperty(ORDERS, b.getOrders());
 		m.addProperty(AUTO, auto);
 		m.addProperty(PENDING, true);

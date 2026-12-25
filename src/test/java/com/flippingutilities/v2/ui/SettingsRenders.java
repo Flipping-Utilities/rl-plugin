@@ -2,6 +2,7 @@ package com.flippingutilities.v2.ui;
 
 import com.flippingutilities.v2.ui.components.Theme;
 import com.flippingutilities.v2.ui.model.CloudSnapshot;
+import com.flippingutilities.v2.ui.model.ActionResult;
 import com.flippingutilities.v2.ui.model.DataSnapshot;
 import com.flippingutilities.v2.ui.model.RestoreCheck;
 import com.flippingutilities.v2.ui.sample.SampleCloud;
@@ -176,6 +177,35 @@ public final class SettingsRenders
 		}));
 		m.put("30-v1", new Shot(none, r -> r.data().v1Row().press(), ALL));
 		m.put("31-v1-away", new Shot(r -> r.data.v1 = DataSnapshot.V1.PACKED, r -> r.data().v1Row().press(), ALL));
+		Consumer<Run> waiting = r -> r.data.oldNames = Arrays.asList(SampleData.oldName("Zulrah alt", 3_200, 2021, 2026, 1_204_600_000L),
+			SampleData.oldName("Iron no more", 214, 2024, 2024, -1_310_000L),
+			SampleData.oldName("Mammoth Womb", 124_000, 2021, 2026, 86_000_000L).toBuilder().backup("Mammoth Womb.backup.json").build(),
+			SampleData.oldName("Pak hem", 96, 2023, 2024, 420_000).toBuilder().taken(true).build());
+		Consumer<Run> oldName = r ->
+		{
+			r.data();
+			r.panel.openOldName(SampleSidebarData.NOVITAS);
+		};
+		m.put("40-old-name-row", new Shot(waiting, data, FOLD, NARROW));
+		m.put("41-old-name", new Shot(waiting, oldName, ALL, NARROW));
+		m.put("42-old-name-ask", new Shot(waiting, oldName.andThen(r ->
+			SettingsPagesTest.button(r.panel.<DataScreen>screen(SidebarPanel.DATA).oldNameCard(), "Zulrah alt").doClick()), ALL, NARROW));
+		m.put("43-old-name-damaged", new Shot(waiting, oldName.andThen(r ->
+			SettingsPagesTest.button(r.panel.<DataScreen>screen(SidebarPanel.DATA).oldNameCard(), "Mammoth Womb").doClick()), ALL, NARROW));
+		m.put("44-old-name-taken", new Shot(waiting, oldName.andThen(r ->
+			SettingsPagesTest.button(r.panel.<DataScreen>screen(SidebarPanel.DATA).oldNameCard(), "Pak hem").doClick()), ALL, NARROW));
+		String[] refused = {
+			"Mammoth Womb.json is gone, and what you bought before 2.0 is in it. Put it back into .runelite/flipping first",
+			"Mammoth Womb.json lacks 12345 trades 2.0 has from it, and there is no readable copy with them; nothing changed. \"Add my 2.0 trades to it\""
+				+ " (Settings, Backup and data, Go back to 1.x) puts them back",
+			"Mammoth Womb.json lacks 12345 trades 2.0 has from it, and there is no readable copy with them; nothing changed. First say whether to keep"
+				+ " the trades that were removed outside 2.0 (the notice in the sidebar)",
+			"Mammoth Womb.json couldn't be copied, so nothing changed. Is the disk full, or does another program have the file open?"};
+		for (int i = 0; i < refused.length; i++)
+		{
+			String why = refused[i];
+			m.put("45-old-name-refused-" + (char) ('a' + i), new Shot(waiting, oldName.andThen(r -> r.ctl.act(() -> ActionResult.failed(why))), NARROW, FOLD));
+		}
 		m.put("32-no-account", new Shot(r -> r.data.withoutAccounts(), data));
 		m.put("33-not-set-up", new Shot(r -> r.data.recorded = false, data));
 		m.put("34-loading", new Shot(r -> r.data.running = false, data));
