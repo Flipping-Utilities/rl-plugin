@@ -237,16 +237,8 @@ public final class V1Files
 		}
 	}
 
-	/**
-	 * Attaches a v1 file to an account: converts it when the account has no journal, otherwise imports it (new
-	 * trades, extra fills, closes and edits; no deletions). The file is linked to the account afterwards (frozen: 1.x
-	 * changes to it are imported, 2.0 never writes it). The runtime calls it when the linked file is gone (1.x renamed
-	 * it); while the linked file exists it imports the other one once ({@link V1Sync#importOnce}).
-	 *
-	 * @throws IOException if the file is linked to another account or records another account id
-	 */
-	public static ConversionReport attach(ProfileStore profile, String file, String accountHash, String displayName,
-		String game, Gson gson) throws IOException
+	/** @throws IOException the file is linked to another account, or says it is another's: 1.x can have saved it again since it was read */
+	public static void mayTake(ProfileStore profile, String file, String accountHash) throws IOException
 	{
 		Candidate c = null;
 		for (Candidate x : scan(profile))
@@ -268,6 +260,20 @@ public final class V1Files
 		{
 			throw new IOException(file + " belongs to another account");
 		}
+	}
+
+	/**
+	 * Attaches a v1 file to an account: converts it when the account has no journal, otherwise imports it (new
+	 * trades, extra fills, closes and edits; no deletions). The file is linked to the account afterwards (frozen: 1.x
+	 * changes to it are imported, 2.0 never writes it). The runtime calls it when the linked file is gone (1.x renamed
+	 * it); while the linked file exists it imports the other one once ({@link V1Sync#importOnce}).
+	 *
+	 * @throws IOException if the file is linked to another account or records another account id
+	 */
+	public static ConversionReport attach(ProfileStore profile, String file, String accountHash, String displayName,
+		String game, Gson gson) throws IOException
+	{
+		mayTake(profile, file, accountHash);
 		AccountStore store = profile.account(accountHash);
 		if (!store.hasJournal())
 		{
