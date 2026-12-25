@@ -5460,6 +5460,7 @@ public class MultiPcSyncTest
 	@Test
 	public void removedOnTheSiteThenCountedAnotherWay() throws Exception
 	{
+		Assume.assumeTrue("the test server can't delete", isFake());
 		String suffix = folderSuffix;
 		int n = 0;
 		for (MigrationMode first : MigrationMode.values())
@@ -5477,6 +5478,7 @@ public class MultiPcSyncTest
 				a.logout(x);
 				rounds();
 				a.net.removed.add(x);
+				fake().delete(user, x);
 				a.login(x, name);
 				a.flip(x, 561, 10, 119, 127);
 				a.logout(x);
@@ -5491,14 +5493,13 @@ public class MultiPcSyncTest
 				assertFalse(msg, a.rt.statusOf(x).isOnSite());
 				long shown = totalOf(a, x);
 				a.net.removed.remove(x);
-				System.out.println("DBG " + msg + " shown " + shown + " site " + siteState().profit);
 				a.engine.sendAgain(x);
 				rounds();
-				System.out.println("DBG " + msg + " after " + totalOf(a, x) + " " + a.rt.statusOf(x).getMode() + " site " + siteState().profit + " refused " + refusals.size());
-				a.login(x, name);
-				a.logout(x);
-				rounds();
-				System.out.println("DBG " + msg + " login " + totalOf(a, x) + " " + a.rt.statusOf(x).getMode() + " site " + siteState().profit + " refused " + refusals.size() + " " + a.rt.statusOf(x).isOnSite());
+				refusals.clear();
+				check(msg);
+				assertEquals(msg, shown, siteState().profit);
+				assertEquals(msg, then, a.rt.statusOf(x).getMode());
+				sameOnANewPc(msg, a, x);
 				startOver();
 			}
 		}
