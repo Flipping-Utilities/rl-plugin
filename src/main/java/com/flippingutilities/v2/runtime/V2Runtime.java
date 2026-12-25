@@ -5981,7 +5981,10 @@ public final class V2Runtime implements AutoCloseable
 				{
 					noteThen(a, r, id -> file.has(id) || own.has(id), dead); // (else no upgrade read any of its orders here)
 				}
-				noteExact(a, r, file, dead);
+				if (file != null) // (the account that gives a file back can have no other)
+				{
+					noteExact(a, r, file, dead);
+				}
 				if (claims != null && r.ownFile != null && modeOf(a) != MigrationMode.RECALC)
 				{
 					r.stillHeld = StillHeld.of(a.store, r.cutover, r.then, dead);

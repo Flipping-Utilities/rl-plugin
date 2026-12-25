@@ -352,7 +352,7 @@ public class SettingsPagesTest
 			assertEquals("Adding the history…", s.oldNameRow().state());
 			assertFalse("nothing to pick", s.oldNameCard().isVisible());
 			waiting.poll().run();
-			assertFalse(s.oldNameRow().getParent().isVisible());
+			assertEquals("From Old name", s.oldNameRow().state());
 		});
 	}
 

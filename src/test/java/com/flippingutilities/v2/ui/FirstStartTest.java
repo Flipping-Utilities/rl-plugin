@@ -331,6 +331,7 @@ public class FirstStartTest
 		openOldName(null);
 		has(shown(), "Not the same account?");
 		press("Take it out…");
+		has(shown(), "Trades that go");
 		press("Take it out");
 		scenes.runtime().read(() -> null).join();
 		assertNull(taken());
@@ -525,6 +526,7 @@ public class FirstStartTest
 		assertEquals("7709", state.getAccountId());
 		assertFalse(state.isAllAccounts());
 		press("Take it out…");
+		has(shown(), "Trades that go");
 		press("Take it out");
 		assertNull(scenes.runtime().takenOver("7709").join());
 	}
