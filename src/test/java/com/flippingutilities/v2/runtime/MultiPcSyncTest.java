@@ -7727,6 +7727,117 @@ public class MultiPcSyncTest
 	}
 
 	/**
+	 * A trade from before the upgrade is deleted in 2.0 and brought back, where 1.x's figures were kept: its result ends, and the sale is
+	 * matched again. Every PC and the site have the same, also one that only knows the site, once it plays the account itself.
+	 */
+	@Test
+	public void aDeletedTradeOf1xIsBroughtBack() throws Exception
+	{
+		String suffix = folderSuffix;
+		long day = 86_400_000L;
+		StringBuilder bad = new StringBuilder();
+		for (boolean sale : new boolean[]{false, true})
+		{
+			for (String when : new String[]{"synced", "synced after it", "synced after a rebuild"})
+			{
+				{
+					boolean synced = when.equals("synced");
+					folderSuffix = String.valueOf(folderRun++);
+					String msg = "a " + (sale ? "sale, " : "purchase, ") + when + ": ";
+					try
+					{
+						String x = h(NEW_FOLDER), name = "Back" + folderSuffix;
+						Pc a = pc("A");
+						a.signedIn = synced;
+						long t = 1_690_000_000_000L;
+						file(a, name, x, "", 4151, offerOf("b1", 4151, true, 10, 10, 1_000, t, 1) + "," + offerOf("s1", 4151, false, 4, 4, 2_000, t + day, 1) + ","
+							+ offerOf("s2", 4151, false, 6, 6, 2_500, t + 2 * day, 1));
+						upgradedAs(a, x, name, MigrationMode.HYBRID);
+						rounds();
+						long all = 4 * (2_000 - 20 - 1_000) + 6 * (2_500 - 25 - 1_000);
+						assertEquals(msg, all, totalOf(a, x));
+						String id = sale ? "s1" : "b1";
+						marked(a, x, id, true);
+						rounds();
+						assertEquals(msg + "deleted", sale ? all - 4 * 980 : 0, totalOf(a, x));
+						assertEquals(msg + "deleted", sale ? "" : "missing-buy:4151:s1 4, missing-buy:4151:s2 6, ", asked(a, x, null));
+						if (synced)
+						{
+							check(msg + "deleted");
+							sameOnANewPc(msg + "deleted", a, x);
+							rounds();
+							check(msg + "deleted, a new PC");
+						}
+						marked(a, x, id, false);
+						rounds();
+						assertEquals(msg + "back", all, totalOf(a, x));
+						assertEquals(msg + "back", "", asked(a, x, null));
+						assertEquals(msg + "back", 0, held(a, x));
+						if (when.equals("synced after it"))
+						{
+							a.stop();
+							a.signedIn = true;
+							a.restart();
+							rounds();
+							rounds();
+						}
+						if (!when.endsWith("rebuild"))
+						{
+							check(msg + "back");
+							Pc c = pc("C");
+							c.start();
+							rounds();
+							check(msg + "back, a new PC");
+							a.logout(x);
+							rounds();
+							c.login(x, name);
+							c.flip(x, 4151, 1, 1_000, 1_100);
+							c.rt.engine().rebuild(x).join();
+							rounds();
+							check(msg + "back, played on the new PC");
+							all += 1_100 - 22 - 1_000;
+							assertEquals(msg + "back, played on the new PC", all, siteState().profit);
+							c.logout(x);
+							rounds();
+						}
+						for (int i = 0; i < 2; i++)
+						{
+							assertTrue(a.rt.rebuild(x, MigrationMode.HYBRID, null, null).join());
+							rounds();
+							assertEquals(msg + "back and rebuilt", all, totalOf(a, x));
+							assertEquals(msg + "back and rebuilt", "", asked(a, x, null));
+						}
+						a.stop();
+						a.signedIn = true;
+						a.restart();
+						rounds();
+						rounds();
+						check(msg + "back and rebuilt");
+						assertEquals(msg + "back and rebuilt", all, siteState().profit);
+						sameOnANewPc(msg + "back and rebuilt", a, x);
+					}
+					catch (AssertionError e)
+					{
+						bad.append(e.getMessage(), 0, Math.min(1_500, e.getMessage().length())).append(NL);
+						refusals.clear();
+					}
+					startOver();
+				}
+			}
+		}
+		folderSuffix = suffix;
+		assertEquals("", bad.toString());
+	}
+
+	/** Deletes a trade that has a result of 1.x, as 1.x and the site do, or brings it back, as an item's page does. */
+	private void marked(Pc p, String x, String id, boolean deleted) throws Exception
+	{
+		site.advance(60_000);
+		TradeRecord t = p.trades(x).stream().filter(o -> o.getId().equals(id)).findFirst().get();
+		p.rt.engine().append(x, Collections.singletonList(t.toBuilder().deleted(deleted).modifiedAt(site.now()).build())).join();
+	}
+
+	/**
 	 * 1.x saved a purchase days after the upgrade that is older than it. 1.x's results from before the upgrade don't change by it, whatever
 	 * the account is calculated as in between, and it stays in stock. A file taken over that has it too counted it, and still does.
 	 */
