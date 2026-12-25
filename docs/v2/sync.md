@@ -176,6 +176,8 @@ changing those. Rules (`LatestEdits`, `LedgerSync.keepLatestEdits`, before the p
   units nor makes it again from the journal. When its purchase was deleted, its sale counts like one from after the upgrade: it is matched with
   what is in stock, or asked about (w3-migration.md, "Sales from before the upgrade"). An account that isn't on the site gets the result 1.x
   would show now from "Recalculate".
+- **The trade is brought back.** What makes a 1.x recipe flip again gives it an id made of the ended one's, so two PCs that do it at once send
+  the same record. A PC that never had the ended one (new, or without this account until then) can't make it, and gets it from the site.
 - **Which results stand.** Only the account's writer replaces results, and what it calculates follows from the last versions of the
   trades, fills and choices alone (records.md §7, "Replay"), whoever writes next. A PC whose plugin has an older engine version can
   bring its own results back when it writes.
