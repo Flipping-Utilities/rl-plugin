@@ -594,7 +594,18 @@ final class ComponentBuilder
 		long t1 = System.nanoTime();
 		Set<String> accts = g.accounts;
 		Set<Integer> items = g.items;
-		List<JournalLine> lines = g.lines;
+		// a void ends its transaction whatever the order: the replay goes by arrival time, and a void journaled after its
+		// transaction can carry an earlier arrival (the late fact that caused it), or sit in another account's journal
+		Set<String> voided = new HashSet<>();
+		for (JournalLine o : g.lines)
+		{
+			LedgerRecord r = o.line.getRecord();
+			if (r instanceof VoidRecord)
+			{
+				voided.add(((VoidRecord) r).getTransactionId());
+			}
+		}
+		List<JournalLine> lines = withoutVoidedLegacy(g.lines, voided);
 		Ledger l = EngineState.newLedger(opt);
 		for (GroupRecord gr : g.groups)
 		{
@@ -627,17 +638,6 @@ final class ComponentBuilder
 		}
 		legacy.sort(ComponentBuilder::compareFacts);
 		l.claimLegacy(legacy.stream().map(o -> LedgerEngine.withAccount((TransactionRecord) o.line.getRecord(), o.account)).collect(java.util.stream.Collectors.toList()));
-		// a void ends its transaction whatever the order: the replay goes by arrival time, and a void journaled after its
-		// transaction can carry an earlier arrival (the late fact that caused it), or sit in another account's journal
-		Set<String> voided = new HashSet<>();
-		for (JournalLine o : lines)
-		{
-			LedgerRecord r = o.line.getRecord();
-			if (r instanceof VoidRecord)
-			{
-				voided.add(((VoidRecord) r).getTransactionId());
-			}
-		}
 		for (JournalLine o : lines)
 		{
 			LedgerRecord r = o.line.getRecord();
@@ -988,6 +988,13 @@ final class ComponentBuilder
 			out.add(new JournalLine(account, order, new StoredRecord(Long.MAX_VALUE - rs.size() + out.size(), at, new int[0], r)));
 		}
 		return out;
+	}
+
+	/** The lines without the results of 1.x that were voided. They are facts here, so nothing else would leave them out. */
+	private static List<JournalLine> withoutVoidedLegacy(List<JournalLine> lines, Set<String> voided)
+	{
+		return voided.isEmpty() ? lines : lines.stream().filter(o -> !(ItemTags.isLegacy(o.line.getRecord())
+			&& voided.contains(((TransactionRecord) o.line.getRecord()).getId()))).collect(java.util.stream.Collectors.toList());
 	}
 
 	/**

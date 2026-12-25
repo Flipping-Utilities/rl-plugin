@@ -26,6 +26,7 @@ import com.flippingutilities.v2.model.MovementRecord;
 import com.flippingutilities.v2.model.Origin;
 import com.flippingutilities.v2.model.Pool;
 import com.flippingutilities.v2.model.Quality;
+import com.flippingutilities.v2.model.Refs;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TradeState;
 import com.flippingutilities.v2.model.TransactionRecord;
@@ -88,6 +89,7 @@ import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.Parameterized;
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertFalse;
@@ -6664,6 +6666,62 @@ public class MultiPcSyncTest
 	}
 
 	/** Upgraded "As 1.x showed it", then calculated again, started again, played on: nothing of the past is there twice, or gone. */
+	/** The account keeps 1.x's results. A trade in one of them is deleted in 1.x: the site voids that result, and so it counts on no PC. */
+	@Test
+	public void aTradeOfAKeptResultIsDeletedIn1x() throws Exception
+	{
+		for (boolean purchase : new boolean[]{false, true})
+		{
+			String msg = purchase ? "a purchase" : "a sale";
+			Pc a = pc("A");
+			String x = h("80" + (30 + folderRun++));
+			String name = a.seedFuzz(71, 100, x);
+			giveIds(a, name);
+			upgradedAs(a, x, name, MigrationMode.HYBRID);
+			Pc b = pc("B");
+			b.start();
+			a.login(x, name);
+			a.flip(x, 561, 100, 119, 127);
+			a.logout(x);
+			settle();
+			check(msg);
+			TransactionRecord of = siteState().live.values().stream().filter(t -> t.getMethod() == Method.LEGACY && t.getType() == TxKind.FLIP
+				&& !t.getOutputs().isEmpty() && !t.getInputs().isEmpty()).min(java.util.Comparator.comparing(TransactionRecord::getId)).get();
+			String trade = Refs.id((purchase ? of.getInputs() : of.getOutputs()).get(0).getRef());
+
+			HeldDeletionsTest.removeFromV1(a.root.resolve(name + ".json"), Collections.singleton(trade));
+			a.rt.checkV1Soon();
+			a.rt.syncNow().join();
+			settle();
+			assertEquals(msg, 1, a.rt.pendingDeletions(x).join().getTrades().size());
+			assertArrayEquals(msg, new int[]{1, 0}, a.rt.resolvePendingDeletions(x, Collections.singleton(trade)).join());
+			settle();
+			countsLikeTheSite(msg + ", deleted", x);
+			assertFalse(msg, siteState().live.containsKey(of.getId()));
+			pc("new").start();
+			settle();
+			countsLikeTheSite(msg + ", a new PC", x);
+			a.stop();
+			a.restart();
+			settle();
+			countsLikeTheSite(msg + ", a start", x);
+			assertTrue(a.rt.rebuild(x, MigrationMode.HYBRID, null, null).join());
+			settle();
+			countsLikeTheSite(msg + ", rebuilt", x);
+			anotherUser();
+		}
+	}
+
+	private void countsLikeTheSite(String when, String x) throws Exception
+	{
+		check(when);
+		long profit = siteState().profit;
+		for (Pc p : pcs)
+		{
+			assertEquals(when + ": " + p, profit, p.rt.engine().totals(0, Long.MAX_VALUE, Collections.singleton(x)).join().getTotal().getProfit());
+		}
+	}
+
 	@Test
 	public void keptResultsStayAfterARebuild() throws Exception
 	{
