@@ -27,15 +27,29 @@ abstract class ClaimFixture extends MultiClientFixture
 	String old;
 	Map<String, Long> fromFile;
 
-	/** A 1.x file as the release saves it: it doesn't say whose it is. */
+	/** The files {@link #file} made, by seed. */
+	private final Map<Long, byte[]> made = new HashMap<>();
+
+	/** A 1.x file as the release saves it: it doesn't say whose it is. Made anew it is the same file, with the same ids. */
 	Path file(long seed) throws Exception
 	{
 		old = seed(seed, 25, A);
 		Path f = root.resolve(old + ".json");
+		if (made.containsKey(seed))
+		{
+			Files.write(f, made.get(seed));
+			v1MayChange(f);
+			return f;
+		}
 		JsonObject o = new JsonParser().parse(new String(Files.readAllBytes(f), StandardCharsets.UTF_8)).getAsJsonObject();
 		o.remove("accountId");
 		Files.write(f, o.toString().getBytes(StandardCharsets.UTF_8));
+		// it gives each offer an id, also those of files from before it did
+		V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+		x.login(old);
+		x.logout();
 		v1MayChange(f);
+		made.put(seed, Files.readAllBytes(f));
 		return f;
 	}
 

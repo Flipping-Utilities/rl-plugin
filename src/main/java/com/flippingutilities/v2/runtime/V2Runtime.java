@@ -5308,7 +5308,8 @@ public final class V2Runtime implements AutoCloseable
 		if (s.isOpen() && s.getAccountHash() != null
 			&& (s.getState() == MigrationStatus.State.REVIEW || s.getState() == MigrationStatus.State.FAILED))
 		{
-			rebuild(s.getAccountHash(), mode, carry, oldStock).whenComplete((v, e) ->
+			// another way would be undone by the next pull
+			rebuild(s.getAccountHash(), s.isOnSite() && s.getMode() != null ? s.getMode() : mode, carry, oldStock).whenComplete((v, e) ->
 			{
 				if (e != null)
 				{
@@ -5492,6 +5493,8 @@ public final class V2Runtime implements AutoCloseable
 		String file;
 		String name;
 		long cutover;
+		/** The orders of the file that went on since, as the upgrade read them. */
+		final Map<String, MigrationBuild.Then> then = new HashMap<>();
 		boolean wasPlaying;
 		/** The accounts whose journals hold something of this one, or the other way round, before its folder went. */
 		Set<String> linked = Collections.emptySet();
@@ -5681,6 +5684,7 @@ public final class V2Runtime implements AutoCloseable
 				r.facts.clear();
 				r.choices.clear();
 				r.firstParts.clear();
+				r.then.clear();
 				r.late.clear();
 				JsonObject v1 = a.store.state().v1() == null ? new JsonObject() : a.store.state().v1();
 				r.orderIds = v1.get(V1Sync.ALIASES);
@@ -5715,6 +5719,10 @@ public final class V2Runtime implements AutoCloseable
 				if (claims != null)
 				{
 					oneOrderEach(r);
+				}
+				if (claims == null || r.claimsCopy)
+				{
+					noteThen(a, r, dead); // (else no upgrade read any of its orders here)
 				}
 				noteFirstParts(a, r, dead);
 				noteLate(a, r.sync, dead, r.late);
@@ -5844,6 +5852,66 @@ public final class V2Runtime implements AutoCloseable
 		});
 		r.orderIds = ids;
 		log.info("account {}: {} orders were open in {} and went on in 2.0", r.hash, same.size(), r.claims);
+	}
+
+	/** The lines the upgrade made of the orders that went on since ({@link Rebuild#then}), for those the file has. */
+	private static void noteThen(AccountRuntime a, Rebuild r, Set<Long> dead) throws IOException
+	{
+		Set<String> wentOn = new HashSet<>();
+		for (StoredRecord s : r.facts)
+		{
+			if (s.getRecord() instanceof TradeRecord)
+			{
+				wentOn.add(((TradeRecord) s.getRecord()).getId());
+			}
+		}
+		if (wentOn.isEmpty())
+		{
+			return;
+		}
+		Map<String, TradeRecord> trades = new HashMap<>();
+		Map<String, FillRecord> fills = new HashMap<>();
+		Map<String, Map<Integer, StoredRecord>> parts = new HashMap<>();
+		Map<String, StoredRecord> last = new HashMap<>();
+		for (StoredRecord s : r.facts)
+		{
+			if (s.getRecord() instanceof TradeRecord)
+			{
+				last.put(((TradeRecord) s.getRecord()).getId(), s);
+			}
+			else if (s.getRecord() instanceof FillRecord)
+			{
+				// (after a kill a journal can have the same line twice)
+				parts.computeIfAbsent(((FillRecord) s.getRecord()).getTradeId(), k -> new java.util.TreeMap<>())
+					.putIfAbsent(((FillRecord) s.getRecord()).getSeq(), s);
+			}
+		}
+		a.store.loadAll(e ->
+		{
+			if (e.getArrivedAt() >= r.cutover || dead.contains(e.getPosition()))
+			{
+				return;
+			}
+			if (e.getRecord() instanceof TradeRecord && wentOn.contains(((TradeRecord) e.getRecord()).getId()))
+			{
+				trades.put(((TradeRecord) e.getRecord()).getId(), (TradeRecord) e.getRecord());
+			}
+			else if (e.getRecord() instanceof FillRecord && ((FillRecord) e.getRecord()).getSeq() == 0 && wentOn.contains(((FillRecord) e.getRecord()).getTradeId()))
+			{
+				fills.put(((FillRecord) e.getRecord()).getTradeId(), (FillRecord) e.getRecord());
+			}
+		});
+		trades.forEach((id, t) ->
+		{
+			FillRecord f = fills.get(id);
+			if (t.getFilledQty() == (f == null ? 0 : f.getQty()))
+			{
+				List<StoredRecord> since = new ArrayList<>(parts.getOrDefault(id, Collections.emptyMap()).values());
+				since.removeIf(s -> f != null && ((FillRecord) s.getRecord()).getSeq() == 0);
+				since.add(last.get(id));
+				r.then.put(id, new MigrationBuild.Then(t, f, since));
+			}
+		});
 	}
 
 	/** The units of the first fill of every order 2.0 or a later import added to, in a folder the site has all of. */
@@ -5976,7 +6044,7 @@ public final class V2Runtime implements AutoCloseable
 		{
 			// cleanups run on this thread too: whichever of the two is read here stays while it is
 			V1Source source = V1Archive.fullSource(profile.gameRoot(), r.hash, r.file).withOrderIds(r.orderIdsByFile).withArrivals(r.late);
-			Migrator.Baseline base = Migrator.baseline(profile, source, host.gson());
+			Migrator.Baseline base = Migrator.baselineAt(profile, source, host.gson(), r.cutover, r.then);
 			int orders = base.getResult().getOrders();
 			MigrationPreview p = r.preview;
 			MigrationMode m = mode;
@@ -7208,7 +7276,7 @@ public final class V2Runtime implements AutoCloseable
 		String file = a.v1.fileName();
 		String key = file == null ? NO_FILE + a.hash : file;
 		String name = a.displayName();
-		MigrationMode mode = m.has(Migrator.MODE) ? MigrationMode.fromWire(m.get(Migrator.MODE).getAsString()) : MigrationMode.RECALC;
+		MigrationMode mode = modeOf(a);
 		MigrationStatus s = MigrationStatus.migrated(a.hash, name, file, file == null || a.confirmed(), mode,
 			m.has(Migrator.V1_ALL_TIME) ? m.get(Migrator.V1_ALL_TIME).getAsLong() : 0,
 			m.has(Migrator.V2_ALL_TIME) ? m.get(Migrator.V2_ALL_TIME).getAsLong() : 0,
@@ -7234,11 +7302,26 @@ public final class V2Runtime implements AutoCloseable
 		{
 			s = s.withFound(was.getFound());
 		}
+		s = s.withOnSite(engine.isSyncFollow() && LedgerSync.siteHas(a.store.state()));
 		s = s.withBackupAt(m.has(Migrator.FROM_BACKUP) ? m.get(Migrator.FROM_BACKUP).getAsLong() : 0);
 		statuses.entrySet().removeIf(e -> !e.getKey().equals(key) && a.hash.equals(e.getValue().getAccountHash())
 			&& e.getValue().isOpen());
 		statuses.put(key, s);
 		changed();
+	}
+
+	/** How the account's past counts here: the choice of its upgrade, or what the site had when it synced first. */
+	static MigrationMode modeOf(AccountRuntime a)
+	{
+		JsonObject m = a.store.state().section("migration");
+		return m.has(Migrator.MODE) ? MigrationMode.fromWire(m.get(Migrator.MODE).getAsString()) : MigrationMode.RECALC;
+	}
+
+	/** Sync: the account's past counts the way the site has it, not the way its upgrade here chose. Ledger thread. */
+	void countsLike(AccountRuntime a, MigrationMode mode)
+	{
+		a.store.state().section("migration").addProperty(Migrator.MODE, mode.wire());
+		publishUpgraded(a);
 	}
 
 	void publish(String file, MigrationStatus s)

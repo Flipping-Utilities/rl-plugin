@@ -112,14 +112,14 @@ stale and refused their choices.
   frozen file (`V2Runtime.review`, status `REVIEW`); Apply calls `rebuild(hash, mode, carry, oldStock)`, which replaces
   1.x-era Redo: a backup, the folder moved aside (`<hash>.rebuild-<ms>`, gone once the rebuild finished and that backup
   read back in full: storage.md, "Copies 2.0 removes"), the file converted again
-  with the original cutover, then 2.0's facts since the cutover carried (trades, fills, movements; of an order the file
+  with the original cutover (1.x's results are those of that moment, whatever the file got since: sync.md, "What 1.x did after the
+  upgrade"), then 2.0's facts since the cutover carried (trades, fills, movements; of an order the file
   has part of, the parts it lacks, each with its own time, arrival and number, `V2Runtime.missingParts`) and its choices put into the new journal as they were (`CarriedChoices`: decisions,
   policies; groups once they ship), with their own times, as the last of two choices counts, and the items of what they name.
   Orders of the file that 2.0 heard of late keep that arrival once osrs.cloud has the account (sync.md, "A rebuild keeps when 2.0 heard of
   an order"), in the wizard's numbers too; the window says how many wait for "Late trades: recalculate?".
   `LedgerEngine.carryChoices` recalculates those items once. A choice that doesn't fit the history (one about units 1.x's own
-  results used, once those are kept; or about a part of an order that 1.x saved since, as the file has the first units of an
-  order as one fill) stays in the journal without effect, and counts again after a rebuild it does fit. The log
+  results used, once those are kept) stays in the journal without effect, and counts again after a rebuild it does fit. The log
   has a warning for each, and the player gets their number as a notice until it is dismissed; the same ones aren't told again
   (`choicesLostAre`). An error other than that, such as a full disk, stops the rebuild and puts the old history back.
   What the upgrade decided by itself (1.x's recipes, ticked units) is made again from the file, unless the player changed it
@@ -172,7 +172,8 @@ total and a mark on the one that counts now; 1.x next to 2.0 (All time, Last 90 
 difference); the biggest differences; and, when the past isn't recalculated, "Which of these do you still have?" with nothing
 ticked (untouched items go to To review, From before 2.0). "Leave it as it is" and closing the window change nothing
 (`V2Runtime.cancelReview`, also while the numbers are still being computed); Apply rebuilds the account (see "Review and
-rebuild" above). Offers that arrive during a conversion or rebuild wait in `.pending`.
+rebuild" above). For an account osrs.cloud has, the window shows only the way that counts now and that osrs.cloud keeps it
+(`MigrationStatus.onSite`, set when the window's figures are published and sync runs); only the old stock can be answered. Offers that arrive during a conversion or rebuild wait in `.pending`.
 
 **Old stock at upgrade time** (W4, `OldStock`): with "The 2.0 way" chosen, the window has one optional row
 when at least 10 items were bought over a year ago and never sold (by the recalculation). The row is "Bought over a year
