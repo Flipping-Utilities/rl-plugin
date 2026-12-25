@@ -595,6 +595,23 @@ public final class V1Sync
 		reimport(file, null, true, null);
 	}
 
+	/** The file has an order of this account: a finished one, or one that can be an open one further along. */
+	public boolean hasSomeOf(V1Source file) throws IOException
+	{
+		V1BackupFile.Content in = new V1BackupFile.Content(file.withOrderIds(orderIds()));
+		List<LedgerRecord> trades = new ArrayList<>();
+		boolean[] any = {false};
+		store.loadAll(e ->
+		{
+			if (e.getRecord() instanceof TradeRecord)
+			{
+				any[0] |= in.has(((TradeRecord) e.getRecord()).getId());
+				trades.add(e.getRecord());
+			}
+		});
+		return any[0] || !V1OpenOrders.continued(file, trades, orderIds()).isEmpty();
+	}
+
 	/**
 	 * How many finished trades that came from the 1.x file {@code now} lacks: a rebuild from it would drop them. Trades deleted
 	 * in 2.0 don't count, nor those from the upgrade ({@code after}) on, which a rebuild carries over.
@@ -1778,8 +1795,10 @@ public final class V1Sync
 		}
 		else
 		{
-			JsonObject imports = store.state().section("imports");
+			JsonObject imports = store.state().section(AccountState.IMPORTS);
 			JsonObject one = report.toJson();
+			one.addProperty("size", report.fileBytes);
+			one.addProperty("mtime", mtime);
 			one.addProperty("sha256", V1Converter.sha256(file));
 			one.addProperty("at", store.options().now());
 			imports.add(file.getFileName(), one);

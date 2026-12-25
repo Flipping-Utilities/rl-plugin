@@ -8,6 +8,8 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 /**
  * {@code account.json}: the small, whole-file state of one account (tmp + fsync + atomic replace, previous copy kept
@@ -130,6 +132,49 @@ public final class AccountState
 	{
 		JsonObject m = json.has("migration") && json.get("migration").isJsonObject() ? json.getAsJsonObject("migration") : null;
 		return m != null && m.has(CLAIM) && m.get(CLAIM).isJsonObject() ? m.getAsJsonObject(CLAIM) : null;
+	}
+
+	/**
+	 * The 1.x files under another name whose trades were imported into this account ({@code V1Sync.importOnce}): {@code {"<file>": {size,
+	 * mtime, ...}}}, as each was then. They are its files, and offered to nobody.
+	 */
+	public static final String IMPORTS = "imports";
+	/** Of such a file: a restore can have taken its trades out, so it is to be imported again. */
+	public static final String AGAIN = "again";
+
+	/** Every 1.x file under another name than the account's own that is in this account, with its size and time then. */
+	public Map<String, JsonObject> tookIn()
+	{
+		Map<String, JsonObject> out = new LinkedHashMap<>();
+		if (json.has(IMPORTS) && json.get(IMPORTS).isJsonObject())
+		{
+			json.getAsJsonObject(IMPORTS).entrySet().forEach(e -> out.put(e.getKey(), e.getValue().getAsJsonObject()));
+		}
+		JsonObject claim = claim();
+		if (claim != null)
+		{
+			out.put(claim.get("file").getAsString(), claim);
+		}
+		return out;
+	}
+
+	/** The files that were imported since this state are still the account's, but their trades aren't in it. */
+	public void keepImports(AccountState now)
+	{
+		if (now == null || !now.json.has(IMPORTS))
+		{
+			return;
+		}
+		JsonObject mine = section(IMPORTS);
+		for (String file : now.json.getAsJsonObject(IMPORTS).keySet())
+		{
+			if (!mine.has(file))
+			{
+				JsonObject o = new JsonObject();
+				o.addProperty(AGAIN, true);
+				mine.add(file, o);
+			}
+		}
 	}
 
 	/** Whatever this state is of, the account has taken over what it has now: a restore changes the history, not whose file it is. */
