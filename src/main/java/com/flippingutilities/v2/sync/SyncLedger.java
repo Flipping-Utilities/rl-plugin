@@ -41,6 +41,15 @@ public interface SyncLedger
 	{
 	}
 
+	/**
+	 * After a round: the accounts with something that is due and didn't go. Not what waits for a set time after a refusal, nor for an account
+	 * that is left out.
+	 */
+	default Set<String> sending()
+	{
+		return java.util.Collections.emptySet();
+	}
+
 	/** Results that stay on this PC because they use items bought on an account that is left out (status). */
 	default int linkedWaiting()
 	{

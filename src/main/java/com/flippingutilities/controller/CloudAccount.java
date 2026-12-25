@@ -175,7 +175,7 @@ final class CloudAccount implements CloudSource
 				|| s.getState() == SyncV2Status.State.SYNCED;
 			boolean pulling = s.getAccounts().values().stream().anyMatch(a -> a == SyncV2Status.AccountState.MERGING
 				|| a == SyncV2Status.AccountState.CATCHING_UP);
-			return ok && !asked(s) && !pulling ? CloudSnapshot.Sync.SYNCED : CloudSnapshot.Sync.STARTING;
+			return ok && !asked(s) && !pulling && s.getSending().isEmpty() ? CloudSnapshot.Sync.SYNCED : CloudSnapshot.Sync.STARTING;
 		}
 		switch (s.getReason())
 		{

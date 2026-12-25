@@ -218,6 +218,8 @@ public final class LedgerSync implements SyncLedger
 	static final int LANE = 2_000;
 	private int lane = LANE;
 	private boolean laneFull;
+	/** The accounts it was full for. */
+	private final Set<String> laneLeft = new HashSet<>();
 	/** Accounts nobody plays whose facts were all offered this round: their results may go. Sync thread. */
 	private final Set<String> factsOffered = ConcurrentHashMap.newKeySet();
 	/** Accounts the player removed on the site ({@link #REMOVED}). */
@@ -534,6 +536,7 @@ public final class LedgerSync implements SyncLedger
 	{
 		lane = LANE;
 		laneFull = false;
+		laneLeft.clear();
 		factsOffered.clear();
 		leaveOut(out);
 	}
@@ -781,6 +784,33 @@ public final class LedgerSync implements SyncLedger
 		return laneFull;
 	}
 
+	@Override
+	public Set<String> sending()
+	{
+		return runtime.read(() ->
+		{
+			long now = runtime.options().now();
+			boolean oneIsOff = given.keySet().stream().anyMatch(leftOut::contains);
+			Set<String> out = new TreeSet<>();
+			for (String hash : runtime.upgradedAccounts())
+			{
+				AccountRuntime a = runtime.accountRuntime(hash);
+				if (a == null || !a.store.holdsLease() || a.store.isReadOnly() || leftOut.contains(hash) || foreign.contains(hash)
+					|| removed.contains(hash) || vanished.contains(hash))
+				{
+					continue;
+				}
+				Acct s = acct(hash, a);
+				if (laneLeft.contains(hash) || a.store.state().section(SECTION).has(LEFT_OUT) || !s.linked.isEmpty() && !oneIsOff
+					|| s.retry.values().stream().anyMatch(r -> r[2] != WAITS && r[0] <= now))
+				{
+					out.add(hash);
+				}
+			}
+			return out;
+		}).join();
+	}
+
 	/** Where a scan over several slices stands. */
 	private static final class Scan
 	{
@@ -897,6 +927,7 @@ public final class LedgerSync implements SyncLedger
 			if (inLane && lane <= 0)
 			{
 				laneFull = true;
+				laneLeft.add(hash);
 				return false; // the accounts after it aren't played either
 			}
 			int before = out.size();
@@ -962,7 +993,11 @@ public final class LedgerSync implements SyncLedger
 			if (inLane)
 			{
 				lane -= out.size() - before;
-				laneFull |= scan.full && lane <= 0;
+				if (scan.full && lane <= 0)
+				{
+					laneFull = true;
+					laneLeft.add(hash);
+				}
 			}
 			if (!through)
 			{
@@ -4599,7 +4634,7 @@ public final class LedgerSync implements SyncLedger
 			for (String hash : runtime.upgradedAccounts())
 			{
 				AccountRuntime a = runtime.accountRuntime(hash);
-				if (a == null || !a.store.holdsLease() || a.store.isReadOnly())
+				if (a == null || !a.store.holdsLease() || a.store.isReadOnly() || leftOut.contains(hash))
 				{
 					continue;
 				}
@@ -4649,7 +4684,10 @@ public final class LedgerSync implements SyncLedger
 		}).join();
 	}
 
-	/** Scans the account's derived lines once (moving their cursor): whether some wait for a writer. Sync thread. */
+	/**
+	 * Scans the account's derived lines once (moving their cursor): whether some wait for a writer. An account that was passed over, as its
+	 * history isn't complete yet, isn't known by that: it is asked again. Sync thread.
+	 */
 	private boolean derivedWaiting(String hash)
 	{
 		List<Outgoing> none = new ArrayList<>();
@@ -4669,11 +4707,7 @@ public final class LedgerSync implements SyncLedger
 			{
 				s.derivedWaiting = true;
 			}
-			else if (s.derivedWaiting == null)
-			{
-				s.derivedWaiting = false;
-			}
-			return s.derivedWaiting;
+			return Boolean.TRUE.equals(s.derivedWaiting);
 		}).join();
 	}
 

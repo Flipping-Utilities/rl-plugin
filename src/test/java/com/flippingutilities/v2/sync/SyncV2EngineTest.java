@@ -122,6 +122,9 @@ public class SyncV2EngineTest
 		int resends;
 		final List<List<SyncResult>> acks = new ArrayList<>();
 		int unsent;
+		/** Accounts with something due after a round, and how often that was asked: once a round. */
+		Set<String> due = Collections.emptySet();
+		int rounds;
 		/** Follow mode: off when sync was off at the start. */
 		boolean following = true;
 		/** Accounts whose folder is new, and those pulled again since ({@code true}: by the profile's own pull). */
@@ -154,6 +157,13 @@ public class SyncV2EngineTest
 		{
 			pulling.keySet().removeAll(accounts);
 			calls.add("whole " + accounts);
+		}
+
+		@Override
+		public Set<String> sending()
+		{
+			rounds++;
+			return due;
 		}
 
 		@Override
@@ -412,6 +422,26 @@ public class SyncV2EngineTest
 		engine.tick();
 		assertEquals(0, host.cursor);
 		assertEquals("everything queued again", 1, ledger.resends);
+	}
+
+	@Test
+	public void whatARoundLeftGoesWithTheNextOne()
+	{
+		Ledger ledger = new Ledger();
+		SyncV2Engine engine = new SyncV2Engine(new Stub(), ledger, new Host(), clock::get, new Random(1));
+		ledger.due = Collections.singleton("1");
+		assertEquals(ledger.due, engine.tick().getSending());
+		assertEquals(1, ledger.rounds);
+		assertEquals(ledger.due, engine.tick().getSending());
+		assertEquals("a second round at once", 2, ledger.rounds);
+		engine.tick();
+		assertEquals("the same is left: no more before the usual time", 2, ledger.rounds);
+		ledger.due = Collections.emptySet();
+		clock.addAndGet(SyncV2Engine.SYNC_INTERVAL_MS + 1);
+		assertEquals(Collections.emptySet(), engine.tick().getSending());
+		assertEquals(3, ledger.rounds);
+		engine.tick();
+		assertEquals(3, ledger.rounds);
 	}
 
 	@Test

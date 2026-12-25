@@ -64,6 +64,9 @@ public class SyncV2Status
 	 * the site or other devices): their writer, or the site, writes their results.
 	 */
 	int notPlayedHere;
+	/** Accounts (hashes) that aren't synced yet: something of them is due and goes with one of the next rounds. */
+	@Builder.Default
+	java.util.Set<String> sending = java.util.Collections.emptySet();
 	/** Per account (hash): how it syncs here, see {@link AccountState}. */
 	@Builder.Default
 	java.util.Map<String, AccountState> accounts = java.util.Collections.emptyMap();

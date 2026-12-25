@@ -103,6 +103,11 @@ results and its name go up by themselves.
   here, because the site would refuse a result whose purchase it doesn't have. It counts here, and the page says how many wait
   (`linkedWaiting`). Section key `linked` holds them. Once the other account is switched on and all of it is on the site, they go, whichever
   others are still off (`stillLinked`: each line is looked at again when an account goes off or comes back).
+- **"Synced" waits for all of it.** After each round `SyncLedger.sending` names the accounts with something due that didn't go: results
+  due again, more than one round takes, an account that is coming back, sales that waited for it. While there are any, the page says
+  "Syncing", and when they changed the next round starts at once. Not among them: what waits for a set time after a refusal, and what
+  waits for an account that is still off. `derivedWaiting` is only noted for an account that was looked at: one passed over because its
+  history isn't complete yet is asked again, or its results would wait here until a restart.
 - **A line about an account that is off can be in another one's journal**: a choice made without sync is written with its result in the
   journal of the account it was made on. So a line waits when the account it names is off, not only its journal's
   (`waitsForItsAccount`), and goes when that one is switched on.

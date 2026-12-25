@@ -183,6 +183,8 @@ public class SyncV2Engine
 	private final Set<String> foreignWriters = new TreeSet<>();
 	/** Accounts the player keeps on this computer, as the last tick or page of a push saw them ({@link SyncV2Host#leftOut}). */
 	private Set<String> leftOut = Collections.emptySet();
+	/** {@link SyncLedger#sending} after the last round. */
+	private Set<String> sending = Collections.emptySet();
 	/** Accounts refused a lease or a push this session: never played on this PC (logged once each, status). */
 	private final Set<String> notPlayed = new TreeSet<>();
 	/** Local mode: accounts logged in here that write (one logged in meanwhile writes from then on). */
@@ -556,6 +558,9 @@ public class SyncV2Engine
 			{
 				nextSyncAt = now + SYNC_INTERVAL_MS;
 			}
+			Set<String> due = ledger.sending();
+			again |= !due.isEmpty() && !due.equals(sending); // one round can make the next one's work (an account that is back lets others' go)
+			sending = due;
 			boolean anyWriter = false, anyAccount = false;
 			for (String a : host.accounts())
 			{
@@ -566,7 +571,8 @@ public class SyncV2Engine
 				: anyWriter ? SyncV2Status.State.WRITER : SyncV2Status.State.FOLLOWER;
 			publish(SyncV2Status.builder().state(state).cursor(cursor).pushed(counts.pushed).pulled(counts.pulled)
 				.rejected(counts.rejected).nextAttemptAt(nextContactAt()).refusedForGood(ledger.refusedForGood())
-				.linkedWaiting(ledger.linkedWaiting()).orphanVoids(ledger.orphanVoids()).notPlayedHere(notPlayed.size()).accounts(accountStates(now)));
+				.linkedWaiting(ledger.linkedWaiting()).orphanVoids(ledger.orphanVoids()).notPlayedHere(notPlayed.size()).sending(sending)
+				.accounts(accountStates(now)));
 		}
 		catch (Incompatible e)
 		{

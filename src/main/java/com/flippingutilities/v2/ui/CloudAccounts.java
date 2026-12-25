@@ -111,10 +111,11 @@ final class CloudAccounts extends Stack
 		{
 			head.setVisible(!c.getAccounts().isEmpty());
 		}
-		say(off, c.getAccounts().stream().allMatch(CloudSnapshot.Account::isSynced) ? null
+		boolean allOn = c.getAccounts().stream().allMatch(CloudSnapshot.Account::isSynced);
+		say(off, allOn ? null
 			: "Off: this computer sends nothing more of it. Another one that has the account can still sync it.");
 		int n = c.getLinkedWaiting();
-		say(linked, n == 0 ? null : n == 1 ? "1 sale isn't sent: it was bought on an account that is off."
+		say(linked, n == 0 || allOn ? null : n == 1 ? "1 sale isn't sent: it was bought on an account that is off."
 			: n + " sales aren't sent: they were bought on an account that is off.");
 		int f = c.getUnknownFiles().size();
 		say(files, f == 0 ? null : String.join(", ", c.getUnknownFiles())

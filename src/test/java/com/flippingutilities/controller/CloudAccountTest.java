@@ -294,6 +294,8 @@ public class CloudAccountTest
 		assertEquals(now - 60_000, cloud.cloud().getSyncedAt());
 		assertEquals(CloudSnapshot.Sync.SYNCED, sync(SyncV2Status.State.FOLLOWER, null));
 		assertEquals(CloudSnapshot.Sync.SYNCED, sync(SyncV2Status.State.SYNCED, null));
+		status = SyncV2Status.builder().state(SyncV2Status.State.WRITER).syncedAt(now).sending(Collections.singleton("7")).build();
+		assertEquals("something that is due didn't go yet", CloudSnapshot.Sync.STARTING, cloud.cloud().getSync());
 		assertEquals(CloudSnapshot.Sync.OTHER_WINDOW, sync(SyncV2Status.State.IDLE, SyncV2Status.Reason.OTHER_CLIENT));
 		assertEquals(CloudSnapshot.Sync.LATER, sync(SyncV2Status.State.IDLE, SyncV2Status.Reason.FIRST_SYNC_LATER));
 		assertEquals(CloudSnapshot.Sync.OFFLINE, sync(SyncV2Status.State.OFFLINE, SyncV2Status.Reason.NO_CONNECTION));

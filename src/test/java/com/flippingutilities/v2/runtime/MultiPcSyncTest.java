@@ -847,6 +847,280 @@ public class MultiPcSyncTest
 	}
 
 
+	/** Units by trade that the site has of this account. */
+	private Map<String, Long> on(String x) throws Exception
+	{
+		Map<String, Long> out = new TreeMap<>(siteState().fills);
+		siteState(ids(x)).fills.forEach((t, n) -> out.computeIfPresent(t, (k, v) -> v - n == 0 ? null : v - n));
+		return out;
+	}
+
+	/** Three accounts move items between them, are switched off and on, and RuneLite closes in between: with all on, nothing stays behind. */
+	@Test
+	public void threeLinkedSwitchedAtAnyMoment() throws Exception
+	{
+		String[] seeds = System.getProperty("v2.threeSeeds", "7-8").split("-");
+		StringBuilder all = new StringBuilder();
+		for (int seed = Integer.parseInt(seeds[0]); seed <= Integer.parseInt(seeds[1]); seed++)
+		{
+			anotherUser();
+			Random r = new Random(seed * 41L);
+			StringBuilder did = new StringBuilder(), bad = new StringBuilder();
+			String[] ids = {h("8301"), h("8302"), h("8303")};
+			Pc a = pc("A");
+			a.start();
+			for (String x : ids)
+			{
+				a.login(x, "Name " + x);
+				awaitTrue("opened", () -> a.rt.upgraded(x));
+				a.offer(x, 4151, true, 20, 900 + 10 * Arrays.asList(ids).indexOf(x));
+				a.logout(x);
+				settle();
+			}
+			Set<String> off = java.util.concurrent.ConcurrentHashMap.newKeySet();
+			int[] wrong = {0};
+			a.net.beforeEachPush = l -> l.forEach(o ->
+			{
+				String of = LedgerSync.accountOf(o.getRecord());
+				if (off.contains(o.getAccount()) || of != null && off.contains(of))
+				{
+					wrong[0]++;
+				}
+			});
+			int moves = 0, waited = 0;
+			try
+			{
+				for (int step = 0; step < 45; step++)
+				{
+					String x = ids[r.nextInt(3)], y = ids[r.nextInt(3)];
+					switch (r.nextInt(9))
+					{
+						case 0:
+						case 1:
+							boolean to = !off.contains(x);
+							a.rt.keepHere(x, to).join();
+							if (to)
+							{
+								off.add(x);
+							}
+							else
+							{
+								off.remove(x);
+							}
+							did.append(to ? " off" : " on").append(Arrays.asList(ids).indexOf(x));
+							if (r.nextInt(3) > 0)
+							{
+								break; // (and something else before the next tick)
+							}
+							if (r.nextBoolean())
+							{
+								a.stop();
+								a.restart();
+								awaitTrue("again", () -> Arrays.stream(ids).allMatch(a.rt::upgraded));
+								did.append(" closed");
+							}
+							break;
+						case 2:
+						case 3:
+						case 4:
+							com.flippingutilities.v2.ledger.LedgerPosition p = a.rt.snapshot().position(x, 4151);
+							if (!x.equals(y) && p != null && !p.getOpenLots().isEmpty())
+							{
+								com.flippingutilities.v2.ledger.Ledger.OpenUnits lot = p.getOpenLots().get(0);
+								long q = Math.min(1 + r.nextInt(3), lot.to - lot.from);
+								a.rt.engine().apply(x, Guesses.transfer(x, y, 4151, lot.ref, lot.from, lot.from + q, site.now()).toBuilder()
+									.id(UUID.randomUUID().toString()).type(DecisionType.EDIT).origin(Origin.USER).build(), 4151).join();
+								moves++;
+								did.append(" move").append(Arrays.asList(ids).indexOf(x)).append(Arrays.asList(ids).indexOf(y)).append('x').append(q);
+							}
+							break;
+						case 5:
+						case 6:
+							boolean buy = r.nextInt(3) == 0;
+							a.login(x, "Name " + x);
+							if (r.nextBoolean())
+							{
+								a.tick();
+							}
+							a.offer(x, 4151, buy, 1 + r.nextInt(4), buy ? 950 : 1_000 + r.nextInt(50));
+							a.logout(x);
+							did.append(buy ? " buy" : " sell").append(Arrays.asList(ids).indexOf(x));
+							break;
+						case 7:
+							a.net.offline = !a.net.offline;
+							did.append(a.net.offline ? " offline" : " online");
+							break;
+						default:
+							boolean down = a.net.offline;
+							a.net.offline = false;
+							for (int i = 0; i < 4; i++)
+							{
+								settle();
+								site.advance(LEASE_OVER_MS);
+							}
+							settle();
+							did.append(" settled");
+							waited = Math.max(waited, a.engine.status().getLinkedWaiting());
+							for (String z : ids)
+							{
+								if (!off.contains(z))
+								{
+									Map<String, Long> here = a.localState(ids(z)).fills, there = on(z);
+									if (!here.equals(there))
+									{
+										bad.append(" HELD BACK ").append(Arrays.asList(ids).indexOf(z)).append(": ").append(here.size() - there.size()).append(" of ").append(here.size()).append(" after").append(did);
+									}
+								}
+							}
+							a.net.offline = down;
+					}
+					site.advance(1_000 + r.nextInt(20_000));
+					if (r.nextInt(3) == 0)
+					{
+						a.tick();
+					}
+				}
+				a.net.offline = false;
+				for (String x : ids)
+				{
+					a.rt.keepHere(x, false).join();
+				}
+				off.clear();
+				waitLong();
+				int still = a.engine.status().getLinkedWaiting();
+				Pc b = pc("B");
+				b.start();
+				waitLong();
+				String va = a.view(ids(ids)), vb = b.view(ids(ids));
+				if (!va.equals(vb))
+				{
+					bad.append(" THE NEW PC DIFFERS").append(NL).append(va).append(NL).append(vb);
+				}
+				if (still > 0 || a.ledger.rejectedWaiting() > 0 || a.ledger.refusedForGood() > 0 || !a.engine.status().getSending().isEmpty())
+				{
+					bad.append(" WAITING ").append(still).append(' ').append(a.ledger.rejectedWaiting()).append(' ').append(a.ledger.refusedForGood());
+				}
+				if (!refusals.isEmpty())
+				{
+					bad.append(" REFUSED ").append(refusals.size()).append(' ').append(refusals.get(0), 0, Math.min(200, refusals.get(0).length()));
+				}
+				synchronized (refusals)
+				{
+					refusals.clear();
+				}
+				check("all on");
+			}
+			catch (Exception | AssertionError e)
+			{
+				java.io.StringWriter w = new java.io.StringWriter();
+				e.printStackTrace(new java.io.PrintWriter(w));
+				bad.append(" BROKE ").append(w.toString(), 0, Math.min(900, w.toString().length()));
+			}
+			if (bad.length() > 0 || wrong[0] > 0)
+			{
+				all.append(NL).append(seed).append(": lines of an account that was off ").append(wrong[0]).append(bad).append(NL).append(did);
+			}
+		}
+		assertEquals("", all.toString());
+	}
+
+	/** Three accounts that gave each other items while all were off come back in any order, each one last once. */
+	@Test
+	public void threeLinkedComeBackInAnyOrder() throws Exception
+	{
+		for (int n = 0; n < 12; n++)
+		{
+			boolean restart = (n & 1) != 0, inAPush = (n & 2) != 0;
+			int last = n / 4;
+			String what = last + " last" + (inAPush ? ", during a push" : "") + (restart ? ", restarted" : "");
+			anotherUser();
+			String[] ids = {h("8301"), h("8302"), h("8303")};
+			Pc a = pc("A");
+			a.start();
+			for (String x : ids)
+			{
+				a.login(x, "Name " + x);
+				awaitTrue("opened", () -> a.rt.upgraded(x));
+				a.offer(x, 4151, true, 20, 900);
+				a.logout(x);
+				settle();
+			}
+			site.advance(LEASE_OVER_MS);
+			settle();
+			for (String x : ids)
+			{
+				a.rt.keepHere(x, true).join();
+			}
+			settle();
+			for (int i = 0; i < 6; i++)
+			{
+				// the last lot: from the second turn on that is one another account gave
+				String x = ids[i % 3], y = ids[(i + 1) % 3];
+				List<com.flippingutilities.v2.ledger.Ledger.OpenUnits> lots = a.rt.snapshot().position(x, 4151).getOpenLots();
+				com.flippingutilities.v2.ledger.Ledger.OpenUnits lot = lots.get(lots.size() - 1);
+				a.rt.engine().apply(x, Guesses.transfer(x, y, 4151, lot.ref, lot.from, lot.from + 1, site.now()).toBuilder()
+					.id(UUID.randomUUID().toString()).type(DecisionType.EDIT).origin(Origin.USER).build(), 4151).join();
+				site.advance(10_000);
+			}
+			for (String x : ids)
+			{
+				a.login(x, "Name " + x);
+				a.offer(x, 4151, false, 2, 1_000);
+				a.logout(x);
+			}
+			settle();
+			for (int i = 1; i < 3; i++)
+			{
+				a.rt.keepHere(ids[(last + i) % 3], false).join();
+				if (restart)
+				{
+					a.stop();
+					a.restart();
+					awaitTrue("again", () -> Arrays.stream(ids).allMatch(a.rt::upgraded));
+				}
+				if (i == 1)
+				{
+					settle();
+				}
+			}
+			if (inAPush)
+			{
+				boolean[] done = {false};
+				a.net.beforeEachPush = l ->
+				{
+					if (!done[0])
+					{
+						done[0] = true;
+						a.rt.keepHere(ids[last], false).join();
+					}
+				};
+				settle();
+				assertTrue(what, done[0]);
+			}
+			else
+			{
+				settle();
+				a.rt.keepHere(ids[last], false).join();
+			}
+			boolean[] synced = {false};
+			for (int i = 0; i < 40; i++)
+			{
+				a.tick();
+				a.rt.read(() -> null).join();
+				SyncV2Status s = a.engine.status();
+				synced[0] = s.getSending().isEmpty();
+				site.advance(5_000);
+			}
+			assertTrue(what + ": synced within 200 s", synced[0]);
+			assertEquals(what, 0, a.engine.status().getLinkedWaiting());
+			assertEquals(what, a.localState(ids(ids)).liveJson, siteState().liveJson);
+			Pc b = pc("B");
+			b.start();
+			settle();
+			check(what);
+		}
+	}
+
 	// ================================================================== scenarios
 
 	/**
@@ -6161,6 +6435,11 @@ public class MultiPcSyncTest
 					+ p.dump(s.accounts, odd) + NL + "lease refusals " + leaseRefusals);
 			}
 			assertEquals(when + ": " + p + " voids", s.voided, l.voided);
+			SyncV2Status.State says = p.engine.status().getState();
+			if (says == SyncV2Status.State.WRITER || says == SyncV2Status.State.FOLLOWER || says == SyncV2Status.State.SYNCED)
+			{
+				assertEquals(when + ": " + p + " is done, and says so", Collections.emptySet(), p.engine.status().getSending());
+			}
 			String v = p.view(everywhere);
 			if (countsMayDiffer)
 			{
