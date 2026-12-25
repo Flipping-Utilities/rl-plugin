@@ -3390,6 +3390,12 @@ public class MultiPcSyncTest
 			a.login(x, a.rt.synced().stream().filter(s -> x.equals(s.getHash())).findFirst().get().getName());
 			a.flip(x, 561, 100, 120, 130);
 			settle();
+			if (!again)
+			{
+				assertEquals("the site doesn't have it any more, so it waits for the player", new TreeSet<>(), sent);
+				a.engine.sendAgain(x);
+				settle();
+			}
 			assertEquals(played, sent);
 			assertTrue(played.containsAll(siteState().accounts));
 			assertEquals("nothing deleted here", folders, new TreeSet<>(a.rt.ledgerStore().accounts()));
