@@ -12,6 +12,7 @@ import com.flippingutilities.v2.ui.components.Theme;
 import com.flippingutilities.v2.ui.components.Txt;
 import com.flippingutilities.v2.ui.components.Ui;
 import com.flippingutilities.v2.ui.components.WrapText;
+import com.flippingutilities.v2.ui.model.AccountRef;
 import com.flippingutilities.v2.ui.model.CloudSnapshot;
 import com.flippingutilities.v2.ui.model.CloudSource;
 import com.flippingutilities.v2.ui.model.CloudSource.Option;
@@ -62,8 +63,8 @@ public class CloudScreen extends Screen
 		add(header, BorderLayout.NORTH);
 
 		signIn = FlatButton.primary("Sign in with Discord", () -> act(() -> source().signIn()));
-		toSend = new CloudAccounts("These accounts are synced. Switch one off to keep it on this computer:", this::sync, id -> { });
-		synced = new CloudAccounts(null, this::sync, id -> act(() -> source().sendAgain(id)));
+		toSend = new CloudAccounts("These accounts are synced. Switch one off to keep it on this computer:", this::sync, id -> { }, () -> nav.openOldName(null));
+		synced = new CloudAccounts(null, this::sync, id -> act(() -> source().sendAgain(id)), () -> nav.openOldName(null));
 		signedOut.with(sent(SENT, WHAT), WrapText.small(EVERY_PC, Theme.LIGHT), toSend, signIn);
 		body.add(signedOut);
 
@@ -102,6 +103,12 @@ public class CloudScreen extends Screen
 	private void sync(String accountId, boolean on)
 	{
 		act(() -> source().sync(accountId, on));
+	}
+
+	/** Whether an account is picked or logged in: {@link Nav#openOldName} has one to ask about. */
+	private boolean canBeMine()
+	{
+		return ctl.scopedAccount() != null || ctl.accounts().stream().anyMatch(AccountRef::isLoggedIn);
 	}
 
 	private CloudSource source()
@@ -159,7 +166,7 @@ public class CloudScreen extends Screen
 
 		if (out)
 		{
-			toSend.bind(c);
+			toSend.bind(c, canBeMine());
 		}
 		signedIn.setVisible(c.signedIn());
 		accountsHead.setVisible(c.signedIn());
@@ -170,7 +177,7 @@ public class CloudScreen extends Screen
 		received.setVisible(c.signedIn());
 		if (c.signedIn())
 		{
-			synced.bind(c);
+			synced.bind(c, canBeMine());
 			signedIn.set(CloudWords.glyph(c), CloudWords.state(c, ctl.sources().now()), CloudWords.detail(c), CloudWords.attention(c));
 			user.text(c.getUserName() == null ? "Signed in" : "Signed in as " + c.getUserName());
 			int n = c.getOthersAccounts().size();

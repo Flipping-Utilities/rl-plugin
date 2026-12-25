@@ -4895,7 +4895,7 @@ public final class V2Runtime implements AutoCloseable
 			int orders = base.getResult().getOrders();
 			long backupAt = backupAt(file);
 			progress(file, hash, x -> x.running(0, 0, orders).withBackupAt(backupAt)
-				.withFound(new MigrationStatus.Found(orders, base.getSince(), base.getResult().getAllTime())));
+				.withFound(new MigrationStatus.Found(orders, base.getSince(), base.getUntil(), base.getResult().getAllTime())));
 			makeWay(file);
 			MigrationPreview preview = MigrationPolicy.small(orders) ? null : preview(file, base);
 			makeWay(file);
@@ -7507,14 +7507,13 @@ public final class V2Runtime implements AutoCloseable
 		engine.flush().join();
 	}
 
-	/** The 1.x file under another name an account took over ({@link #claim}), or null. Any thread. */
-	public CompletableFuture<String> claimedFile(String hash)
+	/** The history an account took over ({@link #claim}); null: none. Any thread, logged in or not. */
+	public CompletableFuture<Claims.Taken> takenOver(String hash)
 	{
 		return engine.submit(() ->
 		{
 			AccountRuntime a = hash == null ? null : accounts.get(hash);
-			JsonObject c = a == null ? null : a.store.state().claim();
-			return c == null ? null : c.get("file").getAsString();
+			return a == null ? null : Claims.taken(a.store.state());
 		});
 	}
 
@@ -7891,6 +7890,8 @@ public final class V2Runtime implements AutoCloseable
 		{
 			s = s.withFound(was.getFound());
 		}
+		Claims.Taken taken = Claims.taken(a.store.state());
+		s = s.withTakenFrom(taken == null ? null : taken.getOldName());
 		boolean there = LedgerSync.siteHas(a.store.state());
 		s = s.withOnSite(engine.isSyncFollow() && there).withGoesUp(engine.isSyncFollow() && !there && !leftOut.contains(a.hash));
 		if (m.has(Migrator.BOTH))

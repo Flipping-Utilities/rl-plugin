@@ -120,6 +120,8 @@ public class DataScreen extends Screen
 	private static final String COMPARE = "What 2.0 counts differently";
 	private static final String HELP = "Save your history without names";
 	private static final String WAIT = "Wait until it's done";
+	/** {@link SidebarController#busy} while an old name's history is added. */
+	static final String ADDING = "Adding the history…";
 
 	private Files files = new Dialogs();
 	private final BackHeader header;
@@ -138,12 +140,19 @@ public class DataScreen extends Screen
 	private final Part delete = new Part(new SettingRow("Delete history", "", this::askDelete));
 	private final Stack deleted = new Stack(2);
 
+	private final Part oldName = new Part(new SettingRow("1.x history of an old name", "", () -> toggle(this.oldName)));
+	private DataSnapshot.Account oldNameShown;
+	private String oldNameWait;
+	/** The file it asks about, null: it shows the list. */
+	private String oldNamePicked;
+	/** The account another page asked it for: it unfolds once that one is read. */
+	private String oldNameAsked;
 	private final Stack rare = new Stack(2);
 	private final Part v1 = new Part(new SettingRow("Go back to 1.x", GO_BACK, () -> toggle(this.v1)));
 	private final SettingRow review = new SettingRow("Compare with 1.x…", COMPARE, nav::openMigration);
 	private final Part dev = new Part(new SettingRow("Help the developers", HELP, () -> toggle(this.dev)));
 	private final FlatButton devSave = FlatButton.primary("Save anonymous copy…", this::anonymousCopy);
-	private final Part[] parts = {restore, csv, delete, v1, dev};
+	private final Part[] parts = {restore, csv, delete, oldName, v1, dev};
 
 	private DataSnapshot shown;
 	private AccountScope scope;
@@ -186,7 +195,7 @@ public class DataScreen extends Screen
 
 		dev.card.with(WrapText.small("All your accounts in one file, without names. It helps to find what 2.0 counts wrong.", Theme.LIGHT), devSave);
 		body.add(Ui.spacer(2));
-		body.add(rare.with(v1, review, dev));
+		body.add(rare.with(oldName, v1, review, dev));
 		bind(null);
 	}
 
@@ -198,13 +207,25 @@ public class DataScreen extends Screen
 	/** Shown from another page: questions left open are gone. */
 	void opened()
 	{
+		oldNameAsked = null;
 		closeCards();
 		refresh();
 		scrollTop();
 	}
 
+	/** Unfolds the history of the account's old name. */
+	void openOldName(String accountId)
+	{
+		oldNameAsked = accountId;
+		bind(shown);
+	}
+
 	private void closeCards()
 	{
+		if (oldNamePicked != null)
+		{
+			pickOldName(oldNameShown, oldNameWait); // the list, the next time it opens
+		}
 		for (Part p : parts)
 		{
 			p.fold(true);
@@ -227,6 +248,11 @@ public class DataScreen extends Screen
 	{
 		closeCards();
 		p.fold(false);
+		scrollTo(p);
+	}
+
+	private void scrollTo(Part p)
+	{
 		revalidate();
 		repaint();
 		SwingUtilities.invokeLater(() -> p.scrollRectToVisible(new Rectangle(0, 0, p.getWidth(), p.getHeight())));
@@ -290,6 +316,18 @@ public class DataScreen extends Screen
 			wait || blocked != null);
 		bindDeleted(loaded ? s.getDeleted() : new ArrayList<>(), wait ? WAIT : null);
 
+		// (a file that is being added waits for nobody: the row says so until it is there)
+		row(oldName, oldName.row, ready && !a.getOldNames().isEmpty() || wait && doing == oldName.row, "Did you change your name?", wait);
+		bindOldName(a, wait ? WAIT : null);
+		// (the page can be older than the file: it unfolds with the row then)
+		if (a != null && a.getRef().getId().equals(oldNameAsked) && !wait && oldName.isVisible())
+		{
+			oldNameAsked = null;
+			if (!oldName.isOpen())
+			{
+				open(oldName);
+			}
+		}
 		row(v1, v1.row, ready && a.getV1() != DataSnapshot.V1.NONE, GO_BACK, wait);
 		bindV1(a, wait ? WAIT : null);
 		row(review, review, ready && a.isCanReview(), COMPARE, wait);
@@ -518,6 +556,99 @@ public class DataScreen extends Screen
 		}
 	}
 
+	// ------------------------------------------------------------------ the history of an old name
+
+	private void bindOldName(DataSnapshot.Account a, String wait)
+	{
+		if (!oldName.isVisible() || a == null || a.getOldNames().isEmpty() || a.equals(oldNameShown) && Objects.equals(wait, oldNameWait))
+		{
+			return;
+		}
+		oldNameShown = a;
+		oldNameWait = wait;
+		// what the files hold comes in while the question is open: it stays
+		DataSnapshot.OldName asked = !oldName.isOpen() ? null
+			: a.getOldNames().stream().filter(o -> o.getFile().equals(oldNamePicked)).findFirst().orElse(null);
+		if (asked != null)
+		{
+			askTakeOver(a, asked, wait);
+		}
+		else
+		{
+			pickOldName(a, wait);
+		}
+	}
+
+	private void pickOldName(DataSnapshot.Account a, String wait)
+	{
+		String name = a.getRef().getDisplayName();
+		oldNamePicked = null;
+		oldName.clear();
+		oldName.card.add(WrapText.small("Which of these was " + name + " before?", Theme.TEXT));
+		Stack list = new Stack(5);
+		oldName.card.add(list);
+		for (DataSnapshot.OldName o : a.getOldNames())
+		{
+			FlatButton link = FlatButton.link(o.getName(), () ->
+			{
+				askTakeOver(a, o, null);
+				scrollTo(oldName);
+			}).alignLeft();
+			link.disabled(wait);
+			// what it holds has a line of its own: a name can be as wide as the card
+			list.add(new Stack(0).with(Ui.row(link, null, null, 0),
+				Txt.small(o.isTaken() ? "Now your other account's name" : holds(o), Theme.LIGHT)));
+		}
+		oldName.card.add(WrapText.small("Your other accounts don't need this: each loads when it logs in.", Theme.LIGHT));
+	}
+
+	private static String holds(DataSnapshot.OldName o)
+	{
+		return !o.isRead() ? o.isElsewhere() ? "In your other RuneLite client" : "Being read" : UiFormat.plural(o.getOffers(), "offer", "offers") + (o.getFirstYear() == 0 ? "" : " since " + o.getFirstYear());
+	}
+
+	/** Everything there is to tell whose it is: it can't be taken out again. */
+	private void askTakeOver(DataSnapshot.Account a, DataSnapshot.OldName o, String wait)
+	{
+		String name = a.getRef().getDisplayName();
+		boolean elsewhere = o.isElsewhere() && !o.isRead();
+		boolean damaged = o.getBackup() != null;
+		oldNamePicked = o.getFile();
+		oldName.clear();
+		oldName.card.add(WrapText.small("Is " + o.getName() + " the old name of " + name + "?", Theme.TEXT));
+		String years = o.getFirstYear() == 0 ? "" : o.getFirstYear() == o.getLastYear() ? ", " + o.getFirstYear() : ", " + o.getFirstYear() + " to " + o.getLastYear();
+		oldName.card.add(new Stack(2).with(fact("1.x file", Txt.small(o.getFile(), Theme.TEXT)),
+			fact("Offers", Txt.small(o.isRead() ? UiFormat.exact(o.getOffers()) + years : unread(o), Theme.TEXT)),
+			fact("Profit in 1.x", o.isRead() ? Txt.small(UiFormat.signedGp(o.getProfit()), Theme.profit(o.getProfit())) : Txt.small(unread(o), Theme.TEXT)),
+			fact("Will be added to", Txt.small(name, Theme.TEXT))));
+		if (o.isTaken())
+		{
+			oldName.card.add(WrapText.small("Your account " + o.getName() + " gets this file when it logs in. Add it here only if " + name
+				+ " had the name first.", Theme.WARN));
+		}
+		oldName.card.add(WrapText.small(damaged ? "This file is damaged; 1.x's backup of it is fine. To add it, close RuneLite, move the file away, rename "
+			+ o.getBackup() + " to " + o.getFile() + " and start again." : elsewhere ? "Your other RuneLite client reads the 1.x files. Add it there." : "Be sure: it can't be taken out again.", Theme.WARN));
+		oldName.card.add(Ui.buttons(FlatButton.primary("Yes, add it", () ->
+		{
+			closeAll();
+			act(oldName.row, ADDING, () -> source().takeOver(a.getRef().getId(), o.getFile()));
+		}).disabled(wait != null ? wait : damaged ? "Rename the backup first" : o.isRead() ? null : elsewhere ? "Add it in the other RuneLite client" : "2.0 is still reading the file"), FlatButton.outline("No", () ->
+		{
+			pickOldName(a, null);
+			revalidate();
+		})));
+	}
+
+	private static String unread(DataSnapshot.OldName o)
+	{
+		return o.isElsewhere() ? UiFormat.UNKNOWN : "being read";
+	}
+
+	private static JComponent fact(String label, Txt value)
+	{
+		return Ui.row(Txt.small(label, Theme.LIGHT), null, value, 6);
+	}
+
 	// ------------------------------------------------------------------ the 1.x file
 
 	private void bindV1(DataSnapshot.Account a, String wait)
@@ -618,6 +749,16 @@ public class DataScreen extends Screen
 	Stack deletedList()
 	{
 		return deleted;
+	}
+
+	SettingRow oldNameRow()
+	{
+		return oldName.row;
+	}
+
+	Stack oldNameCard()
+	{
+		return oldName.card;
 	}
 
 	SettingRow v1Row()

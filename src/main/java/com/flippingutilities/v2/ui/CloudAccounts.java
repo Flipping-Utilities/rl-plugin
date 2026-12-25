@@ -16,6 +16,7 @@ import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import javax.swing.JCheckBox;
+import javax.swing.JPanel;
 import javax.swing.border.EmptyBorder;
 
 /** The accounts of this computer by name, a switch for each; then what isn't sent, and why. */
@@ -41,13 +42,18 @@ final class CloudAccounts extends Stack
 	private final WrapText off = WrapText.small("", Theme.LIGHT);
 	private final WrapText linked = WrapText.small("", Theme.LIGHT);
 	private final WrapText files = WrapText.small("", Theme.LIGHT);
+	private final FlatButton renamed;
+	private final JPanel filesRow;
 	private final WrapText later = WrapText.small("Accounts you log in to later are synced too.", Theme.LIGHT);
 	private final Map<String, JCheckBox> boxes = new LinkedHashMap<>();
 	private final Map<String, Back> backs = new LinkedHashMap<>();
 	private List<String> shown = new ArrayList<>();
 
-	/** @param head above the names, or null */
-	CloudAccounts(String head, BiConsumer<String, Boolean> onSwitch, Consumer<String> onAgain)
+	/**
+	 * @param head      above the names, or null
+	 * @param onRenamed to where one of the files that aren't sent is given to the account that is played
+	 */
+	CloudAccounts(String head, BiConsumer<String, Boolean> onSwitch, Consumer<String> onAgain, Runnable onRenamed)
 	{
 		super(4);
 		this.onSwitch = onSwitch;
@@ -58,10 +64,14 @@ final class CloudAccounts extends Stack
 			add(this.head);
 		}
 		add(rows);
-		with(off, linked, files, later);
+		renamed = FlatButton.link("Renamed?", onRenamed);
+		renamed.getAccessibleContext().setAccessibleDescription("Add the 1.x history of an old name to the account you play");
+		filesRow = Ui.row(null, files, renamed, 6);
+		with(off, linked, filesRow, later);
 	}
 
-	void bind(CloudSnapshot c)
+	/** @param canBeMine whether there is an account that one of the unknown files can be given to */
+	void bind(CloudSnapshot c, boolean canBeMine)
 	{
 		// the boxes stay while the accounts do: a refresh must not take the keyboard from one
 		List<String> now = c.getAccounts().stream().map(a -> a.getId() + " " + a.getName()).collect(Collectors.toList());
@@ -109,6 +119,8 @@ final class CloudAccounts extends Stack
 		int f = c.getUnknownFiles().size();
 		say(files, f == 0 ? null : String.join(", ", c.getUnknownFiles())
 			+ (f == 1 ? " isn't sent: whose it is isn't known until you log in to it." : " aren't sent: whose they are isn't known until you log in to them."));
+		filesRow.setVisible(f > 0);
+		renamed.setVisible(canBeMine);
 		later.setVisible(!c.signedIn());
 	}
 

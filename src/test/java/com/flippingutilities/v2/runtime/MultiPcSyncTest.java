@@ -4510,7 +4510,7 @@ public class MultiPcSyncTest
 	/** It is this account's on that PC, and offered to nobody. */
 	private void staysClaimed(String when, Pc p) throws Exception
 	{
-		assertEquals(when, oldFile, p.rt.claimedFile(wrong).join());
+		assertEquals(when, oldFile, p.rt.takenOver(wrong).join().getFile());
 		assertTrue(when, p.rt.claimable().isEmpty());
 		assertEquals(when, plus(wrongHad, true), counted(p.rt, wrong));
 		keepsAllForLater(when, p);
@@ -4700,7 +4700,7 @@ public class MultiPcSyncTest
 				settle();
 				site.advance(LEASE_OVER_MS);
 				settle();
-				boolean claimed = a.rt.claimedFile(wrong).join() != null;
+				boolean claimed = a.rt.takenOver(wrong).join() != null;
 				fromFile = new TreeMap<>();
 				if (claimed)
 				{
@@ -5128,7 +5128,7 @@ public class MultiPcSyncTest
 				settle();
 				check(what);
 				assertEquals(what, ids(wrong, right, h("9814")), siteState().accounts);
-				assertEquals(what, oldFile, a.rt.claimedFile(wrong).join());
+				assertEquals(what, oldFile, a.rt.takenOver(wrong).join().getFile());
 				Map<String, Long> has = counted(a.rt, wrong);
 				assertTrue(what + ": " + has.size(), has.size() > 1_000);
 				a.stop();
@@ -5138,6 +5138,23 @@ public class MultiPcSyncTest
 				readsTheFiles(a);
 				assertEquals(what, Collections.emptyList(), a.rt.claimable());
 				check(what + ", restarted");
+				// neither the file, nor the copies of both that the claim keeps, is an account: not even when RuneLite's list has someone for the names
+				try (java.util.stream.Stream<Path> kept = Files.list(a.root.resolve("accounts").resolve(".1x")))
+				{
+					assertTrue(what, kept.anyMatch(f -> f.getFileName().toString().startsWith("own-" + wrong)));
+				}
+				a.stop();
+				a.characters.put(V2Runtime.nameKey(oldFile.replace(".json", "")), ids(h("9815")));
+				a.characters.put(V2Runtime.nameKey(own), ids(h("9815")));
+				a.restart();
+				readsTheFiles(a);
+				settle();
+				site.advance(LEASE_OVER_MS);
+				settle();
+				assertEquals(what, ids(wrong, right, h("9814")), siteState().accounts);
+				assertEquals(what, ids(wrong, right, h("9814")), new TreeSet<>(a.rt.ledgerStore().accounts()));
+				assertEquals(what, has, counted(a.rt, wrong));
+				check(what + ", named otherwise");
 				brandNew();
 				check(what + ", a new PC");
 				nothingDeleted(what);
