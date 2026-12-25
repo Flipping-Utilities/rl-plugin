@@ -1312,13 +1312,14 @@ public final class LedgerSync implements SyncLedger
 	/** What the engine derives (pushed only by a writer); legacy results are journal input. */
 	static boolean derived(LedgerRecord r)
 	{
-		return (r instanceof TransactionRecord && ((TransactionRecord) r).getMethod() != Method.LEGACY)
+		return (r instanceof TransactionRecord && !legacy(r))
 			|| r instanceof VoidRecord || (r instanceof MovementRecord && ((MovementRecord) r).getOrigin() == Origin.ENGINE);
 	}
 
+	/** A result as an upgrade made it: any PC sends its own. */
 	private static boolean legacy(LedgerRecord r)
 	{
-		return r instanceof TransactionRecord && ((TransactionRecord) r).getMethod() == Method.LEGACY;
+		return r instanceof TransactionRecord && ((TransactionRecord) r).getMethod() == Method.LEGACY && !((TransactionRecord) r).isMadeAgain();
 	}
 
 	@Override
@@ -3628,9 +3629,9 @@ public final class LedgerSync implements SyncLedger
 			boolean numbers = hasNumbers(e.getValue());
 			TransactionRecord x = numbers ? moveOnFreeUnits(e.getValue(), sv) : withoutTaken(e.getValue(), sv.claimed, ".m");
 			drop.add(e.getKey());
-			if (x == null && !numbers)
+			if (x == null && !numbers || soldThere(e.getValue(), sv.claimed))
 			{
-				continue; // other results hold all it closed
+				continue; // other results hold all it closed, or count this sale
 			}
 			if (x == null)
 			{
@@ -3950,6 +3951,12 @@ public final class LedgerSync implements SyncLedger
 			}
 		}
 		return false;
+	}
+
+	/** Whether another result counts what this one sold: the sale itself, not only the stock it came from. */
+	private static boolean soldThere(TransactionRecord x, Map<String, List<long[]>> claimed)
+	{
+		return x.getOutputs().stream().anyMatch(l -> overlapsAny(l.getFrom(), l.getTo(), claimed.getOrDefault(l.getRef(), Collections.emptyList())));
 	}
 
 	private static boolean overlapsAny(long from, long to, List<long[]> used)

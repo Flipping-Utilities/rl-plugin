@@ -350,9 +350,8 @@ public class ClaimTest extends ClaimFixture
 							com.google.common.io.RecursiveDeleteOption.ALLOW_INSECURE);
 					}
 					Map<String, Long> units = filled(w.rt, A);
-					// as 1.x showed it, the result of a sale that was removed in 2.0 too goes when the file is read without it
-					boolean without = how == Lacks.A_REMOVED_SALE || how == Lacks.A_SALE_AND_A_REMOVED_ONE && !copy;
-					long before = profit(w);
+					long before = profit(w), own = how == Lacks.A_REMOVED_SALE || how == Lacks.A_SALE_AND_A_REMOVED_ONE ? 3_365 : 5_715;
+					assertEquals(what, own, before);
 					if (!copy && how != Lacks.A_REMOVED_SALE)
 					{
 						String said = refused(w.rt.claim("Old Name.json", A));
@@ -376,13 +375,13 @@ public class ClaimTest extends ClaimFixture
 					int asked = w.rt.pendingDeletions(A).join().getTrades().size();
 					w.rt.claim("Old Name.json", A).join();
 					settle();
-					assertEquals(what, (without ? 3_365 : before) + old, profit(w));
+					assertEquals(what, own + old, profit(w));
 					// the file is given back: as before, also when the account's own file is looked at again
 					w.rt.unclaim(A).join();
 					for (int look = 0; look < 2; look++)
 					{
 						settle();
-						assertEquals(what + ", given back", without ? 3_365 : before, profit(w));
+						assertEquals(what + ", given back", own, profit(w));
 						assertEquals(what + ", given back", units, filled(w.rt, A));
 						assertEquals(what + ", given back", mode, w.rt.statusOf(A).getMode());
 						assertEquals(what + ", given back", asked, w.rt.pendingDeletions(A).join().getTrades().size());
@@ -390,14 +389,13 @@ public class ClaimTest extends ClaimFixture
 					}
 					w.rt.claim("Old Name.json", A).join();
 					settle();
-					assertEquals(what + ", again", (without ? 3_365 : before) + old, profit(w));
+					assertEquals(what + ", again", own + old, profit(w));
 					units.putAll(oldUnits);
 					for (MigrationMode m : new MigrationMode[]{MigrationMode.HYBRID, MigrationMode.RECALC, MigrationMode.HYBRID})
 					{
 						assertTrue(w.rt.rebuild(A, m, null, null).join());
 						settle();
-						boolean removed = without || m == MigrationMode.RECALC && how == Lacks.A_SALE_AND_A_REMOVED_ONE;
-						assertEquals(what + ", then " + m, (removed ? 3_365 : 5_715) + old, profit(w));
+						assertEquals(what + ", then " + m, own + old, profit(w));
 						assertEquals(what + ", then " + m, units, filled(w.rt, A));
 						assertEquals(what, 0, w.rt.pendingDeletions(A).join().getTrades().size());
 					}

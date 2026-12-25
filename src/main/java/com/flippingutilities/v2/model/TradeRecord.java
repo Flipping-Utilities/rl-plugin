@@ -41,6 +41,8 @@ public class TradeRecord implements LedgerRecord
 
 	/** In {@code extra}, of a deleted trade, when: it left the account with its 1.x file, and another one can have it ({@code gb}). */
 	private static final String GIVEN_BACK = "gb";
+	/** In {@code extra}: {@link #modifiedAt}, when that says that the account took the trade again. Nobody edited it then. */
+	private static final String TAKEN = "tk";
 
 	/** The account gave it back: it isn't this one's, and nothing the player says here brings it back. */
 	public boolean isGivenBack()
@@ -50,28 +52,36 @@ public class TradeRecord implements LedgerRecord
 
 	public TradeRecord givenBack(long at)
 	{
-		return toBuilder().deleted(true).modifiedAt(at).extra(gb(at)).build();
+		return toBuilder().deleted(true).modifiedAt(at).extra(noted(GIVEN_BACK, at)).build();
 	}
 
 	/** The account has it (again). */
 	public TradeRecord taken(long at)
 	{
-		return toBuilder().deleted(false).modifiedAt(at).extra(gb(0)).build();
+		return toBuilder().deleted(false).modifiedAt(at).extra(noted(TAKEN, at)).build();
+	}
+
+	/** Its last change is that the account took it again, with its 1.x file. */
+	public boolean isTaken()
+	{
+		return modifiedAt != null && extra != null && extra.contains("\"" + TAKEN + "\":")
+			&& new com.google.gson.JsonParser().parse(extra).getAsJsonObject().get(TAKEN).getAsLong() == modifiedAt;
 	}
 
 	public TradeRecord notGivenBack()
 	{
-		return extra == null || !extra.contains("\"" + GIVEN_BACK + "\":") ? this : toBuilder().extra(gb(0)).build();
+		return extra == null || !extra.contains("\"" + GIVEN_BACK + "\":") ? this : toBuilder().extra(noted(null, 0)).build();
 	}
 
-	private String gb(long at)
+	private String noted(String what, long at)
 	{
 		com.google.gson.JsonObject o = extra == null ? new com.google.gson.JsonObject()
 			: new com.google.gson.JsonParser().parse(extra).getAsJsonObject();
 		o.remove(GIVEN_BACK);
-		if (at > 0)
+		o.remove(TAKEN);
+		if (what != null)
 		{
-			o.addProperty(GIVEN_BACK, at);
+			o.addProperty(what, at);
 		}
 		return o.size() == 0 ? null : o.toString();
 	}

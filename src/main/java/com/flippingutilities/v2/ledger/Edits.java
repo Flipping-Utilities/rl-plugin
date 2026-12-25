@@ -57,7 +57,7 @@ public final class Edits
 	{
 		TradeRecord t = last.toBuilder().excluded(best.isExcluded()).deleted(best.isDeleted()).pool(best.getPool()).note(best.getNote())
 			.modifiedAt(markedAt(best)).build();
-		return best.isGivenBack() ? t.givenBack(markedAt(best)) : t.notGivenBack();
+		return best.isGivenBack() ? t.givenBack(markedAt(best)) : best.isTaken() ? t.taken(markedAt(best)) : t.notGivenBack();
 	}
 
 	/**
