@@ -141,6 +141,21 @@ public final class FakeSyncServer
 		users.remove(user);
 	}
 
+	/** The account was deleted from its database: no word of it is left, and the user's rev goes on. */
+	public synchronized void delete(String user, String account)
+	{
+		UserData d = data(user);
+		d.accounts.remove(account);
+		owners.remove(account);
+		d.leases.remove(account);
+		d.records.values().removeIf(s -> account.equals(accountOf(s.record)));
+		d.trades.values().removeIf(t -> account.equals(t.getAccount()));
+		d.fills.values().removeIf(f -> account.equals(f.getAccount()));
+		d.fillsOf.values().removeIf(l -> l.stream().anyMatch(f -> account.equals(f.getAccount())));
+		d.txns.values().removeIf(x -> account.equals(x.getAccount()));
+		d.byRef.values().removeIf(l -> l.stream().anyMatch(x -> account.equals(x.getAccount())));
+	}
+
 	/** Another of the user's games wrote: one rev sequence for all of them. */
 	public synchronized void bumpRev(String user)
 	{
