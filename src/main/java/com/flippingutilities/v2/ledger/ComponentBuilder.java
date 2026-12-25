@@ -1097,7 +1097,17 @@ final class ComponentBuilder
 			}
 		}
 		with.lots.forEach(m -> made.add(CHANGED.equals(m.getModifiedAt()) ? m.toBuilder().modifiedAt(at).build() : m));
-		made.addAll(with.rec.missing);
+		for (TransactionRecord x : with.rec.missing)
+		{
+			if (ItemTags.isLegacy(x) && !x.isMadeAgain())
+			{
+				with.stored.put(x.getId(), x); // its trade was deleted, and is back before anybody voided it: its line still counts
+			}
+			else
+			{
+				made.add(x);
+			}
+		}
 		return new Applied(with, made, new HashMap<>());
 	}
 
@@ -1336,7 +1346,8 @@ final class ComponentBuilder
 	{
 		int[] items = c.items.stream().mapToInt(Integer::intValue).toArray();
 		Set<String> waiting = new HashSet<>();
-		boolean ask = sync.changedElsewhere(c.accounts, c.items);
+		// (one made again: only a PC that has the ended one can write it, not the site, nor every other PC)
+		boolean ask = sync.changedElsewhere(c.accounts, c.items) || c.rec.missing.stream().anyMatch(TransactionRecord::isMadeAgain);
 		java.util.function.Predicate<String> theirs = owner -> {
 			String a = owner != null ? owner : c.accounts.iterator().next();
 			if (sync.writesResults(a))
