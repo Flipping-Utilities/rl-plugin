@@ -1395,7 +1395,7 @@ public final class V1Sync
 
 		// best snapshot per id, as the converter keeps it; explicit tombstones (deleted: true) noted apart. A snapshot
 		// known to continue a trade under another id counts under that trade's id
-		Map<String, String> aliases = linked ? aliasTargets(store.state().v1()) : new HashMap<>();
+		Map<String, String> aliases = aliasTargets(store.state().v1());
 		Set<String> fileIds = new HashSet<>();
 		Map<String, V1Offer> offers = new LinkedHashMap<>();
 		Set<String> tombstones = new HashSet<>();
@@ -1467,21 +1467,19 @@ public final class V1Sync
 			fuller.getMissing().forEach(id -> gone.add(aliases.getOrDefault(id, id)));
 		}
 		Set<String> news = new HashSet<>();
-		if (linked)
+		// (also in a file that isn't linked: a 1.x client still open under the name a claimed file had saves the order it had open there)
+		known.forEach((id, k) -> k.id = id);
+		Slots slots = new Slots(offers.values(), known.values());
+		forgetForeignStarts(offers, known, slots);
+		for (Map.Entry<String, V1Offer> en : offers.entrySet())
 		{
-			known.forEach((id, k) -> k.id = id);
-			Slots slots = new Slots(offers.values(), known.values());
-			forgetForeignStarts(offers, known, slots);
-			for (Map.Entry<String, V1Offer> en : offers.entrySet())
+			Known k = known.get(en.getKey());
+			if (k == null || k.state == null || en.getValue().filled > k.filled || en.getValue().time > k.updatedAt)
 			{
-				Known k = known.get(en.getKey());
-				if (k == null || k.state == null || en.getValue().filled > k.filled || en.getValue().time > k.updatedAt)
-				{
-					news.add(en.getKey());
-				}
+				news.add(en.getKey());
 			}
-			continueOrders(offers, known, slots, report, news);
 		}
+		continueOrders(offers, known, slots, report, news);
 
 		Map<String, String> duplicates = V1Converter.duplicatesOf(offers, id -> !known.containsKey(id) || known.get(id).state == null);
 		Set<String> stuck = V1Converter.stuck(offers);
