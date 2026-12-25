@@ -371,6 +371,7 @@ A page went to the month of its first line before, and item reads that start at 
   account's writer, maybe this PC later (`LedgerSync.leaveToItsWriter`). It was sent and refused every round before. Never a line
   the site has: it answers `unchanged` for that one before it looks at leases.
 - `ACCOUNT_OWNED_BY_OTHER_USER`: the account belongs to another site user (below).
+- `ACCOUNT_REMOVED`: the player removed the account on the site (below).
 - `UNKNOWN_TRANSACTION` on a void, whose transaction never reached the site (dead, refused, or never pushed): settled
   here (M4). Both sides agree it doesn't count.
 - A refused result this PC has voided meanwhile (its fill has the site's version now): the result and its void are marked dead.
@@ -391,7 +392,8 @@ A page went to the month of its first line before, and item reads that start at 
 - A 1.x result refused `IMMUTABLE`: the site has the same result from another PC's upgrade of the same file (only the
   conversion time `cr` differs). This PC's copy dies; the site's comes with the pull (`merge.legacyAdopted`).
 - Any other rejection: retried after 30 s, doubling up to an hour, then **refused for good** after 10 tries
-  (`refusedForGood` in the status). The lists survive restarts.
+  (`refusedForGood` in the status). The lists survive restarts. An account record is never refused for good, as nothing of the account
+  would go up: after 10 tries it goes once a day, and at every start.
 - A push that fails (offline, 5xx, lost answer): its lines are pending again at once (`unsent`).
 
 Failures back off 5 s to 5 min, or `Retry-After`, plus the random part. An unexpected exception in a round backs off too.
@@ -417,9 +419,65 @@ A lease or push answered `409 ACCOUNT_OWNED_BY_OTHER_USER` concerns one account:
 first. That account is written locally on this PC (as in local mode), its lease is asked again after an hour, and its
 lines aren't counted as rejected. Every other account syncs on. An account's first line is its account record, alone,
 until the site has it, so a foreign account costs one refused line, not its whole history. The status lists each
-account's state (`SyncV2Status.accounts`: `WRITER`, `FOLLOWER`, `OTHER_USER`, `CATCHING_UP`, `REGISTERING`, `MERGING`,
+account's state (`SyncV2Status.accounts`: `WRITER`, `FOLLOWER`, `OTHER_USER`, `REMOVED`, `VANISHED`, `CATCHING_UP`, `REGISTERING`, `MERGING`,
 `REPAIRS_STOPPED`). It stays written here across its hourly lease check (it flipped to follower and back every hour,
 m-new-6). Pulled voids of transactions this PC doesn't have are ignored and counted (`SyncV2Status.orphanVoids`, m4).
+
+## An account removed on the site
+
+The player can remove an account on osrs.cloud. The site then refuses each of its lines with `ACCOUNT_REMOVED`, and answers its lease
+with 404, `ACCOUNT_NOT_REGISTERED` and `removed: true`. Its history here stays, and goes on:
+
+- This PC writes its results itself, as for an account of another user. The page says that it isn't synced and why
+  (`AccountState.REMOVED`).
+- **Nothing of it is sent but its account record**, once a day and at every start (`REGISTER_AGAIN_MS`). That doesn't bring it back
+  there: only the player does, on the site. `removedThere` and `registered` in the account's `sync` section say so over a restart. An
+  account that came from the site has no record of this PC: its newest one is sent then.
+- **Allowed again**, the site takes the record, and everything that waited goes up: what was recorded meanwhile, and what was refused.
+- **"Send again"** (`SyncControl.sendAgain(hash)`, `SyncV2Engine.sendAgain`) doesn't wait for the daily try. Contract:
+  - Call it after the site allowed the account again (`POST /restore`). It returns at once and never waits; any thread.
+  - At the next tick everything this PC has of the account goes back into the outbox, the account record first: also what was sent,
+    refused for good or waited. The sync's own order holds: record, trades and fills, then results once this PC has the lease.
+  - Lines that came from the site or from another PC aren't sent, only the account record. The site has them after a removal on its
+    page. After a deletion by hand it doesn't: see below.
+  - It is safe at any time and more than once. The site knows each line by its id, so nothing counts twice; it costs the traffic of a
+    first upload.
+  - Still removed on the site: one refused record, and the account waits as before.
+  - It is kept over a restart (`sendAgain` in the account's `sync` section, until the site takes the account record), so it may be
+    pressed offline. Only an account that isn't open at that moment is forgotten when the client closes.
+  - The result shows in `SyncV2Status.accounts`: `REMOVED` or `VANISHED`, then `REGISTERING`, then `WRITER` or `FOLLOWER`.
+
+**Deleted there by hand** (its rows are gone, nobody "removed" it). The site then answers `ACCOUNT_NOT_REGISTERED` for an account it had
+(`registered` is true here), to a lease or a push:
+
+- The account is treated as removed, and its record isn't sent either, not even at a start (`vanishedThere`, `AccountState.VANISHED`).
+  The site would take that as a new account's. It waits for "Send again", or until another PC sends it.
+- **A new account record of an account the site had** (a rename, a rebuild) waits until the site says that it still has the account
+  (`LedgerSync.isThere`): the lease is asked first, by a PC that doesn't want it as a release. Otherwise a rename would bring the
+  account back, with only what is played from then on. The answer holds for a minute.
+- After a `resync` (the site lost data) it goes up again. `resendAll` clears `registered` in every folder that is open and writable,
+  before the cursor is saved, so a session that ends in between is told `resync` again. An account that wasn't open then is put back when
+  the site doesn't know it, in the same session only. If it opens in a later one, it is shown as `VANISHED`.
+- **After a restored backup of the site** a PC can also miss the `resync`, when another PC came first and sent more than it knew of. Its
+  accounts that the backup didn't have are shown as `VANISHED` too. In both cases "Send again" is the way out.
+- **"Send again" on one of two PCs** sends what that PC recorded. What the other one recorded stays away from the site, and nothing says
+  so: that PC sends it when "Send again" is pressed there too. With both pressed, a sale of the second PC can be missing on the site until
+  a restart. Only somebody who deletes rows in the site's database gets there.
+- An account that never went up isn't meant: `registered` is false. Neither is one that the same push registers.
+- Another PC that had pulled the account keeps what it has. If the account is recalculated before it is sent again, that PC has the old
+  results as well until it writes the account or calculates it again.
+
+Tests: `aRemovedAccountIsAllowedAgain` (never sent, sent before, only pulled before; for 1, 12 and 60 hours; restarted or not),
+`everythingIsSentAgain`, `anAccountDeletedOnTheSiteByHand`, `sendAgainIsKeptOverARestart`, `anotherAccountsResultWaitsForThatAccount`,
+`theSiteLostItsData`.
+
+**Only the account a line names is gone.** Without sync, a result of Alt can be in Main's journal (units moved between them). The site
+judges each line by its own account, so its answer is about Alt:
+
+- Alt is marked, not Main. Main syncs on.
+- Alt's lines in Main's journal wait there without being sent (`LedgerSync.waitsForItsAccount`), also while Alt isn't registered yet or
+  belongs to another user. They go once the site takes Alt's account record.
+- When Alt isn't on this PC, nothing here hears of that: its lines are tried once a day, and at every start.
 
 ## Held accounts never write (M3)
 
