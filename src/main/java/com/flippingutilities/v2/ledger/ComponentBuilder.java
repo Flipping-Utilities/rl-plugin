@@ -438,7 +438,7 @@ final class ComponentBuilder
 			Map<String, List<DecisionRecord>> players = new HashMap<>();
 			for (JournalLine o : choiceLines.values())
 			{
-				if (o.line.getRecord() instanceof DecisionRecord && Edits.canTakeOver((DecisionRecord) o.line.getRecord()))
+				if (o.line.getRecord() instanceof DecisionRecord && Edits.standsForOne((DecisionRecord) o.line.getRecord()))
 				{
 					players.computeIfAbsent(((DecisionRecord) o.line.getRecord()).getRef(), k -> new ArrayList<>()).add((DecisionRecord) o.line.getRecord());
 				}

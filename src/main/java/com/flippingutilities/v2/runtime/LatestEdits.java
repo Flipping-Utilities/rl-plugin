@@ -161,7 +161,7 @@ final class LatestEdits
 			choicesOn = new HashMap<>();
 			for (Versions e : all.values())
 			{
-				if (e.best instanceof DecisionRecord && Edits.canTakeOver((DecisionRecord) e.best))
+				if (e.best instanceof DecisionRecord && Edits.standsForOne((DecisionRecord) e.best))
 				{
 					choicesOn.computeIfAbsent(((DecisionRecord) e.best).getRef(), k -> new ArrayList<>()).add((DecisionRecord) e.best);
 				}

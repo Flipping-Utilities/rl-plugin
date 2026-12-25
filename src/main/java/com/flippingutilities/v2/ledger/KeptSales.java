@@ -21,8 +21,8 @@ import java.util.function.Function;
  * The sales from before an account's freeze cutover, where 1.x's results were kept. They stay as 1.x had them: one it had no purchase for
  * is never matched, nor asked about. Except those that lost their purchase since: their result ended ({@link #ended}), or a purchase of the
  * item from then was deleted. Those count like any later sale, or they would be missing from the profit without a word. They still do when the
- * trade is brought back: the result that ended doesn't return. And except those the player said something about: a recipe flip that is back
- * with its trade is a choice.
+ * trade is brought back: the result that ended doesn't return. And except those of a recipe flip
+ * that is back with its trade, as a choice ({@link Edits#standsForOne}).
  *
  * <p>The second rule goes by the trades alone, as does {@link #broughtBack}: an account that is calculated again from its 1.x file, or a new
  * PC, can lack the result that ended.
@@ -123,7 +123,7 @@ final class KeptSales
 		Set<Integer> made = new HashSet<>();
 		for (DecisionRecord d : choices.values())
 		{
-			if (d.getOp() == DecisionOp.RECIPE && Edits.canTakeOver(d))
+			if (d.getOp() == DecisionOp.RECIPE && Edits.standsForOne(d))
 			{
 				out.add(d.getRef());
 				d.getTree().getCoProducts().forEach(p -> made.add(p.getItemId()));
