@@ -233,6 +233,7 @@ final class FirstRunCards
 		}
 		more(c, list.size());
 		c.add(WrapText.small(moved(list) + "Your 1.x file is kept.", Theme.DETAIL));
+		list.stream().filter(u -> u.getBackupOf() != null).forEach(u -> c.add(WrapText.small(fromBackup(u.getDisplayName(), u.getBackupOf()), Theme.WARN)));
 		if (!waiting.isEmpty())
 		{
 			int n = waiting.size();
@@ -252,6 +253,12 @@ final class FirstRunCards
 		c.add(!ctl.scope().isAll() ? Ui.buttons(ok, FlatButton.ghost("Compare with 1.x", nav::openMigration)) : Ui.buttons(ok));
 		card.add(c);
 		card.add(Ui.spacer(6));
+	}
+
+	/** The 1.x file couldn't be read, 1.x's own backup of it could. */
+	static String fromBackup(String name, String saved)
+	{
+		return name + ".json is damaged. Its backup from " + saved + " was loaded instead; trades 1.x saved after that aren't in it. Both files are kept.";
 	}
 
 	/** Why the total isn't what 1.x showed, or nothing when it is. */

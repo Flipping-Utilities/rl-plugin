@@ -96,13 +96,15 @@ public class ProfileCleanupTest extends MultiClientFixture
 		assertArrayEquals(file, unpack(w, backups(w, "v1-before-upgrade").get(0)));
 	}
 
+	/** Damaged like its file: a good one is read instead of the file, and the upgrade works ({@link DamagedV1FileTest}). */
 	@Test
 	public void the1xBackupOfAFailedUpgradeStays() throws Exception
 	{
 		String name = seed(702, 10, A);
 		Path file = root.resolve(name + ".json");
-		Path backup = v1Backup(name, Files.readAllBytes(file));
-		Files.write(file, ("{\"trades\":[{\"id\":1,,}],\"accountId\":\"" + A + "\"}").getBytes(StandardCharsets.UTF_8));
+		byte[] damaged = ("{\"trades\":[{\"id\":1,,}],\"accountId\":\"" + A + "\"}").getBytes(StandardCharsets.UTF_8);
+		Path backup = v1Backup(name, damaged);
+		Files.write(file, damaged);
 		v1MayChange(file);
 
 		Client w = client();

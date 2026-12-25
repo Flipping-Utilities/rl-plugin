@@ -23,6 +23,7 @@ public final class UiFormat
 	private static final ThreadLocal<DecimalFormat> GROUPED = ThreadLocal.withInitial(
 		() -> new DecimalFormat("#,##0", DecimalFormatSymbols.getInstance(Locale.ENGLISH)));
 	private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("EEE d MMM", Locale.ENGLISH);
+	private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH);
 	private static final DateTimeFormatter SHORT_DAY = DateTimeFormatter.ofPattern("d MMM", Locale.ENGLISH);
 
 	private UiFormat()
@@ -208,6 +209,12 @@ public final class UiFormat
 			return String.valueOf(value);
 		}
 		return compact(value, 2, 1000).replaceFirst("\\.0([KMB])$", "$1");
+	}
+
+	/** "12 Mar 2026". */
+	public static String date(long at, ZoneId zone)
+	{
+		return DATE.format(Instant.ofEpochMilli(at).atZone(zone));
 	}
 
 	/** "Sat 12 Dec" */
