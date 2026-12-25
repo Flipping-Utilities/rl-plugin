@@ -7,6 +7,7 @@ import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TransactionRecord;
 import com.flippingutilities.v2.storage.v1.V1Mapping;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -45,7 +46,8 @@ final class KeptSales
 	private final Map<String, TradeRecord> trades = new HashMap<>();
 	private final List<Fill> sales = new ArrayList<>();
 	private final List<Fill> purchases = new ArrayList<>();
-	private final Set<String> ended = new HashSet<>();
+	private final List<Leg> ended = new ArrayList<>();
+	private final Map<String, List<Leg>> stands = new HashMap<>();
 
 	/** @param frozenBefore an account's cutover, or null when 2.0 calculated all of it */
 	KeptSales(Function<String, Long> frozenBefore)
@@ -79,10 +81,18 @@ final class KeptSales
 	/** A result of 1.x that doesn't count any more. */
 	void ended(TransactionRecord x)
 	{
-		for (Leg l : x.getOutputs())
-		{
-			ended.add(l.getRef());
-		}
+		ended.addAll(x.getOutputs());
+	}
+
+	/** One that does. It can have the units of one that ended: a 1.x file that was given back, and added again. */
+	void stands(TransactionRecord x)
+	{
+		x.getOutputs().forEach(l -> stands.computeIfAbsent(l.getRef(), k -> new ArrayList<>()).add(l));
+	}
+
+	private boolean isGone(Leg l)
+	{
+		return stands.getOrDefault(l.getRef(), Collections.emptyList()).stream().noneMatch(s -> s.getFrom() <= l.getFrom() && s.getTo() >= l.getTo());
 	}
 
 	/** The refs of the sales that lost their purchase. */
@@ -92,13 +102,14 @@ final class KeptSales
 		for (Fill p : purchases)
 		{
 			TradeRecord t = trades.get(p.f.getTradeId());
-			// (one that 1.x had twice never counted)
-			if (t != null && (t.isDeleted() || t.isExcluded() && !V1Mapping.repeats(t)))
+			// (one that 1.x had twice never counted; one that went with a 1.x file wasn't what this account's 1.x sold)
+			if (t != null && !t.isGivenBack() && (t.isDeleted() || t.isExcluded() && !V1Mapping.repeats(t)))
 			{
 				items.add(p.item());
 			}
 		}
-		Set<String> out = new HashSet<>(ended);
+		Set<String> out = new HashSet<>();
+		ended.stream().filter(this::isGone).forEach(l -> out.add(l.getRef()));
 		if (!items.isEmpty())
 		{
 			sales.stream().filter(s -> items.contains(s.item())).forEach(s -> out.add(s.f.ref()));

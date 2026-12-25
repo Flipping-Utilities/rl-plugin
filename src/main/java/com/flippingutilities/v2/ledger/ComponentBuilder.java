@@ -680,6 +680,10 @@ final class ComponentBuilder
 			{
 				old.ended((TransactionRecord) r);
 			}
+			else if (ItemTags.isLegacy(r))
+			{
+				old.stands((TransactionRecord) r);
+			}
 		}
 		l.state.lostPurchase = old.lost();
 		legacy.sort(ComponentBuilder::compareFacts);
