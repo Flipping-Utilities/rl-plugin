@@ -5148,6 +5148,7 @@ public final class V2Runtime implements AutoCloseable
 			com.flippingutilities.v2.storage.v1.ConversionReport r;
 			if (V1Archive.has(profile.gameRoot(), a.hash, a.v1.fileName()))
 			{
+				V1Files.mayTake(profile, file, a.hash);
 				r = a.v1.importOnce(file);
 			}
 			else
