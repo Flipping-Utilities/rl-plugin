@@ -397,6 +397,10 @@ public class ClaimTest extends ClaimFixture
 	{
 		for (String how : new String[]{"null", "damaged", "open in another program"})
 		{
+			if (how.startsWith("open") && !System.getProperty("os.name").toLowerCase().contains("win"))
+			{
+				continue; // (a lock keeps nobody from reading there)
+			}
 			for (boolean copy : new boolean[]{true, false})
 			{
 				String what = how + (copy ? "" : ", no copy");
