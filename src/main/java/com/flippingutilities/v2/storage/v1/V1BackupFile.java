@@ -296,7 +296,7 @@ public final class V1BackupFile
 	}
 
 	/** The same order under another id: versions from before ids gave one at each load. */
-	private static long content(int itemId, boolean buy, Long time, long filled, long price)
+	static long content(int itemId, boolean buy, Long time, long filled, long price)
 	{
 		return LongIntMap.hash("order|" + itemId + "|" + buy + "|" + time + "|" + filled + "|" + price);
 	}
