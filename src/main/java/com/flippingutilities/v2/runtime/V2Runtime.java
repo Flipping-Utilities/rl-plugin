@@ -614,13 +614,18 @@ public final class V2Runtime implements AutoCloseable
 	/** What another client left before 1.x saved the file that waits here goes into the journal in front of it. */
 	private boolean leftWaits(AccountRuntime a)
 	{
+		return leftWaits(a, a.v1.fileName());
+	}
+
+	private boolean leftWaits(AccountRuntime a, String file)
+	{
 		if (a.player != null && a.player.leased || a.player == null && !a.store.playerFree())
 		{
 			return false; // the client that plays the account records it
 		}
 		try
 		{
-			return a.leftBefore1xSaved(clientId);
+			return a.leftBefore1xSaved(clientId, file);
 		}
 		catch (IOException e)
 		{
@@ -634,7 +639,7 @@ public final class V2Runtime implements AutoCloseable
 		return mayFold(a.hash) && (otherPcs == null || a.player != null || pulledToFold);
 	}
 
-	private void recordLeft(AccountRuntime a) throws IOException
+	private void recordLeft(AccountRuntime a, String v1File) throws IOException
 	{
 		AccountRuntime.Player p = a.player;
 		if (p == null)
@@ -644,7 +649,7 @@ public final class V2Runtime implements AutoCloseable
 		}
 		try
 		{
-			p.recordLeft(() -> consumeInbox(a), null);
+			p.recordLeft(v1File, () -> consumeInbox(a), null);
 		}
 		finally
 		{
@@ -660,21 +665,27 @@ public final class V2Runtime implements AutoCloseable
 	{
 		if (!a.v1Settled())
 		{
-			try
-			{
-				a.flushBuffered();
-				if (leftWaits(a))
-				{
-					recordLeft(a);
-				}
-			}
-			catch (IOException | RuntimeException e)
-			{
-				log.warn("account {}: buffered fills couldn't be journaled before the import of 1.x's changes", a.hash, e);
-			}
-			consumeInbox(a);
+			recordBefore(a, a.v1.fileName());
 		}
 		catchUpLogged(a);
+	}
+
+	/** What 2.0 saw of the account before 1.x saved this file goes in front of its import. */
+	private void recordBefore(AccountRuntime a, String file)
+	{
+		try
+		{
+			a.flushBuffered();
+			if (leftWaits(a, file))
+			{
+				recordLeft(a, file);
+			}
+		}
+		catch (IOException | RuntimeException e)
+		{
+			log.warn("account {}: buffered fills couldn't be journaled before the import of 1.x's changes", a.hash, e);
+		}
+		consumeInbox(a);
 	}
 
 	/** Before the engine reads the journal, so it reads the import with it; later when 2.0's own facts have to go first. */
@@ -3099,6 +3110,11 @@ public final class V2Runtime implements AutoCloseable
 				MigrationStatus st = statuses.get(file);
 				if ((st == null || st.getState() == MigrationStatus.State.FAILED) && !attached.contains(attachKey(file)))
 				{
+					if (leftWaits(owner, file) && !leftMayBeRecorded(owner))
+					{
+						askThenFold(); // that comes first, as for its own file: looked at again when it is done
+						continue;
+					}
 					attachNow(file, owner, c.getDisplayName());
 					any = true;
 				}
@@ -3151,6 +3167,11 @@ public final class V2Runtime implements AutoCloseable
 			{
 				somebodyElses.add(key);
 				return false;
+			}
+			if (leftWaits(a, c.getFile()) && !leftMayBeRecorded(a))
+			{
+				askThenFold();
+				return true;
 			}
 			if (attachNow(c.getFile(), a, c.getDisplayName()) && a.store.state().claim() != null)
 			{
@@ -5045,6 +5066,7 @@ public final class V2Runtime implements AutoCloseable
 		try
 		{
 			acquirePrimary();
+			recordBefore(a, file);
 			com.flippingutilities.v2.storage.v1.ConversionReport r;
 			if (V1Archive.has(profile.gameRoot(), a.hash, a.v1.fileName()))
 			{
