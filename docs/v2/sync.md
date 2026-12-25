@@ -87,7 +87,8 @@ here until that PC's lines come, and then count twice. So:
   offers are recorded.
 - A client that stops or crashes during the wait keeps the offers in `.pending`. The next start waits for a pull of its own before it
   records them (`V2Runtime.expectOtherPcs`, the same 15 s). A client that is still open here asks for a new pull before it records
-  what the closed one left (`V2Runtime.foldOthersWaiting`).
+  what the closed one left (`V2Runtime.foldOthersWaiting`). So does a client that is closing when the pull is over, unless it writes the
+  journal itself: it doesn't read the pulled lines any more (`V2Runtime.leavesThemWaiting`).
 - The GE history can't be added from meanwhile ("Still syncing"): what waits looks untracked there.
 
 **What remains**, where an order placed on another PC and recorded here before its lines come counts twice:
