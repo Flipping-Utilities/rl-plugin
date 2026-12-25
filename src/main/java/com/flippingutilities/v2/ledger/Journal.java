@@ -19,6 +19,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 import lombok.extern.slf4j.Slf4j;
 
 /**
@@ -100,7 +101,7 @@ final class Journal
 			// a result this engine made that the files refuse: left out, or this account couldn't be opened or changed any more. It is
 			// made again at every start, so a version that makes it right writes it
 			List<StoredRecord> good = lines.stream().filter(s -> !derived(s.getRecord()) || RecordValidator.isValid(s.getRecord()))
-				.collect(java.util.stream.Collectors.toList());
+				.collect(Collectors.toList());
 			if (good.size() == lines.size())
 			{
 				throw e;
