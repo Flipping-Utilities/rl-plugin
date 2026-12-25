@@ -442,7 +442,7 @@ public final class V1Converter
 		{
 			return "state-" + o.state;
 		}
-		if (o.filled < 0 || o.price < 0 || o.total < 0 || (o.exactPrice != null && o.exactPrice < 0))
+		if (o.time < 0 || (o.tradeStartedAt != null && o.tradeStartedAt < 0) || o.filled < 0 || o.price < 0 || o.total < 0 || (o.exactPrice != null && o.exactPrice < 0))
 		{
 			return "negative";
 		}

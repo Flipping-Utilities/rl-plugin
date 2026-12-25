@@ -174,6 +174,12 @@ public final class MigrationBuild implements V1Converter.Extra
 			return out;
 		}
 
+		/** What {@link #take} gave isn't used after all. */
+		void giveBack(long from, long to)
+		{
+			used.removeIf(r -> r[0] == from && r[1] == to);
+		}
+
 		List<long[]> complement()
 		{
 			List<long[]> free = new ArrayList<>();
@@ -637,14 +643,12 @@ public final class MigrationBuild implements V1Converter.Extra
 			{
 				// a legacy flip with legs on both sides must have equal units: keep the side that is complete
 				long want = s.getSale().getTo() - s.getSale().getFrom();
-				if (outQ == want)
+				List<Leg> dropped = outQ == want ? ins : outs;
+				for (Leg l : dropped)
 				{
-					ins = Collections.emptyList();
+					fills.get(Refs.id(l.getRef())).giveBack(l.getFrom(), l.getTo());
 				}
-				else
-				{
-					outs = Collections.emptyList();
-				}
+				dropped.clear();
 			}
 			for (Leg l : ins)
 			{
