@@ -1485,6 +1485,161 @@ public class MultiPcSyncTest
 	}
 
 	/**
+	 * B's sale goes up while A holds the lease, so the site refuses its result and B leaves it to A. A gives the lease back before it
+	 * pulls the sale, and leaves the result to whoever made the sale. The site gets it once, whoever is still there: B asks for the
+	 * lease, and otherwise the next PC that plays the account writes it. It never got it before.
+	 */
+	@Test
+	public void aResultRefusedWhileTheLeaseIsGivenBack() throws Exception
+	{
+		int n = 45_100;
+		for (String then : new String[]{"both stay", "A goes on playing", "B closes, A plays", "B closes, a new PC plays", "B is back a week later",
+			"B is killed, back a week later", "A deletes the sale", "A deletes the sale, B closes, A plays", "A sells it again elsewhere"})
+		{
+			Pc a = pc("A" + n), b = pc("B" + n);
+			String x = h(String.valueOf(n)), name = "GivenBack" + n++;
+			a.seedEmpty(name, x);
+			b.seedEmpty(name, x);
+			a.start();
+			b.start();
+			a.awaitUpgraded(name);
+			b.awaitUpgraded(name);
+			for (Pc p : new Pc[]{a, b})
+			{
+				p.login(x, name);
+				p.flip(x, 561, 100, 118, 125);
+				settle();
+				p.logout(x);
+				settle();
+			}
+			check(then + ": both played it");
+
+			b.login(x, name);
+			b.tick();
+			b.tick();
+			assertTrue(then + ": B writes", b.engine.isWriter(x));
+			b.net.offline = true;
+			b.flip(x, 4151, 3, 1_500_000, 1_560_000);
+			String sale = b.lastTrade;
+			b.logout(x);
+			site.advance(FakeSyncServer.TTL_MS + 60_000); // (its lease runs out)
+			a.login(x, name);
+			a.tick();
+			a.flip(x, 561, 50, 119, 126); // (B only drops a result once it has seen what A wrote)
+			a.tick();
+			assertTrue(then + ": A writes", a.engine.isWriter(x));
+			long dropped = b.ledger.dropped();
+			b.net.offline = false;
+			for (int i = 0; i < 6 && b.ledger.dropped() == dropped; i++)
+			{
+				b.tick();
+			}
+			assertTrue(then + ": B left the result to A", b.ledger.dropped() > dropped);
+			assertEquals(then + ": the site has the sale", (Long) 3L, siteState().fills.get(sale));
+			assertEquals(then, 0, results(sale, false));
+			if (then.equals("A goes on playing"))
+			{
+				b.net.routes.clear();
+				for (int i = 0; i < 360; i++)
+				{
+					if (i == 120)
+					{
+						// at its own pace B asks until A saw the sale and B saw the result
+						assertTrue(then + ": " + b.net.routes, b.net.routes.getOrDefault("lease", 0) <= 5);
+						b.net.routes.clear();
+					}
+					a.engine.tick();
+					b.engine.tick();
+					site.advance(5_000);
+				}
+				assertEquals(then + ": B stops asking " + b.net.routes, 0, (int) b.net.routes.getOrDefault("lease", 0));
+				assertTrue(then + ": A keeps the lease", a.engine.isWriter(x));
+			}
+			else
+			{
+				a.logout(x);
+				a.tick();
+				a.tick();
+				assertFalse(then + ": A gave the lease back", a.engine.isWriter(x));
+				assertEquals(then + ": and leaves it to B", 0, results(sale, false));
+			}
+			if (then.contains("B closes"))
+			{
+				b.net.offline = then.contains("new PC"); // also without its last push
+				b.stop();
+			}
+			else if (then.contains("B is"))
+			{
+				b.net.offline = true;
+				if (then.contains("killed"))
+				{
+					b.crash();
+				}
+				else
+				{
+					b.stop();
+				}
+				rounds(4, 70_000);
+				site.advance(7L * 86_400_000L);
+				rounds(4, 70_000);
+				assertEquals(then + ": nobody plays it, so nobody writes it", 0, results(sale, false));
+				b.net.offline = false;
+				b.restart();
+			}
+			boolean gone = then.contains("deletes");
+			if (gone)
+			{
+				a.rt.engine().apply(x, decision(x, DecisionOp.DELETE_TRADE).tradeId(sale).build(), 4151).join();
+			}
+			if (then.contains("elsewhere"))
+			{
+				a.login(x, name);
+				a.flip(x, 4151, 3, 1_400_000, 1_570_000);
+				a.logout(x);
+			}
+			if (then.contains("A plays") || then.contains("new PC"))
+			{
+				Pc c = a;
+				if (then.contains("new PC"))
+				{
+					a.stop();
+					c = pc("C" + n);
+					c.start();
+					settle();
+				}
+				c.login(x, name);
+				settle();
+				c.logout(x);
+			}
+			rounds(4, 70_000);
+			check(then);
+			assertEquals(then + ": the sale's results on the site", gone ? 0 : 1, results(sale, false));
+			assertTrue(then + ": written once", results(sale, true) <= 1);
+			for (Pc p : new Pc[]{a, b})
+			{
+				assertTrue(then + ": nothing waits on " + p, p.down || p.ledger.needsWriter().isEmpty());
+			}
+			sameOnANewPc(then, pcs.stream().filter(p -> !p.down).findFirst().get(), x);
+			startOver();
+		}
+	}
+
+	/** The results the site has of a sale, also the voided ones if asked. */
+	private int results(String sale, boolean voided) throws Exception
+	{
+		Map<String, TransactionRecord> all = new TreeMap<>();
+		for (SyncWire.Remote r : site.transport(user).pull("osrs", 0, 10_000).getRecords())
+		{
+			if (r.getRecord() instanceof TransactionRecord)
+			{
+				all.put(((TransactionRecord) r.getRecord()).getId(), (TransactionRecord) r.getRecord());
+			}
+		}
+		return (int) (voided ? all : siteState().live).values().stream()
+			.filter(t -> t.getOutputs().stream().anyMatch(l -> l.getRef().equals("f:" + sale + ":0") || l.getRef().equals("f:" + sale + ":1"))).count();
+	}
+
+	/**
 	 * A fresh PC that never played an account only follows it, whatever happens: sync unreachable for long (local mode),
 	 * a pull of the history another PC left on the site without its results (the site matcher's, or a writer that never
 	 * got to push them), a restart, local mode again, a reconnect. It never asks for that account's lease and never pushes

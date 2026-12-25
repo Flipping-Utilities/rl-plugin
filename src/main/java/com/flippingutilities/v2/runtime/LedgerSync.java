@@ -80,7 +80,8 @@ import lombok.extern.slf4j.Slf4j;
  * <li><b>The player's word</b> ({@link LatestEdits}): marks and choices of the site that are older than this PC's, or cut short,
  * don't replace them ({@link #keepLatestEdits}). What the site's format can't hold stays here until it can ({@link #siteSchema}).</li>
  * <li><b>Writer flag</b> goes to the engine ({@link LedgerEngine#setSyncWriter}).</li>
- * <li><b>Dropped derived lines</b> ({@link #dropDerived}): marked dead in the store, then their items are rebuilt.</li>
+ * <li><b>Dropped derived lines</b> ({@link #dropDerived}): marked dead in the store, then their items are rebuilt. This PC asks for the
+ * lease until the site has what they said ({@link #waitsForItsWriter}).</li>
  * </ul>
  */
 @Slf4j
@@ -1205,18 +1206,19 @@ public final class LedgerSync implements SyncLedger
 		s.dirty = true;
 		dropped++;
 		hashes.remove(g.getAccount());
-		asksForItsOwner(g.getAccount(), g.getRecord(), g.getItems());
+		waitsForItsWriter(g.getAccount(), g.getRecord(), g.getItems());
 		reloadItems(reload, g.getAccount(), g.getItems());
 	}
 
-	/** A result of another account goes from this journal: it is still work for that account's writer, maybe this PC. Ledger thread. */
-	private void asksForItsOwner(String journal, LedgerRecord r, int[] items)
+	/**
+	 * A result goes from this journal: it is still work for its account's writer. The PC that writes the account now may have given the
+	 * lease back before it pulls the trades of this one, and then leaves their results to it, so this PC asks for the lease until its
+	 * account needs nothing any more ({@link SyncRoles#waitDone}: the site's results are what it calculates). Ledger thread.
+	 */
+	private void waitsForItsWriter(String journal, LedgerRecord r, int[] items)
 	{
 		String owner = r instanceof VoidRecord ? null : accountOf(r);
-		if (owner != null && !owner.equals(journal))
-		{
-			runtime.engine().waitForWriter(owner, items == null ? new int[0] : items).join();
-		}
+		runtime.engine().waitForWriter(owner != null ? owner : journal, items == null ? new int[0] : items).join();
 	}
 
 	private static void reloadWide(Map<String, Set<Integer>> reload, String hash)
@@ -3917,7 +3919,7 @@ public final class LedgerSync implements SyncLedger
 						&& !flying.contains(p) && derived(en.getRecord()))
 					{
 						drop.add(p);
-						asksForItsOwner(account, en.getRecord(), en.getItems());
+						waitsForItsWriter(account, en.getRecord(), en.getItems());
 					}
 				});
 				if (stoppedAt[0] >= 0)
