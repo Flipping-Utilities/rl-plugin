@@ -106,7 +106,7 @@ public final class V1BackupFile
 	}
 
 	/** Every byte can be read, but it isn't a 1.x file (any more). Throws when it can't be read now: another program can hold it. */
-	static boolean isDamaged(Filepath file) throws IOException
+	public static boolean isDamaged(Filepath file) throws IOException
 	{
 		V1Source s = new V1Source(file.getFileName(), file);
 		s.sha256();
