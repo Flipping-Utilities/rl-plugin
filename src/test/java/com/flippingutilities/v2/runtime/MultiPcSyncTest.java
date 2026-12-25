@@ -6884,6 +6884,8 @@ public class MultiPcSyncTest
 				for (Pc p : Arrays.asList(a, b))
 				{
 					assertEquals(msg + p, first, p.rt.statusOf(x).getMode());
+					// (else "To review" has the sales 1.x counted)
+					assertEquals(msg + p, a.rt.engine().frozenBefore(x).join(), p.rt.engine().frozenBefore(x).join());
 					p.rt.review(x).join();
 					p.await(name + ".json", s -> s.getPreview() != null);
 					assertTrue(msg + p + " can't count it another way", p.rt.statusOf(x).isOnSite());
@@ -8019,10 +8021,10 @@ public class MultiPcSyncTest
 		StringBuilder bad = new StringBuilder();
 		for (boolean sale : new boolean[]{false, true})
 		{
-			for (String when : new String[]{"synced", "synced after it", "synced after a rebuild"})
+			for (String when : new String[]{"synced", "synced, removed in 1.x", "synced after it", "synced after a rebuild"})
 			{
 				{
-					boolean synced = when.equals("synced");
+					boolean synced = !when.contains("after"), in1x = when.endsWith("in 1.x");
 					folderSuffix = String.valueOf(folderRun++);
 					String msg = "a " + (sale ? "sale, " : "purchase, ") + when + ": ";
 					try
@@ -8031,17 +8033,35 @@ public class MultiPcSyncTest
 						Pc a = pc("A");
 						a.signedIn = synced;
 						long t = 1_690_000_000_000L;
-						file(a, name, x, "", 4151, offerOf("b1", 4151, true, 10, 10, 1_000, t, 1) + "," + offerOf("s1", 4151, false, 4, 4, 2_000, t + day, 1) + ","
-							+ offerOf("s2", 4151, false, 6, 6, 2_500, t + 2 * day, 1));
+						String b1 = offerOf("b1", 4151, true, 10, 10, 1_000, t, 1), s1 = offerOf("s1", 4151, false, 4, 4, 2_000, t + day, 1),
+							s2 = offerOf("s2", 4151, false, 6, 6, 2_500, t + 2 * day, 1);
+						if (in1x)
+						{
+							// (a sale 1.x had no purchase for: it would take the units of one the file lost)
+							s2 += "," + offerOf("s3", 4151, false, 3, 3, 3_000, t + 3 * day, 1);
+						}
+						file(a, name, x, "", 4151, b1 + "," + s1 + "," + s2);
 						upgradedAs(a, x, name, MigrationMode.HYBRID);
 						rounds();
 						long all = 4 * (2_000 - 20 - 1_000) + 6 * (2_500 - 25 - 1_000);
 						assertEquals(msg, all, totalOf(a, x));
-						String id = sale ? "s1" : "b1";
-						marked(a, x, id, true);
+						String id = sale ? "s1" : "b1", third = in1x && !sale ? "missing-buy:4151:s3 3, " : "";
+						if (in1x)
+						{
+							// (the file doesn't get it back: only 2.0 has it from here on)
+							site.advance(day);
+							file(a, name, x, "", 4151, (sale ? b1 : s1) + "," + s2);
+							a.rt.checkV1Soon();
+							awaitTrue(msg + "asked", () -> a.rt.resolvePendingDeletions(x, true).join() == 1);
+							a.rt.syncNow().join();
+						}
+						else
+						{
+							marked(a, x, id, true);
+						}
 						rounds();
 						assertEquals(msg + "deleted", sale ? all - 4 * 980 : 0, totalOf(a, x));
-						assertEquals(msg + "deleted", sale ? "" : "missing-buy:4151:s1 4, missing-buy:4151:s2 6, ", asked(a, x, null));
+						assertEquals(msg + "deleted", sale ? "" : "missing-buy:4151:s1 4, missing-buy:4151:s2 6, " + third, asked(a, x, null));
 						if (synced)
 						{
 							check(msg + "deleted");
@@ -8052,7 +8072,7 @@ public class MultiPcSyncTest
 						marked(a, x, id, false);
 						rounds();
 						assertEquals(msg + "back", all, totalOf(a, x));
-						assertEquals(msg + "back", "", asked(a, x, null));
+						assertEquals(msg + "back", third, asked(a, x, null));
 						assertEquals(msg + "back", 0, held(a, x));
 						if (when.equals("synced after it"))
 						{
@@ -8081,12 +8101,12 @@ public class MultiPcSyncTest
 							c.logout(x);
 							rounds();
 						}
-						for (int i = 0; i < 2; i++)
+						for (MigrationMode mode : new MigrationMode[]{MigrationMode.HYBRID, MigrationMode.RECALC, MigrationMode.HYBRID})
 						{
-							assertTrue(a.rt.rebuild(x, MigrationMode.HYBRID, null, null).join());
+							assertTrue(a.rt.rebuild(x, mode, null, null).join());
 							rounds();
 							assertEquals(msg + "back and rebuilt", all, totalOf(a, x));
-							assertEquals(msg + "back and rebuilt", "", asked(a, x, null));
+							assertEquals(msg + "back and rebuilt", in1x && mode == MigrationMode.RECALC ? "missing-buy:4151:s3 3, " : third, asked(a, x, null));
 						}
 						a.stop();
 						a.signedIn = true;
@@ -8147,13 +8167,21 @@ public class MultiPcSyncTest
 					{
 						check(msg + "before");
 					}
-					for (int i = 0; i < 2; i++)
+					for (int i = 0; i < 3; i++)
 					{
 						Pc p = synced && i == 1 ? b : a;
+						if (i == 2)
+						{
+							a.net.offline = true; // (both reach the site at once)
+						}
 						marked(p, x, id, true);
-						rounds();
+						if (i < 2)
+						{
+							rounds();
+						}
 						assertEquals(msg + "deleted", 0, totalOf(a, x));
 						back(p, x, id);
+						a.net.offline = false;
 						rounds();
 						rounds();
 						assertEquals(msg + "back", all, totalOf(a, x));
@@ -8676,6 +8704,86 @@ public class MultiPcSyncTest
 	}
 
 	/**
+	 * An account takes over an old file after its own 1.x file got 2.0's trades, whose prices 1.x can't keep and whose parts it has at one
+	 * time. They stay as 2.0 recorded them, after the claim and rebuilds, here, on the other PC and on the site, which takes each only once.
+	 */
+	@Test
+	public void aClaimKeepsWhat2Recorded() throws Exception
+	{
+		int n = 0;
+		for (MigrationMode mode : new MigrationMode[]{MigrationMode.HYBRID, MigrationMode.RECALC})
+		{
+			for (boolean synced : new boolean[]{true, false})
+			{
+				String msg = mode + (synced ? ", synced: " : ", never synced: ");
+				Pc a = pc("A"), b = pc("B");
+				String x = h(String.valueOf(8_860 + n)), name = a.seedFuzz(700 + n++, 30, x), before = "Before" + n;
+				a.signedIn = b.signedIn = synced;
+				upgradedAs(a, x, name, mode);
+				if (synced)
+				{
+					b.seedEmpty(name, x);
+					b.start();
+					b.awaitUpgraded(name);
+				}
+				a.login(x, name);
+				a.uneven(x, 20997, true, 3, 0, 301);
+				// a sale goes on after the purchase that its later units are of
+				long at = site.now();
+				TradeRecord sale = TradeRecord.builder().id(UUID.randomUUID().toString()).account(x).itemId(20997).buy(false).slot(7).offerPrice(125L).totalQty(8)
+					.filledQty(3).spent(391).state(TradeState.ACTIVE).createdAt(at - 1_000).updatedAt(at).source("plugin").build();
+				a.rt.observe(x, sale, at, at, Quality.LIVE).join();
+				site.advanceQuietly(60_000);
+				a.uneven(x, 20997, true, 7, 2, 712);
+				site.advanceQuietly(60_000);
+				a.rt.observe(x, sale.toBuilder().filledQty(8).spent(1_043).state(TradeState.COMPLETE).updatedAt(site.now()).build(), site.now(), site.now(), Quality.LIVE).join();
+				a.uneven(x, 20997, false, 2, 1, 263);
+				a.logout(x);
+				rounds();
+				assertEquals(msg, 1, a.rt.writeV1Copy(x).join().getWritten());
+				in1x(a, name, old ->
+				{
+				});
+				a.rt.checkV1Soon();
+				rounds();
+				check(msg + "before");
+				long all = totalOf(a, x) + 10 * (3_500 - 35 - 3_000), held = held(a, x), t = 1_690_000_000_000L;
+				Map<String, String> fills = fillsOf(a, x);
+				file(a, before, x, "", 2434, offerOf("old-b" + n, 2434, true, 10, 10, 3_000, t, 2) + "," + offerOf("old-s" + n, 2434, false, 10, 10, 3_500, t + 86_400_000L, 2));
+				Path f = a.root.resolve(before + ".json");
+				Files.write(f, new String(Files.readAllBytes(f), StandardCharsets.UTF_8).replace(",\"accountId\":\"" + x + "\"", "").getBytes(StandardCharsets.UTF_8));
+				a.stop();
+				a.restart();
+				awaitTrue(msg + "offered", () -> a.rt.claimable().stream().anyMatch(c -> c.getOrders() != null));
+				a.rt.claim(before + ".json", x).join();
+				for (int i = 0; i < 3; i++)
+				{
+					rounds();
+					String when = msg + (i == 0 ? "claimed" : "rebuilt");
+					Map<String, String> now = fillsOf(a, x);
+					now.keySet().removeIf(k -> k.contains("old-"));
+					assertEquals(when, fills, now);
+					assertEquals(when, Collections.emptyList(), new ArrayList<>(refusals));
+					if (mode == MigrationMode.HYBRID) // (the 2.0 way can give the old file's purchases to the account's own sales)
+					{
+						assertEquals(when, held, held(a, x));
+						assertEquals(when, all, totalOf(a, x));
+					}
+					if (synced)
+					{
+						check(when);
+						assertEquals(when + ", the site", totalOf(a, x), siteState().profit);
+						assertEquals(when + ", the other PC", totalOf(a, x), totalOf(b, x));
+					}
+					assertTrue(when, a.rt.rebuild(x, mode, null, null).join());
+				}
+				rounds();
+				startOver();
+			}
+		}
+	}
+
+	/**
 	 * A released 1.x saves an average price without its fraction. A rebuild after a session in it changes no price 2.0 knows exactly: of its own
 	 * trades, which it wrote into the file or 1.x found finished in their GE slots, and of the file's from before the upgrade. The site refused
 	 * the other price, and with it the results made of those trades, which went off every PC.
@@ -8684,11 +8792,11 @@ public class MultiPcSyncTest
 	public void aRebuildKeepsThePrices1xDropped() throws Exception
 	{
 		int n = 0;
-		for (String how : new String[]{"2.0 wrote them into the file", "1.x found them in the slots"})
+		for (String how : new String[]{"2.0 wrote them into the file", "2.0 wrote them, and 1.x didn't run", "1.x found them in the slots"})
 		{
 			for (MigrationMode mode : new MigrationMode[]{MigrationMode.HYBRID, MigrationMode.RECALC})
 			{
-				for (String kind : new String[]{"synced", "synced, exact prices in the file", "never synced"})
+				for (String kind : how.endsWith("run") ? new String[]{"synced"} : new String[]{"synced", "synced, exact prices in the file", "never synced"})
 				{
 					String msg = how + ", " + mode + ", " + kind;
 					boolean synced = !kind.startsWith("never");
@@ -8752,9 +8860,12 @@ public class MultiPcSyncTest
 					else
 					{
 						assertEquals(msg, 1, a.rt.writeV1Copy(x).join().getWritten());
-						in1x(a, name, old ->
+						if (!how.endsWith("run"))
 						{
-						});
+							in1x(a, name, old ->
+							{
+							});
+						}
 					}
 					a.rt.checkV1Soon();
 					rounds();
