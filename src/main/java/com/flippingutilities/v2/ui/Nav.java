@@ -66,6 +66,16 @@ public interface Nav
 		say("Not available");
 	}
 
+	/**
+	 * Backup and data, at the question which old name's 1.x history the account should get. The sidebar goes to the account.
+	 *
+	 * @param accountId null: the one picked in the sidebar, else the one logged in; with neither the page opens as it is
+	 */
+	default void openOldName(String accountId)
+	{
+		openData();
+	}
+
 	void back();
 
 	/** A plain message toast (no undo). */

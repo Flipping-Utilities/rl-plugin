@@ -19,6 +19,7 @@ import javax.swing.border.EmptyBorder;
 public class Toast extends JPanel
 {
 	public static final int SHOW_MS = 10_000;
+	private static final int READ_MS_PER_CHAR = 80;
 
 	private final WrapText message = new WrapText(Theme.small(), Theme.TEXT);
 	private final FlatButton undo = FlatButton.link("Undo", null);
@@ -88,6 +89,12 @@ public class Toast extends JPanel
 		this.onShown = onShown;
 	}
 
+	/** Why something was refused, and what to do about it, can take seven lines. */
+	static int showMs(String text)
+	{
+		return Math.max(SHOW_MS, text == null ? 0 : READ_MS_PER_CHAR * text.length());
+	}
+
 	/** Show a message; undo may be null (then no Undo link). Must run on the EDT. */
 	public void show(String text, boolean ok, Runnable undoAction)
 	{
@@ -100,6 +107,7 @@ public class Toast extends JPanel
 		setBorder(Theme.box(ok ? Theme.TOAST_EDGE : Theme.WARN_EDGE, 1, 6));
 		setVisible(true);
 		onShown.accept(true);
+		timer.setInitialDelay(showMs(text));
 		timer.restart();
 		revalidate();
 		repaint();
