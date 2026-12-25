@@ -19,6 +19,7 @@ import com.flippingutilities.v2.model.Refs;
 import com.flippingutilities.v2.model.SuggestionRecord;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TransactionRecord;
+import com.flippingutilities.v2.model.TxKind;
 import com.flippingutilities.v2.model.UnknownRecord;
 import com.flippingutilities.v2.model.VoidRecord;
 import java.io.IOException;
@@ -408,8 +409,11 @@ final class ComponentBuilder
 		 * player had it removed here too; or the site's trade editor). The site has none of a deleted trade either.
 		 */
 		final Set<String> gone = new HashSet<>();
+		/** {@link #backAgain}. */
+		final List<JournalLine> again = new ArrayList<>();
 
-		LastVersions(List<JournalLine> lines)
+		/** @param frozenBefore an account's cutover, or null when 2.0 calculated all of it */
+		LastVersions(List<JournalLine> lines, java.util.function.Function<String, Long> frozenBefore)
 		{
 			Map<String, JournalLine> movements = new HashMap<>();
 			Map<String, JournalLine> named = new HashMap<>();
@@ -445,6 +449,7 @@ final class ComponentBuilder
 					gone.add(((TransactionRecord) r).getId());
 				}
 			}
+			backAgain(lines, frozenBefore);
 			for (int i = lines.size() - 1; i >= 0; i--)
 			{
 				// (a version can be written again behind another one: it arrived with its first line, on every PC)
@@ -487,6 +492,7 @@ final class ComponentBuilder
 					named.put(ref, o);
 				}
 			}
+			facts.addAll(again);
 			resultsAfterTheirUnits();
 			facts.sort(ComponentBuilder::compareFacts);
 			for (JournalLine o : choiceLines.values())
@@ -510,6 +516,58 @@ final class ComponentBuilder
 				choices.add(new ChoiceLine(o, at, then));
 			}
 			choices.sort(Comparator.<ChoiceLine>comparingLong(x -> x.at).thenComparing((x, y) -> compare(x.line, y.line)));
+		}
+
+		/**
+		 * A recipe flip of 1.x ended with one of its trades, and that is back. Nothing here could make it again: no answer says what was made
+		 * of what. So it is made as 1.x had it, under an id every PC gives it: a line that ended stays so, on the site too. The same for
+		 * stock the upgrade closed: it wasn't there any more.
+		 */
+		private void backAgain(List<JournalLine> lines, java.util.function.Function<String, Long> frozenBefore)
+		{
+			Map<String, JournalLine> ended = new LinkedHashMap<>();
+			Set<String> known = new HashSet<>();
+			Map<String, List<long[]>> used = new HashMap<>();
+			for (JournalLine o : lines)
+			{
+				if (!ItemTags.isLegacy(o.line.getRecord()))
+				{
+					continue;
+				}
+				TransactionRecord x = (TransactionRecord) o.line.getRecord();
+				known.add(x.getId());
+				if (!gone.contains(x.getId()))
+				{
+					legs(x).forEach(l -> used.computeIfAbsent(l.getRef(), k -> new ArrayList<>()).add(new long[]{l.getFrom(), l.getTo()}));
+				}
+				else if (x.getType() != TxKind.FLIP && !hasADeletedTrade(x) && hasATradeBroughtBack(x, frozenBefore.apply(x.getAccount() == null ? o.account : x.getAccount())))
+				{
+					ended.put(x.getId(), o);
+				}
+			}
+			for (JournalLine o : ended.values())
+			{
+				TransactionRecord x = (TransactionRecord) o.line.getRecord();
+				String id = (x.getType() == TxKind.RECIPE ? "lr-" : "lc-") + java.util.UUID.nameUUIDFromBytes((x.getId() + "|again").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+				// (it was made before, or another result has its units since)
+				if (known.add(id) && legs(x).noneMatch(l -> used.getOrDefault(l.getRef(), Collections.emptyList()).stream()
+					.anyMatch(u -> u[0] < l.getTo() && l.getFrom() < u[1])))
+				{
+					again.add(new JournalLine(o.account, o.order, new StoredRecord(o.line.getPosition(), o.line.getArrivedAt(), o.line.getItems(),
+						x.toBuilder().id(id).build())));
+				}
+			}
+		}
+
+		private static java.util.stream.Stream<com.flippingutilities.v2.model.Leg> legs(TransactionRecord x)
+		{
+			return java.util.stream.Stream.concat(x.getInputs().stream(), x.getOutputs().stream());
+		}
+
+		private boolean hasATradeBroughtBack(TransactionRecord x, Long frozenBefore)
+		{
+			return frozenBefore != null && legs(x).map(l -> Refs.isFill(l.getRef()) ? trades.get(Refs.id(l.getRef())) : null)
+				.anyMatch(t -> t != null && KeptSales.broughtBack((TradeRecord) t.line.getRecord(), frozenBefore));
 		}
 
 		private boolean hasADeletedTrade(TransactionRecord x)
@@ -656,7 +714,7 @@ final class ComponentBuilder
 		Map<String, StoredRecord> lotLines = new HashMap<>();
 		// legacy results claim their units before anything is replayed: a group member's sale replayed earlier in
 		// arrival order must not take units v1 already used (review L1)
-		LastVersions v = new LastVersions(lines);
+		LastVersions v = new LastVersions(lines, l.state::freezeOf);
 		List<JournalLine> legacy = new ArrayList<>();
 		for (JournalLine o : lines)
 		{
@@ -666,6 +724,7 @@ final class ComponentBuilder
 				legacy.add(o);
 			}
 		}
+		legacy.addAll(v.again);
 		KeptSales old = new KeptSales(l.state::freezeOf);
 		v.trades.values().forEach(o -> old.add(o.account, o.line.getRecord()));
 		for (JournalLine o : lines)
@@ -1032,6 +1091,8 @@ final class ComponentBuilder
 		}
 		with.lots.forEach(m -> made.add(CHANGED.equals(m.getModifiedAt()) ? m.toBuilder().modifiedAt(at).build() : m));
 		made.addAll(with.rec.missing);
+		// (one of 1.x that is back is journaled here, whoever writes the account's results: it is listed as such)
+		with.rec.missing.stream().filter(ItemTags::isLegacy).forEach(x -> with.stored.put(x.getId(), x));
 		return new Applied(with, made, new HashMap<>());
 	}
 

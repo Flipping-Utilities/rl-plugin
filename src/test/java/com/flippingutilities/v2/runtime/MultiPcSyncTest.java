@@ -7916,6 +7916,87 @@ public class MultiPcSyncTest
 		assertEquals("", bad.toString());
 	}
 
+	/**
+	 * A recipe flip of 1.x whose ingredient or product is deleted and brought back, twice, by two PCs in turn: it is there again as 1.x had
+	 * it, once, on every PC and on the site, whatever the account is calculated as in between.
+	 */
+	@Test
+	public void aRecipeOf1xIsBroughtBack() throws Exception
+	{
+		String suffix = folderSuffix;
+		long day = 86_400_000L, t = 1_690_000_000_000L;
+		StringBuilder bad = new StringBuilder();
+		for (String id : new String[]{"p1", "m1"})
+		{
+			for (boolean synced : new boolean[]{true, false})
+			{
+				folderSuffix = String.valueOf(folderRun++);
+				String msg = id + (synced ? ", synced: " : ", never synced: ");
+				try
+				{
+					String x = h(NEW_FOLDER), name = "Again" + folderSuffix;
+					Pc a = pc("A"), b = pc("B");
+					a.signedIn = b.signedIn = synced;
+					file(a, name, x, recipeOf(t + 3 * day, "p1", 4161, "m1", 4163), 4161, offerOf("p1", 4161, true, 5, 5, 1_000, t, 3),
+						4163, offerOf("m1", 4163, false, 2, 2, 9_000, t + 2 * day, 4));
+					upgradedAs(a, x, name, MigrationMode.HYBRID);
+					if (synced)
+					{
+						b.seedEmpty(name, x);
+						b.start();
+						b.awaitUpgraded(name);
+					}
+					rounds();
+					long all = totalOf(a, x), held = held(a, x);
+					assertTrue(msg + all, all > 0);
+					if (synced)
+					{
+						check(msg + "before");
+					}
+					for (int i = 0; i < 2; i++)
+					{
+						Pc p = synced && i == 1 ? b : a;
+						marked(p, x, id, true);
+						rounds();
+						assertEquals(msg + "deleted", 0, totalOf(a, x));
+						marked(p, x, id, false);
+						rounds();
+						rounds();
+						assertEquals(msg + "back", all, totalOf(a, x));
+						assertEquals(msg + "back", held, held(a, x));
+						assertEquals(msg + "back", "", asked(a, x, null));
+						if (synced)
+						{
+							assertEquals(msg + "back, PC B", all, totalOf(b, x));
+							assertEquals(msg + "back, the site", all, siteState().profit);
+							check(msg + "back");
+							sameOnANewPc(msg + "back", a, x);
+						}
+					}
+					for (MigrationMode mode : new MigrationMode[]{MigrationMode.HYBRID, MigrationMode.RECALC, MigrationMode.HYBRID})
+					{
+						assertTrue(a.rt.rebuild(x, mode, null, null).join());
+						rounds();
+						rounds();
+						if (mode == MigrationMode.HYBRID)
+						{
+							assertEquals(msg + "rebuilt", all, totalOf(a, x));
+							assertEquals(msg + "rebuilt", synced ? all : 0, synced ? siteState().profit : 0);
+						}
+					}
+				}
+				catch (AssertionError e)
+				{
+					bad.append(msg).append(e.getMessage(), 0, Math.min(Integer.getInteger("chars", 1_500), e.getMessage().length())).append(NL);
+					refusals.clear();
+				}
+				startOver();
+			}
+		}
+		folderSuffix = suffix;
+		assertEquals("", bad.toString());
+	}
+
 	/** Deletes a trade that has a result of 1.x, as 1.x and the site do, or brings it back, as an item's page does. */
 	private void marked(Pc p, String x, String id, boolean deleted) throws Exception
 	{

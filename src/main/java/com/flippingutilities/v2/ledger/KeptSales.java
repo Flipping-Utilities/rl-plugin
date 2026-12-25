@@ -18,7 +18,7 @@ import java.util.function.Function;
  * The sales from before an account's freeze cutover, where 1.x's results were kept. They stay as 1.x had them: one it had no purchase for
  * is never matched, nor asked about. Except those that lost their purchase since: their result ended ({@link #ended}), or a purchase of the
  * item from then was deleted. Those count like any later sale, or they would be missing from the profit without a word. They still do when the
- * trade is brought back: the result that ended doesn't return.
+ * trade is brought back: the result that ended doesn't return, except a recipe flip's (ComponentBuilder makes that again).
  *
  * <p>The second rule goes by the trades alone, as does {@link #broughtBack}: an account that is calculated again from its 1.x file, or a new
  * PC, can lack the result that ended.
@@ -94,7 +94,7 @@ final class KeptSales
 		{
 			TradeRecord t = trades.get(p.f.getTradeId());
 			// (one that 1.x had twice never counted)
-			if (t != null && (t.isDeleted() || t.isExcluded() && !V1Mapping.repeats(t) || broughtBack(t, p.account)))
+			if (t != null && (t.isDeleted() || t.isExcluded() && !V1Mapping.repeats(t) || broughtBack(t, frozenBefore.apply(p.account))))
 			{
 				items.add(p.item());
 			}
@@ -103,7 +103,7 @@ final class KeptSales
 		for (Fill s : sales)
 		{
 			TradeRecord t = trades.get(s.f.getTradeId());
-			if (t != null && broughtBack(t, s.account))
+			if (t != null && broughtBack(t, frozenBefore.apply(s.account)))
 			{
 				out.add(s.f.ref());
 			}
@@ -116,9 +116,9 @@ final class KeptSales
 	}
 
 	/** Marked since the upgrade, and no mark is left: the trade was deleted meanwhile (or a note was removed, which can't be told apart). */
-	private boolean broughtBack(TradeRecord t, String account)
+	static boolean broughtBack(TradeRecord t, long frozenBefore)
 	{
-		return !Edits.marked(t) && t.getModifiedAt() != null && t.getModifiedAt() >= frozenBefore.apply(account);
+		return !Edits.marked(t) && t.getModifiedAt() != null && t.getModifiedAt() >= frozenBefore;
 	}
 
 	/** The refs of the sales that stay as 1.x had them. */
