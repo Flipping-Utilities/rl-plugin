@@ -3660,7 +3660,7 @@ public class MultiPcSyncTest
 	/** It is this account's on that PC, and offered to nobody. */
 	private void staysClaimed(String when, Pc p) throws Exception
 	{
-		assertEquals(when, oldFile, p.rt.claimedFile(wrong).join());
+		assertEquals(when, oldFile, p.rt.takenOver(wrong).join().getFile());
 		assertTrue(when, p.rt.claimable().isEmpty());
 		assertEquals(when, plus(wrongHad, true), counted(p.rt, wrong));
 		keepsAllForLater(when, p);
@@ -3844,7 +3844,7 @@ public class MultiPcSyncTest
 				settle();
 				site.advance(LEASE_OVER_MS);
 				settle();
-				boolean claimed = a.rt.claimedFile(wrong).join() != null;
+				boolean claimed = a.rt.takenOver(wrong).join() != null;
 				fromFile = new TreeMap<>();
 				if (claimed)
 				{
@@ -4305,6 +4305,8 @@ public class MultiPcSyncTest
 				fail(when + ": " + p + " transactions differ from the site's" + NL + diff(s.liveJson, l.liveJson) + NL
 					+ p.dump(s.accounts, odd) + NL + "lease refusals " + leaseRefusals);
 			}
+			// (1.x's recipe flip that ended before the first sync stays here for its legs, with its void: the site has neither)
+			l.voided.removeIf(id -> !s.voided.contains(id) && (id.startsWith("lr-") || id.startsWith("lc-")) && !s.live.containsKey(id));
 			assertEquals(when + ": " + p + " voids", s.voided, l.voided);
 			String v = p.view(everywhere);
 			if (countsMayDiffer)
@@ -6888,6 +6890,8 @@ public class MultiPcSyncTest
 				for (Pc p : Arrays.asList(a, b))
 				{
 					assertEquals(msg + p, first, p.rt.statusOf(x).getMode());
+					// (else "To review" has the sales 1.x counted)
+					assertEquals(msg + p, a.rt.engine().frozenBefore(x).join(), p.rt.engine().frozenBefore(x).join());
 					p.rt.review(x).join();
 					p.await(name + ".json", s -> s.getPreview() != null);
 					assertTrue(msg + p + " can't count it another way", p.rt.statusOf(x).isOnSite());
@@ -8012,6 +8016,491 @@ public class MultiPcSyncTest
 	}
 
 	/**
+	 * A trade from before the upgrade is deleted in 2.0 and brought back, where 1.x's figures were kept: its result ends, and the sale is
+	 * matched again. Every PC and the site have the same, also one that only knows the site, once it plays the account itself.
+	 */
+	@Test
+	public void aDeletedTradeOf1xIsBroughtBack() throws Exception
+	{
+		String suffix = folderSuffix;
+		long day = 86_400_000L;
+		StringBuilder bad = new StringBuilder();
+		for (boolean sale : new boolean[]{false, true})
+		{
+			for (String when : new String[]{"synced", "synced, removed in 1.x", "synced after it", "synced after a rebuild"})
+			{
+				{
+					boolean synced = !when.contains("after"), in1x = when.endsWith("in 1.x");
+					folderSuffix = String.valueOf(folderRun++);
+					String msg = "a " + (sale ? "sale, " : "purchase, ") + when + ": ";
+					try
+					{
+						String x = h(NEW_FOLDER), name = "Back" + folderSuffix;
+						Pc a = pc("A");
+						a.signedIn = synced;
+						long t = 1_690_000_000_000L;
+						String b1 = offerOf("b1", 4151, true, 10, 10, 1_000, t, 1), s1 = offerOf("s1", 4151, false, 4, 4, 2_000, t + day, 1),
+							s2 = offerOf("s2", 4151, false, 6, 6, 2_500, t + 2 * day, 1);
+						if (in1x)
+						{
+							// (a sale 1.x had no purchase for: it would take the units of one the file lost)
+							s2 += "," + offerOf("s3", 4151, false, 3, 3, 3_000, t + 3 * day, 1);
+						}
+						file(a, name, x, "", 4151, b1 + "," + s1 + "," + s2);
+						upgradedAs(a, x, name, MigrationMode.HYBRID);
+						rounds();
+						long all = 4 * (2_000 - 20 - 1_000) + 6 * (2_500 - 25 - 1_000);
+						assertEquals(msg, all, totalOf(a, x));
+						String id = sale ? "s1" : "b1", third = in1x && !sale ? "missing-buy:4151:s3 3, " : "";
+						if (in1x)
+						{
+							// (the file doesn't get it back: only 2.0 has it from here on)
+							site.advance(day);
+							file(a, name, x, "", 4151, (sale ? b1 : s1) + "," + s2);
+							a.rt.checkV1Soon();
+							awaitTrue(msg + "asked", () -> a.rt.resolvePendingDeletions(x, true).join() == 1);
+							a.rt.syncNow().join();
+						}
+						else
+						{
+							marked(a, x, id, true);
+						}
+						rounds();
+						assertEquals(msg + "deleted", sale ? all - 4 * 980 : 0, totalOf(a, x));
+						assertEquals(msg + "deleted", sale ? "" : "missing-buy:4151:s1 4, missing-buy:4151:s2 6, " + third, asked(a, x, null));
+						if (synced)
+						{
+							check(msg + "deleted");
+							sameOnANewPc(msg + "deleted", a, x);
+							rounds();
+							check(msg + "deleted, a new PC");
+						}
+						marked(a, x, id, false);
+						rounds();
+						assertEquals(msg + "back", all, totalOf(a, x));
+						assertEquals(msg + "back", third, asked(a, x, null));
+						assertEquals(msg + "back", 0, held(a, x));
+						if (when.equals("synced after it"))
+						{
+							a.stop();
+							a.signedIn = true;
+							a.restart();
+							rounds();
+							rounds();
+						}
+						if (!when.endsWith("rebuild"))
+						{
+							check(msg + "back");
+							Pc c = pc("C");
+							c.start();
+							rounds();
+							check(msg + "back, a new PC");
+							a.logout(x);
+							rounds();
+							c.login(x, name);
+							c.flip(x, 4151, 1, 1_000, 1_100);
+							c.rt.engine().rebuild(x).join();
+							rounds();
+							check(msg + "back, played on the new PC");
+							all += 1_100 - 22 - 1_000;
+							assertEquals(msg + "back, played on the new PC", all, siteState().profit);
+							c.logout(x);
+							rounds();
+						}
+						for (MigrationMode mode : new MigrationMode[]{MigrationMode.HYBRID, MigrationMode.RECALC, MigrationMode.HYBRID})
+						{
+							assertTrue(a.rt.rebuild(x, mode, null, null).join());
+							rounds();
+							assertEquals(msg + "back and rebuilt", all, totalOf(a, x));
+							assertEquals(msg + "back and rebuilt", in1x && mode == MigrationMode.RECALC ? "missing-buy:4151:s3 3, " : third, asked(a, x, null));
+						}
+						a.stop();
+						a.signedIn = true;
+						a.restart();
+						rounds();
+						rounds();
+						check(msg + "back and rebuilt");
+						assertEquals(msg + "back and rebuilt", all, siteState().profit);
+						sameOnANewPc(msg + "back and rebuilt", a, x);
+					}
+					catch (AssertionError e)
+					{
+						bad.append(e.getMessage(), 0, Math.min(1_500, e.getMessage().length())).append(NL);
+						refusals.clear();
+					}
+					startOver();
+				}
+			}
+		}
+		folderSuffix = suffix;
+		assertEquals("", bad.toString());
+	}
+
+	/**
+	 * A recipe flip of 1.x whose ingredient or product is deleted and brought back, twice, by two PCs in turn: it is there again as 1.x had
+	 * it, once, on every PC and on the site, whatever the account is calculated as in between.
+	 */
+	@Test
+	public void aRecipeOf1xIsBroughtBack() throws Exception
+	{
+		String suffix = folderSuffix;
+		long day = 86_400_000L, t = 1_690_000_000_000L;
+		StringBuilder bad = new StringBuilder();
+		for (String id : new String[]{"p1", "m1"})
+		{
+			for (boolean synced : new boolean[]{true, false})
+			{
+				folderSuffix = String.valueOf(folderRun++);
+				String msg = id + (synced ? ", synced: " : ", never synced: ");
+				try
+				{
+					String x = h(NEW_FOLDER), name = "Again" + folderSuffix;
+					Pc a = pc("A"), b = pc("B");
+					a.signedIn = b.signedIn = synced;
+					file(a, name, x, recipeOf(t + 3 * day, "p1", 4161, "m1", 4163), 4161, offerOf("p1", 4161, true, 5, 5, 1_000, t, 3),
+						4163, offerOf("m1", 4163, false, 2, 2, 9_000, t + 2 * day, 4));
+					upgradedAs(a, x, name, MigrationMode.HYBRID);
+					if (synced)
+					{
+						b.seedEmpty(name, x);
+						b.start();
+						b.awaitUpgraded(name);
+					}
+					rounds();
+					long all = totalOf(a, x), held = held(a, x);
+					assertTrue(msg + all, all > 0);
+					if (synced)
+					{
+						check(msg + "before");
+					}
+					for (int i = 0; i < 3; i++)
+					{
+						Pc p = synced && i == 1 ? b : a;
+						if (i == 2)
+						{
+							a.net.offline = true; // (both reach the site at once)
+						}
+						marked(p, x, id, true);
+						if (i < 2)
+						{
+							rounds();
+						}
+						assertEquals(msg + "deleted", 0, totalOf(a, x));
+						back(p, x, id);
+						a.net.offline = false;
+						rounds();
+						rounds();
+						assertEquals(msg + "back", all, totalOf(a, x));
+						assertEquals(msg + "back", held, held(a, x));
+						assertEquals(msg + "back", "", asked(a, x, null));
+						if (synced)
+						{
+							assertEquals(msg + "back, PC B", all, totalOf(b, x));
+							assertEquals(msg + "back, the site", all, siteState().profit);
+							check(msg + "back");
+							sameOnANewPc(msg + "back", a, x);
+						}
+					}
+					for (MigrationMode mode : new MigrationMode[]{MigrationMode.HYBRID, MigrationMode.RECALC, MigrationMode.HYBRID})
+					{
+						assertTrue(a.rt.rebuild(x, mode, null, null).join());
+						rounds();
+						rounds();
+						if (mode == MigrationMode.HYBRID)
+						{
+							assertEquals(msg + "rebuilt", all, totalOf(a, x));
+							assertEquals(msg + "rebuilt", synced ? all : 0, synced ? siteState().profit : 0);
+						}
+					}
+				}
+				catch (AssertionError e)
+				{
+					bad.append(msg).append(e.getMessage(), 0, Math.min(Integer.getInteger("chars", 1_500), e.getMessage().length())).append(NL);
+					refusals.clear();
+				}
+				startOver();
+			}
+		}
+		folderSuffix = suffix;
+		assertEquals("", bad.toString());
+	}
+
+	/**
+	 * The same, and the ingredient is sold in 2.0 while the recipe's sale is gone, or before that. The recipe takes its units back, and the
+	 * later sale is asked about. On the site the other result is gone first: it refuses a recipe whose units are taken.
+	 */
+	@Test
+	public void aRecipeOf1xIsBackAndItsIngredientWasSold() throws Exception
+	{
+		String suffix = folderSuffix;
+		long day = 86_400_000L, t = 1_690_000_000_000L;
+		StringBuilder bad = new StringBuilder();
+		for (String sold : new String[]{"before", "meanwhile", "one of two", "on the other PC", "on the other PC, offline"})
+		{
+			folderSuffix = String.valueOf(folderRun++);
+			String msg = sold + ": ";
+			try
+			{
+				String x = h(NEW_FOLDER), name = "Sold" + folderSuffix;
+				Pc a = pc("A"), b = pc("B");
+				file(a, name, x, recipeOf(t + 3 * day, "p1", 4161, "m1", 4163), 4161, offerOf("p1", 4161, true, 5, 5, 1_000, t, 3),
+					4163, offerOf("m1", 4163, false, 2, 2, 9_000, t + 2 * day, 4));
+				b.seedEmpty(name, x);
+				upgradedAs(a, x, name, MigrationMode.HYBRID);
+				b.start();
+				b.awaitUpgraded(name);
+				rounds();
+				long all = totalOf(a, x);
+				Pc p = sold.startsWith("on") && !sold.startsWith("one") ? b : a;
+				int units = sold.startsWith("one") ? 1 : 2;
+				if (sold.equals("before"))
+				{
+					sold(p, x, name, units);
+					rounds();
+				}
+				for (int i = 0; i < 2; i++)
+				{
+					marked(a, x, "m1", true);
+					rounds();
+					p.net.offline = sold.endsWith("offline");
+					if (i == 0 && !sold.equals("before"))
+					{
+						sold(p, x, name, units);
+						rounds();
+					}
+					back(a, x, "m1");
+					rounds();
+					p.net.offline = false;
+					rounds();
+					rounds();
+					assertEquals(msg + "back", all, totalOf(a, x));
+					assertEquals(msg + "back, PC B", all, totalOf(b, x));
+					assertEquals(msg + "back, the site", all, siteState().profit);
+					assertTrue(msg + asked(a, x, null), asked(a, x, null).endsWith(" " + units + ", ") && asked(a, x, null).startsWith("missing-buy:4161:"));
+					check(msg + "back");
+					sameOnANewPc(msg + "back", a, x);
+				}
+				synchronized (refusals)
+				{
+					assertTrue(msg + refusals, refusals.stream().noneMatch(r -> r.contains("OVER_ALLOCATED")));
+				}
+			}
+			catch (AssertionError e)
+			{
+				bad.append(msg).append(e.getMessage(), 0, Math.min(1_500, e.getMessage().length())).append(NL);
+				refusals.clear();
+			}
+			startOver();
+		}
+		folderSuffix = suffix;
+		assertEquals("", bad.toString());
+	}
+
+	/**
+	 * The same around a rebuild and the first sync, where the 1.x result that ended is refused, wasn't sent, or is made once more. The
+	 * purchase the upgrade closed along with it is closed again when it is back.
+	 */
+	@Test
+	public void aRecipeOf1xIsBackAfterARebuildOrTheFirstSync() throws Exception
+	{
+		String suffix = folderSuffix;
+		long day = 86_400_000L, t = 1_690_000_000_000L;
+		StringBuilder bad = new StringBuilder();
+		for (String when : new String[]{"sold and rebuilt", "the 2.0 way in between", "two PCs with one file", "two PCs, synced while it was gone",
+			"deleted before the first sync"})
+		{
+			for (String id : new String[]{"m1", "p1"})
+			{
+				boolean two = when.startsWith("two"), synced = !two && !when.startsWith("deleted"), sells = when.startsWith("sold") && id.equals("m1");
+				folderSuffix = String.valueOf(folderRun++);
+				String msg = when + ", " + id + ": ";
+				try
+				{
+					String x = h(NEW_FOLDER), name = "Around" + folderSuffix;
+					Pc a = pc("A"), b = pc("B");
+					a.signedIn = b.signedIn = synced;
+					file(a, name, x, recipeOf(t + 3 * day, "p1", 4161, "m1", 4163), 4161, offerOf("p1", 4161, true, 5, 5, 1_000, t, 3),
+						4163, offerOf("m1", 4163, false, 2, 2, 9_000, t + 2 * day, 4));
+					if (two)
+					{
+						Files.copy(a.root.resolve(name + ".json"), b.root.resolve(name + ".json"));
+						upgradedAs(b, x, name, MigrationMode.HYBRID);
+						site.advance(60_000); // (two PCs don't upgrade in the same millisecond)
+					}
+					upgradedAs(a, x, name, MigrationMode.HYBRID);
+					if (synced)
+					{
+						b.seedEmpty(name, x);
+						b.start();
+						b.awaitUpgraded(name);
+					}
+					rounds();
+					long all = totalOf(a, x), held = held(a, x);
+					marked(a, x, id, true);
+					rounds();
+					if (sells)
+					{
+						sold(a, x, name, 2);
+						rounds();
+					}
+					long gone = totalOf(a, x);
+					assertEquals(msg + "deleted", sells ? 2 * (1_500 - 30 - 1_000) : 0, gone);
+					if (when.startsWith("deleted"))
+					{
+						signsIn(a);
+					}
+					if (when.endsWith("gone"))
+					{
+						signsIn(a);
+						signsIn(b); // (its own 1.x result has no void here, and isn't sent)
+						assertEquals(msg + "PC B", 0, totalOf(b, x));
+						assertEquals(msg + "the site", 0, siteState().profit);
+						check(msg + "deleted");
+					}
+					if (synced)
+					{
+						assertTrue(a.rt.rebuild(x, sells ? MigrationMode.HYBRID : MigrationMode.RECALC, null, null).join());
+						rounds();
+						assertEquals(msg + "deleted and rebuilt", gone, totalOf(a, x));
+						assertEquals(msg + "deleted and rebuilt, the site", gone, siteState().profit);
+					}
+					Pc p = synced || when.endsWith("gone") ? b : a;
+					back(p, x, id).run();
+					rounds();
+					assertEquals(msg + "back, and undone", gone, totalOf(p, x));
+					back(p, x, id);
+					if (when.endsWith("file"))
+					{
+						signsIn(a);
+						signsIn(b);
+					}
+					rounds();
+					rounds();
+					for (int i = 0; i < 2; i++)
+					{
+						String now = msg + (i == 0 ? "back" : "back and rebuilt");
+						assertEquals(now, all, totalOf(a, x));
+						assertEquals(now + ", stock", held, held(a, x));
+						assertEquals(now + ", the site", all, siteState().profit);
+						assertEquals(now, sells, asked(a, x, null).length() > 0);
+						if (synced || two)
+						{
+							assertEquals(now + ", PC B", all, totalOf(b, x));
+						}
+						check(now);
+						sameOnANewPc(now, a, x);
+						assertTrue(a.rt.rebuild(x, MigrationMode.HYBRID, null, null).join());
+						rounds();
+						rounds();
+					}
+					// "Not a recipe": it stays apart, though a rebuild finds it in the 1.x file
+					List<LedgerRecord> apart = new ArrayList<>();
+					for (com.flippingutilities.v2.ledger.StoredRecord s : a.rt.engine().itemHistory(x, 4163).join().getFacts())
+					{
+						if (s.getRecord() instanceof DecisionRecord && ((DecisionRecord) s.getRecord()).getOp() == DecisionOp.RECIPE
+							&& ((DecisionRecord) s.getRecord()).getOrigin() == Origin.USER)
+						{
+							site.advance(60_000);
+							apart.clear();
+							apart.add(((DecisionRecord) s.getRecord()).toBuilder().revertedAt(site.now()).modifiedAt(site.now()).build());
+						}
+					}
+					a.rt.engine().append(x, apart).join();
+					rounds();
+					long left = totalOf(a, x);
+					assertEquals(msg + "taken apart", sells ? 2 * (1_500 - 30 - 1_000) : 0, left);
+					assertTrue(a.rt.rebuild(x, MigrationMode.HYBRID, null, null).join());
+					rounds();
+					rounds();
+					assertEquals(msg + "taken apart and rebuilt", left, totalOf(a, x));
+					assertEquals(msg + "taken apart and rebuilt, the site", left, siteState().profit);
+					check(msg + "taken apart");
+					synchronized (refusals)
+					{
+						assertEquals(msg, Collections.emptyList(), new ArrayList<>(refusals));
+					}
+				}
+				catch (AssertionError e)
+				{
+					bad.append(msg).append(e.getMessage(), 0, Math.min(1_500, e.getMessage().length())).append(NL);
+					refusals.clear();
+				}
+				startOver();
+			}
+		}
+		folderSuffix = suffix;
+		assertEquals("", bad.toString());
+	}
+
+	/** Part of the sale has a recipe choice the player made in "The 2.0 way": that one stays, and the flip that is back has the rest. */
+	@Test
+	public void aRecipeOf1xIsBackNextToThePlayersOwnChoice() throws Exception
+	{
+		long day = 86_400_000L, t = 1_690_000_000_000L;
+		String x = h(NEW_FOLDER), name = "Own";
+		Pc a = pc("A");
+		a.signedIn = false;
+		file(a, name, x, recipeOf(t + 3 * day, "p1", 4161, "m1", 4163), 4161, offerOf("p1", 4161, true, 5, 5, 1_000, t, 3),
+			4163, offerOf("m1", 4163, false, 2, 2, 9_000, t + 2 * day, 4));
+		upgradedAs(a, x, name, MigrationMode.HYBRID);
+		long all = totalOf(a, x);
+		assertTrue(a.rt.rebuild(x, MigrationMode.RECALC, null, null).join());
+		site.advance(60_000);
+		a.rt.engine().append(x, Collections.singletonList(DecisionRecord.builder().id("mine").account(x).type(DecisionType.EDIT).op(DecisionOp.RECIPE)
+			.ref("f:m1:0").from(0L).to(1L).refs(Collections.singletonList("f:p1:0")).tree(RecipeNode.builder().itemId(4163).qty(1).otherCost(500)
+				.child(RecipeNode.builder().itemId(4161).qty(1).leg(0).build()).build()).pinned(true).madeAt(site.now()).modifiedAt(site.now())
+			.origin(Origin.USER).build())).join();
+		assertTrue(a.rt.rebuild(x, MigrationMode.HYBRID, null, null).join());
+		rounds();
+		assertEquals("1.x's figures", all, totalOf(a, x));
+		marked(a, x, "m1", true);
+		rounds();
+		assertEquals("deleted", 0, totalOf(a, x));
+		back(a, x, "m1");
+		rounds();
+		assertEquals("back", all - 500, totalOf(a, x));
+		assertEquals("back", 0, held(a, x));
+		signsIn(a);
+		assertEquals("the site", all - 500, siteState().profit);
+		check("back");
+		sameOnANewPc("back", a, x);
+	}
+
+	private void signsIn(Pc p) throws Exception
+	{
+		p.stop();
+		p.signedIn = true;
+		p.restart();
+		rounds();
+		rounds();
+	}
+
+	private void sold(Pc p, String x, String name, int units) throws Exception
+	{
+		p.login(x, name);
+		p.offer(x, 4161, false, units, 1_500);
+		p.logout(x);
+	}
+
+	/** "Bring it back" in the item's history. */
+	private Runnable back(Pc p, String x, String id) throws Exception
+	{
+		site.advance(60_000);
+		int item = p.trades(x).stream().filter(o -> o.getId().equals(id)).findFirst().get().getItemId();
+		com.flippingutilities.v2.ui.model.ActionResult r = new TradeEdits(() -> p.rt, () -> java.time.ZoneOffset.UTC).bringBack(item, TradeEdits.DELETED + x + ":" + id);
+		assertTrue(String.valueOf(r.getMessage()), r.isOk());
+		return r.getUndo();
+	}
+
+	/** Deletes a trade that has a result of 1.x, as 1.x and the site do, or takes the mark off, as the site's editor does. */
+	private void marked(Pc p, String x, String id, boolean deleted) throws Exception
+	{
+		site.advance(60_000);
+		TradeRecord t = p.trades(x).stream().filter(o -> o.getId().equals(id)).findFirst().get();
+		p.rt.engine().append(x, Collections.singletonList(t.toBuilder().deleted(deleted).modifiedAt(site.now()).build())).join();
+	}
+
+	/**
 	 * 1.x saved a purchase days after the upgrade that is older than it. 1.x's results from before the upgrade don't change by it, whatever
 	 * the account is calculated as in between, and it stays in stock. A file taken over that has it too counted it, and still does.
 	 */
@@ -8221,6 +8710,86 @@ public class MultiPcSyncTest
 	}
 
 	/**
+	 * An account takes over an old file after its own 1.x file got 2.0's trades, whose prices 1.x can't keep and whose parts it has at one
+	 * time. They stay as 2.0 recorded them, after the claim and rebuilds, here, on the other PC and on the site, which takes each only once.
+	 */
+	@Test
+	public void aClaimKeepsWhat2Recorded() throws Exception
+	{
+		int n = 0;
+		for (MigrationMode mode : new MigrationMode[]{MigrationMode.HYBRID, MigrationMode.RECALC})
+		{
+			for (boolean synced : new boolean[]{true, false})
+			{
+				String msg = mode + (synced ? ", synced: " : ", never synced: ");
+				Pc a = pc("A"), b = pc("B");
+				String x = h(String.valueOf(8_860 + n)), name = a.seedFuzz(700 + n++, 30, x), before = "Before" + n;
+				a.signedIn = b.signedIn = synced;
+				upgradedAs(a, x, name, mode);
+				if (synced)
+				{
+					b.seedEmpty(name, x);
+					b.start();
+					b.awaitUpgraded(name);
+				}
+				a.login(x, name);
+				a.uneven(x, 20997, true, 3, 0, 301);
+				// a sale goes on after the purchase that its later units are of
+				long at = site.now();
+				TradeRecord sale = TradeRecord.builder().id(UUID.randomUUID().toString()).account(x).itemId(20997).buy(false).slot(7).offerPrice(125L).totalQty(8)
+					.filledQty(3).spent(391).state(TradeState.ACTIVE).createdAt(at - 1_000).updatedAt(at).source("plugin").build();
+				a.rt.observe(x, sale, at, at, Quality.LIVE).join();
+				site.advanceQuietly(60_000);
+				a.uneven(x, 20997, true, 7, 2, 712);
+				site.advanceQuietly(60_000);
+				a.rt.observe(x, sale.toBuilder().filledQty(8).spent(1_043).state(TradeState.COMPLETE).updatedAt(site.now()).build(), site.now(), site.now(), Quality.LIVE).join();
+				a.uneven(x, 20997, false, 2, 1, 263);
+				a.logout(x);
+				rounds();
+				assertEquals(msg, 1, a.rt.writeV1Copy(x).join().getWritten());
+				in1x(a, name, old ->
+				{
+				});
+				a.rt.checkV1Soon();
+				rounds();
+				check(msg + "before");
+				long all = totalOf(a, x) + 10 * (3_500 - 35 - 3_000), held = held(a, x), t = 1_690_000_000_000L;
+				Map<String, String> fills = fillsOf(a, x);
+				file(a, before, x, "", 2434, offerOf("old-b" + n, 2434, true, 10, 10, 3_000, t, 2) + "," + offerOf("old-s" + n, 2434, false, 10, 10, 3_500, t + 86_400_000L, 2));
+				Path f = a.root.resolve(before + ".json");
+				Files.write(f, new String(Files.readAllBytes(f), StandardCharsets.UTF_8).replace(",\"accountId\":\"" + x + "\"", "").getBytes(StandardCharsets.UTF_8));
+				a.stop();
+				a.restart();
+				awaitTrue(msg + "offered", () -> a.rt.claimable().stream().anyMatch(c -> c.getOrders() != null));
+				a.rt.claim(before + ".json", x).join();
+				for (int i = 0; i < 3; i++)
+				{
+					rounds();
+					String when = msg + (i == 0 ? "claimed" : "rebuilt");
+					Map<String, String> now = fillsOf(a, x);
+					now.keySet().removeIf(k -> k.contains("old-"));
+					assertEquals(when, fills, now);
+					assertEquals(when, Collections.emptyList(), new ArrayList<>(refusals));
+					if (mode == MigrationMode.HYBRID) // (the 2.0 way can give the old file's purchases to the account's own sales)
+					{
+						assertEquals(when, held, held(a, x));
+						assertEquals(when, all, totalOf(a, x));
+					}
+					if (synced)
+					{
+						check(when);
+						assertEquals(when + ", the site", totalOf(a, x), siteState().profit);
+						assertEquals(when + ", the other PC", totalOf(a, x), totalOf(b, x));
+					}
+					assertTrue(when, a.rt.rebuild(x, mode, null, null).join());
+				}
+				rounds();
+				startOver();
+			}
+		}
+	}
+
+	/**
 	 * A released 1.x saves an average price without its fraction. A rebuild after a session in it changes no price 2.0 knows exactly: of its own
 	 * trades, which it wrote into the file or 1.x found finished in their GE slots, and of the file's from before the upgrade. The site refused
 	 * the other price, and with it the results made of those trades, which went off every PC.
@@ -8229,11 +8798,11 @@ public class MultiPcSyncTest
 	public void aRebuildKeepsThePrices1xDropped() throws Exception
 	{
 		int n = 0;
-		for (String how : new String[]{"2.0 wrote them into the file", "1.x found them in the slots"})
+		for (String how : new String[]{"2.0 wrote them into the file", "2.0 wrote them, and 1.x didn't run", "1.x found them in the slots"})
 		{
 			for (MigrationMode mode : new MigrationMode[]{MigrationMode.HYBRID, MigrationMode.RECALC})
 			{
-				for (String kind : new String[]{"synced", "synced, exact prices in the file", "never synced"})
+				for (String kind : how.endsWith("run") ? new String[]{"synced"} : new String[]{"synced", "synced, exact prices in the file", "never synced"})
 				{
 					String msg = how + ", " + mode + ", " + kind;
 					boolean synced = !kind.startsWith("never");
@@ -8297,9 +8866,12 @@ public class MultiPcSyncTest
 					else
 					{
 						assertEquals(msg, 1, a.rt.writeV1Copy(x).join().getWritten());
-						in1x(a, name, old ->
+						if (!how.endsWith("run"))
 						{
-						});
+							in1x(a, name, old ->
+							{
+							});
+						}
 					}
 					a.rt.checkV1Soon();
 					rounds();

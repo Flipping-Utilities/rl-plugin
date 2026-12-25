@@ -80,10 +80,12 @@ public final class V1Converter
 		}
 
 		/**
-		 * An order that didn't change, but that the file has with an estimated price only: as it is known exactly, or null. {@link #fillThen} and
-		 * {@link #since} go with it.
+		 * An order that didn't change, but that the file knows less of, its price or when it filled: as it is known exactly, or null. {@link
+		 * #fillThen} and {@link #since} go with it.
+		 *
+		 * @param spent null when the file has the average price only
 		 */
-		default TradeRecord exact(String id, long units, long price)
+		default TradeRecord exact(String id, long units, long price, Long spent)
 		{
 			return null;
 		}
@@ -307,9 +309,9 @@ public final class V1Converter
 				t = extra.tradeThen(id);
 				f = extra.fillThen(id);
 			}
-			else if (extra != null && o.spentIsEstimate() && extra.exact(id, o.filled, o.price) != null)
+			else if (extra != null && extra.exact(id, o.filled, o.price, o.spentIsEstimate() ? null : (Long) o.spent()) != null)
 			{
-				t = extra.exact(id, o.filled, o.price);
+				t = extra.exact(id, o.filled, o.price, o.spentIsEstimate() ? null : (Long) o.spent());
 				f = extra.fillThen(id);
 			}
 			// (what an earlier conversion read was there then: only what came of it since can be late)
@@ -440,7 +442,7 @@ public final class V1Converter
 		{
 			return "state-" + o.state;
 		}
-		if (o.filled < 0 || o.price < 0 || o.total < 0 || (o.exactPrice != null && o.exactPrice < 0))
+		if (o.time < 0 || (o.tradeStartedAt != null && o.tradeStartedAt < 0) || o.filled < 0 || o.price < 0 || o.total < 0 || (o.exactPrice != null && o.exactPrice < 0))
 		{
 			return "negative";
 		}

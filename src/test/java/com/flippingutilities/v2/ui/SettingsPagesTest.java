@@ -6,7 +6,9 @@ import com.flippingutilities.v2.ui.components.PressRow;
 import com.flippingutilities.v2.ui.components.WrapText;
 import com.flippingutilities.v2.ui.components.Txt;
 import com.flippingutilities.v2.ui.model.CloudSnapshot;
+import com.flippingutilities.v2.ui.model.DataSnapshot;
 import com.flippingutilities.v2.ui.model.RestoreCheck;
+import com.flippingutilities.v2.ui.sample.SampleData;
 import com.flippingutilities.v2.ui.sample.SampleSidebarData;
 import java.awt.Component;
 import java.awt.Container;
@@ -79,7 +81,7 @@ public class SettingsPagesTest
 	}
 
 	/** The button that shows with this text, or null. */
-	private static FlatButton button(Container in, String text)
+	static FlatButton button(Container in, String text)
 	{
 		for (Component k : in.getComponents())
 		{
@@ -267,6 +269,78 @@ public class SettingsPagesTest
 			r.cloud.signedIn(CloudSnapshot.Sync.OFF);
 			s.deleteRow().press();
 			assertTrue(text(s.deleteCard()), text(s.deleteCard()).contains("Your copy on osrs.cloud stays"));
+		});
+	}
+
+	@Test
+	public void anOldNameIsAskedAsWhatItIs() throws Exception
+	{
+		edt(() ->
+		{
+			SettingsRenders.Run r = opened();
+			DataScreen s = r.data();
+			assertFalse("nothing waits: no question", s.oldNameRow().getParent().isVisible());
+			r.data.oldNames = Collections.singletonList(DataSnapshot.OldName.builder().file("Old name.json").name("Old name").build());
+			s.refresh();
+			s.oldNameRow().press();
+			button(s.oldNameCard(), "Old name").doClick();
+			assertFalse("nobody can tell whose it is yet", button(s.oldNameCard(), "Yes, add it").isEnabled());
+			r.data.oldNames = Collections.singletonList(SampleData.oldName("Old name", 1_234, 2021, 2025, -5_600_000));
+			s.refresh();
+			for (String fact : new String[]{"Is Old name the old name of Novitas?", "Old name.json", "1,234, 2021 to 2025", "-5.60M", "Will be added to\nNovitas"})
+			{
+				assertTrue(fact + " in the question that stayed open:\n" + text(s.oldNameCard()), text(s.oldNameCard()).contains(fact));
+			}
+			assertTrue(button(s.oldNameCard(), "Yes, add it").isEnabled());
+			assertTrue(text(s.oldNameCard()), text(s.oldNameCard()).contains("Be sure: it can't be taken out again."));
+			button(s.oldNameCard(), "No").doClick();
+			button(s.oldNameCard(), "Old name").doClick();
+			s.oldNameRow().press();
+			s.oldNameRow().press();
+			assertTrue("closed and opened: the list again", text(s.oldNameCard()).contains("Which of these"));
+			button(s.oldNameCard(), "Old name").doClick();
+			assertTrue("nothing yet", r.data.calls.isEmpty());
+			button(s.oldNameCard(), "Yes, add it").doClick();
+			assertEquals("takeOver " + SampleSidebarData.NOVITAS + " Old name.json", r.data.calls.get(0));
+
+			assertFalse("for good", r.panel.toastView().undoButton().isVisible());
+			s.refresh();
+			assertFalse("one each", s.oldNameRow().getParent().isVisible());
+
+			r.data.oldNames = Collections.singletonList(SampleData.oldName("Old name", 1_234, 2021, 2025, 0));
+			r.panel.openOldName(SampleSidebarData.PAK_HEM);
+			assertEquals("the page goes to that account", SampleSidebarData.PAK_HEM, r.state.getAccountId());
+			assertTrue(text(s.oldNameCard()), text(s.oldNameCard()).contains("Which of these was Pak hem before?"));
+		});
+	}
+
+	/** While it is added its file waits for nobody: with only one, the row used to go, and what it says with it. */
+	@Test
+	public void theRowStaysWhileTheHistoryIsAdded() throws Exception
+	{
+		SettingsRenders.Run r = new SettingsRenders.Run();
+		Deque<Runnable> waiting = new ArrayDeque<>();
+		edt(() ->
+		{
+			r.open();
+			r.ctl = new SidebarController(r.ctl.sources(), r.state, null, waiting::add, Runnable::run, Runnable::run);
+			r.panel = new SidebarPanel(r.ctl, null);
+			r.panel.refreshAll();
+			// the page is there before the file is: the link unfolds it when it comes
+			r.panel.openOldName(SampleSidebarData.NOVITAS);
+			DataScreen s = r.data();
+			assertFalse(s.oldNameRow().getParent().isVisible());
+			r.data.oldNames = Collections.singletonList(SampleData.oldName("Old name", 1_234, 2021, 2025, 0));
+			s.refresh();
+			button(s.oldNameCard(), "Old name").doClick();
+			button(s.oldNameCard(), "Yes, add it").doClick();
+			r.data.oldNames = Collections.emptyList();
+			s.refresh();
+			assertTrue(s.oldNameRow().getParent().isVisible());
+			assertEquals("Adding the history…", s.oldNameRow().state());
+			assertFalse("nothing to pick", s.oldNameCard().isVisible());
+			waiting.poll().run();
+			assertFalse(s.oldNameRow().getParent().isVisible());
 		});
 	}
 
