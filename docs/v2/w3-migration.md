@@ -368,10 +368,14 @@ that go.
 - **What goes and what stays** (`GivenBack`). The file's trades go. What the account had before the claim stays, also when it is in the
   file too, and so does everything recorded since. An order of the file that got more units in 2.0 stays whole: `LeftOut.KEPT` has its
   id, so a later claim of the file by another account leaves it out.
-- **It is a rebuild** without the file's trades: from the account's own 1.x file if it has one, else an empty history plus what 2.0
-  recorded. The same single step decides as for a claim, and the same holds before and after it. Before it, the account's history is
-  backed up (`before-unclaim`, required) and its folder moved aside (`<hash>.before-unclaim-<ms>`), so support can put the claim back
-  by hand. `UnclaimStepsTest` makes every step fail, and stops at every step.
+- **It is a rebuild** without the file's trades, in the way the account was upgraded before the claim: from the copy the claim kept of the
+  account's own 1.x file (`claim.own`; the file itself after a claim that kept none), else an empty history plus what 2.0 recorded. When
+  the copy is gone the undo is refused, and nothing changes. The same single step decides as for a claim, and the same holds before and
+  after it. Before it, the account's history is backed up (`before-unclaim`, required) and its folder moved aside
+  (`<hash>.before-unclaim-<ms>`). `UnclaimStepsTest` makes every step fail, and stops at every step.
+- **To put the claim back by hand**, with RuneLite closed on every PC: move `accounts/<hash>` out of the way, rename
+  `<hash>.before-unclaim-<ms>` to `<hash>`, and move the `own-*` file in it (the claim's copy, which goes along once the file is given
+  back) to `accounts/.1x`. With sync on this helps only before the undo was uploaded.
 - **The file** gets its old name back and is what it was, byte for byte: moved back, or written from `original` when something saved over
   it. This is done after the deciding step and tried again every minute and at every start (`settleGivenBack`). It is offered again
   then. `Claimable.notOf` names the accounts that gave it back; they can still claim it.
