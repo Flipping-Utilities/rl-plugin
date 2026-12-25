@@ -89,12 +89,20 @@ public final class RollingBackups
 			profile.options().isFsync());
 	}
 
-	/** A compressed copy of a file as it is now, in {@code dir} (created). Read it back before relying on it. */
+	/** The copies of an account's v1 files, newest first. */
+	public static List<Filepath> v1Copies(ProfileStore profile, String hash) throws IOException
+	{
+		List<Filepath> out = new ArrayList<>(list(profile, hash));
+		out.removeIf(f -> !f.getFileName().startsWith(hash + V1));
+		return out;
+	}
+
+	/** A compressed copy of a file (or of a compressed one) as it is now, in {@code dir} (created). Read it back before relying on it. */
 	public static Filepath compress(Filepath file, Filepath dir, String name, boolean fsync) throws IOException
 	{
 		return write(dir, name, fsync, o ->
 		{
-			try (InputStream in = file.openInputStream())
+			try (InputStream in = open(file))
 			{
 				AtomicFiles.copy(in, o);
 			}
@@ -104,9 +112,9 @@ public final class RollingBackups
 	/** An account's compressed copy of the v1 file with this SHA-256 (read back in full to tell), or null. */
 	public static Filepath v1Copy(ProfileStore profile, String hash, String sha256) throws IOException
 	{
-		for (Filepath f : list(profile, hash))
+		for (Filepath f : v1Copies(profile, hash))
 		{
-			if (f.getFileName().startsWith(hash + V1) && sha256.equals(sha256(f)))
+			if (sha256.equals(sha256(f)))
 			{
 				return f;
 			}

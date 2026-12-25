@@ -22,6 +22,7 @@ import com.flippingutilities.v2.storage.JournalBuilder;
 import com.flippingutilities.v2.storage.v1.ConversionReport;
 import com.flippingutilities.v2.storage.v1.V1Converter;
 import com.flippingutilities.v2.storage.v1.V1Mapping;
+import com.flippingutilities.v2.storage.v1.V1Source;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -63,11 +64,24 @@ public final class MigrationBuild implements V1Converter.Extra
 	{
 		public final long qty;
 		public final Pool pool;
+		/** Units by the purchase they are of. Null: the newest ones. */
+		private final Map<String, Long> of;
 
 		public CarryIn(long qty, Pool pool)
 		{
+			this(qty, pool, null);
+		}
+
+		public CarryIn(long qty, Pool pool, Map<String, Long> of)
+		{
 			this.qty = qty;
 			this.pool = pool == null ? Pool.FLIP : pool;
+			this.of = of;
+		}
+
+		private long of(String trade)
+		{
+			return of == null ? qty : of.getOrDefault(trade, 0L);
 		}
 	}
 
@@ -108,13 +122,16 @@ public final class MigrationBuild implements V1Converter.Extra
 		final long atMax;
 		final int seq;
 		final long arrival;
+		/** Of a file the account took over: its own one hasn't got it, or less of it. */
+		final boolean claimed;
 		/** Units [from, to) already used by a legacy leg or carried in, as a sorted list of ranges. */
 		final List<long[]> used = new ArrayList<>();
 
-		Fill(FillRecord f, long arrival)
+		Fill(FillRecord f, long arrival, boolean claimed)
 		{
 			seq = f.getSeq();
 			this.arrival = arrival;
+			this.claimed = claimed;
 			tradeId = f.getTradeId();
 			itemId = f.getItemId();
 			buy = f.isBuy();
@@ -195,6 +212,7 @@ public final class MigrationBuild implements V1Converter.Extra
 	private final Map<String, List<Fill>> laterFills = new HashMap<>();
 	private java.util.function.LongConsumer progress;
 	private long tradesSeen;
+	private boolean claimed;
 
 	/** Told the number of v1 orders converted so far, every 500 (the upgrade's progress line). */
 	public void setProgress(java.util.function.LongConsumer progress)
@@ -206,6 +224,10 @@ public final class MigrationBuild implements V1Converter.Extra
 	@lombok.Value
 	public static class Then
 	{
+		/** One that is older than the upgrade, but that 1.x only saved afterwards: what 1.x had shown doesn't change by it. */
+		public static final Then NOT_YET = new Then(null, null, Collections.emptyList());
+
+		/** Null: {@link #NOT_YET}. */
 		TradeRecord trade;
 		/** Null when nothing had filled. */
 		FillRecord fill;
@@ -296,13 +318,19 @@ public final class MigrationBuild implements V1Converter.Extra
 			FillRecord f = (FillRecord) record;
 			if (f.getSeq() == 0)
 			{
-				fills.put(f.getTradeId(), new Fill(f, arrival));
+				fills.put(f.getTradeId(), new Fill(f, arrival, claimed));
 			}
 			else
 			{
-				laterFills.computeIfAbsent(f.getTradeId(), k -> new ArrayList<>()).add(new Fill(f, arrival));
+				laterFills.computeIfAbsent(f.getTradeId(), k -> new ArrayList<>()).add(new Fill(f, arrival, claimed));
 			}
 		}
+	}
+
+	@Override
+	public void of(V1Source file)
+	{
+		claimed = file.getOwn() != null;
 	}
 
 	/**
@@ -582,11 +610,10 @@ public final class MigrationBuild implements V1Converter.Extra
 	private void legacyRecipes(JournalBuilder builder) throws IOException
 	{
 		V1Baseline.ConsumptionCursor cursor = new V1Baseline.ConsumptionCursor();
-		int n = 0;
 		for (V1Baseline.RecipeSlice r : baseline.getRecipes())
 		{
 			TransactionRecord.TransactionRecordBuilder x = TransactionRecord.builder()
-				.id(id("lr", r.getTime() + "|" + (n++))).account(account).type(TxKind.RECIPE).method(Method.LEGACY)
+				.id(id("lr", r.getTime() + "|" + r.getIndex())).account(account).type(TxKind.RECIPE).method(Method.LEGACY)
 				.provenance("legacy@1").profit(r.getProfit()).tax(Math.max(0, r.getTax())).closedAt(r.getTime())
 				.createdAt(cutover);
 			long cost = r.getCoinCost();
@@ -661,7 +688,11 @@ public final class MigrationBuild implements V1Converter.Extra
 				{
 					continue;
 				}
-				long q = Math.min(want - got, p.getTo() - p.getFrom());
+				long q = Math.min(Math.min(want - got, e.getValue().of(f.tradeId)), p.getTo() - p.getFrom());
+				if (q <= 0)
+				{
+					continue;
+				}
 				for (long[] r : f.take(p.getTo() - q, p.getTo()))
 				{
 					got += r[1] - r[0];
@@ -679,13 +710,20 @@ public final class MigrationBuild implements V1Converter.Extra
 				summary.carried.put(e.getKey(), got);
 			}
 		}
-		// the rest of every buy before the cutover: closed, profit 0
+		// the rest of every buy before the cutover: closed, profit 0. Each file's by itself: the site can have the own one's already
+		close(builder, false);
+		close(builder, true);
+	}
+
+	private void close(JournalBuilder builder, boolean claimed) throws IOException
+	{
 		Map<Integer, List<Leg>> byItem = new TreeMap<>();
 		Map<Integer, long[]> costs = new HashMap<>();
 		for (Fill f : fills.values())
 		{
 			TradeRecord t = trades.get(f.tradeId);
-			if (!f.buy || t == null || t.isExcluded() || t.isDeleted() || f.atMin >= cutover)
+			if (!f.buy || f.claimed != claimed || t == null || t.isExcluded() || t.isDeleted() || f.atMin >= cutover
+				|| then.get(f.tradeId) == Then.NOT_YET && !f.claimed) // (2.0 has had that open since it came)
 			{
 				continue;
 			}
@@ -712,7 +750,7 @@ public final class MigrationBuild implements V1Converter.Extra
 					cost += fills.get(Refs.id(l.getRef())).valueOf(l.getFrom(), l.getTo());
 				}
 				TransactionRecord.TransactionRecordBuilder x = TransactionRecord.builder()
-					.id(id("lc", e.getKey() + "|" + part)).account(account).type(TxKind.WRITEOFF).method(Method.LEGACY)
+					.id(id("lc", e.getKey() + "|" + part + (claimed ? "|claimed" : ""))).account(account).type(TxKind.WRITEOFF).method(Method.LEGACY)
 					.provenance(mode == MigrationMode.FRESH ? STARTS_AT_ZERO : "legacy@1").writeoffMode(WriteoffMode.CLOSE).reason(WHY_OLDER).cost(cost).proceeds(0L)
 					.profit(0L).openedAt(Math.min(c[2], cutover)).closedAt(cutover).createdAt(cutover);
 				for (Leg l : chunk)
@@ -722,7 +760,7 @@ public final class MigrationBuild implements V1Converter.Extra
 				summary.closes++;
 				add(builder, x.build(), cutover, null);
 			}
-			summary.olderThan2.put(e.getKey(), new long[]{c[0], c[1]});
+			summary.olderThan2.merge(e.getKey(), new long[]{c[0], c[1]}, (a, b) -> new long[]{a[0] + b[0], a[1] + b[1]});
 		}
 	}
 
@@ -831,10 +869,9 @@ public final class MigrationBuild implements V1Converter.Extra
 	private void recipeDecisions(JournalBuilder builder, long now) throws IOException
 	{
 		V1Baseline.ConsumptionCursor cursor = new V1Baseline.ConsumptionCursor();
-		int n = 0;
 		for (V1Baseline.RecipeSlice r : baseline.getRecipes())
 		{
-			n++;
+			int n = r.getIndex() + 1;
 			// ingredients: the flip's bought parts, in v1's order (placed like the header, so units never overlap)
 			Map<Integer, List<Lot>> lots = new LinkedHashMap<>();
 			for (Map.Entry<Integer, List<V1Baseline.Part>> e : r.getInputs().entrySet())

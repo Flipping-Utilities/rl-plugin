@@ -37,6 +37,7 @@ import net.runelite.client.util.Filepath;
  * 1.x started since, whose place the first one took). Nothing deletes them. {@code kept-<hash>-<ms>.json.gz} was never the account's: a
  * file it couldn't take over after all ({@link #standNoMore}). {@code claimed-<hash>-<ms>.json.gz} is a file the account took over, as it
  * was then ({@link #original}): a copy that stands in can be put back, and 1.x saves over a file that is used itself.
+ * {@code own-<hash>-<ms>.json.gz} is the account's own file as it was then: its history from before 2.0 is in both ({@link #own}).
  * <p>
  * <b>A file that lacks trades of a copy that was put back never counts for it</b> ({@link #fuller}): a 1.x client that was open
  * then saved its own short copy over the file. The copy stands in again, as if 1.x had started another file.
@@ -53,6 +54,7 @@ public final class V1Archive
 	private static final String SINCE = "-since";
 	private static final String KEPT = "kept-";
 	private static final String CLAIMED = "claimed-";
+	private static final String OWN = "own-";
 	/** The v1 file, taken out of 1.x's reach to be deleted / while the copy takes its name again. A stop leaves it: {@link #settle}. */
 	private static final String LEAVING = ".leaving", REPLACED = ".replaced";
 	/** What a stop left of a copy being written. */
@@ -520,12 +522,30 @@ public final class V1Archive
 	 */
 	public static String original(Filepath gameRoot, String hash, Filepath file, StoreOptions options) throws IOException
 	{
+		return keepAs(CLAIMED, gameRoot, hash, file, options);
+	}
+
+	/** The same of the file the account has already. A rebuild reads it ({@link #ownCopy}): 1.x goes on in the file, or it gets deleted. */
+	public static String own(Filepath gameRoot, String hash, Filepath file, StoreOptions options) throws IOException
+	{
+		return keepAs(OWN, gameRoot, hash, file, options);
+	}
+
+	/** {@link #own}'s copy, also before the claim is saved. */
+	public static Filepath ownCopy(Filepath gameRoot, String name)
+	{
+		Filepath copy = dir(gameRoot).joinSegment(name);
+		return copy.exists() ? copy : dir(gameRoot).joinSegment(name + AtomicFiles.TMP_SUFFIX);
+	}
+
+	private static String keepAs(String prefix, Filepath gameRoot, String hash, Filepath file, StoreOptions options) throws IOException
+	{
 		long n = options.now();
-		while (dir(gameRoot).joinSegment(CLAIMED + hash + "-" + n + GZ).exists())
+		while (dir(gameRoot).joinSegment(prefix + hash + "-" + n + GZ).exists())
 		{
 			n++;
 		}
-		String name = CLAIMED + hash + "-" + n + GZ;
+		String name = prefix + hash + "-" + n + GZ;
 		Filepath copy = RollingBackups.compress(file, dir(gameRoot), name + AtomicFiles.TMP_SUFFIX, options.isFsync());
 		if (!same(file, copy))
 		{
@@ -642,7 +662,7 @@ public final class V1Archive
 			try (Stream<Filepath> s = Dirs.listing(dir(gameRoot)))
 			{
 				s.filter(f -> f.getFileName().startsWith(hash + "-") || f.getFileName().startsWith(hash + ".")
-					|| f.getFileName().startsWith(CLAIMED + hash + "-")).forEach(all::add);
+					|| f.getFileName().startsWith(CLAIMED + hash + "-") || f.getFileName().startsWith(OWN + hash + "-")).forEach(all::add);
 			}
 		}
 		for (Filepath f : all)
