@@ -9,7 +9,9 @@ import com.flippingutilities.v2.model.PolicyRecord;
 import com.flippingutilities.v2.model.RecipeNode;
 import com.flippingutilities.v2.model.RecordCodec;
 import com.flippingutilities.v2.model.TradeRecord;
+import com.flippingutilities.v2.model.TransactionRecord;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -56,6 +58,8 @@ final class LatestEdits
 	}
 
 	private final Map<String, Versions> all = new LinkedHashMap<>();
+	/** Those that can stand for a result of 1.x, by the units they name; null: to be gathered again. */
+	private Map<String, List<DecisionRecord>> choicesOn;
 
 	/** The trade as the site has to get it: marks without a time would lose to the site's "nothing set". */
 	static LedgerRecord dated(LedgerRecord r)
@@ -85,6 +89,7 @@ final class LatestEdits
 		{
 			key = "d:" + ((DecisionRecord) r).getId();
 			at = Edits.changedAt(r);
+			choicesOn = null;
 		}
 		else if (r instanceof PolicyRecord)
 		{
@@ -146,6 +151,28 @@ final class LatestEdits
 		RecipeNode.RecipeNodeBuilder out = n.toBuilder().clearCoProducts().weight(0).clearChildren();
 		n.getChildren().forEach(c -> out.child(cut(c)));
 		return out.build();
+	}
+
+	/** How a result of 1.x ended with what the player said of its trades and units; {@code NO}: it didn't. */
+	LedgerSync.End ends(TransactionRecord x)
+	{
+		if (choicesOn == null)
+		{
+			choicesOn = new HashMap<>();
+			for (Versions e : all.values())
+			{
+				if (e.best instanceof DecisionRecord && Edits.canTakeOver((DecisionRecord) e.best))
+				{
+					choicesOn.computeIfAbsent(((DecisionRecord) e.best).getRef(), k -> new ArrayList<>()).add((DecisionRecord) e.best);
+				}
+			}
+		}
+		if (Edits.takesOver(choicesOn, x))
+		{
+			return LedgerSync.End.BY_CHOICE;
+		}
+		return TradeEdits.tradesOf(x).stream().map(id -> all.get("t:" + id)).anyMatch(e -> e != null && (((TradeRecord) e.best).isDeleted()
+			|| ((TradeRecord) e.best).isExcluded())) ? LedgerSync.End.BY_TRADE : LedgerSync.End.NO;
 	}
 
 	/** What the engine has otherwise than the latest edit: the lines that put it right. */

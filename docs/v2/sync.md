@@ -176,11 +176,13 @@ changing those. Rules (`LatestEdits`, `LedgerSync.keepLatestEdits`, before the p
   units nor makes it again from the journal. When its purchase was deleted, its sale counts like one from after the upgrade: it is matched with
   what is in stock, or asked about (w3-migration.md, "Sales from before the upgrade"). An account that isn't on the site gets the result 1.x
   would show now from "Recalculate".
-- **The trade is brought back.** What makes a 1.x recipe flip again gives it an id made of the ended one's (`back-…`), so two PCs that do it
-  send the same record. It is sent like a result of the engine, though its method is `legacy` (`TransactionRecord.isMadeAgain`): by the
-  account's writer, and behind the void of what had its units meanwhile. As a 1.x result any PC would send it, the site would refuse it for
-  that other result, and a copy of its numbers would count next to it. A PC that never had the ended one (new, or without this account until
-  then) can't make it, and gets it from the site.
+- **The trade is brought back.** What says that a 1.x recipe flip is there again is an ordinary choice (w3-migration.md, "A deleted trade
+  that is brought back"), sent like any other. Its id is made of the ended result's (`again-…`), so two PCs that do it at once make one.
+- **A 1.x result that has ended never goes elsewhere.** Voided here, with a trade that is deleted or excluded, or with a choice that stands
+  for it (`Edits.takesOver`), it doesn't count on any PC. So it isn't sent (`LatestEdits.ends`). Nor is it moved to free units, or replaced by
+  a copy of its numbers, when the site had other results on its units before this PC knew. It is marked dead, except a recipe flip and stock
+  the upgrade closed that ended with a trade: only those lines say what was made of what, if the trade comes back (`staysWhenEnded`). They
+  stay in the journal under `refused`, and get a void if this PC had none, so that they don't count again by themselves.
 - **Which results stand.** Only the account's writer replaces results, and what it calculates follows from the last versions of the
   trades, fills and choices alone (records.md §7, "Replay"), whoever writes next. A PC whose plugin has an older engine version can
   bring its own results back when it writes.
@@ -399,7 +401,7 @@ A page went to the month of its first line before, and item reads that start at 
 - `UNKNOWN_TRANSACTION` on a void, whose transaction never reached the site (dead, refused, or never pushed): settled
   here (M4). Both sides agree it doesn't count.
 - `FILLS_INCONSISTENT` on a fill whose number the site has: the first one stays there.
-- A refused result this PC has voided meanwhile (its fill has the site's version now): the result and its void are marked dead.
+- A refused result this PC has voided meanwhile (its fill has the site's version now): the result and its void are marked dead. Not a 1.x recipe flip ("A 1.x result that has ended", above).
 - `OVER_ALLOCATED` where this PC voided every result in the way: sent again. The site takes a push's voids first, so a result
   that goes up together with its void is there for one more round.
 - `INVALID` on a result: the site's rules don't allow it. It stays here and counts, and isn't sent again (`refusedForGood`).
