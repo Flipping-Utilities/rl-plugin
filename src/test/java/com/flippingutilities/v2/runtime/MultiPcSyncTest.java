@@ -4762,6 +4762,187 @@ public class MultiPcSyncTest
 		}
 	}
 
+	private static long totalOf(Pc p, String x)
+	{
+		return p.rt.engine().totals(0, Long.MAX_VALUE, Collections.singleton(x)).join().getTotal().getProfit();
+	}
+
+	private static String offerOf(String id, int item, boolean buy, int filled, int total, long price, long at, int slot)
+	{
+		return "{'uuid':'" + id + "','b':" + buy + ",'id':" + item + ",'cQIT':" + filled + ",'tQIT':" + total + ",'p':" + price + ",'t':" + at + ",'s':" + slot
+			+ ",'st':'" + (filled < total ? buy ? "BUYING" : "SELLING" : buy ? "BOUGHT" : "SOLD") + "','tAA':9,'tSFO':9}";
+	}
+
+	private static String recipeOf(long at, String bought, int item, String sold, int made)
+	{
+		return "{'timeOfCreation':" + at + ",'coinCost':0,'inputs':{'" + item + "':{'" + bought + "':{'offerUuid':'" + bought + "','amountConsumed':2}}},'outputs':{'"
+			+ made + "':{'" + sold + "':{'offerUuid':'" + sold + "','amountConsumed':2}}}}";
+	}
+
+	/** @param offers each item's, in turn: its id, then its offers as one text */
+	private static void file(Pc p, String name, String hash, String recipes, Object... offers) throws Exception
+	{
+		List<String> items = new ArrayList<>();
+		for (int i = 0; i < offers.length; i += 2)
+		{
+			items.add("{'id':" + offers[i] + ",'name':'Item " + offers[i] + "','tGL':100,'h':{'sO':[" + offers[i + 1] + "]}}");
+		}
+		Files.write(p.root.resolve(name + ".json"), ("{'trades':[" + String.join(",", items) + "],'lastOffers':{},'recipeFlipGroups':["
+			+ (recipes.isEmpty() ? "" : "{'recipeKey':'r','recipeFlips':[" + recipes + "]}") + "],'accountId':'" + hash + "','lastModifiedAt':1700000000000}")
+			.replace('\'', '"').getBytes(StandardCharsets.UTF_8));
+	}
+
+	/**
+	 * An account that keeps 1.x's figures, and what a 1.x client did after the upgrade: 2.0 counts that itself, also when the account is
+	 * calculated another way and back while sync is off. An order that was running at the upgrade keeps what 1.x showed of it then.
+	 */
+	@Test
+	public void tradesOf1xAfterTheUpgradeCountOnce() throws Exception
+	{
+		String suffix = folderSuffix;
+		long t = 1_690_000_000_000L;
+		long day = 86_400_000L;
+		String before = offerOf("b1", 4151, true, 10, 10, 1_000, t, 1) + ",";
+		for (boolean synced : new boolean[]{false, true})
+		{
+			for (String what : new String[]{"nothing", "a sale", "a purchase and its sale", "orders that were running", "a recipe"})
+			{
+				String msg = (synced ? "synced" : "never synced") + ", " + what;
+				folderSuffix = String.valueOf(folderRun++);
+				String x = h(NEW_FOLDER);
+				String name = "After" + folderSuffix;
+				Pc a = pc("A");
+				String recipe = recipeOf(t + 3 * day, "p1", 4161, "m1", 4163);
+				String part = offerOf("p1", 4161, true, 2, 2, 1_000, t, 3);
+				String made = offerOf("m1", 4163, false, 2, 2, 9_000, t + 2 * day, 4);
+				file(a, name, x, recipe, 4151, before + offerOf("s1", 4151, false, 4, 6, 2_000, t + day, 1), 561, offerOf("b2", 561, true, 40, 100, 10, t, 2),
+					4161, part, 4163, made);
+				a.signedIn = synced;
+				upgradedAs(a, x, name, MigrationMode.HYBRID);
+				rounds();
+				long upgraded = totalOf(a, x);
+				site.advance(3_600_000L);
+				long now = site.now();
+				boolean ran = what.startsWith("orders");
+				boolean cooked = what.equals("a recipe");
+				String more = what.startsWith("a purchase") ? "," + offerOf("b3", 4151, true, 3, 3, 1_500, now, 3) : "";
+				more += what.contains("sale") ? "," + offerOf("s3", 4151, false, 3, 3, 1_600, now + 60_000, 4) : "";
+				file(a, name, x, cooked ? recipe + "," + recipeOf(now + 120_000, "p2", 4161, "m2", 4163) : recipe,
+					4151, before + offerOf("s1", 4151, false, ran ? 6 : 4, 6, 2_000, ran ? now : t + day, 1) + more,
+					561, offerOf("b2", 561, true, ran ? 100 : 40, 100, 10, ran ? now : t, 2) + (ran ? "," + offerOf("s2", 561, false, 50, 50, 20, now + 60_000, 3) : ""),
+					4161, cooked ? part + "," + offerOf("p2", 4161, true, 2, 2, 1_100, now, 3) : part,
+					4163, cooked ? made + "," + offerOf("m2", 4163, false, 2, 2, 9_500, now + 60_000, 4) : made);
+				site.advance(180_000);
+				a.rt.checkV1Soon();
+				a.rt.syncNow().join();
+				rounds();
+				long was = totalOf(a, x);
+				assertEquals(msg, upgraded + (what.startsWith("a purchase") ? 3 * (1_600 - 32 - 1_500) : ran ? 50 * 10 : 0), was);
+				long held = held(a, x);
+				if (synced)
+				{
+					check(msg);
+					a.stop();
+					a.signedIn = false;
+					a.restart();
+				}
+				int there = siteState().liveJson.size();
+				for (MigrationMode mode : new MigrationMode[]{MigrationMode.HYBRID, MigrationMode.RECALC, MigrationMode.HYBRID})
+				{
+					assertTrue(a.rt.rebuild(x, mode, null, null).join());
+					if (mode == MigrationMode.HYBRID)
+					{
+						assertEquals(msg, was, totalOf(a, x));
+						assertEquals(msg, held, held(a, x));
+					}
+				}
+				a.stop();
+				a.signedIn = true;
+				a.restart();
+				rounds();
+				rounds();
+				check(msg + ", synced");
+				assertEquals(msg, was, siteState().profit);
+				assertTrue(msg, !synced || there == siteState().liveJson.size());
+				sameOnANewPc(msg + ", a new PC", a, x);
+				startOver();
+			}
+		}
+		folderSuffix = suffix;
+	}
+
+	/**
+	 * The first PC's file has purchases and no sale, so its upgrade has no 1.x result to send. The second PC's copy has a sale from before
+	 * that upgrade: it counts when the account keeps 1.x's figures, and doesn't when it starts at zero.
+	 */
+	@Test
+	public void aFirstPcWithoutASale() throws Exception
+	{
+		String suffix = folderSuffix;
+		long t = 1_690_000_000_000L;
+		for (MigrationMode first : new MigrationMode[]{MigrationMode.HYBRID, MigrationMode.FRESH})
+		{
+			folderSuffix = String.valueOf(folderRun++);
+			String x = h(NEW_FOLDER);
+			String name = "Kept" + folderSuffix;
+			Pc a = pc("A"), b = pc("B");
+			String buy = offerOf("b1", 4151, true, 10, 10, 1_000, t, 1);
+			file(a, name, x, "", 4151, buy);
+			file(b, name, x, "", 4151, buy + "," + offerOf("s1", 4151, false, 10, 10, 2_000, t + 86_400_000L, 1));
+			upgradedAs(a, x, name, first);
+			rounds();
+			site.advance(86_400_000L);
+			upgradedAs(b, x, name, MigrationMode.HYBRID);
+			rounds();
+			check(first.toString());
+			assertEquals(first.toString(), first == MigrationMode.HYBRID ? 10 * (2_000 - 20 - 1_000) : 0, siteState().profit);
+			for (Pc p : Arrays.asList(a, b))
+			{
+				assertEquals(first, p.rt.statusOf(x).getMode());
+			}
+			startOver();
+		}
+		folderSuffix = suffix;
+	}
+
+	/** With sync off the player may choose another way. The site's stands once sync is on again: its results stay, and no others come. */
+	@Test
+	public void anotherWayWhileSyncWasOff() throws Exception
+	{
+		String suffix = folderSuffix;
+		int n = 0;
+		for (MigrationMode first : MigrationMode.values())
+		{
+			for (MigrationMode then : MigrationMode.values())
+			{
+				String msg = first + ", then " + then;
+				folderSuffix = String.valueOf(folderRun++);
+				String x = h(NEW_FOLDER);
+				Pc a = pc("A");
+				String name = a.seedFuzz(71_000 + n++, 60, x);
+				upgradedAs(a, x, name, first);
+				a.login(x, name);
+				a.flip(x, 561, 10, 119, 127);
+				a.logout(x);
+				rounds();
+				State was = siteState();
+				a.stop();
+				a.signedIn = false;
+				a.restart();
+				assertTrue(a.rt.rebuild(x, then, null, null).join());
+				a.stop();
+				a.signedIn = true;
+				a.restart();
+				rounds();
+				same(msg, was);
+				assertEquals(msg, was.profit, siteState().profit);
+				assertEquals(msg, first, a.rt.statusOf(x).getMode());
+				startOver();
+			}
+		}
+		folderSuffix = suffix;
+	}
+
 	/**
 	 * A file from before offers had ids. A 1.x client gives them random ones when it loads it, and saves those: they are the same trades,
 	 * when 2.0 reads the file and in a rebuild.

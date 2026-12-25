@@ -54,6 +54,8 @@ import lombok.extern.slf4j.Slf4j;
 public final class MigrationBuild implements V1Converter.Extra
 {
 	public static final String WHY_OLDER = "older-than-2.0";
+	/** What made the old stock's records of an upgrade that starts at zero: another PC knows the choice by it. */
+	public static final String STARTS_AT_ZERO = "fresh@1";
 
 	/** What the user carries into 2.0 for one item. */
 	public static final class CarryIn
@@ -181,6 +183,8 @@ public final class MigrationBuild implements V1Converter.Extra
 	private final List<LedgerRecord> emitted = new ArrayList<>();
 	private final Summary summary = new Summary();
 	private String account;
+	/** The orders that weren't over at the cutover, by offer id. */
+	private Map<String, V1Baseline.Running> running = Collections.emptyMap();
 	private java.util.function.LongConsumer progress;
 	private long tradesSeen;
 
@@ -190,6 +194,12 @@ public final class MigrationBuild implements V1Converter.Extra
 		this.progress = progress;
 	}
 
+	void setRunning(Map<String, V1Baseline.Running> running)
+	{
+		this.running = running;
+	}
+
+	/** @param baseline the file's numbers at the cutover; recalculated, all of them */
 	public MigrationBuild(MigrationMode mode, V1Baseline.Result baseline, long cutover, Map<Integer, CarryIn> carryIn)
 	{
 		this.mode = mode;
@@ -283,6 +293,17 @@ public final class MigrationBuild implements V1Converter.Extra
 			summary.invalid++;
 			log.warn("migration record dropped ({}): {}", problems, r);
 			return;
+		}
+		if (r instanceof TransactionRecord)
+		{
+			// never before the units it is about: the file has an order that went on after the cutover as one fill, at its end
+			for (List<Leg> legs : java.util.Arrays.asList(((TransactionRecord) r).getInputs(), ((TransactionRecord) r).getOutputs()))
+			{
+				for (Leg l : legs)
+				{
+					arrival = Math.max(arrival, fills.get(Refs.id(l.getRef())).atMax);
+				}
+			}
 		}
 		builder.add(r, arrival, tags(r, items));
 		emitted.add(r);
@@ -604,17 +625,26 @@ public final class MigrationBuild implements V1Converter.Extra
 				summary.carried.put(e.getKey(), got);
 			}
 		}
-		// the rest of every buy before the cutover: closed, profit 0
+		// the rest of every buy before the cutover: closed, profit 0; not the units that came after it
+		Map<String, Long> then = new HashMap<>();
+		running.forEach((id, o) ->
+		{
+			Fill f = fillOf(id);
+			if (f != null)
+			{
+				then.put(f.tradeId, (long) o.getQty());
+			}
+		});
 		Map<Integer, List<Leg>> byItem = new TreeMap<>();
 		Map<Integer, long[]> costs = new HashMap<>();
 		for (Fill f : fills.values())
 		{
 			TradeRecord t = trades.get(f.tradeId);
-			if (!f.buy || t == null || t.isExcluded() || t.isDeleted() || f.atMin >= cutover)
+			if (!f.buy || t == null || t.isExcluded() || t.isDeleted() || f.atMin >= cutover && !then.containsKey(f.tradeId))
 			{
 				continue;
 			}
-			for (long[] r : f.take(0, f.qty))
+			for (long[] r : f.take(0, Math.min(f.qty, then.getOrDefault(f.tradeId, f.qty))))
 			{
 				byItem.computeIfAbsent(f.itemId, k -> new ArrayList<>()).add(Leg.of(Refs.fill(f.tradeId, 0), r[0], r[1]));
 				long[] c = costs.computeIfAbsent(f.itemId, k -> new long[3]);
@@ -638,7 +668,7 @@ public final class MigrationBuild implements V1Converter.Extra
 				}
 				TransactionRecord.TransactionRecordBuilder x = TransactionRecord.builder()
 					.id(id("lc", e.getKey() + "|" + part)).account(account).type(TxKind.WRITEOFF).method(Method.LEGACY)
-					.provenance("legacy@1").writeoffMode(WriteoffMode.CLOSE).reason(WHY_OLDER).cost(cost).proceeds(0L)
+					.provenance(mode == MigrationMode.FRESH ? STARTS_AT_ZERO : "legacy@1").writeoffMode(WriteoffMode.CLOSE).reason(WHY_OLDER).cost(cost).proceeds(0L)
 					.profit(0L).openedAt(Math.min(c[2], cutover)).closedAt(cutover).createdAt(cutover);
 				for (Leg l : chunk)
 				{

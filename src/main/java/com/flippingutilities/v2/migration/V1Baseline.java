@@ -191,7 +191,28 @@ public final class V1Baseline
 
 	public static Result compute(AccountData data)
 	{
-		List<RecipeFlipGroup> groups = data.getRecipeFlipGroups() == null ? Collections.emptyList() : data.getRecipeFlipGroups();
+		return compute(data, Long.MAX_VALUE, Collections.emptyMap());
+	}
+
+	/**
+	 * What the header showed at {@code until}: without the offers and recipe flips from then on. 1.x keeps only an order's last
+	 * snapshot, so one that was running then and went on counts as {@code running} has it, or not at all.
+	 */
+	static Result compute(AccountData data, long until, Map<String, Running> running)
+	{
+		List<RecipeFlipGroup> groups = new ArrayList<>();
+		for (RecipeFlipGroup g : groups(data))
+		{
+			List<RecipeFlip> before = new ArrayList<>();
+			for (RecipeFlip f : g.getRecipeFlips())
+			{
+				if (f.getTimeOfCreation() == null || f.getTimeOfCreation().toEpochMilli() < until)
+				{
+					before.add(f);
+				}
+			}
+			groups.add(new RecipeFlipGroup(g.getRecipeKey(), before));
+		}
 		Map<Integer, Map<String, Integer>> byRecipes = usedByRecipes(groups);
 		Map<String, Long> consumed = new HashMap<>();
 		long items = 0;
@@ -205,11 +226,21 @@ public final class V1Baseline
 			orders += history.size();
 			Map<String, Integer> partials = byRecipes.getOrDefault(item.getItemId(), Collections.emptyMap());
 			List<OfferEvent> offers = new ArrayList<>();
+			java.util.Set<String> then = new java.util.HashSet<>();
 			for (OfferEvent o : history)
 			{
-				if (o.getTime() != null && o.getTime().isAfter(Instant.EPOCH))
+				if (o.getTime() == null || !o.getTime().isAfter(Instant.EPOCH))
+				{
+					continue;
+				}
+				if (o.getTime().toEpochMilli() < until)
 				{
 					offers.add(o);
+					then.add(o.getUuid());
+				}
+				else if (running.containsKey(o.getUuid()) && then.add(o.getUuid()))
+				{
+					offers.add(running.get(o.getUuid()).of(o));
 				}
 			}
 			if (offers.isEmpty())
@@ -232,6 +263,79 @@ public final class V1Baseline
 			}
 		}
 		return new Result(items + recipe, items, recipe, orders, byItem, slices, recipes, consumed, unsold);
+	}
+
+	private static List<RecipeFlipGroup> groups(AccountData data)
+	{
+		return data.getRecipeFlipGroups() == null ? Collections.emptyList() : data.getRecipeFlipGroups();
+	}
+
+	/** When the last offer or recipe flip of the file was, epoch ms; 0 when it has none. */
+	static long last(AccountData data)
+	{
+		long last = 0;
+		for (FlippingItem i : data.getTrades())
+		{
+			for (OfferEvent o : i.getHistory().getCompressedOfferEvents())
+			{
+				last = Math.max(last, o.getTime() == null ? 0 : o.getTime().toEpochMilli());
+			}
+		}
+		for (RecipeFlipGroup g : groups(data))
+		{
+			for (RecipeFlip f : g.getRecipeFlips())
+			{
+				last = Math.max(last, f.getTimeOfCreation() == null ? 0 : f.getTimeOfCreation().toEpochMilli());
+			}
+		}
+		return last;
+	}
+
+	/** An order as far as it was filled at the upgrade. */
+	@Value
+	public static class Running
+	{
+		int qty;
+		/** Before tax. */
+		long price;
+		long time;
+
+		private OfferEvent of(OfferEvent now)
+		{
+			OfferEvent o = new OfferEvent();
+			o.setUuid(now.getUuid());
+			o.setBuy(now.isBuy());
+			o.setItemId(now.getItemId());
+			o.setCurrentQuantityInTrade(qty);
+			o.setPrice(price);
+			o.setTime(Instant.ofEpochMilli(time));
+			return o;
+		}
+	}
+
+	/** By offer id: the last order of each GE slot, when it isn't over. Only such an order can go on. */
+	static Map<String, Running> running(AccountData data)
+	{
+		Map<Integer, OfferEvent> bySlot = new HashMap<>();
+		for (FlippingItem i : data.getTrades())
+		{
+			for (OfferEvent o : i.getHistory().getCompressedOfferEvents())
+			{
+				if (o.getTime() != null && o.getTime().isAfter(Instant.EPOCH))
+				{
+					bySlot.merge(o.getSlot(), o, (a, b) -> b.getTime().isBefore(a.getTime()) ? a : b);
+				}
+			}
+		}
+		Map<String, Running> out = new LinkedHashMap<>();
+		for (OfferEvent o : bySlot.values())
+		{
+			if (o.getState() != null && !o.isComplete() && o.getUuid() != null)
+			{
+				out.put(o.getUuid(), new Running(o.getCurrentQuantityInTrade(), o.getPreTaxPrice(), o.getTime().toEpochMilli()));
+			}
+		}
+		return out;
 	}
 
 	/** What the header showed for a "-Nd" interval: offers and recipe flips after {@code fromMs} only. */

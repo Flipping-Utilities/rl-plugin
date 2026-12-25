@@ -68,7 +68,7 @@ public class TransactionRecord implements LedgerRecord
 	/** recipe only: the tree (null = flat recipe: every input feeds the outputs directly). */
 	RecipeNode tree;
 	/**
-	 * What made it: "fifo@1" (engine rule and version), "decision:&lt;id&gt;", "policy:&lt;id&gt;", "legacy@1",
+	 * What made it: "fifo@1" (engine rule and version), "decision:&lt;id&gt;", "policy:&lt;id&gt;", "legacy@1", "fresh@1",
 	 * "migration@1", "site".
 	 */
 	String provenance;

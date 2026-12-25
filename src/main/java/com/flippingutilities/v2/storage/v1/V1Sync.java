@@ -1065,7 +1065,11 @@ public final class V1Sync
 		return a != null && a.currentName() != null ? a.currentName() : baseName();
 	}
 
-	/** Applies v2 trades to a v1 account: upsert by uuid (kept in time order), removal of deleted trades. */
+	/**
+	 * Applies v2 trades to a v1 account: upsert by uuid, removal of deleted trades. A new offer goes where its time belongs. One that is
+	 * there keeps its place while its time is the same: 1.x pairs sales with purchases in the file's order, which isn't always that of
+	 * the times, so another place would change its profit.
+	 */
 	static void apply(AccountData data, List<TradeRecord> trades, String flippedBy)
 	{
 		Map<Integer, FlippingItem> items = new HashMap<>();
@@ -1107,9 +1111,11 @@ public final class V1Sync
 				continue;
 			}
 			OfferEvent o;
+			Instant was = null;
 			if (at >= 0)
 			{
 				o = offers.remove(at);
+				was = o.getTime();
 			}
 			else
 			{
@@ -1117,8 +1123,9 @@ public final class V1Sync
 				o.setUuid(t.getId());
 			}
 			fill(o, t, flippedBy);
-			int pos = offers.size();
-			while (pos > 0 && offers.get(pos - 1).getTime() != null && offers.get(pos - 1).getTime().isAfter(o.getTime()))
+			boolean stays = was != null && was.toEpochMilli() == o.getTime().toEpochMilli();
+			int pos = stays ? at : offers.size();
+			while (!stays && pos > 0 && offers.get(pos - 1).getTime() != null && offers.get(pos - 1).getTime().isAfter(o.getTime()))
 			{
 				pos--;
 			}

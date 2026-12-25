@@ -5194,6 +5194,8 @@ public final class V2Runtime implements AutoCloseable
 		String file;
 		String name;
 		long cutover;
+		/** The orders that weren't over then ({@link Migrator#RUNNING}). */
+		Map<String, com.flippingutilities.v2.migration.V1Baseline.Running> running;
 		boolean wasPlaying;
 		/** The accounts whose journals hold something of this one, or the other way round, before its folder went. */
 		Set<String> linked = Collections.emptySet();
@@ -5290,6 +5292,7 @@ public final class V2Runtime implements AutoCloseable
 		JsonObject m = a.store.state().section("migration");
 		r.cutover = m.has(Migrator.CUTOVER) ? m.get(Migrator.CUTOVER).getAsLong()
 			: m.has("convertedAt") ? m.get("convertedAt").getAsLong() : options.now();
+		r.running = Migrator.running(m);
 		r.choicesSeen = m.has(CHOICES_LOST_ARE) && !m.has(CHOICES_LOST) ? m.get(CHOICES_LOST_ARE).getAsString() : null;
 		r.wasConfirmed = a.confirmed();
 		r.confirmedByUserAt = a.v1.confirmedByUserAt();
@@ -5484,7 +5487,7 @@ public final class V2Runtime implements AutoCloseable
 		{
 			// cleanups run on this thread too: whichever of the two is read here stays while it is
 			V1Source source = V1Archive.fullSource(profile.gameRoot(), r.hash, r.file).withOrderIds(r.orderIdsByFile);
-			Migrator.Baseline base = Migrator.baseline(profile, source, host.gson());
+			Migrator.Baseline base = Migrator.baselineAt(profile, source, host.gson(), r.cutover, r.running);
 			int orders = base.getResult().getOrders();
 			MigrationPreview p = r.preview;
 			MigrationMode m = mode;
@@ -6393,7 +6396,7 @@ public final class V2Runtime implements AutoCloseable
 		String file = a.v1.fileName();
 		String key = file == null ? NO_FILE + a.hash : file;
 		String name = a.displayName();
-		MigrationMode mode = m.has(Migrator.MODE) ? MigrationMode.fromWire(m.get(Migrator.MODE).getAsString()) : MigrationMode.RECALC;
+		MigrationMode mode = modeOf(a);
 		MigrationStatus s = MigrationStatus.migrated(a.hash, name, file, file == null || a.confirmed(), mode,
 			m.has(Migrator.V1_ALL_TIME) ? m.get(Migrator.V1_ALL_TIME).getAsLong() : 0,
 			m.has(Migrator.V2_ALL_TIME) ? m.get(Migrator.V2_ALL_TIME).getAsLong() : 0,
@@ -6424,6 +6427,13 @@ public final class V2Runtime implements AutoCloseable
 			&& e.getValue().isOpen());
 		statuses.put(key, s);
 		changed();
+	}
+
+	/** How the account's past counts here: the choice of its upgrade, or what the site had when it synced first. */
+	static MigrationMode modeOf(AccountRuntime a)
+	{
+		JsonObject m = a.store.state().section("migration");
+		return m.has(Migrator.MODE) ? MigrationMode.fromWire(m.get(Migrator.MODE).getAsString()) : MigrationMode.RECALC;
 	}
 
 	/** Sync: the account's past counts the way the site has it, not the way its upgrade here chose. Ledger thread. */
