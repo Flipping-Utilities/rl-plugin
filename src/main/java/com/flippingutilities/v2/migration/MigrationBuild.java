@@ -206,7 +206,11 @@ public final class MigrationBuild implements V1Converter.Extra
 	private final Summary summary = new Summary();
 	private String account;
 	private Map<String, Then> then = Collections.emptyMap();
-	/** Those of them a recipe flip has more units of than it had then: all of its fills are converted, as osrs.cloud has them. */
+	/** {@link #setExact}. */
+	private Map<String, Then> exact = Collections.emptyMap();
+	/** Those of {@link #exact} that stood in for the file's. */
+	private final java.util.Set<String> taken = new java.util.HashSet<>();
+	/** Those of {@link #then} a recipe flip has more units of than it had then: all of its fills are converted, as osrs.cloud has them. */
 	private final java.util.Set<String> whole = new java.util.HashSet<>();
 	/** The later fills of those. */
 	private final Map<String, List<Fill>> laterFills = new HashMap<>();
@@ -264,9 +268,31 @@ public final class MigrationBuild implements V1Converter.Extra
 		}
 	}
 
+	/** Orders as 2.0 has them, by offer id, for those the file has with an estimated price only: a released 1.x drops the fraction of an average. */
+	void setExact(Map<String, Then> exact)
+	{
+		this.exact = exact;
+	}
+
+	@Override
+	public TradeRecord exact(String id, long units, long price)
+	{
+		Then t = exact.get(id);
+		if (t == null || t.getTrade().getFilledQty() != units || t.getTrade().getSpent() / units != price)
+		{
+			return null;
+		}
+		taken.add(id);
+		return t.getTrade();
+	}
+
 	@Override
 	public List<StoredRecord> since(String id)
 	{
+		if (taken.contains(id))
+		{
+			return exact.get(id).getSince();
+		}
 		return then.containsKey(id) && whole.contains(id) ? then.get(id).getSince() : Collections.emptyList();
 	}
 
@@ -279,7 +305,7 @@ public final class MigrationBuild implements V1Converter.Extra
 	@Override
 	public FillRecord fillThen(String id)
 	{
-		return then.get(id).getFill();
+		return (taken.contains(id) ? exact : then).get(id).getFill();
 	}
 
 	/** @param baseline the file's numbers at the cutover; recalculated, all of them */

@@ -5496,6 +5496,8 @@ public final class V2Runtime implements AutoCloseable
 		long cutover;
 		/** The orders of the file that went on since, as the upgrade read them. */
 		final Map<String, MigrationBuild.Then> then = new HashMap<>();
+		/** {@link Migrator.Baseline#exact}. */
+		final Map<String, MigrationBuild.Then> exact = new HashMap<>();
 		boolean wasPlaying;
 		/** The accounts whose journals hold something of this one, or the other way round, before its folder went. */
 		Set<String> linked = Collections.emptySet();
@@ -5711,6 +5713,7 @@ public final class V2Runtime implements AutoCloseable
 				r.firstParts.clear();
 				r.then.clear();
 				r.late.clear();
+				r.exact.clear();
 				JsonObject v1 = a.store.state().v1() == null ? new JsonObject() : a.store.state().v1();
 				r.orderIds = v1.get(V1Sync.ALIASES);
 				r.orderIdsByFile = a.v1.orderIds();
@@ -5749,6 +5752,7 @@ public final class V2Runtime implements AutoCloseable
 				{
 					noteThen(a, r, dead); // (else no upgrade read any of its orders here)
 				}
+				noteExact(a, r, file, dead);
 				if (claims != null && r.ownFile != null && modeOf(a) != MigrationMode.RECALC)
 				{
 					r.stillHeld = StillHeld.of(a.store, r.cutover, r.then, dead);
@@ -6061,6 +6065,45 @@ public final class V2Runtime implements AutoCloseable
 		}
 	}
 
+	/**
+	 * The orders this journal has the exact price of, and the file only an estimate ({@link Rebuild#exact}). A released 1.x saves an average
+	 * without its fraction, also of the trades 2.0 had written into the file. The site has the exact fills, and refuses others.
+	 */
+	private static void noteExact(AccountRuntime a, Rebuild r, V1BackupFile.Content file, Set<Long> dead) throws IOException
+	{
+		Map<String, TradeRecord> trades = new HashMap<>();
+		a.store.loadAll(e ->
+		{
+			if (e.getRecord() instanceof TradeRecord && !dead.contains(e.getPosition()) && file.onlyEstimates((TradeRecord) e.getRecord()))
+			{
+				trades.put(((TradeRecord) e.getRecord()).getId(), (TradeRecord) e.getRecord());
+			}
+		});
+		if (trades.isEmpty())
+		{
+			return;
+		}
+		Map<String, Map<Integer, StoredRecord>> fills = new HashMap<>();
+		a.store.loadAll(e ->
+		{
+			if (e.getRecord() instanceof FillRecord && !dead.contains(e.getPosition()) && trades.containsKey(((FillRecord) e.getRecord()).getTradeId()))
+			{
+				FillRecord f = (FillRecord) e.getRecord();
+				fills.computeIfAbsent(f.getTradeId(), k -> new java.util.TreeMap<>()).putIfAbsent(f.getSeq(), StoredRecord.of(e.getArrivedAt(), e.getItems(), f));
+			}
+		});
+		trades.forEach((id, t) ->
+		{
+			List<StoredRecord> parts = new ArrayList<>(fills.getOrDefault(id, Collections.emptyMap()).values());
+			long units = parts.stream().mapToLong(s -> ((FillRecord) s.getRecord()).getQty()).sum();
+			long spent = parts.stream().mapToLong(s -> ((FillRecord) s.getRecord()).getSpent()).sum();
+			if (units == t.getFilledQty() && spent == t.getSpent() && ((FillRecord) parts.get(0).getRecord()).getSeq() == 0)
+			{
+				r.exact.put(id, new MigrationBuild.Then(t, (FillRecord) parts.get(0).getRecord(), new ArrayList<>(parts.subList(1, parts.size()))));
+			}
+		});
+	}
+
 	/** The units of the first fill of every order 2.0 or a later import added to, in a folder the site has all of. */
 	private static void noteFirstParts(AccountRuntime a, Rebuild r, Set<Long> dead) throws IOException
 	{
@@ -6191,7 +6234,7 @@ public final class V2Runtime implements AutoCloseable
 		{
 			// cleanups run on this thread too: whichever of the two is read here stays while it is
 			V1Source source = Claims.history(profile.gameRoot(), r.hash, r.file, r.orderIdsByFile, r.claimed).withArrivals(r.late);
-			Migrator.Baseline base = Migrator.baselineAt(profile, source, host.gson(), r.cutover, r.then);
+			Migrator.Baseline base = Migrator.baselineAt(profile, source, host.gson(), r.cutover, r.then, r.exact);
 			int orders = base.getResult().getOrders();
 			MigrationPreview p = r.preview;
 			MigrationMode m = mode != null ? mode : r.stays;
