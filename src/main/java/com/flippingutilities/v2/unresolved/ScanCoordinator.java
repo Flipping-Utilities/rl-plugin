@@ -972,6 +972,10 @@ final class ScanCoordinator
 			all.addAll(phase2.values());
 			return all;
 		}, fullDone, fullMs, fullItems);
+		if (fullDone && suggestions.followed.follow(suggestions.view().getSuggestions()))
+		{
+			suggestions.changed(); // (a question that waited for its answer is asked after all)
+		}
 	}
 
 	/** Publishes the view again with the checks cached since (detector thread). */

@@ -18,9 +18,11 @@ import com.flippingutilities.v2.unresolved.UnresolvedService.Resolved;
 import com.flippingutilities.v2.unresolved.UnresolvedService.RuleEffect;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.IntFunction;
@@ -89,6 +91,12 @@ final class AnswerService
 	 */
 	Plan plan(Suggestion s, String choiceId, String input, Origin origin, boolean pinned, Supplier<String> ids, long now)
 	{
+		return plan(s, choiceId, input, origin, pinned, ids, now, null);
+	}
+
+	/** @param answerKey the key of the answer it goes with, null for one the player gives */
+	private Plan plan(Suggestion s, String choiceId, String input, Origin origin, boolean pinned, Supplier<String> ids, long now, String answerKey)
+	{
 		s = scan.full(s);
 		if (s == null)
 		{
@@ -125,7 +133,64 @@ final class AnswerService
 		{
 			return new Plan(null, null, null, "Nothing to apply", c);
 		}
-		return new Plan(account, Guesses.finish(templates, key, ids, now, origin, pinned), c.getItems(), null, c);
+		List<LedgerRecord> records = Guesses.finish(templates, answerKey != null ? answerKey : key, ids, now, origin, pinned);
+		return new Plan(account, answerKey == null && suggestions.isSelling(s) ? FollowedAnswers.marked(records) : records, c.getItems(), null, c);
+	}
+
+	/** What an order sold after its answer gets the same one ({@link FollowedAnswers}). Throws when the ledger refuses it. */
+	void answerLater(DecisionRecord first, Suggestion s, String choiceId, String input, String id)
+	{
+		int[] n = {0};
+		Plan p = plan(s, choiceId, input, first.getOrigin(), first.isPinned(), () -> n[0]++ == 0 ? id : id + "-" + (n[0] - 1),
+			opt.getClock().getAsLong(), first.getKey());
+		if (p.getError() != null)
+		{
+			throw new AnswerException(p.getError());
+		}
+		Applied.Batch b = new Applied.Batch(p.getAccount(), p.getRecords(), p.getItems());
+		Failure f = runAll(Collections.singletonList(new LedgerEngine.Group(b.getAccount(), b.getRecords(), items(b.getItems()))), k -> null);
+		if (f != null)
+		{
+			throw new AnswerException(f.cause);
+		}
+		remember(b.getRecords());
+		scan.rescanAfter(Collections.singletonList(b));
+	}
+
+	/** What the later parts of an order got after these answers (by id), as it is now. */
+	private List<Applied.Batch> later(Set<String> firsts)
+	{
+		List<Applied.Batch> out = new ArrayList<>();
+		for (DecisionRecord d : engine.snapshot().getAnswers())
+		{
+			String first = FollowedAnswers.firstOf(d.getId());
+			if (first == null || !firsts.contains(first))
+			{
+				continue;
+			}
+			List<LedgerRecord> recs = new ArrayList<>();
+			for (String ref : d.getRefs())
+			{
+				MovementRecord m = Refs.isMovement(ref) ? movement(d.getAccount(), d.getItemId(), Refs.id(ref)) : null;
+				if (m != null)
+				{
+					recs.add(m);
+				}
+			}
+			recs.add(d);
+			out.add(new Applied.Batch(d.getAccount(), recs, new int[]{d.getItemId()}));
+		}
+		return out;
+	}
+
+	/** Takes back what is left for later parts of answers that were undone, on another PC. */
+	void undoLater(Set<String> firsts)
+	{
+		List<Applied.Batch> left = later(firsts);
+		if (!left.isEmpty())
+		{
+			undo(new Applied(left, 0, left.size()));
+		}
 	}
 
 	/** What a choice would do (engine preview: exact, on a copy). */
@@ -301,6 +366,15 @@ final class AnswerService
 	{
 		long now = opt.getClock().getAsLong();
 		List<Applied.Batch> bs = new ArrayList<>(a.getBatches());
+		// what the order sold since then got the same answer: it goes with this one
+		Set<String> ids = new HashSet<>();
+		a.getBatches().forEach(b -> b.getRecords().forEach(r -> {
+			if (r instanceof DecisionRecord)
+			{
+				ids.add(((DecisionRecord) r).getId());
+			}
+		}));
+		bs.addAll(later(ids));
 		Collections.reverse(bs);
 		List<LedgerEngine.Group> undo = new ArrayList<>();
 		for (Applied.Batch b : bs)
@@ -444,7 +518,7 @@ final class AnswerService
 		}
 	}
 
-	private MovementRecord movement(String account, int item, String id)
+	MovementRecord movement(String account, int item, String id)
 	{
 		MovementRecord m = movements.get(id);
 		if (m != null)

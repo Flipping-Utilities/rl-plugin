@@ -34,6 +34,8 @@ final class SuggestionStore
 	private final Options opt;
 	private final Supplier<LedgerSnapshot> ledger;
 	private volatile View view = View.EMPTY;
+	/** Set once by the service, before any pass. */
+	FollowedAnswers followed;
 	/** Sales with an answer ({@link Det#saleOfKey}), as of the last publish. */
 	private volatile Set<String> answered = Collections.emptySet();
 	/** The snapshot of the last publish (a background check republishes with it). */
@@ -74,6 +76,7 @@ final class SuggestionStore
 		lastSnap = snap;
 		Filter f = new Filter(snap.getAnswers());
 		answered = f.explained;
+		followed.note(snap.getAnswers());
 		List<Suggestion> all = rows.get();
 		for (SuggestionRecord r : snap.getSuggestions())
 		{
@@ -94,6 +97,12 @@ final class SuggestionStore
 		open.forEach(s -> sortedKeys.put(s.getKey(), s));
 		view = new View(view.getGeneration() + 1, Collections.unmodifiableList(open), Collections.unmodifiableMap(sortedKeys), complete,
 			fullMs, fullItems);
+		changed();
+	}
+
+	/** Other questions are shown than before. */
+	synchronized void changed()
+	{
 		noteNotShown();
 		for (Runnable r : viewListeners)
 		{
@@ -162,7 +171,7 @@ final class SuggestionStore
 				}
 				else if (d.getType() == DecisionType.ANSWER && d.getKey() != null && d.getOp() == DecisionOp.NONE && of == null)
 				{
-					// (a cost entered for a sale is for the units sold so far: those that sell after it are asked about, as after any answer)
+					// (a cost entered for a sale is for the units sold so far: those that sell after it get their own, FollowedAnswers)
 					hidden.add(d.getKey());
 				}
 				else if (d.getType() == DecisionType.RULE && d.getRule() != null && d.getRule().isDismiss())
@@ -234,7 +243,8 @@ final class SuggestionStore
 
 	/**
 	 * Sales that were answered while their order was in a slot and have units without a buy again. They are asked about once,
-	 * when the order ends, for all of the rest, and not at every part. Until then no profit has these units: whatever says how
+	 * when the order ends, for all of the rest, and not at every part; one that gets the first answer ({@link FollowedAnswers}) isn't
+	 * asked about at all. Until then no profit has these units: whatever says how
 	 * much isn't counted has to include them.
 	 */
 	public List<Suggestion> waiting(AccountScope scope)
@@ -253,7 +263,7 @@ final class SuggestionStore
 
 	private boolean waits(Suggestion s, Set<String> selling)
 	{
-		return s.getUncovered() > 0 && isSelling(s, selling) && answered.contains(Det.saleOfKey(s.getKey()));
+		return s.getUncovered() > 0 && (isSelling(s, selling) && answered.contains(Det.saleOfKey(s.getKey())) || followed.expects(s));
 	}
 
 	/** Whether the order of the sale a question is about is still in a slot. */

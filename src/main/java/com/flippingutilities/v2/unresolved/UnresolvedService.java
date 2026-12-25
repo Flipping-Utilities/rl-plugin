@@ -230,6 +230,7 @@ public final class UnresolvedService implements AutoCloseable
 		this.suggestions = new SuggestionStore(options, engine::snapshot);
 		this.scan = new ScanCoordinator(engine, options, thread, suggestions);
 		this.answers = new AnswerService(engine, options, scan, suggestions);
+		suggestions.followed = new FollowedAnswers(engine, options, answers);
 		this.verifier = new GuessVerifier(engine, options, thread, scan, suggestions, answers);
 		scan.wire(verifier);
 		this.bulk = new BulkAnswers(engine, options, bulkThread, checkThread, scan, suggestions, verifier, answers);
@@ -397,6 +398,12 @@ public final class UnresolvedService implements AutoCloseable
 	public List<Suggestion> waiting(AccountScope scope)
 	{
 		return suggestions.waiting(scope);
+	}
+
+	/** Whether units this sale has no buy for are about to get the answer that its earlier ones have. Any thread. */
+	public static boolean answerHolds(LedgerSnapshot ledger, int itemId, String tradeId)
+	{
+		return FollowedAnswers.holdsFor(ledger.getAnswers(), itemId, tradeId);
 	}
 
 	/** Whether the order of the sale a question is about is still in a slot. */

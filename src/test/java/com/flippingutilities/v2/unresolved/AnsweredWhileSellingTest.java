@@ -1,5 +1,7 @@
 package com.flippingutilities.v2.unresolved;
 
+import com.flippingutilities.v2.ledger.StoredRecord;
+import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.Pool;
@@ -27,7 +29,8 @@ import static org.junit.Assert.assertTrue;
 
 /**
  * A sale answered while its order is in a slot isn't asked about again at every part: one question covers the rest when
- * the order ends. What waits for that is in no profit, and is said to be so all along.
+ * the order ends. What waits for that is in no profit, and is said to be so all along. The answers here are those of a version that
+ * didn't mark them to be followed; {@link FollowedAnswersTest} has the others.
  */
 public class AnsweredWhileSellingTest
 {
@@ -76,6 +79,16 @@ public class AnsweredWhileSellingTest
 		ActionResult r = sidebar(k).actions(null).applyChoice(AccountScope.ALL, s.getKey(), c.getId(),
 			c.getInput() == Choice.Input.COST ? "1.5m" : null, false);
 		assertTrue(r.getMessage(), r.isOk());
+		long at = k.clock.addAndGet(1);
+		for (DecisionRecord d : k.engine.snapshot().getAnswers())
+		{
+			if (d.getExtra() != null)
+			{
+				k.engine.appendRemote(d.getAccount(), Collections.singletonList(StoredRecord.of(at, new int[]{WHIP},
+					d.toBuilder().extra(null).modifiedAt(at).build()))).join();
+			}
+		}
+		k.engine.settleRemote().join();
 		k.scan();
 		return r;
 	}

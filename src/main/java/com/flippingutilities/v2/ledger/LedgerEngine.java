@@ -363,6 +363,23 @@ public final class LedgerEngine implements AutoCloseable
 		return ComponentBuilder.newerLot(aArrived, aPosition, bArrived, bPosition);
 	}
 
+	/** Which of these choices were taken back. */
+	public CompletableFuture<Set<String>> undone(Set<String> ids)
+	{
+		return run(() -> {
+			Set<String> out = new HashSet<>();
+			for (String id : ids)
+			{
+				EngineState.Held h = state.latestChoices.get(id);
+				if (h != null && h.line.getRecord() instanceof DecisionRecord && !((DecisionRecord) h.line.getRecord()).isActive())
+				{
+					out.add(id);
+				}
+			}
+			return out;
+		});
+	}
+
 	/** Results of an account made here that aren't in its journal: they wait for its writer, or for this PC to become it. */
 	public CompletableFuture<Void> waitForWriter(String account, int[] items)
 	{

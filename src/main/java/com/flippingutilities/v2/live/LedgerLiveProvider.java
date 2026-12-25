@@ -13,6 +13,7 @@ import com.flippingutilities.v2.model.Refs;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TransactionRecord;
 import com.flippingutilities.v2.model.TradeState;
+import com.flippingutilities.v2.unresolved.UnresolvedService;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -60,6 +61,9 @@ public final class LedgerLiveProvider implements LiveSnapshotProvider
 {
 	/** How long a finished sale waits for the ledger to record it before its [Flip] line is given up. */
 	static final long SALE_WAIT_MS = 60_000;
+
+	/** How long it waits for the answer that its last units get like the earlier ones: written right after them. */
+	static final long ANSWER_WAIT_MS = 5_000;
 
 	/** A sell the tracker saw finish, waiting for its transactions. */
 	@Value
@@ -845,7 +849,8 @@ public final class LedgerLiveProvider implements LiveSnapshotProvider
 				List<TransactionRecord> xs = salesByTrade(l, accountId, Collections.singleton(trade))
 					.getOrDefault(trade, Collections.emptyList());
 				SaleResult r = sale(s.getAccount(), s.getItemId(), s.getTradeId(), xs, s.getFilledQty(), s.getSpent(), true);
-				if (SnapshotBuilder.MISSING_BUY.equals(r.unknownReason()) && waits.ofSale(s.getItemId()))
+				if (SnapshotBuilder.MISSING_BUY.equals(r.unknownReason()) && (waits.ofSale(s.getItemId())
+					|| now - waitingSince.getOrDefault(s, now) < ANSWER_WAIT_MS && UnresolvedService.answerHolds(l, s.getItemId(), trade)))
 				{
 					continue; // a line can't be taken back: it goes out once its buy is there, or nothing can come any more
 				}

@@ -691,6 +691,8 @@ Checked against prices.osrs.cloud `origin/main` (2026-12-22): v2-only clients ne
   Accounts linked by a transfer: `eachPcPlaysOneOfTwoLinkedAccounts`, `theOtherAccountsPcIsOff`,
   `aMoveTakenBackByThePcThatNeverPlayedMain`, `bothPcsUseTheSameUnits`, `aRecipeChangesAfterItsPieceWasMoved`, `linkedWithSyncOffThenOn`, `madeOfflineForAnAccountWrittenElsewhere`, and
   `randomPlayOfLinkedAccounts` (`-Dv2.linked.runs`, `-Dv2.linked.seed`).
+  An answer that holds for what its order sells later: `anAnswerHoldsForTheRestOnTwoPcs` (answered, taken back and answered anew on the PC
+  that doesn't play, one of them offline) and `randomAnswersWhileAnOrderSells` (`-Dv2.followed.runs`, `-Dv2.followed.seed`).
   An account with a new folder: `restored*`, `deleted*`, `rebuiltWithSyncOn`, `choicesStayAfterARebuild`, `anOrderInPartsStaysAfterARebuild`,
   `anOrder1xFilledFurtherCountsOnce`, `onlyOnePcMakesTheHistoryAgain`,
   `aRecipeOf1xTakenApartStaysApart`, `deletedOnTwoPcsAndRebuilt`, `crashBetweenTheRestoreAndThePull`,
@@ -728,6 +730,8 @@ Checked against prices.osrs.cloud `origin/main` (2026-12-22): v2-only clients ne
 - Device identity: a cloned VM or disk image with the same host name and user keeps the same device id.
 - A site restore (`resync`) doesn't push again lines this PC holds as pulled (`@s`): a result another PC wrote goes up
   again only when that PC writes the account again.
+- An answer given while its order sells is followed by the PC that writes the account. If the other PC takes it back or changes it while one of
+  them is offline, the later parts keep the old answer until both have synced; then both PCs and the site agree (w4-unresolved.md).
 - Profile groups (`GroupRecord`) aren't synced (`GROUPS_READY` is false).
 - Signing in as another site user on the same PC: the pull cursor and the pushed offsets aren't per site user. The new
   user's accounts are refused as `ACCOUNT_OWNED_BY_OTHER_USER` until the first user releases them on the site, and lines

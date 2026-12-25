@@ -270,8 +270,8 @@ One `recipe` transaction holds a whole tree (owner add-on, from `poc/v2-ledger`)
     doesn't hide what the rest cost;
   - a part that is recorded **after** the answer follows it (`DecisionIndex.followed`): what sold after the answer is made by
     the recipe first and takes a purchase of the product only for the rest; what sold before it (another PC's late record) the
-    other way round. Undoing the answer undoes those parts too. Only recipes are followed: other answers (kept, sold first,
-    another account's) are about units that were there, and a later part is asked about again;
+    other way round. Undoing the answer undoes those parts too. The engine follows recipes only: other answers (kept, sold first,
+    another account's) are about units that were there, and a later part gets an answer of its own (w4-unresolved.md, `fl`);
   - the lots of a following part are named after its record: `m:<decision>.lo.f<seq>`, with `.u<unit>` when it is the
     record's second result.
   Recipes that name explicit lots, contain other recipes or make more than the sale needs keep a tree of their own per part.
@@ -743,6 +743,7 @@ All additive (schema version stays 1), except the schema 2 entry below.
   - `v1dup: "<tradeId>"` on a `t` (and `x: true`, excluded) imported from the GE history that duplicates an order the
     plugin had already tracked (same item, side, filled quantity and gp within 14 days, or an earlier import of the
     same order within an hour).
+  - `fl: 1` on an `answer` given while its order sold: what the order sells later gets the same one (w4-unresolved.md).
   - `unobs: 1` on a `t` closed at login because its slot showed another offer (it ended while logged out, unobserved).
 - **Fill quality on re-imports (W1)**: units 1.x recorded after the cutover (rollback) become `legacy` fills with
   `a0` = the trade's last known update and `a1` = the v1 offer's time.

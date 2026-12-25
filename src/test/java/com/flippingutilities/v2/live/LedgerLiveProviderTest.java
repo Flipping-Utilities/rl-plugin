@@ -9,9 +9,16 @@ import com.flippingutilities.v2.ledger.LastPrices;
 import com.flippingutilities.v2.ledger.LedgerEngine;
 import com.flippingutilities.v2.ledger.LedgerSnapshot;
 import com.flippingutilities.v2.ledger.OldSales;
+import com.flippingutilities.v2.model.DecisionOp;
+import com.flippingutilities.v2.model.DecisionRecord;
+import com.flippingutilities.v2.model.DecisionType;
 import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
+import com.flippingutilities.v2.model.MovementKind;
+import com.flippingutilities.v2.model.MovementRecord;
+import com.flippingutilities.v2.model.Origin;
 import com.flippingutilities.v2.model.Quality;
+import com.flippingutilities.v2.model.Refs;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TradeState;
 import java.util.ArrayList;
@@ -264,6 +271,48 @@ public class LedgerLiveProviderTest
 		// the ledger books no transaction for units without a buy (they are unresolved), so the session totals count
 		// only transactions of unknown cost as missing, as LedgerLiveOverlay did
 		assertEquals(0, provider.current().getSession().getFlips());
+	}
+
+	/** The order's first part was answered while it sold. Its last part gets that answer a moment later: the line has both, or goes out without. */
+	@Test
+	public void theLineWaitsForTheAnswerOfTheLastPart()
+	{
+		for (boolean comes : new boolean[]{true, false})
+		{
+			for (String mark : new String[]{"{\"fl\":1}", null})
+			{
+				setUp();
+				reported.clear();
+				provider.setAccount(HASH, T0, () -> 0L);
+				trade("s1", AGS, false, 1, 2, 15_200_000L, 2_000, TradeState.ACTIVE);
+				engine.applyAll(HASH, Arrays.asList(cost("m1", 1_999), DecisionRecord.builder().id("a1").account(HASH).type(DecisionType.ANSWER)
+					.op(DecisionOp.NONE).key("missing-buy:" + AGS + ":s1").addRef(Refs.movement("m1")).itemId(AGS).madeAt(NOW).extra(mark).build()), AGS).join();
+				engine.append(HASH, Arrays.asList(TradeRecord.builder().id("s1").account(HASH).itemId(AGS).buy(false).totalQty(2).filledQty(2)
+						.spent(30_400_000L).offerPrice(15_200_000L).state(TradeState.COMPLETE).createdAt(T0 - 3_000).updatedAt(T0 + 3_000).source("plugin").build(),
+					FillRecord.builder().tradeId("s1").seq(1).account(HASH).itemId(AGS).buy(false).qty(1).spent(15_200_000L).atMin(T0 + 3_000)
+						.atMax(T0 + 3_000).quality(Quality.LIVE).build())).join();
+				provider.saleFinished(HASH, "s1", AGS, 2, 30_400_000L, T0 + 3_000);
+				assertEquals(mark == null ? 1 : 0, reported.size());
+				if (comes)
+				{
+					engine.append(HASH, Arrays.asList(cost("m2", 2_999))).join();
+					provider.ledgerChanged();
+				}
+				else
+				{
+					clock.addAndGet(LedgerLiveProvider.ANSWER_WAIT_MS);
+					provider.refresh();
+				}
+				assertEquals(1, reported.size());
+				assertEquals(mark != null && comes ? 0 : 1, reported.get(0).getUnmatchedQty());
+			}
+		}
+	}
+
+	private static MovementRecord cost(String id, long at)
+	{
+		return MovementRecord.builder().id(id).account(HASH).itemId(AGS).qty(1).value(14_000_000L).type(MovementKind.OPENING).at(T0 + at)
+			.origin(Origin.USER).modifiedAt(NOW).build();
 	}
 
 	/**

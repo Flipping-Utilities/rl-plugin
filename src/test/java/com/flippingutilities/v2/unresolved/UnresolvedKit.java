@@ -60,6 +60,8 @@ final class UnresolvedKit
 	final UnresolvedService service;
 	private final AtomicInteger seq = new AtomicInteger();
 	final Map<Integer, Long> prices = new HashMap<>();
+	/** In the ids of a kit that goes on with another one's store: the counts start again. */
+	private final String session;
 
 	UnresolvedKit()
 	{
@@ -82,9 +84,10 @@ final class UnresolvedKit
 	{
 		this.store = store;
 		clock.set(now);
+		session = now == T ? "" : Long.toString(now - T, 36) + "_";
 		PriceSource ps = (item, at) -> prices.get(item);
 		engine = new LedgerEngine(store, LedgerEngine.Options.builder().inline(!threaded).clock(clock::get)
-			.ids(IdSource.sequential("x")).prices(ps).build());
+			.ids(IdSource.sequential("x" + session)).prices(ps).build());
 		engine.open().join();
 		service = new UnresolvedService(engine, options().inline(!threaded).build());
 	}
@@ -96,13 +99,13 @@ final class UnresolvedKit
 		PriceSource ps = (item, at) -> prices.get(item);
 		return UnresolvedService.Options.builder().recipes(RecipeIndex.of(CATALOG))
 			.itemNames(i -> NAMES.getOrDefault(i, "Item " + i)).accountNames(a -> a.equals(A) ? "Main" : "Alt")
-			.prices(ps).zone(ZoneOffset.UTC).clock(clock::get).ids(() -> "d" + ids.incrementAndGet()).inline(true);
+			.prices(ps).zone(ZoneOffset.UTC).clock(clock::get).ids(() -> "d" + session + ids.incrementAndGet()).inline(true);
 	}
 
 	/** One completed trade (trade line + one fill) at {@code at}. Returns the trade id. */
 	String trade(String account, int item, boolean buy, long qty, long unit, long at, boolean legacy)
 	{
-		String id = (buy ? "b" : "s") + seq.incrementAndGet();
+		String id = (buy ? "b" : "s") + session + seq.incrementAndGet();
 		clock.set(Math.max(clock.get(), at));
 		List<LedgerRecord> rs = Arrays.asList(
 			TradeRecord.builder().id(id).account(account).itemId(item).buy(buy).totalQty(qty).filledQty(qty).spent(qty * unit)

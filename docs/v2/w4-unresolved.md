@@ -23,6 +23,7 @@ Renders: `./gradlew renderUnresolved -Pout=<dir>` (see Renders).
 | `GuessVerifier` | Engine checks of sure guesses (`Checked`, cached by check id and fingerprint), the lazy backlog checker, broken-order removal previews (`removalCache`), the preview judgements (`problem`, `losesPairs`, `clean`) |
 | `SuggestionStore` | The published `View` (`publish`, `hide`, the dismissal `Filter`), suggestion lists by scope, the "new" badge |
 | `AnswerService` | One answer: `plan`, `preview`, `ruleEffect`, `accept`, `undo`, `undoResolved`; the all-or-nothing `runAll` (taken back, last first, on a failure) |
+| `FollowedAnswers` | Gives what an order sells after its answer the same answer, and takes those back with it |
 | `BulkAnswers` | Many answers: sure batches (`checkSure`, `sureBatch` ahead of the click, `acceptSure`), `bulk`/`checkBulk`/`bulkAsync`, grouping by engine component, background progress |
 | `ResolvedHistory` | "Your answers": the answers of the last 30 days by key, described in words; before them, however old, every choice that isn't in effect (`LedgerSnapshot.getNotApplied`: its trades are hidden, missing or used elsewhere), also edits made on an item's page |
 | `UnresolvedSidebar` (`v2.ui.unresolved`) | The W5 seams: `UnresolvedSource`, `actions(delegate)`, `ledger(delegate)` (Profit tile + History inline fix), `missingBuyHint()` |
@@ -127,7 +128,7 @@ Every suggestion has:
 | Choice | Writes |
 |---|---|
 | guess / any choice | its records, pinned, origin `SUGGESTION`, key set; event decisions backdated to sale−1 |
-| I know what it cost | `OPENING` movement (qty × gp at sale−1) + `ANSWER/NONE` marker with key and `m:<id>` ref. It is for the units sold so far: what the order sells after it is asked about, as after any other answer |
+| I know what it cost | `OPENING` movement (qty × gp at sale−1) + `ANSWER/NONE` marker with key and `m:<id>` ref. It is for the units sold so far; what the order sells after it gets the same cost each, in a movement of its own |
 | Bought on X | transfers of that account's lots, oldest first, as many units as the sale needs |
 | Not a flip, or not sure / It was a regular flip / Both orders are real / Still flipping it | `DISMISS/NONE` with the key |
 | Always do this | also a `RULE` (pinned, origin `USER`); `applyTo` = `FUTURE` unless "also change the earlier ones" is ticked |
@@ -135,10 +136,29 @@ Every suggestion has:
 
 An answer that has a buy for only a part of a sale (3 of 5) books that part; the rest stays a question of its own.
 
-A sale can be answered while its order is still in a slot. What it sells after that isn't asked about at every part: it waits
+A sale can be answered while its order is still in a slot. The answer holds for what the order sells after that: a recipe or decant by
+itself (the engine makes the later parts), "I kept these", "Bought on X" and "I know what it cost" through `FollowedAnswers`. These name lots
+or a cost, so each later part gets an answer of its own, with the question's own choice for its units. The end is that of the same answer
+given once when the order is over (`FollowedAnswersTest.theSameAsOneAnswerAtTheEnd`), also with a purchase that arrives late.
+
+- Followed are answers given while their order sold (`"fl":1` on the decision), the newest one of the sale. An answer of an older 2.0 build,
+  or one given after the order ended, isn't.
+- After each full pass, and also at a start for what 1.x or another PC sold meanwhile. The player sees nothing of it: the part isn't in the
+  list or on the tab's dot, and there is no message. The [Flip] line of the finished sale waits up to 5 s for the last part's answer.
+- The PC that writes the account does it. On the others the part waits for its answer for 10 minutes (`OTHER_PC_MS`), then it is a question
+  there. Two PCs that both do it write the same records: the ids are `<first answer>.f<time of the part>`, in base 36, and `-1`, `-2`... for
+  more records.
+- The later answers have the first one's key: one row under "Your answers", and "Undo", there or in the message, takes all of them back. An
+  answer that was taken back on another PC takes the later ones with it here (`takeBack`). A new answer is about all that is open then, and
+  what sells after it follows the new one.
+- With both PCs offline, one can follow an answer that the other takes back or changes. The later answers go when this PC hears of it, and a
+  part that had the old answer is asked about, or follows the new one. Both PCs and the site end the same.
+- What there isn't enough for (fewer units kept, or on X, than the order sells) waits as below.
+
+What an answer can't be followed for isn't asked about at every part: it waits
 (`SuggestionStore.waiting`) and is one question when the order ends, whoever saw it end (its trade is no longer in
 `LedgerSnapshot.selling`). An order that sold nothing since last month began isn't waited for, so one whose end nobody sees is
-asked about too. Recipes and decants follow to the later parts by themselves; the other answers name lots or a cost, and don't.
+asked about too.
 The waiting units are in no profit: `UnresolvedSnapshot.notCounted` and `ProfitSnapshot.unresolvedNotCounted` include them, the
 page says that they are asked about later, and it doesn't say "Nothing to review". Nothing about this is stored: it follows from the
 answers and the orders' states, after a restart and on every PC. An answer that is undone makes it a question again at once.

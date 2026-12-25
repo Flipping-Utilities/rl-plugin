@@ -46,8 +46,12 @@ import com.flippingutilities.v2.sync.SyncTransport;
 import com.flippingutilities.v2.sync.SyncV2Engine;
 import com.flippingutilities.v2.sync.SyncV2Host;
 import com.flippingutilities.v2.sync.SyncWire;
+import com.flippingutilities.v2.ui.model.AccountScope;
+import com.flippingutilities.v2.unresolved.AnswerId;
+import com.flippingutilities.v2.unresolved.Choice;
 import com.flippingutilities.v2.unresolved.Guesses;
 import com.flippingutilities.v2.unresolved.RecipeIndex;
+import com.flippingutilities.v2.unresolved.Suggestion;
 import com.flippingutilities.v2.unresolved.UnresolvedService;
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
@@ -13018,5 +13022,277 @@ public class MultiPcSyncTest
 			story.append(" (refused)");
 			return false;
 		}
+	}
+
+	// ================================================================== an answer that holds for the rest of its order
+
+	/** "To review" on a PC, with the passes run by the test. */
+	private static UnresolvedService review(Pc p)
+	{
+		return new UnresolvedService(p.rt.engine(), UnresolvedService.Options.builder()
+			.recipes(RecipeIndex.of(com.flippingutilities.v2.recipes.RecipeCatalogService.loadBundled(GSON))).zone(java.time.ZoneOffset.UTC).clock(p::now).inline(true).build());
+	}
+
+	/** What a PC asks about, after a look at its trades (which answers later parts). */
+	private static String asks(Pc p)
+	{
+		UnresolvedService s = review(p);
+		s.fullPass();
+		return s.suggestions(AccountScope.ALL, true).stream().mapToLong(Suggestion::getUncovered).sum() + " asked, "
+			+ s.waiting(AccountScope.ALL).stream().mapToLong(Suggestion::getUncovered).sum() + " waiting, "
+			+ s.recentAnswers(AccountScope.ALL).size() + " answers";
+	}
+
+	/** Gives this answer to the open question, if there is one that has it. */
+	private static boolean answered(Pc p, String answer, String cost)
+	{
+		UnresolvedService s = review(p);
+		s.fullPass();
+		for (Suggestion q : s.suggestions(AccountScope.ALL, true))
+		{
+			for (Choice c : q.getChoices())
+			{
+				if (c.getId().startsWith(answer))
+				{
+					s.accept(q.getKey(), c.getId(), c.getInput() == Choice.Input.COST ? cost : null, false, false);
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	private static boolean undone(Pc p)
+	{
+		UnresolvedService s = review(p);
+		s.fullPass();
+		List<UnresolvedService.Resolved> rs = s.recentAnswers(AccountScope.ALL);
+		s.undoResolved(rs);
+		return !rs.isEmpty();
+	}
+
+	/** The order {@code id} of Main sells {@code qty} more whips. */
+	private void whipsSold(Pc p, String id, int seq, long qty, long filled, long placed, TradeState state)
+	{
+		long at = site.now();
+		List<LedgerRecord> rs = new ArrayList<>();
+		rs.add(TradeRecord.builder().id(id).account(main).itemId(WHIP).buy(false).slot(1).totalQty(500).filledQty(filled).spent(filled * 2_000)
+			.state(state).createdAt(placed).updatedAt(at).source("plugin").build());
+		if (qty > 0)
+		{
+			rs.add(FillRecord.builder().tradeId(id).seq(seq).account(main).itemId(WHIP).buy(false).qty(qty).spent(qty * 2_000).atMin(at).atMax(at)
+				.quality(Quality.LIVE).build());
+		}
+		p.rt.engine().append(main, rs).join();
+		site.advanceQuietly(1_000);
+	}
+
+	/** Units Alt bought, or that Main kept: what the answers need. */
+	private void whipsToAnswerWith(Pc p, long qty, boolean onAlt) throws Exception
+	{
+		String of = onAlt ? alt : main;
+		p.login(of, "Name " + of);
+		String buy = trades(p, of, WHIP, true, qty, 1_600, site.now() - 60_000);
+		if (!onAlt)
+		{
+			p.rt.engine().apply(main, decision(main, DecisionOp.MOVE).ref("f:" + buy + ":0").from(0L).to(qty).pool(Pool.PERSONAL).itemId(WHIP)
+				.madeAt(site.now() - 30_000).build(), WHIP).join();
+		}
+		settle();
+		if (onAlt)
+		{
+			p.logout(alt);
+			settle();
+			site.advance(LEASE_OVER_MS);
+			p.login(main, "Name " + main);
+			settle();
+		}
+		site.advance(30_000);
+	}
+
+	/**
+	 * Answered, taken back and answered anew on one PC while the order goes on on the other, with and without a connection. The PC that
+	 * writes the account answers the later parts; both PCs, a new one and the site agree after every step.
+	 */
+	@Test
+	public void anAnswerHoldsForTheRestOnTwoPcs() throws Exception
+	{
+		int id = 7_200;
+		for (String answer : new String[]{AnswerId.KEPT, AnswerId.COST, "cross-account"})
+		{
+			linkedPcs(id += 10, true);
+			whipsToAnswerWith(one, 200, answer.equals("cross-account"));
+			String sale = UUID.randomUUID().toString();
+			long placed = site.now();
+			whipsSold(one, sale, 0, 40, 40, placed, TradeState.ACTIVE);
+			settle();
+			assertEquals(answer, "40 asked, 0 waiting, 0 answers", asks(other));
+			assertTrue(answer, answered(other, answer, "1500"));
+			settle();
+			// (the PC that doesn't play sees a part before the answer for it has come)
+			whipsSold(one, sale, 1, 10, 50, placed, TradeState.ACTIVE);
+			settle();
+			assertEquals(answer + ", the other PC waits", "0 asked, 10 waiting, 1 answers", asks(other));
+			assertEquals(answer + ", the player's PC", "0 asked, 0 waiting, 1 answers", asks(one));
+			settle();
+			assertEquals(answer + ", it came", "0 asked, 0 waiting, 1 answers", asks(other));
+			linkedAgree(answer + ", followed");
+
+			// taken back there: all of it
+			assertTrue(undone(other));
+			settle();
+			assertEquals(answer + ", taken back", "50 asked, 0 waiting, 0 answers", asks(one));
+			whipsSold(one, sale, 2, 5, 55, placed, TradeState.ACTIVE);
+			assertEquals(answer + ", not followed any more", "55 asked, 0 waiting, 0 answers", asks(one));
+			settle();
+			linkedAgree(answer + ", taken back");
+
+			// answered anew here, and taken back there while this PC is offline and goes on
+			assertTrue(answered(one, answer, "1500"));
+			settle();
+			one.net.offline = true;
+			whipsSold(one, sale, 3, 5, 60, placed, TradeState.ACTIVE);
+			assertEquals(answer + ", offline", "0 asked, 0 waiting, 1 answers", asks(one));
+			assertTrue(undone(other));
+			settle(other);
+			one.net.offline = false;
+			settle();
+			asks(one);
+			settle();
+			assertEquals(answer + ", both know", "60 asked, 0 waiting, 0 answers", asks(one));
+			assertEquals(answer + ", both know", "60 asked, 0 waiting, 0 answers", asks(other));
+			linkedAgree(answer + ", taken back apart");
+
+			// another answer, on the other PC, then the order ends
+			assertTrue(answered(other, AnswerId.COST, "1700"));
+			settle();
+			whipsSold(one, sale, 4, 20, 80, placed, TradeState.CANCELLED);
+			asks(one);
+			settle();
+			assertEquals(answer + ", the end", "0 asked, 0 waiting, 1 answers", asks(one));
+			assertEquals(answer + ", the end", "0 asked, 0 waiting, 1 answers", asks(other));
+			assertEquals(answer, 80 * (2_000 - 40 - 1_700), siteState().live.values().stream()
+				.filter(x -> main.equals(x.getAccount()) && x.getType() == TxKind.FLIP).mapToLong(TransactionRecord::getProfit).sum());
+			linkedAgree(answer + ", the end");
+			startOver();
+		}
+	}
+
+	/** Random parts, answers, undos, PC changes, restarts and gaps; -Dv2.followed.runs and -Dv2.followed.seed for more. */
+	@Test
+	public void randomAnswersWhileAnOrderSells() throws Exception
+	{
+		int from = Integer.getInteger("v2.followed.seed", 1), given = 0;
+		for (int seed = from; seed < from + Integer.getInteger("v2.followed.runs", 8); seed++)
+		{
+			StringBuilder story = new StringBuilder("-Dv2.followed.seed=" + seed);
+			try
+			{
+				given += randomFollowed(new Random(seed), story, 7_400 + seed * 2);
+			}
+			catch (Exception | AssertionError e)
+			{
+				throw new AssertionError(story + NL + e.getMessage(), e);
+			}
+			startOver();
+		}
+		assertTrue("answers: " + given, given > 0);
+	}
+
+	private int randomFollowed(Random rnd, StringBuilder story, int id) throws Exception
+	{
+		String[] answers = {AnswerId.KEPT, AnswerId.COST, "cross-account"};
+		linkedPcs(id, true);
+		whipsToAnswerWith(one, 60 + rnd.nextInt(200), rnd.nextBoolean());
+		String sale = UUID.randomUUID().toString();
+		long placed = site.now(), filled = 0;
+		int seq = 0;
+		int given = 0;
+		Pc plays = one;
+		for (int step = 0; step < 14; step++)
+		{
+			int what = step == 0 ? 0 : step < 3 ? rnd.nextInt(5) : rnd.nextInt(11);
+			Pc p = rnd.nextBoolean() ? one : other;
+			story.append(NL).append(step).append(' ');
+			if (what < 3)
+			{
+				long n = 1 + rnd.nextInt(20);
+				filled += n;
+				whipsSold(plays, sale, seq++, n, filled, placed, TradeState.ACTIVE);
+				story.append(plays).append(" sells ").append(n).append(": ").append(asks(plays));
+			}
+			else if (what < 6)
+			{
+				String a = answers[rnd.nextInt(3)];
+				boolean ok = answered(p, a, "" + (1_400 + rnd.nextInt(99)));
+				given += ok ? 1 : 0;
+				story.append(p).append(" answers ").append(a).append(ok ? "" : ": nothing is asked");
+			}
+			else if (what == 6)
+			{
+				story.append(p).append(" takes back: ").append(undone(p));
+			}
+			else if (what == 7)
+			{
+				story.append(p).append(p.net.offline ? " is online" : " is offline");
+				p.net.offline = !p.net.offline;
+			}
+			else if (what == 8)
+			{
+				story.append(p).append(" restarts");
+				p.crash();
+				p.restart();
+				if (p == plays)
+				{
+					p.login(main, "Name " + main);
+				}
+			}
+			else if (what == 9 && !one.net.offline && !other.net.offline)
+			{
+				plays.logout(main);
+				settle();
+				site.advance(LEASE_OVER_MS);
+				plays = other(plays);
+				plays.login(main, "Name " + main);
+				settle();
+				story.append("the player goes to ").append(plays);
+			}
+			else
+			{
+				story.append(p).append(" looks: ").append(asks(p));
+			}
+			if (rnd.nextInt(3) > 0)
+			{
+				settle();
+				story.append(", rounds");
+			}
+			site.advance(20_000);
+		}
+		one.net.offline = false;
+		other.net.offline = false;
+		settle();
+		whipsSold(plays, sale, seq, 0, filled, placed, TradeState.CANCELLED);
+		for (int i = 0; i < 4; i++)
+		{
+			asks(one);
+			asks(other);
+			site.advance(LEASE_OVER_MS);
+			settle();
+		}
+		linkedAgree("at the end");
+		assertEquals("both ask the same", asks(one), asks(other));
+		Set<String> all = new TreeSet<>();
+		one.rt.snapshot().getAnswers().forEach(d -> all.add(d.getId()));
+		for (String a : all)
+		{
+			int f = a.indexOf(".f");
+			assertTrue("a later part's answer without the first", f < 0 || all.contains(a.substring(0, f)));
+		}
+		one.rt.engine().rebuild(main).join();
+		other.rt.engine().rebuild(main).join();
+		rounds(3, LEASE_OVER_MS);
+		linkedAgree("calculated again");
+		assertEquals("both ask the same, calculated again", asks(one), asks(other));
+		return given;
 	}
 }
