@@ -117,15 +117,18 @@ stale and refused their choices.
   item had other purchases then. For a recipe flip nothing would say what was made of what. So "Bring it back" also makes a choice, as if the
   player had said it in 2.0: this sale was made from these purchases (`Recipes1x`, from the ended result's units; a cost in coins is kept).
   The profit is what 1.x had.
-  - When several trades of a flip were deleted, the last one that comes back makes the choice. When its units have a recipe choice already,
-    none is made.
+  - When several trades of a flip were deleted, the last one that comes back makes the choice. Units with a recipe choice of the player's
+    keep that one, and the rest get this one.
   - The choice takes its units, also those 2.0 sold meanwhile: "To review" asks about that sale.
   - Stock the upgrade had closed as older than 2.0 gets a choice that closes it again, for the units nobody used since. A rebuild in "The
     2.0 way" leaves that one out, as it closes nothing of 1.x's.
-  - Undo takes the choices back with the trade. "Not a recipe" takes a recipe apart like any other.
+  - Undo takes the choices back with the trade.
   - The choice needs the ended result. A PC that never had it (new, or without this account until then) only brings the trade back, and so
     does taking the mark off in the site's editor. The trades are matched as usual then.
   - A rebuild makes the 1.x result again from the file, and it ends at once: its trade is still deleted, or the choice stands for it.
+    That goes for these choices only (`Edits.standsForOne`). Any other choice about units of a 1.x result still has no place while 1.x's
+    results are kept ("Review and rebuild").
+  - Taken apart ("Not a recipe"), it stays apart, also after a rebuild.
 - **Review and rebuild.** "Compare with 1.x" (or the Backup and data page's) recomputes the wizard's numbers from the
   frozen file (`V2Runtime.review`, status `REVIEW`); Apply calls `rebuild(hash, mode, carry, oldStock)`, which replaces
   1.x-era Redo: a backup, the folder moved aside (`<hash>.rebuild-<ms>`, gone once the rebuild finished and that backup

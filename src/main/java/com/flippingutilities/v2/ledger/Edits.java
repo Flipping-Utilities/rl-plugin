@@ -96,9 +96,12 @@ public final class Edits
 			&& ((DecisionRecord) r).getRef() != null && ((DecisionRecord) r).getFrom() != null && ((DecisionRecord) r).getTo() != null;
 	}
 
+	/** How the id of a choice starts that stands for a result of 1.x ({@link #standsForOne}). */
+	public static final String AGAIN = "again-";
+
 	/**
-	 * Whether a choice of the player's says what became of units that this result of 1.x has: a recipe with its sale, or the closing of the
-	 * same stock. It does for a flip that ended with a trade and is back with it ({@code Recipes1x}). The result ends then, on every PC.
+	 * Whether this result of 1.x ended with a trade and is back with it as a choice ({@link #standsForOne}): it doesn't count any more, on any
+	 * PC, also when a rebuild makes it again. Any other choice about units of a 1.x result has no place while 1.x's results are kept.
 	 *
 	 * @param choices by the ref they name
 	 */
@@ -114,10 +117,13 @@ public final class Edits
 			.anyMatch(d -> d.getOp() == op && d.getFrom() < l.getTo() && l.getFrom() < d.getTo());
 	}
 
-	/** One that {@link #takesOver} asks about: active, and the player's own. */
-	public static boolean canTakeOver(DecisionRecord d)
+	/**
+	 * A choice that "Bring it back" made from a result of 1.x (TradeEdits). Also one that was taken back since, as a recipe that is taken apart
+	 * stays apart.
+	 */
+	public static boolean standsForOne(DecisionRecord d)
 	{
-		return d.isActive() && d.getOrigin() != Origin.MIGRATION && (d.getOp() == DecisionOp.RECIPE || d.getOp() == DecisionOp.WRITEOFF)
+		return d.getId().startsWith(AGAIN) && (d.getOp() == DecisionOp.RECIPE || d.getOp() == DecisionOp.WRITEOFF)
 			&& d.getRef() != null && d.getFrom() != null && d.getTo() != null;
 	}
 

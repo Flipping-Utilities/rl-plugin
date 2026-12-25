@@ -542,12 +542,20 @@ final class TradeEdits
 		private List<DecisionRecord> recipe(TransactionRecord x)
 		{
 			// another of its trades is still deleted: the last one that comes back brings the flip along
-			if (!tradesOf(x).stream().allMatch(this::counts) || x.getOutputs().stream().anyMatch(l -> chosen(l, DecisionOp.RECIPE))
+			if (!tradesOf(x).stream().allMatch(this::counts)
 				|| items.values().stream().anyMatch(i -> i.transactions.stream().anyMatch(o -> o.getMethod() == Method.LEGACY && tradesOf(o).isEmpty() && ownId(o).equals(ownId(x)))))
 			{
 				return Collections.emptyList(); // (a copy without its trades: the numbers count already)
 			}
-			return Recipes1x.choices(x, ownId(x), this::fill, now());
+			List<DecisionRecord> out = Recipes1x.choices(x, ownId(x), this::fill, l -> notChosen(l, DecisionOp.RECIPE), now());
+			if (!out.isEmpty())
+			{
+				// (what "The 2.0 way" made of the same flip in between: the two would have to be taken apart one after the other)
+				Set<String> seen = new HashSet<>();
+				items.values().stream().flatMap(i -> i.choices.stream()).filter(d -> d.getOp() == DecisionOp.RECIPE && d.getOrigin() == Origin.MIGRATION
+					&& x.getOutputs().stream().anyMatch(l -> on(d, l)) && seen.add(d.getId())).forEach(d -> out.add(reverted(d)));
+			}
+			return out;
 		}
 
 		/** What is still there of the stock: the purchase that is back, and those that were closed along with it. */
@@ -558,9 +566,9 @@ final class TradeEdits
 			items.values().forEach(i -> i.transactions.stream().filter(o -> !o.getId().equals(x.getId())).forEach(o -> o.getInputs().forEach(l ->
 				used.computeIfAbsent(l.getRef(), k -> new ArrayList<>()).add(new long[]{l.getFrom(), l.getTo()}))));
 			TransactionRecord left = LedgerSync.withoutTaken(x, used, "");
-			for (Leg l : left == null ? Collections.<Leg>emptyList() : left.getInputs())
+			for (Leg in : left == null ? Collections.<Leg>emptyList() : left.getInputs())
 			{
-				if (Refs.isFill(l.getRef()) && counts(Refs.id(l.getRef())) && !chosen(l, DecisionOp.WRITEOFF))
+				for (Leg l : Refs.isFill(in.getRef()) && counts(Refs.id(in.getRef())) ? notChosen(in, DecisionOp.WRITEOFF) : Collections.<Leg>emptyList())
 				{
 					out.add(DecisionRecord.builder().id(Recipes1x.id(ownId(x), l)).account(account).type(DecisionType.EDIT).op(DecisionOp.WRITEOFF)
 						.ref(l.getRef()).from(l.getFrom()).to(l.getTo()).writeoffMode(x.getWriteoffMode()).reason(x.getReason()).pinned(true)
@@ -587,11 +595,26 @@ final class TradeEdits
 			return trade.equals(back) || items.values().stream().anyMatch(i -> i.trades.containsKey(trade) && i.counts(i.trades.get(trade)));
 		}
 
-		/** Said by the player: what an upgrade made of 1.x's flip goes with the next change of what the past counts as. */
-		private boolean chosen(Leg l, DecisionOp op)
+		/** The units the player said nothing about yet. What an upgrade made of 1.x's flip goes with the next change of how the past counts. */
+		private List<Leg> notChosen(Leg l, DecisionOp op)
 		{
-			return items.values().stream().anyMatch(i -> i.choices.stream().anyMatch(d -> d.getOp() == op && Edits.canTakeOver(d) && l.getRef().equals(d.getRef())
-				&& d.getFrom() < l.getTo() && l.getFrom() < d.getTo()));
+			List<long[]> free = Collections.singletonList(new long[]{l.getFrom(), l.getTo()});
+			for (Item i : items.values())
+			{
+				for (DecisionRecord d : i.choices)
+				{
+					if (d.getOp() == op && d.getOrigin() != Origin.MIGRATION && on(d, l))
+					{
+						free = without(free, d.getFrom(), d.getTo());
+					}
+				}
+			}
+			return free.stream().map(u -> Leg.of(l.getRef(), u[0], u[1])).collect(java.util.stream.Collectors.toList());
+		}
+
+		private boolean on(DecisionRecord d, Leg l)
+		{
+			return l.getRef().equals(d.getRef()) && d.getFrom() != null && d.getTo() != null && d.getFrom() < l.getTo() && l.getFrom() < d.getTo();
 		}
 
 		private FillRecord fill(String ref)
@@ -608,6 +631,23 @@ final class TradeEdits
 			}
 			return null;
 		}
+	}
+
+	private static List<long[]> without(List<long[]> ranges, long from, long to)
+	{
+		List<long[]> out = new ArrayList<>();
+		for (long[] u : ranges)
+		{
+			if (u[0] < Math.min(u[1], from))
+			{
+				out.add(new long[]{u[0], Math.min(u[1], from)});
+			}
+			if (Math.max(u[0], to) < u[1])
+			{
+				out.add(new long[]{Math.max(u[0], to), u[1]});
+			}
+		}
+		return out;
 	}
 
 	/** Without the suffix of a copy that keeps its numbers only, or that was moved to other units ({@link LedgerSync}): that is it, too. */
