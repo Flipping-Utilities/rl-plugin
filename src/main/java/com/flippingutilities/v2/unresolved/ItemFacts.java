@@ -40,6 +40,8 @@ final class ItemFacts
 	/** Usable sell fills, by order time. */
 	final List<Fill> sells = new ArrayList<>();
 	final Map<String, Fill> fills = new HashMap<>();
+	/** Everything recorded of the item's orders that were in a slot, also of deleted ones and copies: fills by number. */
+	final Map<String, java.util.TreeMap<Integer, FillRecord>> recorded = new LinkedHashMap<>();
 	/** The accounts that share their lots with the one loaded (its group). */
 	Set<String> group = java.util.Collections.emptySet();
 	/** Inflow movements that aren't the engine's (opening stock, produced, gifts...). */
@@ -234,6 +236,10 @@ final class ItemFacts
 		for (FillRecord f : raw)
 		{
 			TradeRecord t = trades.get(f.getTradeId());
+			if (t != null && t.getSlot() != null && t.getSlot() >= 0)
+			{
+				recorded.computeIfAbsent(f.getTradeId(), k -> new java.util.TreeMap<>()).putIfAbsent(f.getSeq(), f);
+			}
 			if (!usable(f.getTradeId(), t))
 			{
 				continue;

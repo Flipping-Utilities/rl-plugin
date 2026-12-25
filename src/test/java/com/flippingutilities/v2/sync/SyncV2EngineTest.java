@@ -296,6 +296,8 @@ public class SyncV2EngineTest
 		long ttl = 120_000;
 		SyncException helloError;
 		long serverCursor;
+		/** The hello says how far the site is. */
+		boolean seen;
 		long acquiredRev;
 		boolean heldByOther;
 		final Set<String> foreign = new TreeSet<>();
@@ -329,7 +331,7 @@ public class SyncV2EngineTest
 				throw helloError;
 			}
 			return SyncWire.Hello.builder().protocol(protocol).protocols(protocols).minClient(minClient).maxPushRecords(100)
-				.maxPull(2).leaseRenewMs(30_000).leaseTtlMs(ttl).cursor(serverCursor)
+				.maxPull(2).leaseRenewMs(30_000).leaseTtlMs(ttl).cursor(serverCursor).seen(seen)
 				.resync(since != null && since > serverCursor).build();
 		}
 
@@ -1296,6 +1298,30 @@ public class SyncV2EngineTest
 		assertEquals(5, ledger.applied.size());
 		assertEquals(3, stub.pulls);
 		assertTrue(engine.isWriter("1"));
+	}
+
+	/** Others wrote while it was away: an order it knew can have ended there, and the site keeps the units a trade once had. */
+	@Test
+	public void whatOthersWroteComesBeforeItsOwnGoesUp()
+	{
+		for (int since : new int[]{5, 4, 0})
+		{
+			Host host = new Host();
+			Stub stub = new Stub();
+			Ledger ledger = new Ledger();
+			SyncV2Engine engine = withANewFolder(host, stub, ledger, 5);
+			ledger.fresh.clear();
+			stub.seen = true;
+			host.cursor = since;
+			ledger.outbox.add(trade("mine", "1"));
+			int[] waiting = {-1};
+			stub.onPull = () -> waiting[0] = waiting[0] < 0 ? ledger.outbox.size() : waiting[0];
+			engine.tick();
+			assertEquals(5 - since, ledger.applied.size());
+			assertEquals("nothing new, the first sync ever, or away", since == 4 ? 1 : 0, Math.max(0, waiting[0]));
+			assertEquals("pushed", 1, ledger.acks.size());
+			assertEquals("not asked twice", since == 0 ? 3 : 1, Math.max(1, stub.pulls));
+		}
 	}
 
 	/** What the file of the pull positions lost (a crash, a disk) is noticed: the account says it isn't done. */

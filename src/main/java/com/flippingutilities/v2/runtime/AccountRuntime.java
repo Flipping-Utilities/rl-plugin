@@ -780,6 +780,7 @@ final class AccountRuntime
 
 		void loginSlots(List<SlotSnapshot> slots, long loginAt) throws IOException
 		{
+			geRead = true;
 			if (!leased)
 			{
 				loginSlots = slots;
@@ -804,6 +805,9 @@ final class AccountRuntime
 			long since = offlineSince();
 			coalescer.reconcileLogin(slots, elsewhere, since > 0 ? since : loginAt, loginAt);
 		}
+
+		/** The slots are what the GE shows: they were read since the login. */
+		boolean geRead;
 
 		private Map<String, String> aliases;
 

@@ -39,6 +39,8 @@ public class DetVersionTest
 		GOLDEN.put(5, "4c5d93ab16ad22d0");
 		// (the same, with ingredients bought between its parts)
 		GOLDEN.put(6, "4c5d93ab16ad22d0");
+		// (the fixture has two records of one order, perhaps, since this one)
+		GOLDEN.put(7, "3f3785eb20ecdb84");
 	}
 
 	/** One of each phase-1 row: recipe, decant, cross-account, missing buy (kept and rebought), broken order, a dismantle split by value. */
@@ -62,6 +64,9 @@ public class DetVersionTest
 		k.trade(B, 12932, false, 1, 6_000_000L, T + D, true);
 		k.prices.put(12932, 6_000_000L);
 		k.prices.put(11791, 3_000_000L);
+		// one order that two PCs recorded, perhaps: the second found more than the first had seen
+		k.order(A, WHIP, "pc1", 5, 1_500_000L, 10, new long[]{3, T, 1});
+		k.order(A, WHIP, "pc2", 5, 1_500_000L, 10, new long[]{5, T + H, 0});
 		return k;
 	}
 

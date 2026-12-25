@@ -21,6 +21,7 @@ import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.PolicyRecord;
 import com.flippingutilities.v2.model.Quality;
 import com.flippingutilities.v2.model.RecordCodec;
+import com.flippingutilities.v2.model.SameOrder;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TradeState;
 import com.flippingutilities.v2.model.Refs;
@@ -4606,7 +4607,12 @@ public final class V2Runtime implements AutoCloseable
 			deleteClientLogin();
 			if (a != null)
 			{
+				boolean played = a.player != null && a.player.leased && a.player.geRead;
 				stopPlaying(a, at > 0 ? at : options.now());
+				if (played && a.player == null)
+				{
+					collected(a, at > 0 ? at : options.now());
+				}
 			}
 			engine.flush().join();
 			OtherPcs others = otherPcs;
@@ -4617,6 +4623,38 @@ public final class V2Runtime implements AutoCloseable
 			return null;
 		}).whenComplete((v, e) -> failed(hash, "logout save", e));
 		changed();
+	}
+
+	/**
+	 * The last orders of the slots that are without them now, and ended: noted, for the next login can be on another PC, which would take
+	 * a whole order just like one of them for it ({@link SameOrder#collectedAt}). Ledger thread.
+	 */
+	private void collected(AccountRuntime a, long now)
+	{
+		TradeRecord[] last = new TradeRecord[8];
+		for (TradeRecord t : engine.everInSlots(a.hash))
+		{
+			int i = t.getSlot();
+			if (i < 8 && (last[i] == null || t.getCreatedAt() > last[i].getCreatedAt()) && t.copyOf() == null)
+			{
+				last[i] = t;
+			}
+		}
+		com.flippingutilities.v2.live.SessionState session = session(a.hash);
+		List<LedgerRecord> out = new ArrayList<>();
+		for (int i = 0; i < 8; i++)
+		{
+			com.flippingutilities.v2.live.TrackedSlot s = session.slot(i);
+			if (last[i] != null && SameOrder.ended(last[i]) && SameOrder.collectedAt(last[i]) == null && !last[i].isDeleted()
+				&& last[i].getOfferPrice() != null && (s == null || s.isActive() && s.getFilledQty() == 0))
+			{
+				out.add(SameOrder.collected(last[i], now));
+			}
+		}
+		if (!out.isEmpty())
+		{
+			engine.append(a.hash, out).join();
+		}
 	}
 
 	// ================================================================== upgrade

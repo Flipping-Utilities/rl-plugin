@@ -4,9 +4,12 @@ import com.flippingutilities.v2.ledger.Edits;
 import com.flippingutilities.v2.ledger.StoredRecord;
 import com.flippingutilities.v2.model.DecisionOp;
 import com.flippingutilities.v2.model.DecisionRecord;
+import com.flippingutilities.v2.model.DecisionType;
 import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.RecipeNode;
 import com.flippingutilities.v2.model.Refs;
+import com.flippingutilities.v2.model.TradeRecord;
+import com.flippingutilities.v2.unresolved.Det;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -16,11 +19,13 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 
 /**
  * The choices made on units of a copy ({@link SameOrders}), on the same units of the trade that has them now. A choice keeps its id, and
  * is dated right after the version it replaces: a later edit, made by a PC that doesn't know yet, still wins, and moves again. One whose
- * units are in several fills now is a choice for each ({@code <id>.s1}, {@code <id>.s2}...).
+ * units are in several fills now is a choice for each: the first part keeps the id, another is {@code <id>.s<n>}, from the {@code n}-th unit
+ * of the choice on.
  */
 final class MovedChoices
 {
@@ -29,6 +34,7 @@ final class MovedChoices
 	/** Units {@code [from, to)} of a fill or a lot. */
 	private static final class Units
 	{
+		/** Null: they aren't in this lot any more. */
 		final String ref;
 		final long from;
 		final long to;
@@ -104,6 +110,60 @@ final class MovedChoices
 		return last == null ? null : last.d;
 	}
 
+	/** Records the player said are of one order: the deleted one, and the one that counts. While that answer is in force. */
+	Map<String, String> oneOrder()
+	{
+		Map<String, String> out = new TreeMap<>();
+		for (Choice c : choices.values())
+		{
+			List<String> two = c.d.isActive() && c.d.getOp() == DecisionOp.DELETE_TRADE && c.d == lastToggle(c.d.getTradeId()) ? twoOrders(c.d.getKey())
+				: Collections.emptyList();
+			if (two.size() == 2 && two.contains(c.d.getTradeId()))
+			{
+				out.put(c.d.getTradeId(), two.get(two.get(0).equals(c.d.getTradeId()) ? 1 : 0));
+			}
+		}
+		return out;
+	}
+
+	/** The player said that these are two orders. */
+	boolean saidTwo(TradeRecord a, TradeRecord b)
+	{
+		return choices.values().stream().anyMatch(c -> c.d.isActive() && c.d.getType() == DecisionType.DISMISS && isAbout(c.d.getKey(), a.getId(), b.getId()));
+	}
+
+	private boolean isAbout(String key, String a, String b)
+	{
+		List<String> two = twoOrders(key);
+		return two.size() == 2 && (of(two.get(0)).equals(a) && of(two.get(1)).equals(b) || of(two.get(0)).equals(b) && of(two.get(1)).equals(a));
+	}
+
+	/** The trades that the question about an order counted twice is about ({@code SuggestionRecord.key}). */
+	private static List<String> twoOrders(String key)
+	{
+		return key == null || !key.startsWith(Det.BROKEN + ":") ? Collections.emptyList()
+			: java.util.Arrays.asList(key.substring(key.indexOf(':', key.indexOf(':') + 1) + 1).split("\\+"));
+	}
+
+	/** The answer that deleted this trade doesn't fit any more: more is known of it. */
+	void takeBack(String trade)
+	{
+		for (Choice c : new ArrayList<>(choices.values()))
+		{
+			if (c.d == lastToggle(trade))
+			{
+				long at = Edits.changedAt(c.d) + 1;
+				choose(c, c.d.toBuilder().revertedAt(at).modifiedAt(at).build(), c.line);
+				return;
+			}
+		}
+	}
+
+	boolean anyChanged()
+	{
+		return !changed.isEmpty();
+	}
+
 	private static int compare(Choice a, Choice b)
 	{
 		return Edits.compare(a.d, a.line.getArrivedAt(), a.d.getId(), b.d, b.line.getArrivedAt(), b.d.getId());
@@ -113,31 +173,39 @@ final class MovedChoices
 	 * Moves them.
 	 *
 	 * @param own the account's journal
-	 * @return the new versions, by journal. What follows from the place of another choice comes before that one, down to the parts of one
-	 * choice: when only the first lines get written, the next look finds the rest.
+	 * @return the new versions, by journal. What follows from the place of another choice comes before that one, and the parts of a choice
+	 * before the choice itself: when only the first lines get written, the next look finds the rest.
 	 */
 	Map<String, List<StoredRecord>> move(String own)
 	{
-		Set<String> about = new HashSet<>();
+		List<Place> places = new ArrayList<>();
 		for (Choice c : new ArrayList<>(choices.values()))
 		{
-			if (move(c, false) && c.d.getRef() != null)
+			Place p = place(c, false);
+			if (p != null)
 			{
-				about.add(c.d.getId());
+				if (p.units != null)
+				{
+					olderParts(c);
+				}
+				places.add(p);
 			}
 		}
+		lastWord(places);
+		places.forEach(this::write);
 		// (a lot of a transfer can be transferred on)
 		for (int before = 0; lots.size() > before; )
 		{
 			before = lots.size();
 			for (Choice c : new ArrayList<>(choices.values()))
 			{
-				c.moved = c.moved || move(c, true);
+				Place p = c.moved ? null : place(c, true);
+				if (p != null)
+				{
+					c.moved = true;
+					write(p);
+				}
 			}
-		}
-		for (String id : about)
-		{
-			lastWord(choices.get(id));
 		}
 		Map<String, List<StoredRecord>> out = new LinkedHashMap<>();
 		List<StoredRecord> last = new ArrayList<>();
@@ -153,17 +221,17 @@ final class MovedChoices
 	// ------------------------------------------------------------------ where the units are
 
 	/** The trade that has the units of this one: itself, unless it is a copy. */
-	private String of(String trade)
+	String of(String trade)
 	{
 		String id = trade;
 		for (int i = 0; i < 16; i++)
 		{
 			SameOrders.Order o = orders.get(id);
-			if (o == null || o.trade.copyOf() == null)
+			if (o == null || o.countsAs == null)
 			{
 				return id;
 			}
-			id = o.trade.copyOf();
+			id = o.countsAs;
 		}
 		return trade;
 	}
@@ -222,18 +290,41 @@ final class MovedChoices
 
 	// ------------------------------------------------------------------ one choice
 
-	/** Whether the choice was about something that is elsewhere now. */
-	private boolean move(Choice c, boolean ofLots)
+	/** Where a choice goes. */
+	private static final class Place
+	{
+		final Choice choice;
+		/** What it says now, where its units aren't looked at. */
+		final DecisionRecord d;
+		/** Something else than its units changed. */
+		final boolean any;
+		/** The units it is about, by their place in its range; null: where they were. */
+		TreeMap<Long, Units> units;
+		/** None of them are left for it: where the first ones are. */
+		Units gone;
+
+		Place(Choice choice, DecisionRecord d, boolean any)
+		{
+			this.choice = choice;
+			this.d = d;
+			this.any = any;
+		}
+	}
+
+	/** Null: it isn't about anything that is elsewhere now. */
+	private Place place(Choice c, boolean ofLots)
 	{
 		DecisionRecord d = c.d;
 		DecisionRecord.DecisionRecordBuilder b = d.toBuilder();
 		boolean any = false;
-		if (!ofLots && d.getTradeId() != null && !of(d.getTradeId()).equals(d.getTradeId()))
+		// (the answer that says which of two records counts stays where it is)
+		boolean names = !ofLots && !(d.getOp() == DecisionOp.DELETE_TRADE && twoOrders(d.getKey()).contains(d.getTradeId()));
+		if (names && d.getTradeId() != null && !of(d.getTradeId()).equals(d.getTradeId()))
 		{
 			b.tradeId(of(d.getTradeId()));
 			any = true;
 		}
-		String key = ofLots || d.getKey() == null ? d.getKey() : key(d.getKey());
+		String key = names && d.getKey() != null ? key(d.getKey()) : d.getKey();
 		if (key != null && !key.equals(d.getKey()))
 		{
 			b.key(key);
@@ -245,14 +336,14 @@ final class MovedChoices
 		{
 			List<Units> units = now(ref, ofLots);
 			List<String> to = new ArrayList<>();
-			if (units == null)
+			if (units != null)
+			{
+				units.stream().filter(u -> u.ref != null).forEach(u -> to.add(u.ref));
+			}
+			picked |= !to.isEmpty();
+			if (to.isEmpty())
 			{
 				to.add(ref);
-			}
-			else
-			{
-				units.forEach(u -> to.add(u.ref));
-				picked = true;
 			}
 			refs.add(to);
 		}
@@ -264,65 +355,201 @@ final class MovedChoices
 			any = true;
 		}
 		List<Units> units = d.getRef() == null || d.getFrom() == null || d.getTo() == null ? null : now(d.getRef(), d.getFrom(), d.getTo(), ofLots);
-		if (units == null)
+		if (units == null && !any)
 		{
-			if (any)
+			return null;
+		}
+		Place p = new Place(c, b.build(), any);
+		if (units != null)
+		{
+			p.units = new TreeMap<>();
+			long at = 0;
+			for (Units u : units)
 			{
-				choose(c, b.modifiedAt(Edits.changedAt(d) + 1).build(), c.line);
+				if (u.ref != null)
+				{
+					p.units.put(at, u);
+				}
+				at += u.size();
 			}
-			return any;
+			if (p.units.isEmpty())
+			{
+				return null; // the lot has none of them any more
+			}
 		}
-		List<long[]> parts = new ArrayList<>();
-		long at = 0;
-		for (Units u : units)
-		{
-			parts.add(new long[]{at, at + u.size()});
-			at += u.size();
-		}
-		place(c, b.modifiedAt(Edits.changedAt(d) + 1).build(), parts, units);
-		return true;
+		return p;
 	}
 
-	/** Parts of the choice's range (from its start), and the units each is about: they are {@code d} now. */
-	private void place(Choice c, DecisionRecord d, List<long[]> parts, List<Units> units)
+	/**
+	 * An edit of a choice that is in parts, by a PC that didn't know: the parts were made of the version before it.
+	 */
+	private void olderParts(Choice c)
 	{
-		if (units.size() == 1 && units.get(0).ref.equals(c.d.getRef()) && units.get(0).from == c.d.getFrom() && units.get(0).to == c.d.getTo())
+		long edited = Edits.changedAt(c.d);
+		String prefix = partOf(c.d.getId(), "");
+		for (Choice p : new ArrayList<>(choices.values()))
+		{
+			// (one that is on the copy too goes with it)
+			if (p != c && p.d.getId().startsWith(prefix) && p.d.isActive() && Edits.changedAt(p.d) < edited && now(p.d.getRef(), false) == null)
+			{
+				choose(p, p.d.toBuilder().revertedAt(edited).modifiedAt(edited).build(), p.line);
+			}
+		}
+	}
+
+	/**
+	 * Units were written off, or went to another account, on both copies: of each unit, the edit that came last counts. An older one is
+	 * only about what the later ones leave of its units, or taken back.
+	 */
+	private void lastWord(List<Place> places)
+	{
+		Set<String> together = new HashSet<>();
+		for (SameOrders.Order o : orders.values())
+		{
+			SameOrders.Order first = o.countsAs == null ? null : orders.get(of(o.trade.getId()));
+			if (first != null && first != o)
+			{
+				first.fills().forEach(f -> together.add(f.ref()));
+			}
+		}
+		Map<Choice, Place> of = new HashMap<>();
+		places.forEach(p -> of.put(p.choice, p));
+		List<Choice> all = new ArrayList<>();
+		for (Choice c : choices.values())
+		{
+			if (takesUnits(c.d) && (of.containsKey(c) && of.get(c).units != null || together.contains(c.d.getRef())))
+			{
+				all.add(c);
+			}
+		}
+		all.sort((x, y) -> compare(y, x));
+		Map<String, List<Units>> taken = new HashMap<>();
+		for (Choice c : all)
+		{
+			Place p = of.get(c);
+			TreeMap<Long, Units> had = new TreeMap<>(), left = new TreeMap<>();
+			if (p != null && p.units != null)
+			{
+				had.putAll(p.units);
+			}
+			else
+			{
+				had.put(0L, new Units(c.d.getRef(), c.d.getFrom(), c.d.getTo()));
+			}
+			had.forEach((at, u) ->
+			{
+				long from = u.from;
+				List<Units> gone = taken.computeIfAbsent(u.ref, k -> new ArrayList<>());
+				gone.sort(java.util.Comparator.comparingLong(g -> g.from));
+				for (Units g : gone)
+				{
+					if (g.from > from && from < u.to)
+					{
+						left.put(at + from - u.from, new Units(u.ref, from, Math.min(g.from, u.to)));
+					}
+					from = Math.max(from, g.to);
+				}
+				if (from < u.to)
+				{
+					left.put(at + from - u.from, new Units(u.ref, from, u.to));
+				}
+			});
+			had.values().forEach(u -> taken.get(u.ref).add(u));
+			if (left.values().stream().mapToLong(Units::size).sum() == had.values().stream().mapToLong(Units::size).sum())
+			{
+				continue;
+			}
+			if (p == null)
+			{
+				p = new Place(c, c.d, false);
+				places.add(p);
+			}
+			p.units = left;
+			p.gone = had.firstEntry().getValue();
+		}
+	}
+
+	/** The choice as it is in its place, and a choice for each other part of it. */
+	private void write(Place p)
+	{
+		Choice c = p.choice;
+		long at = Edits.changedAt(c.d) + 1;
+		DecisionRecord d = p.d.toBuilder().modifiedAt(at).build();
+		StoredRecord line = c.line;
+		if (p.units == null)
+		{
+			choose(c, d, line);
+			return;
+		}
+		long from = d.getFrom(), size = d.getTo() - from;
+		if (p.units.isEmpty())
+		{
+			gone(d, size, Collections.emptyMap());
+			nowhere(c, d, p.gone, at, line);
+			return;
+		}
+		Units first = p.units.firstEntry().getValue();
+		if (!p.any && p.units.size() == 1 && first.ref.equals(d.getRef()) && first.from == from && first.to == d.getTo())
 		{
 			return; // it is there already
 		}
-		long before = Edits.changedAt(c.d);
-		StoredRecord line = c.line;
-		List<Units> in = new ArrayList<>(), left = new ArrayList<>();
-		for (int i = 0; i < units.size(); i++)
+		// (a lot is named after its transfer, and what is said about its units goes by their place in it: when the transfer's first units went
+		// elsewhere, its lot is another one. Or a second look would move those choices once more)
+		boolean whole = d.getOp() != DecisionOp.TRANSFER || p.units.firstKey() == 0;
+		if (!whole)
 		{
-			Units u = units.get(i);
-			String id = part(d.getId(), i);
-			DecisionRecord part = Edits.part(d, parts.get(i)[0], parts.get(i)[1]).toBuilder().id(id).ref(u.ref).from(u.from).to(u.to).build();
-			Choice p = i == 0 ? c : choices.computeIfAbsent(id, k -> new Choice(c.journal));
-			choose(p, part, line);
-			in.add(new Units(Refs.movement(id + ".in"), 0, u.size()));
-			left.add(new Units(Refs.movement(id + ".out"), 0, u.size()));
+			nowhere(c, d, p.gone == null ? first : p.gone, at, line);
 		}
-		if (units.size() > 1 && d.getOp() == DecisionOp.TRANSFER)
+		Map<Long, String> ids = new TreeMap<>();
+		p.units.forEach((a, u) ->
 		{
-			lots.put(Refs.movement(d.getId() + ".in"), in);
-			lots.put(Refs.movement(d.getId() + ".out"), left);
-		}
-		if (units.size() > 1 && d.getTree() != null)
-		{
-			for (long[] part : parts)
+			String id = whole && ids.isEmpty() ? d.getId() : partOf(d.getId(), String.valueOf(a));
+			ids.put(a, id);
+			DecisionRecord part = Edits.part(d, a, a + u.size()).toBuilder().id(id).ref(u.ref).from(u.from).to(u.to).build();
+			choose(id.equals(d.getId()) ? c : choices.computeIfAbsent(id, k -> new Choice(c.journal)), part, line);
+			if (d.getTree() != null && p.units.size() > 1)
 			{
-				made(Edits.part(d, part[0], part[1]).getTree(), part[0]);
+				made(part.getTree(), a);
 			}
-		}
-		for (int i = units.size(); choices.containsKey(part(d.getId(), i)); i++)
+		});
+		if (d.getOp() == DecisionOp.TRANSFER && (p.units.size() > 1 || first.size() < size))
 		{
-			// the version of the choice before this one was in more parts
-			Choice old = choices.get(part(d.getId(), i));
-			if (old.d.isActive() && Edits.changedAt(old.d) < before)
+			gone(d, size, p.units.entrySet().stream().collect(java.util.stream.Collectors.toMap(e -> e.getKey(),
+				e -> new Units(ids.get(e.getKey()), 0, e.getValue().size()))));
+		}
+	}
+
+	/** Taken back, where its first units are: a second look leaves it there. */
+	private void nowhere(Choice c, DecisionRecord d, Units first, long at, StoredRecord line)
+	{
+		choose(c, Edits.part(d, 0, first.size()).toBuilder().ref(first.ref).from(first.from).to(first.to).revertedAt(at).build(), line);
+	}
+
+	/** Where the units of a transfer's lots are: by their place in its range, the choice that moves them. The others are in none. */
+	private void gone(DecisionRecord d, long size, Map<Long, Units> parts)
+	{
+		if (d.getOp() != DecisionOp.TRANSFER)
+		{
+			return;
+		}
+		for (String end : new String[]{".in", ".out"})
+		{
+			List<Units> lot = new ArrayList<>();
+			long at = 0;
+			for (Map.Entry<Long, Units> e : new TreeMap<>(parts).entrySet())
 			{
-				choose(old, old.d.toBuilder().revertedAt(before).modifiedAt(Edits.changedAt(d)).build(), old.line);
+				if (e.getKey() > at)
+				{
+					lot.add(new Units(null, 0, e.getKey() - at));
+				}
+				lot.add(new Units(Refs.movement(e.getValue().ref + end), 0, e.getValue().size()));
+				at = e.getKey() + e.getValue().size();
 			}
+			if (at < size)
+			{
+				lot.add(new Units(null, 0, size - at));
+			}
+			lots.put(Refs.movement(d.getId() + end), lot);
 		}
 	}
 
@@ -344,9 +571,10 @@ final class MovedChoices
 		lots.computeIfAbsent(whole, k -> new ArrayList<>()).add(new Units(lot, 0, qty));
 	}
 
-	private static String part(String id, int i)
+	/** The id of a part by where it starts in the choice's range: parts of parts, made later, never get one that is taken. */
+	private static String partOf(String id, String at)
 	{
-		return i == 0 ? id : (id.length() > 56 ? id.substring(0, 40) + Long.toHexString(SameOrders.idHash(id)) : id) + PART + i;
+		return (id.length() > 56 ? id.substring(0, 40) + Long.toHexString(SameOrders.idHash(id)) : id) + PART + at;
 	}
 
 	private void choose(Choice c, DecisionRecord d, StoredRecord like)
@@ -359,43 +587,6 @@ final class MovedChoices
 		c.line = StoredRecord.of(like.getArrivedAt(), like.getItems(), d);
 		changed.remove(c);
 		changed.add(c);
-	}
-
-	/**
-	 * Units were written off, or went to another account, on both copies: the edit that came last counts. The other is only about what
-	 * that one leaves of its units, or taken back.
-	 */
-	private void lastWord(Choice c)
-	{
-		for (Choice x : new ArrayList<>(choices.values()))
-		{
-			if (x == c || !takesUnits(x.d) || !takesUnits(c.d) || !x.d.getRef().equals(c.d.getRef()) || x.d.getFrom() >= c.d.getTo()
-				|| c.d.getFrom() >= x.d.getTo())
-			{
-				continue;
-			}
-			Choice last = compare(x, c) > 0 ? x : c, other = last == x ? c : x;
-			long from = other.d.getFrom(), to = other.d.getTo(), at = Edits.changedAt(other.d) + 1;
-			List<long[]> parts = new ArrayList<>();
-			List<Units> units = new ArrayList<>();
-			for (long[] r : new long[][]{{from, last.d.getFrom()}, {last.d.getTo(), to}})
-			{
-				if (r[0] < r[1])
-				{
-					parts.add(new long[]{r[0] - from, r[1] - from});
-					units.add(new Units(other.d.getRef(), r[0], r[1]));
-				}
-			}
-			DecisionRecord d = other.d.toBuilder().modifiedAt(at).build();
-			if (units.isEmpty())
-			{
-				choose(other, d.toBuilder().revertedAt(at).build(), other.line);
-			}
-			else
-			{
-				place(other, d, parts, units);
-			}
-		}
 	}
 
 	private static boolean takesUnits(DecisionRecord d)

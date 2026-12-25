@@ -5,6 +5,7 @@ import com.flippingutilities.v2.ledger.StoredRecord;
 import com.flippingutilities.v2.model.DecisionOp;
 import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.FillRecord;
+import com.flippingutilities.v2.model.RecordedTwice;
 import com.flippingutilities.v2.model.SameOrder;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TradeState;
@@ -14,7 +15,6 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -24,33 +24,39 @@ import java.util.TreeMap;
 
 /**
  * One GE order that two PCs recorded, each under an id of its own: the second went on with it before the first one's lines reached it
- * ({@link SameOrder#recordedTwice}). What it would have recorded had it had them is written now (docs/v2/sync.md, "One order, two PCs"):
+ * ({@link RecordedTwice}). What it would have recorded had it had them is written now (docs/v2/sync.md, "One order, two PCs"):
  * <ul>
  * <li>the first copy stays, and gets the units the second one has beyond it, with their own times, as fills of its own;</li>
  * <li>the second is deleted, and says which trade has its units ({@link TradeRecord#getSameAs});</li>
  * <li>the choices made on the second one's units go to the same units of the first ({@link MovedChoices}).</li>
  * </ul>
  * Everything follows from the last versions of the lines, ids and times too: two PCs that both do it write the same, and doing it again
- * changes nothing. When the second copy grows, is marked or is chosen about later (a PC that didn't know yet), so does the first.
+ * changes nothing. When the second copy grows, is marked or is chosen about later (a PC that didn't know yet), so does the first; and when it
+ * turns out to be another order, it counts by itself again.
+ *
+ * <p>What nobody can tell from what the GE showed stays two records, and the player is asked ("To review"). The answer "one order" deletes the
+ * record with fewer units: it is a copy as well, for as long as that answer stands.</p>
  *
  * <p>Holds some items of one account. Ledger thread.</p>
  */
 final class SameOrders
 {
-	/** An order of the account, to know which one followed which in a slot: few bytes, there can be many. */
+	/** An order of the account, to know what was in a slot when: few bytes, there can be many. */
 	static final class Sight
 	{
 		final long id;
 		final int slot;
 		final int itemId;
 		final long created;
+		final long updated;
 		final long over;
 		final long total;
 		final long price;
 		final boolean buy;
-		/** It counts by itself: neither deleted nor a copy. */
-		final boolean counts;
+		final boolean deleted;
 		final boolean copy;
+		/** Its PC saw it start, and its first units come. */
+		final boolean fromTheStart;
 
 		Sight(TradeRecord t)
 		{
@@ -58,19 +64,25 @@ final class SameOrders
 			slot = t.getSlot();
 			itemId = t.getItemId();
 			created = t.getCreatedAt();
+			updated = t.getUpdatedAt();
 			over = SameOrder.overAt(t);
 			total = t.getTotalQty();
 			price = t.getOfferPrice() == null ? 0 : t.getOfferPrice();
 			buy = t.isBuy();
 			copy = t.copyOf() != null;
-			counts = !t.isDeleted();
+			deleted = t.isDeleted();
+			fromTheStart = t.getTicksToFirstFill() != null;
 		}
 
-		/** (What {@link SameOrder#recordedTwice} asks of the trades.) */
+		private boolean alike(int item, boolean buying, long size, long listed)
+		{
+			return itemId == item && buy == buying && total == size && price > 0 && price == listed;
+		}
+
+		/** (What {@link RecordedTwice} asks of the trades.) */
 		private boolean canBe(Sight next)
 		{
-			return itemId == next.itemId && buy == next.buy && total == next.total && price > 0 && price == next.price
-				&& over > next.created;
+			return !deleted && !next.deleted && alike(next.itemId, next.buy, next.total, next.price) && !(fromTheStart && next.fromTheStart);
 		}
 	}
 
@@ -86,31 +98,36 @@ final class SameOrders
 	static Set<Integer> suspects(Collection<Sight> sights)
 	{
 		Set<Integer> out = new HashSet<>();
-		for (List<Sight> slot : bySlot(sights))
+		for (List<Sight> slot : bySlot(sights).values())
 		{
-			for (int i = 1; i < slot.size(); i++)
+			for (int i = 0; i < slot.size(); i++)
 			{
-				if (slot.get(i - 1).canBe(slot.get(i)))
+				Sight first = slot.get(i);
+				for (int k = i + 1; k < slot.size() && first.over > slot.get(k).created; k++)
 				{
-					out.add(slot.get(i).itemId);
+					if (first.canBe(slot.get(k)))
+					{
+						out.add(first.itemId);
+					}
 				}
 			}
 		}
 		return out;
 	}
 
-	private static Collection<List<Sight>> bySlot(Collection<Sight> sights)
+	/** What was in each slot, in order: also what the player deleted since. */
+	private static Map<Integer, List<Sight>> bySlot(Collection<Sight> sights)
 	{
 		Map<Integer, List<Sight>> slots = new TreeMap<>();
 		for (Sight s : sights)
 		{
-			if (s.counts)
+			if (!s.copy)
 			{
 				slots.computeIfAbsent(s.slot, k -> new ArrayList<>()).add(s);
 			}
 		}
 		slots.values().forEach(l -> l.sort(IN_ORDER));
-		return slots.values();
+		return slots;
 	}
 
 	static long idHash(String id)
@@ -131,8 +148,14 @@ final class SameOrders
 		private long position;
 		private int[] items;
 		private TradeRecord marks;
+		/** The line with the most units: the one that arrived last can be from a PC that knew less. */
+		private TradeRecord furthest;
+		/** What the last line says. */
+		private TradeRecord written;
 		/** By number. */
 		final TreeMap<Integer, StoredRecord> fills = new TreeMap<>();
+		/** The trade that has its units: it is a copy of that one. Else null. */
+		String countsAs;
 
 		private void line(StoredRecord s)
 		{
@@ -141,12 +164,33 @@ final class SameOrders
 			{
 				marks = t;
 			}
+			if (furthest == null || t.getFilledQty() > furthest.getFilledQty())
+			{
+				furthest = t;
+			}
 			if (trade == null || s.getArrivedAt() > arrivedAt || s.getArrivedAt() == arrivedAt && s.getPosition() > position)
 			{
 				trade = t;
 				arrivedAt = s.getArrivedAt();
 				position = s.getPosition();
 				items = s.getItems();
+			}
+		}
+
+		/** All lines are there. */
+		private void known()
+		{
+			written = trade;
+			if (furthest.getFilledQty() > trade.getFilledQty())
+			{
+				// (units only grow; an end the last line knows of is one all the same)
+				trade = trade.getState() != TradeState.ACTIVE && furthest.getState() == TradeState.ACTIVE ? trade.toBuilder()
+					.filledQty(furthest.getFilledQty()).spent(furthest.getSpent()).updatedAt(Math.max(trade.getUpdatedAt(), furthest.getUpdatedAt()))
+					.build() : furthest;
+			}
+			if (!Edits.sameMarks(trade, marks))
+			{
+				trade = Edits.withMarksOf(trade, marks);
 			}
 		}
 
@@ -207,45 +251,116 @@ final class SameOrders
 	Map<String, List<StoredRecord>> merge(Collection<Sight> sights)
 	{
 		orders.values().removeIf(o -> o.trade == null);
-		for (Order o : orders.values())
+		orders.values().forEach(Order::known);
+		orders.values().forEach(o -> o.countsAs = o.trade.copyOf());
+		for (Order copy : orders.values())
 		{
-			if (!Edits.sameMarks(o.trade, o.marks))
+			Order first = copy.countsAs == null ? null : orders.get(copy.countsAs);
+			if (first != null && SameOrder.alike(first.trade, copy.trade)
+				&& !RecordedTwice.stillOne(first.trade, first.fills(), copy.trade, copy.fills()))
 			{
-				o.trade = Edits.withMarksOf(o.trade, o.marks);
+				// its PC didn't know yet, and went on with another order under this id
+				write(copy, copy.trade.toBuilder().deleted(false).sameAs(null).modifiedAt(Edits.markedAt(copy.trade) + 1).build());
+				copy.countsAs = null;
 			}
 		}
-		Map<Long, Order> byHash = new HashMap<>();
-		orders.forEach((id, o) -> byHash.put(idHash(id), o));
-		for (List<Sight> slot : bySlot(sights))
+		choices.oneOrder().forEach((id, other) ->
 		{
-			for (int i = 1; i < slot.size(); i++)
+			Order copy = orders.get(id), first = orders.get(choices.of(other));
+			if (copy != null && copy == first)
 			{
-				Order first = byHash.get(slot.get(i - 1).id), second = byHash.get(slot.get(i).id);
-				if (first != null && second != null && !deleted(first.trade) && !deleted(second.trade)
-					&& SameOrder.recordedTwice(first.trade, first.fills(), second.trade, second.fills()))
+				choices.takeBack(id); // each was deleted for the other one, on two PCs
+			}
+			else if (copy != null && first != null && copy.countsAs == null && SameOrder.alike(first.trade, copy.trade))
+			{
+				if (RecordedTwice.stillOne(first.trade, first.fills(), copy.trade, copy.fills()))
 				{
-					drop(first, second);
-					slot.remove(i--);
+					if (since(first) > since(copy))
+					{
+						// (its PC had never played the account: what was sold of the order before that would be without a purchase. For good)
+						choices.takeBack(id);
+						drop(copy, first);
+					}
+					else
+					{
+						copy.countsAs = first.trade.getId();
+					}
+				}
+				else
+				{
+					choices.takeBack(id);
 				}
 			}
-		}
+		});
+		join(sights);
 		List<Order> copies = new ArrayList<>(orders.values());
-		copies.removeIf(o -> o.trade.copyOf() == null);
-		// (the latest first: a copy of a copy adds to that one before that one's units go on)
-		copies.sort(Comparator.<Order>comparingLong(o -> -o.trade.getCreatedAt()).thenComparing(o -> o.trade.getId()));
+		copies.removeIf(o -> o.countsAs == null);
+		// (the earliest first: a PC that doesn't know the later ones yet writes the same fills)
+		copies.sort(Comparator.<Order>comparingLong(o -> o.trade.getCreatedAt()).thenComparing(o -> o.trade.getId()));
 		for (Order copy : copies)
 		{
-			Order first = orders.get(copy.trade.copyOf());
+			Order first = orders.get(choices.of(copy.trade.getId()));
 			if (first != null && first != copy)
 			{
 				addTo(first, copy);
 			}
 		}
-		Map<String, List<StoredRecord>> out = copies.isEmpty() ? new LinkedHashMap<>() : choices.move(account);
+		Map<String, List<StoredRecord>> out = copies.isEmpty() && !choices.anyChanged() ? new LinkedHashMap<>() : choices.move(account);
 		facts.addAll(out.getOrDefault(account, Collections.emptyList()));
 		out.put(account, facts);
 		out.values().removeIf(List::isEmpty);
 		return out;
+	}
+
+	/** Finds the records that are of one order. */
+	private void join(Collection<Sight> sights)
+	{
+		Map<String, RecordedTwice.Order> known = new LinkedHashMap<>();
+		orders.forEach((id, o) ->
+		{
+			if (!o.fills.isEmpty())
+			{
+				known.put(id, new RecordedTwice.Order(o.trade, o.fills()));
+			}
+		});
+		for (Order o : orders.values())
+		{
+			String first = o.countsAs == null ? null : choices.of(o.trade.getId());
+			RecordedTwice.Order copy = first == null ? null : known.remove(o.trade.getId());
+			if (copy != null && known.containsKey(first))
+			{
+				known.get(first).isAlso(copy);
+			}
+		}
+		Map<Integer, List<Sight>> slots = bySlot(sights);
+		RecordedTwice.Others others = (t, from, to) -> slots.getOrDefault(t.getSlot(), Collections.emptyList()).stream().anyMatch(s ->
+			(s.created > from && s.created < to || s.updated > from && s.updated < to)
+				&& !s.alike(t.getItemId(), t.isBuy(), t.getTotalQty(), t.getOfferPrice()));
+		for (List<RecordedTwice.Order> alike : RecordedTwice.alike(known.values()))
+		{
+			for (int i = 0; i < alike.size(); i++)
+			{
+				for (int k = i + 1; k < alike.size(); k++)
+				{
+					RecordedTwice.Order a = alike.get(i), b = alike.get(k);
+					if (!deleted(a.trade) && !deleted(b.trade) && !choices.saidTwo(a.trade, b.trade)
+						&& RecordedTwice.verdict(a, b, alike, others) == RecordedTwice.Verdict.ONE)
+					{
+						drop(orders.get(a.trade.getId()), orders.get(b.trade.getId()));
+						a.isAlso(b);
+						alike.remove(k);
+						i = -1; // (what is known of the order now can say more about the others)
+						break;
+					}
+				}
+			}
+		}
+	}
+
+	/** From when on it can have had its first units. */
+	private static long since(Order o)
+	{
+		return o.fills.isEmpty() ? o.trade.getCreatedAt() : ((FillRecord) o.fills.firstEntry().getValue().getRecord()).getAtMin();
 	}
 
 	private boolean deleted(TradeRecord t)
@@ -264,6 +379,7 @@ final class SameOrders
 			write(first, Edits.withMarksOf(a, b));
 		}
 		write(second, b.toBuilder().deleted(true).sameAs(a.getId()).modifiedAt(Math.max(Edits.markedAt(a), Edits.markedAt(b)) + 1).build());
+		second.countsAs = a.getId();
 		found++;
 	}
 
@@ -304,7 +420,11 @@ final class SameOrders
 		TradeRecord t = a.toBuilder().filledQty(Math.max(a.getFilledQty(), b.getFilledQty())).spent(Math.max(paid, a.getSpent()))
 			.state(end.getState()).updatedAt(Math.max(a.getUpdatedAt(), b.getUpdatedAt()))
 			.extra(end == b ? withGuess(a.getExtra(), SameOrder.guessed(b)) : a.getExtra()).build();
-		if (!t.equals(a))
+		if (SameOrder.ended(t) && SameOrder.collectedAt(t) == null && SameOrder.collectedAt(b) != null)
+		{
+			t = SameOrder.collected(t, SameOrder.collectedAt(b));
+		}
+		if (!t.equals(first.written))
 		{
 			write(first, t);
 		}
@@ -334,6 +454,7 @@ final class SameOrders
 	private void write(Order o, TradeRecord t)
 	{
 		o.trade = t;
+		o.written = t;
 		// (after the line the order goes by now)
 		o.arrivedAt = Math.max(now, o.arrivedAt);
 		facts.add(StoredRecord.of(o.arrivedAt, o.items, t));

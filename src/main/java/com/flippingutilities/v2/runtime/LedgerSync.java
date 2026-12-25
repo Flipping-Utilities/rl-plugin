@@ -2395,8 +2395,14 @@ public final class LedgerSync implements SyncLedger
 		com.flippingutilities.v2.model.Quality[] quality = {com.flippingutilities.v2.model.Quality.LIVE};
 		Set<Integer> seqs = new HashSet<>();
 		JsonObject sent = cursors(section, PUSHED);
+		TwoUnderOneId own = new TwoUnderOneId();
 		a.store.loadItem(site.getItemId(), e ->
 		{
+			if (!dead.contains(e.getPosition()) && site.getTradeId().equals(e.getRecord() instanceof FillRecord ? ((FillRecord) e.getRecord()).getTradeId()
+				: e.getRecord() instanceof TradeRecord ? ((TradeRecord) e.getRecord()).getId() : null))
+			{
+				own.line(e);
+			}
 			if (dead.contains(e.getPosition()) || !(e.getRecord() instanceof FillRecord) || !((FillRecord) e.getRecord()).getTradeId().equals(site.getTradeId())
 				|| !seqs.add(((FillRecord) e.getRecord()).getSeq()))
 			{
@@ -2406,8 +2412,7 @@ public final class LedgerSync implements SyncLedger
 			units[0] += f.getQty();
 			units[1] += f.getSpent();
 			long p = e.getPosition();
-			boolean there = e.isRemote() || s.answered.contains(p) || JournalLines.offsetOf(p) < cursorOf(sent, JournalLines.monthOf(p))
-				&& !s.retry.containsKey(p) && !s.refused.contains(p);
+			boolean there = e.isRemote() || isSent(s, sent, p);
 			if (f.getSeq() == site.getSeq() || f.getSeq() > site.getSeq() && !there)
 			{
 				replaced.add(e.getPosition());
@@ -2429,9 +2434,68 @@ public final class LedgerSync implements SyncLedger
 		o.addProperty("a1", units[3]);
 		o.addProperty("at", units[4]);
 		o.addProperty("ql", quality[0].wire());
+		own.save(o);
 		orders.add(site.getTradeId(), o);
 		overtaken.add(a.hash);
 		log.info("sync v2: {}: the site has other fills of trade {}: they stand", a.hash, site.getTradeId());
+	}
+
+	/** Whether the site has this line of a journal. */
+	private static boolean isSent(Acct s, JsonObject sent, long p)
+	{
+		return s.answered.contains(p) || JournalLines.offsetOf(p) < cursorOf(sent, JournalLines.monthOf(p)) && !s.retry.containsKey(p)
+			&& !s.refused.contains(p);
+	}
+
+	/**
+	 * What this PC saw under the id can't be the order the site has there ({@link TwoUnderOneId}): the lines that make it one of its own,
+	 * none when they are written already. Null: it is that order. Ledger thread.
+	 */
+	private List<StoredRecord> anotherOrder(AccountRuntime a, String trade, int item, JsonObject seen, List<Long> replaced) throws IOException
+	{
+		Set<Long> dead = runtime.ledgerStore().dead(a.hash);
+		Acct s = acct(a.hash, a);
+		JsonObject sent = cursors(a.store.state().section(SECTION), PUSHED);
+		List<Long> unsent = new ArrayList<>();
+		List<JournalEntry> lines = new ArrayList<>(), decisions = new ArrayList<>();
+		Set<String> ids = new HashSet<>();
+		a.store.loadItem(item, e ->
+		{
+			LedgerRecord r = e.getRecord();
+			if (r instanceof TradeRecord)
+			{
+				ids.add(((TradeRecord) r).getId());
+			}
+			if (r instanceof DecisionRecord)
+			{
+				decisions.add(e);
+			}
+			else if (!dead.contains(e.getPosition()) && trade.equals(r instanceof FillRecord ? ((FillRecord) r).getTradeId()
+				: r instanceof TradeRecord ? ((TradeRecord) r).getId() : null))
+			{
+				lines.add(e);
+				if (r instanceof TradeRecord && !e.isRemote() && !isSent(s, sent, e.getPosition()))
+				{
+					unsent.add(e.getPosition()); // (what it says of the other order would stand on the site: units only grow there)
+				}
+			}
+		});
+		String id = TwoUnderOneId.otherId(seen, lines);
+		if (id == null)
+		{
+			return null;
+		}
+		log.info("sync v2: {}: this PC saw another order under the id of trade {}: it is {}", a.hash, trade, id);
+		List<StoredRecord> out = ids.contains(id) ? new ArrayList<>() : TwoUnderOneId.split(seen, id, lines, decisions, runtime.options().now());
+		if (a.player != null && !out.isEmpty())
+		{
+			a.player.coalescer.goesOnAs(trade, (TradeRecord) out.get(0).getRecord());
+		}
+		if (!out.isEmpty())
+		{
+			replaced.addAll(unsent);
+		}
+		return out;
 	}
 
 	/** Every fill the site has of the {@link #OVERTAKEN} orders is here: what this PC saw beyond them is a fill of its own. */
@@ -2451,10 +2515,17 @@ public final class LedgerSync implements SyncLedger
 				return false;
 			}
 			List<StoredRecord> lines = new ArrayList<>();
+			List<Long> replaced = new ArrayList<>();
 			for (Map.Entry<String, JsonElement> e : section.getAsJsonObject(OVERTAKEN).entrySet())
 			{
 				JsonObject o = e.getValue().getAsJsonObject();
 				int item = o.get("it").getAsInt();
+				List<StoredRecord> another = anotherOrder(a, e.getKey(), item, o, replaced);
+				if (another != null)
+				{
+					lines.addAll(another);
+					continue;
+				}
 				long[] have = {0, 0, 0, o.get("a0").getAsLong()};
 				Set<Integer> seqs = new HashSet<>();
 				runtime.ledgerStore().loadItem(hash, item, l ->
@@ -2487,6 +2558,10 @@ public final class LedgerSync implements SyncLedger
 			{
 				runtime.engine().appendImported(hash, lines).join();
 			}
+			if (!replaced.isEmpty())
+			{
+				runtime.ledgerStore().markDead(hash, replaced);
+			}
 			// after the lines: a stop in between finds nothing more to add
 			section.remove(OVERTAKEN);
 			section.remove(FIRST_PARTS);
@@ -2497,6 +2572,7 @@ public final class LedgerSync implements SyncLedger
 		if (any)
 		{
 			runtime.engine().settleRemote().join();
+			runtime.engine().askForWriter(hash).join();
 		}
 		return any;
 	}
@@ -2690,7 +2766,8 @@ public final class LedgerSync implements SyncLedger
 
 	private boolean namesACopy(DecisionRecord d)
 	{
-		return isCopy(d.getTradeId()) || isOfACopy(d.getRef()) || d.getRefs().stream().anyMatch(this::isOfACopy);
+		return isCopy(d.getTradeId()) || isOfACopy(d.getRef()) || d.getRefs().stream().anyMatch(this::isOfACopy)
+			|| d.getOp() == DecisionOp.DELETE_TRADE && d.getKey() != null; // (the player says it is one, or takes that back)
 	}
 
 	/** Whether some account's orders changed ({@link SameOrders}). Sync thread. */
@@ -2730,7 +2807,7 @@ public final class LedgerSync implements SyncLedger
 			Set<Integer> about = aboutCopies.put(hash, new TreeSet<>());
 			if (!all[0])
 			{
-				runtime.engine().slotTrades(hash).forEach(t -> sights.put(SameOrders.idHash(t.getId()), new SameOrders.Sight(t)));
+				runtime.engine().everInSlots(hash).forEach(t -> sights.put(SameOrders.idHash(t.getId()), new SameOrders.Sight(t)));
 				if (about != null)
 				{
 					items.addAll(about);
@@ -2738,7 +2815,7 @@ public final class LedgerSync implements SyncLedger
 				else
 				{
 					// (the last session can have ended in the middle of it)
-					runtime.engine().copies(hash).forEach(t -> items.add(t.getItemId()));
+					items.addAll(runtime.engine().itemsWithCopies(hash));
 				}
 			}
 			return true;

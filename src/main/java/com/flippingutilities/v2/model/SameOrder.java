@@ -1,6 +1,8 @@
 package com.flippingutilities.v2.model;
 
-import java.util.List;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import lombok.Builder;
 import lombok.Value;
 
@@ -81,47 +83,6 @@ public final class SameOrder
 	}
 
 	/**
-	 * Two records of one order: another PC went on with it before the first one's lines reached it, so it recorded it as an order of its
-	 * own, from its first unit. Had it had them, it would have found this very order open in the slot. It says nothing about the orders
-	 * between them: {@code first} is the last one seen in the slot before {@code second}.
-	 *
-	 * @param firstFills by number, as {@code secondFills}
-	 */
-	public static boolean recordedTwice(TradeRecord first, List<FillRecord> firstFills, TradeRecord second, List<FillRecord> secondFills)
-	{
-		if (!alike(first, second) || firstFills.isEmpty() || secondFills.isEmpty())
-		{
-			return false;
-		}
-		long seen = second.getCreatedAt();
-		if (overAt(first) <= seen)
-		{
-			return false; // it was over, or its slot had been found without it
-		}
-		long had = 0, paid = 0, a = 0, b = 0;
-		for (FillRecord f : firstFills)
-		{
-			a += f.getQty();
-			if (f.getAtMax() <= seen)
-			{
-				had += f.getQty();
-				paid += f.getSpent();
-			}
-		}
-		for (FillRecord f : secondFills)
-		{
-			b += f.getQty();
-		}
-		if (ended(first) && b > a || ended(second) && a > b)
-		{
-			return false; // one went on after the other's end
-		}
-		// (what an order already had when it was first seen is in its first fill, from before that moment)
-		FillRecord start = secondFills.get(0);
-		return had == 0 || start.getQuality() == Quality.OFFLINE && start.getAtMin() <= seen && start.getQty() >= had && start.getSpent() >= paid;
-	}
-
-	/**
 	 * From when on another record can't be this order. A login that didn't take the order in the slot for this one ended it with a guess,
 	 * and recorded the other one: when this one's lines came between the login's offers and the look at the GE.
 	 */
@@ -145,6 +106,36 @@ public final class SameOrder
 
 	/** Extra key on a trade that was closed because its slot showed something else. */
 	public static final String UNOBSERVED = "unobs";
+
+	/**
+	 * Extra key on a trade whose end was seen: when its slot was without it. From then on an order just like it, whole at a login, is
+	 * another one. It is noted at the logout, for the last order of a slot: the next one's record says it of all others.
+	 */
+	private static final String COLLECTED = "col";
+
+	/** Null: not known. */
+	public static Long collectedAt(TradeRecord t)
+	{
+		if (t.getExtra() == null || !t.getExtra().contains("\"" + COLLECTED + "\""))
+		{
+			return null;
+		}
+		JsonElement at = extra(t).get(COLLECTED);
+		return at == null || !at.isJsonPrimitive() || !at.getAsJsonPrimitive().isNumber() ? null : (Long) at.getAsLong();
+	}
+
+	public static TradeRecord collected(TradeRecord t, long at)
+	{
+		JsonObject o = extra(t);
+		o.addProperty(COLLECTED, at);
+		return t.toBuilder().extra(o.toString()).build();
+	}
+
+	@SuppressWarnings("deprecation")
+	private static JsonObject extra(TradeRecord t)
+	{
+		return t.getExtra() == null ? new JsonObject() : new JsonParser().parse(t.getExtra()).getAsJsonObject();
+	}
 
 	public static boolean guessed(TradeRecord t)
 	{
@@ -218,7 +209,7 @@ public final class SameOrder
 		{
 			return Is.IT;
 		}
-		boolean endAgain = !watched && now.getState() != TradeState.ACTIVE && shown.filled == before.filled;
+		boolean endAgain = !watched && now.getState() != TradeState.ACTIVE && shown.filled == before.filled && collectedAt(known) == null;
 		return endAgain ? Is.KNOWN : Is.ANOTHER;
 	}
 

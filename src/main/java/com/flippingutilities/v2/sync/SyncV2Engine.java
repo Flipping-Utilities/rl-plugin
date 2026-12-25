@@ -771,6 +771,7 @@ public class SyncV2Engine
 	private void syncRound(long now, boolean news, Counts counts) throws IOException, SyncException, Incompatible
 	{
 		latest = null;
+		boolean back = hello == null;
 		if (cursor < 0)
 		{
 			cursor = host.loadCursor(game);
@@ -852,6 +853,17 @@ public class SyncV2Engine
 			ledger.pullsEverything(true);
 		}
 		pullNewFoldersAgain();
+
+		if (back && cursor > 0 && latest != null && latest > known)
+		{
+			// while this PC was away others wrote: an order it knew can have ended there, and what it saw since can be of the next one just
+			// like it. The site keeps the units a trade once had, so that has to be known before anything goes up
+			int before = counts.pulled;
+			boolean all = pullAll(counts);
+			changedAt = counts.pulled > before ? now : changedAt;
+			ledger.pullDone();
+			again |= all && held.isEmpty() && ledger.pulledAll();
+		}
 
 		// facts and choices first: an acct record registers the account, which the lease needs. The derived lines of accounts
 		// that write already go along, on condition that nobody else wrote since this PC last pulled
