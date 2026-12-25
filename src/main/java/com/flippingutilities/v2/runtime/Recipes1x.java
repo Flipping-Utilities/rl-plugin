@@ -1,5 +1,6 @@
 package com.flippingutilities.v2.runtime;
 
+import com.flippingutilities.v2.ledger.Edits;
 import com.flippingutilities.v2.model.DecisionOp;
 import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.DecisionType;
@@ -22,8 +23,6 @@ import java.util.function.Function;
 /** A recipe flip as 1.x had it, said as a choice made in 2.0: what was sold, and which purchases it was made from. */
 final class Recipes1x
 {
-	private static final String AGAIN = "again-";
-
 	private Recipes1x()
 	{
 	}
@@ -31,13 +30,13 @@ final class Recipes1x
 	/** Of the choice that stands for units of a 1.x result: the same on every PC. */
 	static String id(String result, Leg units)
 	{
-		return AGAIN + UUID.nameUUIDFromBytes((result + "|" + units.getRef() + "|" + units.getFrom()).getBytes(StandardCharsets.UTF_8));
+		return Edits.AGAIN + UUID.nameUUIDFromBytes((result + "|" + units.getRef() + "|" + units.getFrom()).getBytes(StandardCharsets.UTF_8));
 	}
 
 	/** Whether it closes stock as the upgrade did, after the trade it was closed with was brought back. */
 	static boolean isClosing(LedgerRecord r)
 	{
-		return r instanceof DecisionRecord && ((DecisionRecord) r).getOp() == DecisionOp.WRITEOFF && ((DecisionRecord) r).getId().startsWith(AGAIN);
+		return r instanceof DecisionRecord && ((DecisionRecord) r).getOp() == DecisionOp.WRITEOFF && ((DecisionRecord) r).getId().startsWith(Edits.AGAIN);
 	}
 
 	/**
@@ -46,9 +45,10 @@ final class Recipes1x
 	 *
 	 * @param result the id of the 1.x result, without the suffix of a copy
 	 * @param fills by ref
+	 * @param free which units of a sale have no recipe choice of the player's yet
 	 * @return empty: that can't be said
 	 */
-	static List<DecisionRecord> choices(TransactionRecord x, String result, Function<String, FillRecord> fills, long now)
+	static List<DecisionRecord> choices(TransactionRecord x, String result, Function<String, FillRecord> fills, Function<Leg, List<Leg>> free, long now)
 	{
 		long parts = 0, units = 0;
 		// (several legs of one purchase are one lot: a choice names a purchase once)
@@ -87,12 +87,21 @@ final class Recipes1x
 		int item = Collections.max(brought.entrySet(), java.util.Comparator.comparingLong((Map.Entry<Integer, long[]> e) -> e.getValue()[1])
 			.thenComparing(e -> -e.getKey())).getKey();
 		long all = brought.get(item)[0];
-		List<DecisionRecord> out = new ArrayList<>();
+		// the units of its sales, and which of the whole they are
+		Map<Leg, Long> which = new LinkedHashMap<>();
 		long at = 0;
 		for (Leg l : sold.get(item))
 		{
-			long from = at, to = at + l.qty();
-			at = to;
+			for (Leg part : free.apply(l))
+			{
+				which.put(part, at + part.getFrom() - l.getFrom());
+			}
+			at += l.qty();
+		}
+		List<DecisionRecord> out = new ArrayList<>();
+		for (Leg l : which.keySet())
+		{
+			long from = which.get(l), to = from + l.qty();
 			String id = id(result, l);
 			RecipeNode.RecipeNodeBuilder root = RecipeNode.builder().itemId(item).qty(l.qty()).otherCost(Shares.share(other, from, to, all));
 			int made = 0;
