@@ -9,6 +9,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
@@ -398,6 +399,56 @@ public class ImportedFileTest extends ClaimFixture
 			assertIts(half ? "written" : "let go", w);
 			again();
 		}
+	}
+
+	/** Another program holds it when the client starts, and still when the player logs in. */
+	@Test
+	public void theFileIsHeldAtTheStart() throws Exception
+	{
+		old = seed(9041, 12, A);
+		Client w = client();
+		awaitUpgraded(w, old);
+		all = filled(w.rt, A);
+		close(w);
+		all.put(trade(true, 4), 4L);
+		Path f = root.resolve(FILE);
+		try (FileChannel held = FileChannel.open(f, StandardOpenOption.READ, StandardOpenOption.WRITE))
+		{
+			held.lock();
+			w = client();
+			awaitUpgraded(w, old);
+			looksAgain(w);
+			w.rt.onLogin(A, NEW, now.addAndGet(60_000));
+			settle();
+		}
+		assertIts("let go", w);
+	}
+
+	/** The file 2.0 took in before is damaged now: it is read again when it changes, not every minute and at every login. */
+	@Test
+	public void aDamagedFileIsReadOnce() throws Exception
+	{
+		Client w = imported();
+		Map<String, Long> before = new HashMap<>(all);
+		oneMore(5);
+		Path f = root.resolve(FILE);
+		byte[] saved = Files.readAllBytes(f), damaged = saved.clone();
+		Arrays.fill(damaged, saved.length / 2, saved.length, (byte) ' ');
+		java.nio.file.attribute.FileTime then = Files.getLastModifiedTime(f);
+		Files.write(f, damaged);
+		Files.setLastModifiedTime(f, then);
+		v1MayChange(f);
+		looksAgain(w);
+		assertEquals(before, filled(w.rt, A));
+		// whole again, but it doesn't show: whoever reads it now, reads it every time
+		Files.write(f, saved);
+		Files.setLastModifiedTime(f, then);
+		looksAgain(w);
+		login(w, A, NEW);
+		assertEquals("read again", before, filled(w.rt, A));
+		Files.setLastModifiedTime(f, java.nio.file.attribute.FileTime.fromMillis(then.toMillis() + 5_000));
+		v1MayChange(f);
+		assertIts("changed", w);
 	}
 
 	/** Another program holds the file for a moment, just when the login would read it. */
