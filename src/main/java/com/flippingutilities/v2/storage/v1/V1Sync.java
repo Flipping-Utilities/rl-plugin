@@ -154,6 +154,8 @@ public final class V1Sync
 	public static final String CONFIRMED_AT = "confirmedAt";
 	/** {@code migration} key: 2.0 noted the confirmation itself, there was nothing to ask (a new account, a merged history). */
 	public static final String CONFIRMED_BY_2 = "confirmedBy2";
+	/** In the claim of an account with a file of its own: a copy of the claimed one stands in ({@link V1Archive#standFor}). */
+	public static final String CLAIMED_COPY = "copy";
 	/** {@code v1} key: when a 1.x client saved a shorter copy over the file that was put back. */
 	public static final String SHRANK_AT = "shrankAt";
 
@@ -804,6 +806,11 @@ public final class V1Sync
 				}
 			}
 			return null;
+		}
+		JsonObject claim = store.state().claim();
+		if (claim != null && claim.has(CLAIMED_COPY))
+		{
+			return null; // the conversion read another file, which can have the same stamp: 1.x loaded both in one millisecond
 		}
 		// not written by 2.0 yet: the linked file is the one the conversion read
 		return v1.has(STAMP0) && v1.get(STAMP0).getAsLong() == stamp ? cursor() : null;
