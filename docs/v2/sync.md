@@ -198,8 +198,10 @@ second PC would have recorded, had it had the first one's lines:
 
 - **Which ones.** `SameOrder.recordedTwice`: nothing the GE keeps of an order differs, no other order was seen in the slot between
   them, the first one wasn't over yet when the second PC saw it, and what that PC found there holds at least the units and gp the first
-  one had by then. One that went on after the other's certain end is another order. An order from a 1.x file or without a listed price is
-  never matched.
+  one had by then. One that went on after the other's certain end is another order.
+  An end that was only guessed, because a login found the slot changed, counts 90 seconds later (`SameOrder.overAt`): the login that
+  recorded the second one may have ended the first itself, when the other PC's lines arrived between the offers and the look at the
+  GE. An order from a 1.x file or without a listed price is never matched.
 - **The first record stays.** It gets the units the second one has beyond it as fills of its own, with the times and the arrival the
   second PC gave them, and the end one of them saw.
 - **The second one is a copy**: deleted, with `sa` naming the first. It isn't among the "Deleted trades", nor in the buy limits, nor in
