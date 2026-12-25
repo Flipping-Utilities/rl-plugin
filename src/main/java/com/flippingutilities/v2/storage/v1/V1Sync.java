@@ -212,6 +212,8 @@ public final class V1Sync
 	 */
 	public static final String IMPORTED = "imported";
 	static final int MAX_IMPORTED = 2_000;
+	/** Of a file that was imported ({@link AccountState#IMPORTS}): {@link V1Marks}. */
+	private static final String MARKS = "marks";
 	/** {@code {"<trade id>": <time>}}: the offers the file held unfinished at its last import, and as of when. */
 	static final String OPEN_THERE = "openThere";
 	/** When 1.x last saw an offer change, in any of its files that was imported. */
@@ -598,9 +600,17 @@ public final class V1Sync
 		reimport(file, null, true, null);
 	}
 
-	/** The file has an order of this account: a finished one, or one that can be an open one further along. */
+	/**
+	 * The file of a name one was imported under is that one, saved again since: it has an order that one had, or a trade of this account.
+	 * A finished one, or one that was open and can have gone on.
+	 */
 	public boolean hasSomeOf(V1Source file) throws IOException
 	{
+		JsonObject was = store.state().tookIn().get(file.getName());
+		if (was != null && was.has(MARKS) && V1Marks.in(was.getAsJsonObject(MARKS), file))
+		{
+			return true;
+		}
 		V1BackupFile.Content in = new V1BackupFile.Content(file.withOrderIds(orderIds()));
 		List<LedgerRecord> trades = new ArrayList<>();
 		boolean[] any = {false};
@@ -1482,6 +1492,7 @@ public final class V1Sync
 			}
 		}
 		store.state().v1().addProperty(LAST_LOOK, Math.max(lastLook(), Arrays.stream(slotNewest).max().getAsLong()));
+		JsonObject marks = linked ? null : V1Marks.of(offers.values()); // (as the file has them: a start can be taken from one below)
 		Map<YearMonth, Long> base = linked ? baseFor(stamp[0]) : null;
 		Set<String> gone = new HashSet<>();
 		V1Archive.Fuller fuller = !linked || archived() ? null : V1Archive.fuller(gameRoot, store.accountHash(), file, id ->
@@ -1820,6 +1831,7 @@ public final class V1Sync
 			one.addProperty("mtime", mtime);
 			one.addProperty("sha256", V1Converter.sha256(file));
 			one.addProperty("at", store.options().now());
+			one.add(MARKS, marks);
 			imports.add(file.getFileName(), one);
 		}
 		store.saveState();

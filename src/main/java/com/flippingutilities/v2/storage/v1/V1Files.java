@@ -54,7 +54,7 @@ public final class V1Files
 		String accountId;
 		/** Account that has this file: its account.json links it, or it took it in and has all that is in it. Null: none. */
 		String linkedTo;
-		/** Account that took in a file of this name which was saved again since, or null. */
+		/** Account that took in a file of this name which was saved again since, and doesn't say that it is another's. Or null. */
 		String takenBy;
 
 		public boolean isClaimed()
@@ -90,6 +90,7 @@ public final class V1Files
 					continue;
 				}
 				String link = links.get(name);
+				String accountId = accountIdOf(f);
 				String taker = null;
 				if (link == null)
 				{
@@ -98,13 +99,16 @@ public final class V1Files
 					{
 						long at = e.getValue().has("at") ? e.getValue().get("at").getAsLong() : 0;
 						link = isAsTaken(f, e.getValue()) ? e.getKey() : link;
-						taker = at > last ? e.getKey() : taker;
-						last = Math.max(last, at);
+						if (at > last && (accountId == null || accountId.equals(e.getKey())))
+						{
+							taker = e.getKey();
+							last = at;
+						}
 					}
 					taker = link != null ? null : taker;
 				}
 				out.add(new Candidate(name, name.substring(0, name.length() - ".json".length()), f.size(),
-					f.getLastModifiedTime().toMillis(), accountIdOf(f), link, taker));
+					f.getLastModifiedTime().toMillis(), accountId, link, taker));
 			}
 		}
 		out.sort((a, b) -> a.getFile().compareToIgnoreCase(b.getFile()));

@@ -3189,7 +3189,7 @@ public final class V2Runtime implements AutoCloseable
 			boolean claimed = claim != null && c.getFile().equals(claim.get("file").getAsString());
 			if (claimed ? V1Archive.has(profile.gameRoot(), a.hash, a.v1.fileName())
 				&& !V1BackupFile.share(V1Archive.source(profile.gameRoot(), a.hash, a.v1.fileName()), V1Source.file(profile, c.getFile()))
-				: !a.store.state().tookIn().get(c.getFile()).has(AccountState.AGAIN) && !a.v1.hasSomeOf(V1Source.file(profile, c.getFile())))
+				: !a.v1.hasSomeOf(V1Source.file(profile, c.getFile())))
 			{
 				somebodyElses.add(key);
 				return false;

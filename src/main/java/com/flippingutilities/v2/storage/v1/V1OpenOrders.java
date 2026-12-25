@@ -39,21 +39,27 @@ public final class V1OpenOrders
 				for (V1Offer o : offers)
 				{
 					ids.add(V1Mapping.tradeId(o, itemId));
-					if (o.slot < 0 || o.slot > 7 || o.time == null || V1Converter.problem(o) != null)
-					{
-						continue;
-					}
 					o.itemId = itemId;
-					V1Offer l = last.get(o.slot);
-					if (l == null || o.time > l.time || o.time.equals(l.time) && o.filled > l.filled)
-					{
-						last.put(o.slot, o);
-					}
+					keepLast(last, o);
 				}
 			});
 		}
 		last.values().removeIf(o -> !o.isActive());
 		return last;
+	}
+
+	/** The last offer of each slot. */
+	static void keepLast(Map<Integer, V1Offer> last, V1Offer o)
+	{
+		if (o.slot < 0 || o.slot > 7 || o.time == null || V1Converter.problem(o) != null)
+		{
+			return;
+		}
+		V1Offer l = last.get(o.slot);
+		if (l == null || o.time > l.time || o.time.equals(l.time) && o.filled > l.filled)
+		{
+			last.put(o.slot, o);
+		}
 	}
 
 	/**
@@ -137,7 +143,7 @@ public final class V1OpenOrders
 	}
 
 	/** When the order started, as far as 1.x noted it: the same in each of its snapshots, though 1.x gives each an id of its own. */
-	private static Long startOf(V1Offer o)
+	static Long startOf(V1Offer o)
 	{
 		return o.tradeStartedAt != null ? o.tradeStartedAt : o.firstSeenAt;
 	}
@@ -150,7 +156,12 @@ public final class V1OpenOrders
 	 */
 	static boolean share(V1Source open, V1Source file) throws IOException
 	{
-		Map<Integer, V1Offer> last = of(open, new HashSet<>());
+		return share(of(open, new HashSet<>()), file);
+	}
+
+	/** @param last the open orders, by slot */
+	static boolean share(Map<Integer, V1Offer> last, V1Source file) throws IOException
+	{
 		boolean[] any = {false};
 		Set<Integer> alike = new HashSet<>();
 		if (!last.isEmpty())
