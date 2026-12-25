@@ -513,7 +513,9 @@ with 404, `ACCOUNT_NOT_REGISTERED` and `removed: true`. Its history here stays, 
   account back, with only what is played from then on. The answer holds for a minute.
 - After a `resync` (the site lost data) it goes up again. `resendAll` clears `registered` in every folder that is open and writable,
   before the cursor is saved, so a session that ends in between is told `resync` again. An account that wasn't open then is put back when
-  the site doesn't know it, in the same session only. If it opens in a later one, it is shown as `VANISHED`.
+  the site doesn't know it, in the same session only. If it opens in a later one, it is shown as `VANISHED`. An account this PC never
+  played, all of whose lines were pulled, isn't put back: that is for a PC that played it, or for "Send again". It came up empty
+  otherwise, also when it had been deleted on purpose (`foldersOfAccountsRemovedFromTheSiteStayHere`).
 - **After a restored backup of the site** a PC can also miss the `resync`, when another PC came first and sent more than it knew of. Its
   accounts that the backup didn't have are shown as `VANISHED` too. In both cases "Send again" is the way out.
 - **"Send again" on one of two PCs** sends what that PC recorded. What the other one recorded stays away from the site, and nothing says

@@ -1359,7 +1359,7 @@ public final class LedgerSync implements SyncLedger
 	{
 		if (siteLostData)
 		{
-			resend(hash, a); // it wasn't open when the others were put back
+			resend(hash, a, isPlayed(a.store.state())); // it wasn't open when the others were put back
 			return;
 		}
 		if (vanished.add(hash))
@@ -2174,6 +2174,8 @@ public final class LedgerSync implements SyncLedger
 		{
 			inflight.clear();
 		}
+		Set<String> own = new HashSet<>(runtime.read(runtime::upgradedAccounts).join());
+		own.removeIf(hash -> !playedHere(hash));
 		runtime.read(() ->
 		{
 			for (String hash : runtime.upgradedAccounts())
@@ -2181,7 +2183,7 @@ public final class LedgerSync implements SyncLedger
 				AccountRuntime a = writable(hash);
 				if (a != null)
 				{
-					resend(hash, a);
+					resend(hash, a, own.contains(hash));
 				}
 			}
 			return null;
@@ -2238,14 +2240,19 @@ public final class LedgerSync implements SyncLedger
 			if (a != null)
 			{
 				log.info("sync v2: everything of {} goes up again", account);
-				resend(account, a);
+				resend(account, a, true);
 			}
 			return null;
 		}).join();
 	}
 
-	/** Ledger thread; nothing of the account is on its way. */
-	private void resend(String hash, AccountRuntime a) throws IOException
+	/**
+	 * Ledger thread; nothing of the account is on its way.
+	 *
+	 * @param ask with its acct record, whoever wrote that: the site gets the account back. One that was only pulled is another PC's to
+	 *            send, or was deleted on purpose, unless the player asks for it
+	 */
+	private void resend(String hash, AccountRuntime a, boolean ask) throws IOException
 	{
 		Acct s = acct(hash, a);
 		JsonObject section = a.store.state().section(SECTION);
@@ -2276,7 +2283,10 @@ public final class LedgerSync implements SyncLedger
 		section.remove(LEASED);
 		section.remove(REMOVED);
 		section.remove(VANISHED);
-		section.addProperty(SEND_AGAIN, true); // until the site takes the acct record
+		if (ask)
+		{
+			section.addProperty(SEND_AGAIN, true); // until the site takes the acct record
+		}
 		removed.remove(hash);
 		vanished.remove(hash);
 		foreign.remove(hash);
