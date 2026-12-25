@@ -898,6 +898,11 @@ public class SyncPaceTest
 		}
 
 		@Override
+		public void resend(String account)
+		{
+		}
+
+		@Override
 		public void resendAll()
 		{
 			resends++;
