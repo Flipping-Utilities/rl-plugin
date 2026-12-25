@@ -93,7 +93,7 @@ public class UnclaimStepsTest extends ClaimFixture
 	private void looks(List<String> found, String when, Client w, boolean claimed) throws Exception
 	{
 		check(found, when, differs(claimed ? all : own, filled(w.rt, A)));
-		check(found, when, (w.rt.claimedFile(A).join() != null) == claimed ? null : "claimed: " + !claimed);
+		check(found, when, (w.rt.takenOver(A).join() != null) == claimed ? null : "claimed: " + !claimed);
 		if (claimed)
 		{
 			check(found, when, offered(w).isEmpty() ? null : "offered though it is taken");
@@ -247,7 +247,7 @@ public class UnclaimStepsTest extends ClaimFixture
 				Client next = client();
 				next.rt.read(() -> null).join();
 				settle();
-				boolean claimed = next.rt.claimedFile(A).join() != null;
+				boolean claimed = next.rt.takenOver(A).join() != null;
 				assertTrue(how + ": once it is done it stays done", !claimed || !any);
 				any |= !claimed;
 				List<String> found = new ArrayList<>();

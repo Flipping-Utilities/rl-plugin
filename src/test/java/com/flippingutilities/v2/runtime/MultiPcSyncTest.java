@@ -3692,7 +3692,7 @@ public class MultiPcSyncTest
 	/** It is this account's on that PC, and offered to nobody. */
 	private void staysClaimed(String when, Pc p) throws Exception
 	{
-		assertEquals(when, oldFile, p.rt.claimedFile(wrong).join());
+		assertEquals(when, oldFile, p.rt.takenOver(wrong).join().getFile());
 		assertTrue(when, p.rt.claimable().isEmpty());
 		assertEquals(when, plus(wrongHad, true), counted(p.rt, wrong));
 		keepsAllForLater(when, p);
@@ -3876,7 +3876,7 @@ public class MultiPcSyncTest
 				settle();
 				site.advance(LEASE_OVER_MS);
 				settle();
-				boolean claimed = a.rt.claimedFile(wrong).join() != null;
+				boolean claimed = a.rt.takenOver(wrong).join() != null;
 				fromFile = new TreeMap<>();
 				if (claimed)
 				{
@@ -4194,7 +4194,7 @@ public class MultiPcSyncTest
 	/** The account gave it back on that PC: it is offered again, as it was. */
 	private void isGivenBack(String when, Pc p) throws Exception
 	{
-		assertEquals(when, null, p.rt.claimedFile(wrong).join());
+		assertEquals(when, null, p.rt.takenOver(wrong).join());
 		awaitTrue(when + ": offered", () -> p.rt.claimable().stream().anyMatch(c -> c.getFile().equals(oldFile)));
 		assertEquals(when, Collections.singleton(wrong), p.rt.claimable().get(0).getNotOf());
 		assertTrue(when, Arrays.equals(oldBytes, Files.readAllBytes(p.root.resolve(oldFile))));
@@ -4618,7 +4618,7 @@ public class MultiPcSyncTest
 				}
 				a.rt.tickNow().join();
 				later();
-				boolean claimed = a.rt.claimedFile(wrong).join() != null;
+				boolean claimed = a.rt.takenOver(wrong).join() != null;
 				hasTheFile(what, claimed ? wrong : null);
 				playsBoth(a);
 				a.stop();

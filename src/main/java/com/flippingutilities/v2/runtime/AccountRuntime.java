@@ -129,7 +129,17 @@ final class AccountRuntime
 		this.inbox = new Inbox(store);
 		this.v1 = new V1Sync(store, gameRoot, gson);
 		this.v1.setUnfilled(this::unfilledSlots);
+		this.v1.setPlacedAt(slot -> placedAt(session(), slot));
 		relinkName();
+	}
+
+	/** {@code session.json}: {@code {"<slot>": <time>}}, when an offer was last placed in front of a client. */
+	private static final String PLACED = "placed";
+
+	private static long placedAt(JsonObject session, int slot)
+	{
+		JsonElement at = session.has(PLACED) ? session.getAsJsonObject(PLACED).get(String.valueOf(slot)) : null;
+		return at == null ? 0 : at.getAsLong();
 	}
 
 	private List<TradeRecord> unfilledSlots()
@@ -672,6 +682,7 @@ final class AccountRuntime
 				// an order is journaled with its first fill. What it says already: the one before it in the slot is over. Told now,
 				// or an import of what 1.x does with this one meanwhile would take it for that one
 				coalescer.endOthers(offer.getTrade().getSlot(), null, slotTrades.get(), offer.getAtMax(), waited);
+				notePlaced(offer.getTrade().getSlot(), offer.getTrade().getCreatedAt());
 				return;
 			}
 			String seenAs = offer.getTrade().getId();
@@ -816,6 +827,19 @@ final class AccountRuntime
 				}
 			}
 			return aliases;
+		}
+
+		private void notePlaced(Integer slot, long at) throws IOException
+		{
+			if (slot != null && placedAt(session(), slot) < at)
+			{
+				writeSession(j ->
+				{
+					JsonObject placed = j.has(PLACED) ? j.getAsJsonObject(PLACED) : new JsonObject();
+					placed.addProperty(String.valueOf(slot), at);
+					j.add(PLACED, placed);
+				}, false);
+			}
 		}
 
 		/** Saved before the snapshot is recorded. */

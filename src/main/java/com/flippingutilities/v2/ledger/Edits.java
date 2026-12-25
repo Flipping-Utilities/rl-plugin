@@ -64,7 +64,7 @@ public final class Edits
 	 * The trade both lines say: what the later one says the offer did, and the marks set last. When one account gave it back and another
 	 * one has it now, it is the other's, whoever said so last. (A line without an account is of the journal it is in: it isn't another's.)
 	 */
-	static TradeRecord latest(TradeRecord earlier, TradeRecord later)
+	public static TradeRecord latest(TradeRecord earlier, TradeRecord later)
 	{
 		if (earlier.isGivenBack() != later.isGivenBack() && earlier.getAccount() != null && later.getAccount() != null
 			&& !earlier.getAccount().equals(later.getAccount()))

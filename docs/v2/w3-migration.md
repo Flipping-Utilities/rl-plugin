@@ -352,6 +352,12 @@ read). Files that belong to another account, `accountwide.json`, backups and "(e
 - **Orders another account of this profile has** are left out of it (`heldElsewhere`, saved as `claim.leftOut`): they would count twice
   here, and osrs.cloud keeps a trade under one account. `leftOutOfClaim(hash)` says how many. When it is every order of the file,
   nobody can claim it, and the message says who has them.
+- **On the screen.** The player adds a history in one place, for good: Backup and data > "1.x history of an old name"
+  (`Nav.openOldName(accountId)`). 2.0 never claims by itself. The first-start card of an account names the old name, also when the
+  player had pressed "Got it" before the claim: that was about another history. `takenOver(hash)` gives the file and the old name.
+  A file whose name another account here has now goes to that one at its login. The others can still add it, because one of them may
+  have had the name first and nothing in the file tells: it is last in their list and says whose name it is. For a damaged file the
+  question says which backup to rename first. While a history is added, the page and the Trade tab say so.
 - **What the way back needs** is kept from the first claim on, and goes along when the account is deleted: the claim in `account.json`
   (`claim`: `file`, `at`, `original`, `was`, `copy`, `own`, `recalculated`), the folder from before (`was`), the backup `before-claim`,
   and the file byte for byte as it was (`original`: `.1x/claimed-<hash>-<ms>.json.gz`). That copy gets its name right before the claim is

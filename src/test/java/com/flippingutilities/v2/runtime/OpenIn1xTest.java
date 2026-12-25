@@ -81,6 +81,14 @@ public class OpenIn1xTest extends RecordingFixture
 		}
 	}
 
+	private void looksAMinuteLater() throws Exception
+	{
+		now.addAndGet(120_000);
+		c.rt.tickNow().join();
+		c.rt.checkV1Soon();
+		settle();
+	}
+
 	private Order placed(V1ClientSim x, int slot, int item)
 	{
 		Order o = new Order(item, true, TOTAL, PRICE);
@@ -149,8 +157,9 @@ public class OpenIn1xTest extends RecordingFixture
 	@Test
 	public void theSameUnderANewName() throws Exception
 	{
-		for (boolean known : new boolean[]{false, true})
+		for (int how = 0; how < 4; how++)
 		{
+			boolean known = how % 2 == 1, shownLater = how > 1;
 			begin(76);
 			login();
 			logout();
@@ -166,17 +175,52 @@ public class OpenIn1xTest extends RecordingFixture
 				logout();
 			}
 			visit(p -> placed(p, 0, ITEM));
+			if (shownLater)
+			{
+				looksAMinuteLater();
+				// the player looks at the old name in 1.x, which saves that file then
+				x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+				x.view(linked);
+				x.save();
+				looksAMinuteLater();
+			}
 			now.addAndGet(600_000);
 			ends(game.slots[0], TOTAL);
 			login();
 			assertTrue("both files stay", Files.exists(root.resolve(linked + ".json")) && Files.exists(root.resolve(name + ".json")));
-			assertStays("renamed, known " + known, TOTAL, 1);
+			assertStays("renamed, known " + known + ", the old name shown later " + shownLater, TOTAL, 1);
 			linked = null;
 			tearDownClients();
 			clients.clear();
 			c = null;
 			setUpClients();
 		}
+	}
+
+	/** An order of 2.0's goes on in the first file 1.x saves under the new name, and is over at a login that comes before 2.0 found the file. */
+	@Test
+	public void itGoesOnInAFileNobodyFoundYet() throws Exception
+	{
+		begin(77);
+		login();
+		Order o = game.place(0, ITEM, true, TOTAL, PRICE);
+		game.fill(0, 3);
+		rest();
+		logout();
+		linked = name;
+		name = "Renamed Since";
+		V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+		x.startEmpty(name);
+		x.changed(0, o, now.addAndGet(600_000), true);
+		o.filled = 6;
+		o.spent = 6L * PRICE;
+		x.changed(0, o, now.addAndGet(60_000), false);
+		x.logout();
+		now.addAndGet(600_000);
+		ends(o, TOTAL);
+		login();
+		assertStays("goes on", TOTAL, 1);
+		linked = null;
 	}
 
 	/** Months later 2.0 keeps the file compressed: 1.x starts another one. */

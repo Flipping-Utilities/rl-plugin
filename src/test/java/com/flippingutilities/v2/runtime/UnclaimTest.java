@@ -123,7 +123,7 @@ public class UnclaimTest extends ClaimFixture
 				{
 					assertEquals(what, figures, figures(w, A));
 				}
-				assertNull(what, w.rt.claimedFile(A).join());
+				assertNull(what, w.rt.takenOver(A).join());
 				assertArrayEquals(what, was, Files.readAllBytes(root.resolve(old + ".json")));
 				assertOffered(what, w);
 				assertEquals(what, Collections.singleton(A), w.rt.claimable().get(0).getNotOf());

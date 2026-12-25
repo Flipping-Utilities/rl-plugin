@@ -657,6 +657,34 @@ public class FillCoalescerTest
 		}
 	}
 
+	/** A sight that waited has the end of an order. An order that ran on after that, or has more units, is the next one like it. */
+	@Test
+	public void anEndThatWaitedIsNotOfAnOrderThatWentOn() throws Exception
+	{
+		Object[][] cases = {
+			// recorded at T0 + 1 min: units, state; the end from before that: units; the same order?
+			{3L, TradeState.CANCELLED, 3L, true},
+			{3L, TradeState.ACTIVE, 3L, false},
+			{5L, TradeState.CANCELLED, 3L, false},
+			{5L, TradeState.ACTIVE, 3L, false},
+			{10L, TradeState.COMPLETE, 3L, false},
+		};
+		for (Object[] x : cases)
+		{
+			try (AccountStore s = open(tempRoot("fc-ended")))
+			{
+				FillCoalescer c = new FillCoalescer(s);
+				long units = (long) x[0], ended = (long) x[2];
+				c.observe(snap("a", 1, units, units * 100, (TradeState) x[1], T0 + MIN), T0, T0 + MIN, Quality.OFFLINE);
+				c.flushAll();
+				OfferSeen seen = new OfferSeen(snap("b", 1, ended, ended * 100, TradeState.CANCELLED, T0 + SEC), T0, T0 + SEC, Quality.LIVE,
+					OfferSeen.Start.RUNNING);
+				TradeRecord of = c.recordedSince(seen, new ArrayList<>(trades(s).values()));
+				assertEquals(Arrays.toString(x), (boolean) x[3] ? "a" : null, of == null ? null : of.getId());
+			}
+		}
+	}
+
 	@Test
 	public void fillsNeverGoBackwards() throws Exception
 	{
