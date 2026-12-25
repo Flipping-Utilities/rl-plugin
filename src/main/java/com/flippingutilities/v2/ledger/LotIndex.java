@@ -24,12 +24,17 @@ final class LotIndex
 		}
 		state.srcs.remove(s.ref);
 		s.book.srcs.remove(s);
+		if (state.undo != null)
+		{
+			state.undo.removed(s);
+		}
 	}
 
 	void index(Seg g)
 	{
 		if (!g.indexed && g.free() && g.src.inflow && g.src.usable && g.pool != null && state.srcs.get(g.src.ref) == g.src)
 		{
+			state.touch(g.src);
 			g.src.book.open.get(g.pool).add(g);
 			g.indexed = true;
 		}
@@ -39,6 +44,7 @@ final class LotIndex
 	{
 		if (g.indexed)
 		{
+			state.touch(g.src);
 			g.src.book.open.get(g.pool).remove(g);
 			g.indexed = false;
 		}
@@ -50,6 +56,7 @@ final class LotIndex
 	 */
 	List<Seg> cut(Src s, long a, long b)
 	{
+		state.touch(s);
 		for (Seg g : s.segs)
 		{
 			if (g.to > a && g.from < b)
@@ -89,6 +96,7 @@ final class LotIndex
 			Seg b = segs.get(i);
 			if (a.to == b.from && a.sameState(b))
 			{
+				state.touch(s);
 				unindex(a);
 				unindex(b);
 				a.to = b.to;

@@ -1,5 +1,6 @@
 package com.flippingutilities.v2.ledger;
 
+import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.Leg;
 import com.flippingutilities.v2.model.Pool;
 import com.flippingutilities.v2.model.Tax;
@@ -239,7 +240,7 @@ final class SnapshotPublisher
 			CopyOnReadMap.of(unresolved), Collections.unmodifiableList(state.hot.suggestions()),
 			Collections.unmodifiableList(recent), Collections.unmodifiableMap(activityView), state.answers(),
 			lastPrices(priceItems, lastByItem, lastFlipByItem), state.hotStart, Collections.unmodifiableMap(oldVersions),
-			selling());
+			selling(), notApplied());
 		state.snapshot = s;
 		for (Consumer<LedgerSnapshot> l : state.listeners)
 		{
@@ -275,6 +276,25 @@ final class SnapshotPublisher
 	 * {@link #openCache}: the items a command touched, everything after any other change.
 	 */
 	private Map<String, Map<Integer, LastPrices>> tradeCache;
+
+	private Map<DecisionRecord, Integer> notApplied()
+	{
+		if (state.notApplied.isEmpty())
+		{
+			return Collections.emptyMap();
+		}
+		Map<DecisionRecord, Integer> out = new java.util.LinkedHashMap<>();
+		state.notApplied.forEach((id, n) ->
+		{
+			EngineState.Held h = state.latestChoices.get(id);
+			if (h != null && h.line.getRecord() instanceof DecisionRecord && ((DecisionRecord) h.line.getRecord()).isActive())
+			{
+				DecisionRecord d = (DecisionRecord) h.line.getRecord();
+				out.put(d.getAccount() == null ? d.toBuilder().account(h.account).build() : d, n.item);
+			}
+		});
+		return Collections.unmodifiableMap(out);
+	}
 
 	/** The trade-level part of {@link LedgerSnapshot#getLastPrices}, plus each position's latest sale. */
 	private Map<String, Map<Integer, LastPrices>> lastPrices(Set<Integer> items,

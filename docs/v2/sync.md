@@ -146,6 +146,9 @@ changing those. Rules (`LatestEdits`, `LedgerSync.keepLatestEdits`, before the p
 
 - **The latest edit stands**, wherever it was made: the marks of a trade (excluded, deleted, pool, note) and the choices. A line of
   the site that is older than ours, or the same edit with something cut out, is followed by ours again, which also goes up.
+  Edit times count as they are, on the site too, also those of a PC whose clock is ahead: an edit is dated after the version it
+  replaces. Two PCs that change the same version apart from each other can both date theirs right after it. The site keeps the one it
+  gets first, and so does every PC: on the one that made the other, the site's line is written again behind it.
 - **1.x didn't say when it marked a trade.** Such a mark counts from the offer's own time: it wins over a value nobody ever set, and
   loses to any edit made since. Without a time the site kept its own "not excluded" (a tie), the pull brought that back, and the
   duplicates 1.x had saved twice were traded again.
@@ -168,10 +171,14 @@ changing those. Rules (`LatestEdits`, `LedgerSync.keepLatestEdits`, before the p
   one's was set back: else the result would go up without its lot, and the site refuses it.
 - **Made and voided before it went up.** Such a result isn't sent. Its void is, in case an answer was lost and the site has it. The site
   answers `UNKNOWN_TRANSACTION` when it never had the result, and the void is dropped: the plugin relies on that code.
-- **Which results stand.** Only the account's writer replaces results, and what it calculates follows from the trades, fills and choices
-  alone. PCs with the same `ENGINE_VERSION` agree after one recalculation, whoever writes next. Until then a sale that found its
-  purchases in two steps can be two results where that happened and one where the account was calculated in one go: one flip more or
-  fewer, with the same units and profit. A PC whose plugin has an older engine version can bring its own results back when it writes.
+- **Which results stand.** Only the account's writer replaces results, and what it calculates follows from the last versions of the
+  trades, fills and choices alone (records.md §7, "Replay"), whoever writes next. A PC whose plugin has an older engine version can
+  bring its own results back when it writes.
+- **A kill in between.** What is still to do about pulled lines is in the folder before they are (`look`): the marks to look over, and
+  the check after voids. The check after a refused result is in the same save as the refused line that dies (`LedgerSync.acknowledged`):
+  the folder has both or neither. The next round or start goes on with it. If the state can't be saved (a full disk), the plugin still
+  knows both, and the next save has them. If the lines calculated after that can't be written, the account is calculated whole in the
+  next round (`RemoteSettler.endSettle`).
 
 **Recipes with several products** (a set taken apart: `co`, records.md 6.3) need record format 2 on the site (`schema` of its hello). An
 older site cuts them out of the choice and refuses the result. Until the hello says 2, the choice, its result, the lots it makes and
@@ -222,6 +229,11 @@ of the account's site lease (`POST lease`) once its pull reached the lease's `ac
   writes. Derived lines made meanwhile are pushed if this PC gets the lease. If another device holds it, they are marked
   dead (`JournalLedgerStore.markDead`, kept in `account.json`; reads skip them) and their items recalculated:
   the writer's results arrive with the pull.
+- **A result left to the writer isn't forgotten.** That writer can give the lease back before it pulls the trades of this PC, and a PC
+  leaves what pulled trades need to whoever made them: the site then never got the result. So the PC that drops a result asks for the
+  lease (`LedgerSync.waitsForItsWriter`), as often as after any refused lease (15, 30, 60 s, then at each renewal), until the site's
+  results are what it calculates or it wrote them itself. It is saved, so it goes on after a restart. If that PC never comes back,
+  the next one that plays the account writes the result: it knows since its pull that one is missing (`SyncRoles.waitingItems`).
 
 ## One round
 
@@ -575,7 +587,7 @@ Checked against prices.osrs.cloud `origin/main` (2026-12-22): v2-only clients ne
   `aMoveTakenBackByThePcThatNeverPlayedMain`, `bothPcsUseTheSameUnits`, `aRecipeChangesAfterItsPieceWasMoved`, `linkedWithSyncOffThenOn`, `madeOfflineForAnAccountWrittenElsewhere`, and
   `randomPlayOfLinkedAccounts` (`-Dv2.linked.runs`, `-Dv2.linked.seed`).
   An account with a new folder: `restored*`, `deleted*`, `rebuiltWithSyncOn`, `choicesStayAfterARebuild`, `anOrderInPartsStaysAfterARebuild`,
-  `anOrder1xFilledFurtherCountsOnce`,
+  `anOrder1xFilledFurtherCountsOnce`, `onlyOnePcMakesTheHistoryAgain`,
   `aRecipeOf1xTakenApartStaysApart`, `deletedOnTwoPcsAndRebuilt`, `crashBetweenTheRestoreAndThePull`,
   `aSwapTriedAgainOrUndoneIsPulledAgain`,
   `aDeletedAccountStaysDeleted`, `aDeletedAccountFrom1xStaysDeleted`, `deletedWhileItsLinesArrive`,
@@ -609,8 +621,6 @@ Checked against prices.osrs.cloud `origin/main` (2026-12-22): v2-only clients ne
 - Device identity: a cloned VM or disk image with the same host name and user keeps the same device id.
 - A site restore (`resync`) doesn't push again lines this PC holds as pulled (`@s`): a result another PC wrote goes up
   again only when that PC writes the account again.
-- Ties in arrival time replay in the site's kind order on a puller (m3): not fixed, it needs a per-batch sequence on the
-  wire.
 - Profile groups (`GroupRecord`) aren't synced (`GROUPS_READY` is false).
 - Signing in as another site user on the same PC: the pull cursor and the pushed offsets aren't per site user. The new
   user's accounts are refused as `ACCOUNT_OWNED_BY_OTHER_USER` until the first user releases them on the site, and lines
