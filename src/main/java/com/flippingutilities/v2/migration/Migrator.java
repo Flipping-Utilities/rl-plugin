@@ -111,6 +111,8 @@ public final class Migrator
 	public static final String CAME_LATER = "cameLater";
 	/** {@code migration} key: ids of orders the upgrade read that the clock had dated after it ({@link MigrationBuild.Then#AHEAD}). */
 	public static final String AHEAD = "ahead";
+	/** {@code migration} key: true = to be calculated once more in {@link #MODE}, the site's, which this PC's upgrade wasn't in. */
+	public static final String SITE_WAY = "siteWay";
 	/** {@code migration} key: {@link MigrationStatus.Both}, {@code [1.x, 2.0]}. */
 	public static final String BOTH = "both";
 

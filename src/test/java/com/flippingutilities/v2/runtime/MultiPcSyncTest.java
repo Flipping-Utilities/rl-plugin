@@ -13,6 +13,7 @@ import com.flippingutilities.v2.ledger.StoredRecord;
 import com.flippingutilities.v2.migration.MigrationMode;
 import com.flippingutilities.v2.migration.MigrationPreview;
 import com.flippingutilities.v2.migration.MigrationStatus;
+import com.flippingutilities.v2.migration.Migrator;
 import com.flippingutilities.v2.sync.SyncV2Status;
 import com.flippingutilities.v2.model.RecipeNode;
 import com.flippingutilities.v2.model.AccountRecord;
@@ -6787,6 +6788,7 @@ public class MultiPcSyncTest
 				long profit = siteState().profit;
 				site.advance(3L * 24 * 3_600_000L);
 				upgradedAs(b, x, name, second);
+				inTheSitesWay(b, x);
 				check(msg + "synced");
 				assertEquals(msg + "results on the site", was.size(), siteState().liveJson.size());
 				assertEquals(msg + "profit on the site", profit, siteState().profit);
@@ -7279,6 +7281,103 @@ public class MultiPcSyncTest
 			}
 		}
 		folderSuffix = suffix;
+	}
+
+	/**
+	 * The site counts an account as 1.x did, and a second PC upgraded "The 2.0 way" from a file that has a sale of its own. That sale was
+	 * frozen on the site, and nobody had a result of it: this PC's upgrade makes none. It counts the same whatever way that PC picked, and
+	 * what the player did there stays.
+	 */
+	@Test
+	public void aSecondPcBringsItsOwnSales() throws Exception
+	{
+		String suffix = folderSuffix;
+		long day = 86_400_000L;
+		for (MigrationMode second : new MigrationMode[]{MigrationMode.HYBRID, MigrationMode.RECALC})
+		{
+			for (String when : new String[]{"at once", "after a failure and a start", "logged in", "only what the site has"})
+			{
+				String msg = second + ", " + when;
+				folderSuffix = String.valueOf(folderRun++);
+				String x = h(NEW_FOLDER);
+				String name = "Second" + folderSuffix;
+				boolean more = !when.startsWith("only");
+				Pc a = pc("A"), b = pc("B");
+				long t = site.now() - 5 * day;
+				String both = offerOf("b1", 4151, true, 10, 10, 1_000, t, 1) + "," + offerOf("s1", 4151, false, 4, 4, 2_000, t + day, 1);
+				file(a, name, x, "", 4151, both);
+				file(b, name, x, "", 4151, both + (more ? "," + offerOf("s2", 4151, false, 3, 3, 2_500, t + 2 * day, 2) : ""));
+				upgradedAs(a, x, name, MigrationMode.HYBRID);
+				rounds();
+				site.advance(day);
+				b.net.offline = true;
+				b.start();
+				b.awaitUpgraded(name);
+				if (b.rt.statusOf(x).getMode() != second)
+				{
+					assertTrue(b.rt.rebuild(x, second, null, null).join());
+				}
+				// what the player does there before it syncs: a flip, and a purchase that isn't counted
+				b.login(x, name);
+				b.flip(x, 561, 10, 119, 127);
+				b.flip(x, 562, 10, 100, 100);
+				if (!when.equals("logged in"))
+				{
+					b.logout(x);
+				}
+				TradeRecord hidden = b.trades(x).stream().filter(o -> o.getItemId() == 562 && !o.isBuy()).findFirst().get();
+				b.rt.engine().append(x, Collections.singletonList(hidden.toBuilder().excluded(true).modifiedAt(site.now()).build())).join();
+				boolean again = second == MigrationMode.RECALC && more;
+				boolean fails = when.startsWith("after") && again;
+				java.util.concurrent.atomic.AtomicInteger rebuilds = new java.util.concurrent.atomic.AtomicInteger();
+				b.rt.beforeRebuildDoneForTest = hash ->
+				{
+					rebuilds.incrementAndGet();
+					if (fails)
+					{
+						throw new IllegalStateException("for the test");
+					}
+				};
+				b.net.offline = false;
+				settle();
+				if (again)
+				{
+					awaitTrue(msg, () -> rebuilds.get() == 1);
+				}
+				if (fails)
+				{
+					rounds();
+					b.stop();
+					b.restart();
+				}
+				rounds();
+				inTheSitesWay(b, x);
+				rounds();
+				rounds();
+				long all = 4 * (2_000 - 40 - 1_000) + (more ? 3 * (2_500 - 50 - 1_000) : 0) + 10 * (127 - 2 - 119);
+				for (Pc p : Arrays.asList(a, b))
+				{
+					assertEquals(msg + p, all, totalOf(p, x));
+					assertEquals(msg + p, 10, held(p, x)); // (what 1.x had left is asked for in "Old stock")
+					assertEquals(msg + p, MigrationMode.HYBRID, p.rt.statusOf(x).getMode());
+					assertTrue(msg + p, p.trade(x, hidden.getId()).isExcluded());
+				}
+				check(msg);
+				assertEquals(msg, all, siteState().profit);
+				assertTrue(msg + ", once: " + rebuilds, rebuilds.get() <= (again ? 1 : 0));
+				sameOnANewPc(msg + ", a new PC", a, x);
+				startOver();
+			}
+		}
+		folderSuffix = suffix;
+	}
+
+	/** Waits until an upgrade "The 2.0 way" is calculated the site's way, if it has to be. */
+	private void inTheSitesWay(Pc p, String x) throws Exception
+	{
+		awaitTrue("in the site's way", () -> p.rt.read(() -> p.rt.accountRuntime(x) != null
+			&& !p.rt.accountRuntime(x).store.state().section("migration").has(Migrator.SITE_WAY)).join());
+		settle();
 	}
 
 	/**

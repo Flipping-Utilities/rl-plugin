@@ -573,8 +573,12 @@ When 2.0 reads such a file again it knows the offers by what they hold (`V1Mappi
 So nothing is lost and nothing counts twice. The cost is that a moved result's cost basis is 1.x's FIFO guess, as for
 any 1.x result.
 
-Known limit: a second PC that upgraded "The 2.0 way" has no 1.x results. A sale that only its 1.x file has, from before the site's
-cutover, then counts nowhere when the site keeps 1.x's figures: it is frozen, and nobody made a result of it.
+**A second PC that upgraded "The 2.0 way" has no 1.x results.** When the site keeps 1.x's figures, a sale from before its cutover that only
+this PC's file has would count nowhere: it is frozen, and nobody made a result of it. So when the reconcile finds a sale of its own that the
+site has no result of, it marks the account (`migration.siteWay`), and `V2Runtime.countTheSitesWay` calculates it once more, now as the site
+does (`aSecondPcBringsItsOwnSales`). That is a rebuild like any other: what 2.0 recorded and what the player chose is carried over. The mark
+goes with the old folder, and the new one is reconciled like any second PC that kept 1.x's figures. A rebuild that fails is tried again at
+the next start.
 
 The reconcile only knows what the site has at that pull. When the other PC's first upload was cut short (RuneLite
 closed, offline) and resumes after this one reconciled, its pushes are answered by the refusal rules above: a 1.x result

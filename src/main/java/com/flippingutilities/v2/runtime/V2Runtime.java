@@ -245,6 +245,8 @@ public final class V2Runtime implements AutoCloseable
 	 * offers wait in {@link #pre}.
 	 */
 	private final java.util.Set<String> converting = ConcurrentHashMap.newKeySet();
+	/** The accounts {@link #countTheSitesWay} asked for in this session. Ledger thread. */
+	private final java.util.Set<String> siteWayAsked = new HashSet<>();
 	/** Accounts whose folder a rebuild that runs has set aside, until one is opened again ({@link #heldAside}: one that couldn't). */
 	private final java.util.Set<String> away = ConcurrentHashMap.newKeySet();
 	/** Files without an account id, waiting for a login: display name (lower case) → file. */
@@ -7536,6 +7538,30 @@ public final class V2Runtime implements AutoCloseable
 	{
 		JsonObject m = a.store.state().section("migration");
 		return m.has(Migrator.MODE) ? MigrationMode.fromWire(m.get(Migrator.MODE).getAsString()) : MigrationMode.RECALC;
+	}
+
+	/** Calculates the accounts with {@link Migrator#SITE_WAY} again. One that can't be now is tried at the next start. Any thread. */
+	void countTheSitesWay()
+	{
+		engine.submit(() ->
+		{
+			for (AccountRuntime a : new ArrayList<>(accounts.values()))
+			{
+				if (a.store.state().section("migration").has(Migrator.SITE_WAY) && !converting.contains(a.hash) && a.store.holdsLease()
+					&& !a.store.isReadOnly() && siteWayAsked.add(a.hash))
+				{
+					log.info("account {}: osrs.cloud counts it as 1.x did, so its 1.x file is read once more that way", a.hash);
+					rebuild(a.hash, null, null, null, false).whenComplete((v, e) ->
+					{
+						if (e != null)
+						{
+							log.warn("account {} couldn't be calculated the way osrs.cloud has it", a.hash, e);
+						}
+					});
+				}
+			}
+			return null;
+		});
 	}
 
 	/** Sync: the account's past counts the way the site has it, not the way its upgrade here chose. Ledger thread. */
