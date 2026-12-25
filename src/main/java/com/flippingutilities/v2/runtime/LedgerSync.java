@@ -151,7 +151,10 @@ public final class LedgerSync implements SyncLedger
 	static final long REGISTER_AGAIN_MS = 24 * 3_600_000L;
 	/** How long the site's word holds that it has an account ({@link #isThere}). */
 	private static final long THERE_MS = 60_000;
-	/** In {@link Acct#retry}: the line waits for the account it is about, which isn't this journal's ({@link #waitsForItsAccount}). */
+	/**
+	 * In {@link Acct#retry}: the line waits for the account it is about, which isn't this journal's ({@link #waitsForItsAccount}). Without
+	 * an end when that account is on this PC.
+	 */
 	private static final int WAITS = 2;
 	/** Longest stretch of ledger-thread work per call: a live trade waits at most about this long. */
 	static final long SLICE_NS = 40_000_000L;
@@ -796,7 +799,7 @@ public final class LedgerSync implements SyncLedger
 	{
 		for (long[] r : s.retry.values())
 		{
-			if (r[2] == 1)
+			if (r[2] == 1 || r[2] == WAITS && r[0] < Long.MAX_VALUE)
 			{
 				return true;
 			}
@@ -1475,6 +1478,15 @@ public final class LedgerSync implements SyncLedger
 				log.warn("sync v2: account {} belongs to another osrs.cloud user; it isn't synced here", about(g));
 			}
 			s.retry.put(p, new long[]{now + RETRY_MAX_MS, 1, 0});
+			s.dirty = true;
+			return;
+		}
+		if (!about(g).equals(hash) && runtime.accountRuntime(about(g)) == null
+			&& ("ACCOUNT_REMOVED".equals(code) || "ACCOUNT_NOT_REGISTERED".equals(code)))
+		{
+			// that account isn't on this PC, so nothing here hears when the site has it again: tried as seldom as a removed account's own
+			// record, and at every start
+			s.retry.put(p, new long[]{now + REGISTER_AGAIN_MS, 0, WAITS});
 			s.dirty = true;
 			return;
 		}

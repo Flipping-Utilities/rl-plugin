@@ -832,6 +832,73 @@ public class MultiPcSyncTest
 		}
 	}
 
+	/**
+	 * Units moved to Alt, which is then removed on the site and deleted on this PC: nothing here hears when the site takes Alt again. Main's
+	 * line about it is tried once a day and at a start, and goes up once the site has Alt.
+	 */
+	@Test
+	public void theOtherAccountIsRemovedAndNotOnThisPc() throws Exception
+	{
+		linkedPcs(3_600, true);
+		one.login(main, "Name " + main);
+		one.offer(main, WHIP, true, 5, 900);
+		String buy = one.lastTrade;
+		site.advance(10_000);
+		long before = site.now() - 1;
+		one.logout(main);
+		one.login(alt, "Name " + alt);
+		one.offer(alt, WHIP, false, 2, 1_000);
+		one.logout(alt);
+		rounds(4, 20_000);
+		other.stop();
+		one.stop();
+		one.signedIn = false;
+		one.restart();
+		awaitTrue("opened", () -> one.rt.upgraded(main) && one.rt.upgraded(alt));
+		one.rt.engine().apply(main, moved(main, "f:" + buy + ":0", 2, alt, before), WHIP).join();
+		one.rt.deleteAccount(alt, false).join();
+		one.stop();
+		one.net.removed.add(alt);
+		other.net.removed.add(alt);
+		one.signedIn = true;
+		for (int start = 0; start < 2; start++)
+		{
+			one.restart();
+			one.login(main, "Name " + main);
+			int pushes = one.net.routes.getOrDefault("push", 0);
+			for (int i = 0; i < 240; i++)
+			{
+				one.tick();
+				one.rt.read(() -> null).join();
+				site.advance(5_000);
+			}
+			assertTrue("start " + start + ": " + (one.net.routes.getOrDefault("push", 0) - pushes) + " pushes in 20 minutes",
+				one.net.routes.getOrDefault("push", 0) - pushes < 10);
+			one.flip(main, 561, 10, 100, 110);
+			String last = one.lastTrade;
+			rounds(4, 20_000);
+			assertTrue("Main syncs on", siteState().fills.containsKey(last));
+			one.logout(main);
+			settle();
+			if (start == 0)
+			{
+				one.stop();
+			}
+		}
+		int pushes = one.net.routes.getOrDefault("push", 0);
+		rounds(100, 30 * 60_000);
+		assertTrue("once a day", one.net.routes.getOrDefault("push", 0) - pushes <= 4);
+		assertEquals("", siteResults(alt));
+		one.net.removed.remove(alt);
+		other.net.removed.remove(alt);
+		rounds(60, 30 * 60_000);
+		// the moved units are there, so the PC that has Alt makes the result of them
+		other.restart();
+		other.login(alt, "Name " + alt);
+		rounds(6, 20_000);
+		assertEquals("FLIP 160", siteResults(alt));
+	}
+
 	/** The only sale is deleted offline, and the account rebuilt: it has no result left that says so, yet the site has to hear of it without a login. */
 	@Test
 	public void theLastSaleIsDeletedOfflineAndTheAccountRebuilt() throws Exception

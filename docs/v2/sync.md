@@ -477,6 +477,7 @@ judges each line by its own account, so its answer is about Alt:
 - Alt is marked, not Main. Main syncs on.
 - Alt's lines in Main's journal wait there without being sent (`LedgerSync.waitsForItsAccount`), also while Alt isn't registered yet or
   belongs to another user. They go once the site takes Alt's account record.
+- When Alt isn't on this PC, nothing here hears of that: its lines are tried once a day, and at every start.
 
 ## Held accounts never write (M3)
 
