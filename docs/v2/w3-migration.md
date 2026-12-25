@@ -115,6 +115,8 @@ stale and refused their choices.
   with the original cutover, then 2.0's facts since the cutover carried (trades, fills, movements; of an order the file
   has part of, the parts it lacks, each with its own time, arrival and number, `V2Runtime.missingParts`) and its choices put into the new journal as they were (`CarriedChoices`: decisions,
   policies; groups once they ship), with their own times, as the last of two choices counts, and the items of what they name.
+  Orders of the file that 2.0 heard of late keep that arrival once osrs.cloud has the account (sync.md, "A rebuild keeps when 2.0 heard of
+  an order"), in the wizard's numbers too; the window says how many wait for "Late trades: recalculate?".
   `LedgerEngine.carryChoices` recalculates those items once. A choice that doesn't fit the history (one about units 1.x's own
   results used, once those are kept; or about a part of an order that 1.x saved since, as the file has the first units of an
   order as one fill) stays in the journal without effect, and counts again after a rebuild it does fit. The log

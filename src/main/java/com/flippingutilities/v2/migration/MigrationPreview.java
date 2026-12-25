@@ -9,7 +9,10 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import lombok.AccessLevel;
+import lombok.AllArgsConstructor;
 import lombok.Value;
+import lombok.With;
 
 /**
  * The wizard's numbers (mockup 05-B/C): v1 (what the 1.x header showed) against a dry-run recalculation, by period,
@@ -17,6 +20,7 @@ import lombok.Value;
  * account's real journal is only written when the user applies a choice.
  */
 @Value
+@AllArgsConstructor(access = AccessLevel.PRIVATE)
 public class MigrationPreview
 {
 	@Value
@@ -63,6 +67,15 @@ public class MigrationPreview
 	 * ({@link OldStock}); null otherwise.
 	 */
 	OldStock.Summary oldStock;
+	/** Trades that came days late, on an account that isn't only here: a recalculation leaves the sales around them as they are. */
+	@With
+	int lateTrades;
+
+	public MigrationPreview(long computedAt, int orders, long v1AllTime, long v2AllTime, List<Row> periods, List<ItemChange> biggest,
+		int moreItems, long missingBuyQty, int missingBuyItems, List<Unsold> unsold, String v1Sha, OldStock.Summary oldStock)
+	{
+		this(computedAt, orders, v1AllTime, v2AllTime, periods, biggest, moreItems, missingBuyQty, missingBuyItems, unsold, v1Sha, oldStock, 0);
+	}
 
 	/**
 	 * A period of the recalculation with the old-stock answer: used up is a loss dated at each item's last trade, so it

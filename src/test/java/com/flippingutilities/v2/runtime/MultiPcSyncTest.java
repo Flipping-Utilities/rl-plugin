@@ -11,6 +11,7 @@ import com.flippingutilities.v2.ledger.LedgerPosition;
 import com.flippingutilities.v2.ledger.LedgerSnapshot;
 import com.flippingutilities.v2.ledger.StoredRecord;
 import com.flippingutilities.v2.migration.MigrationMode;
+import com.flippingutilities.v2.migration.MigrationPreview;
 import com.flippingutilities.v2.migration.MigrationStatus;
 import com.flippingutilities.v2.sync.SyncV2Status;
 import com.flippingutilities.v2.model.RecipeNode;
@@ -43,6 +44,8 @@ import com.flippingutilities.v2.sync.SyncV2Engine;
 import com.flippingutilities.v2.sync.SyncV2Host;
 import com.flippingutilities.v2.sync.SyncWire;
 import com.flippingutilities.v2.unresolved.Guesses;
+import com.flippingutilities.v2.unresolved.RecipeIndex;
+import com.flippingutilities.v2.unresolved.UnresolvedService;
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -3155,7 +3158,7 @@ public class MultiPcSyncTest
 
 	// ================================================================== review 2 probes
 
-	private static final int PROBE_ITEM = 11802;
+	private static final int PROBE_ITEM = 21752;
 
 	/** A 1.x offer of PROBE_ITEM (an item of its own, so its stock is only what the probe adds). */
 	private static void addItemOffer(Path file, String uuid, boolean buy, int qty, int price, long at) throws IOException
@@ -6658,6 +6661,278 @@ public class MultiPcSyncTest
 		one.offer(h(NEW_FOLDER), LOGS, false, 40, 171);
 		settle();
 		stays("rebuilt, then played");
+	}
+
+	/**
+	 * 1.x saved a purchase into the file days after it was made, and 2.0 has a later sale since. It came too late to fund that, on every PC. A
+	 * rebuild reads it from the file again, where it has its own time: this PC gave it to the sale then, the other one didn't, and the site had
+	 * the results of whichever played last.
+	 */
+	@Test
+	public void aLatePurchaseStaysLateAfterARebuild() throws Exception
+	{
+		for (boolean onSite : new boolean[]{true, false})
+		{
+			String when = onSite ? "the site has it: " : "never synced: ", x = h(onSite ? "8011" : "8012");
+			Pc a = pc("A" + onSite), b = pc("B" + onSite);
+			a.net.offline = !onSite;
+			String name = withALatePurchase(a, onSite ? b : null, x, onSite ? 83 : 84);
+			long before = allTime(a, x);
+			MigrationPreview shown = reviewed(a, x, name);
+			assertEquals(when + "the window says it stays late", onSite ? 1 : 0, shown.getLateTrades());
+			assertTrue(a.rt.rebuild(x, MigrationMode.RECALC, null, null).join());
+			assertEquals(when + "the window showed what Apply gives", allTime(a, x), shown.getV2AllTime());
+			// what no other PC has yet can go where it belongs
+			assertEquals(when + "calculated again", before + (onSite ? 0 : LATE_GAINS), allTime(a, x));
+			if (!onSite)
+			{
+				a.net.offline = false;
+				b.seedEmpty(name, x);
+				b.start();
+				b.awaitUpgraded(name);
+			}
+			settle();
+			check(when + "calculated again");
+			for (Pc p : new Pc[]{b, a, b})
+			{
+				p.login(x, name);
+				p.flip(x, PROBE_ITEM, 1, 1_000_000, 1_100_000);
+				p.logout(x);
+				settle();
+				check(when + p + " played it");
+			}
+			assertTrue(a.rt.rebuild(x, MigrationMode.RECALC, null, null).join());
+			settle();
+			check(when + "and once more");
+			sameOnANewPc(when + "a new PC", a, x);
+			a.stop();
+			b.stop();
+		}
+	}
+
+	/** "Late trades: recalculate?" is how such a purchase gets to its sale once the site has the account: pressed on one PC, it counts on all. */
+	@Test
+	public void lateTradesAreRecalculatedOnEveryPc() throws Exception
+	{
+		int n = 0;
+		for (String how : new String[]{"both online, A calculated again before", "B offline", "B offline, and plays the item", "pressed on B",
+			"pressed on B, which never played it"})
+		{
+			String x = h("803" + n);
+			Pc a = pc("A" + n), b = pc("B" + n);
+			String name = withALatePurchase(a, b, x, 85 + n++);
+			if (how.contains("before"))
+			{
+				assertTrue(a.rt.rebuild(x, MigrationMode.RECALC, null, null).join());
+				settle();
+			}
+			if (how.equals("pressed on B"))
+			{
+				b.login(x, name);
+				b.flip(x, 561, 10, 118, 125);
+				b.logout(x);
+				settle();
+			}
+			check(how + ": before");
+			long before = allTime(a, x);
+			assertFalse(how + ": before", oldSaleUsesTheLatePurchase());
+			b.net.offline = how.contains("offline");
+			if (how.contains("plays"))
+			{
+				b.login(x, name);
+				b.flip(x, PROBE_ITEM, 1, 1_000_000, 1_100_000);
+				b.logout(x);
+				b.tick();
+			}
+			Pc on = how.contains("on B") ? b : a;
+			recalculateLateTrades(how, on, x);
+			assertEquals(how + ": here", before + LATE_GAINS, allTime(on, x));
+			settle();
+			b.net.offline = false;
+			site.advance(FakeSyncServer.TTL_MS + 60_000);
+			settle();
+			if (how.contains("never played"))
+			{
+				// a PC writes no results of an account it never played: the one that plays it does, at its next login
+				assertEquals(how + ": A counts it", before + LATE_GAINS, allTime(a, x));
+				a.login(x, name);
+				settle();
+				a.logout(x);
+				settle();
+			}
+			check(how);
+			assertTrue(how, oldSaleUsesTheLatePurchase());
+			if (how.contains("before"))
+			{
+				MigrationPreview shown = reviewed(a, x, name);
+				assertEquals(how + ": the window has none waiting", 0, shown.getLateTrades());
+				assertEquals(how + ": the window", allTime(a, x), shown.getV2AllTime());
+			}
+			long after = siteState().profit;
+			for (Pc p : new Pc[]{a, b})
+			{
+				assertTrue(p.rt.rebuild(x, MigrationMode.RECALC, null, null).join());
+				settle();
+				check(how + ": calculated again on " + p);
+				assertEquals(how + ": calculated again on " + p, after, siteState().profit);
+			}
+			for (Pc p : new Pc[]{b, a})
+			{
+				p.login(x, name);
+				p.flip(x, PROBE_ITEM, 1, 1_000_000, 1_100_000);
+				p.logout(x);
+				settle();
+				check(how + ": " + p + " played it");
+			}
+			assertTrue(how, oldSaleUsesTheLatePurchase());
+			sameOnANewPc(how + ": a new PC", a, x);
+			a.stop();
+			b.stop();
+		}
+	}
+
+	/**
+	 * The account of {@link #withALatePurchase} takes over an old 1.x file. Its own late purchase stays as late as it was, on every PC, also
+	 * when that file has it too. What only the file has wasn't known before, so it counts from its own time.
+	 */
+	@Test
+	public void aLatePurchaseStaysLateInAClaim() throws Exception
+	{
+		int n = 0;
+		for (boolean inBoth : new boolean[]{false, true})
+		{
+			String when = inBoth ? "the old file has it too: " : "", x = h("804" + n);
+			Pc a = pc("A" + n), b = pc("B" + n);
+			String old = a.seedFuzz(95 + n, 25, h("805" + n)) + ".json";
+			Path f = a.root.resolve(old);
+			JsonObject o = new JsonParser().parse(new String(Files.readAllBytes(f), StandardCharsets.UTF_8)).getAsJsonObject();
+			o.remove("accountId");
+			Files.write(f, o.toString().getBytes(StandardCharsets.UTF_8));
+			String cheaper = java.util.UUID.randomUUID().toString();
+			long now = site.now(), day = 86_400_000L;
+			addItemOffer(f, cheaper, true, 5, 1_200_000, now - 9 * day - day / 2);
+			String name = withALatePurchase(a, b, x, 88 + n++);
+			if (inBoth)
+			{
+				addItemOffer(f, latePurchase, true, 10, 1_500_000, latePurchaseAt);
+			}
+			assertFalse(when + "before", oldSaleUses(latePurchase));
+			a.rt.claim(old, x, name).join();
+			settle();
+			for (String then : new String[]{"claimed", "calculated again", "calculated again on B"})
+			{
+				if (!then.equals("claimed"))
+				{
+					assertTrue((then.endsWith("B") ? b : a).rt.rebuild(x, MigrationMode.RECALC, null, null).join());
+					settle();
+				}
+				check(when + then);
+				assertTrue(when + then + ": what the file had counts from its own time", oldSaleUses(cheaper));
+				assertFalse(when + then + ": its own purchase is as late as before", oldSaleUses(latePurchase));
+			}
+			sameOnANewPc(when + "a new PC", a, x);
+			for (Pc p : new Pc[]{b, a})
+			{
+				p.login(x, name);
+				p.flip(x, PROBE_ITEM, 1, 1_000_000, 1_000_000);
+				p.logout(x);
+				settle();
+				check(when + p + " played it");
+				assertFalse(when + p + " played it", oldSaleUses(latePurchase));
+			}
+			a.stop();
+			b.stop();
+		}
+	}
+
+	/** What the sale of {@link #withALatePurchase} makes more with the late purchase than with the dearer one after it. */
+	private static final long LATE_GAINS = 5_000_000;
+
+	private String latePurchase;
+	private long latePurchaseAt;
+	private String oldSale;
+
+	private boolean oldSaleUsesTheLatePurchase() throws Exception
+	{
+		return oldSaleUses(latePurchase);
+	}
+
+	private boolean oldSaleUses(String purchase) throws Exception
+	{
+		return siteState().live.values().stream().anyMatch(t -> t.getOutputs().stream().anyMatch(l -> l.getRef().contains(oldSale))
+			&& t.getInputs().stream().anyMatch(l -> l.getRef().contains(purchase)));
+	}
+
+	/** Ten bought at 1M, ten at 2M, twenty sold; then 1.x saves that ten were bought at 1.5M between those two. */
+	private String withALatePurchase(Pc a, Pc b, String x, long seed) throws Exception
+	{
+		long day = 86_400_000L, now = site.now();
+		String name = a.seedFuzz(seed, 20, x), late = java.util.UUID.randomUUID().toString();
+		latePurchase = late;
+		oldSale = java.util.UUID.randomUUID().toString();
+		Path file = a.root.resolve(name + ".json");
+		addItemOffer(file, java.util.UUID.randomUUID().toString(), true, 10, 1_000_000, now - 10 * day);
+		addItemOffer(file, java.util.UUID.randomUUID().toString(), true, 10, 2_000_000, now - 8 * day);
+		addItemOffer(file, oldSale, false, 20, 3_000_000, now - 7 * day);
+		a.start();
+		a.awaitUpgraded(name);
+		assertTrue(a.rt.rebuild(x, MigrationMode.RECALC, null, null).join());
+		settle();
+		latePurchaseAt = now - 9 * day;
+		addItemOffer(file, late, true, 10, 1_500_000, latePurchaseAt);
+		a.rt.checkV1Soon();
+		for (int i = 0; i < 100 && a.trades(x).stream().noneMatch(t -> t.getId().equals(late)); i++)
+		{
+			Thread.sleep(50);
+		}
+		assertTrue("2.0 has the purchase", a.trades(x).stream().anyMatch(t -> t.getId().equals(late)));
+		if (b != null)
+		{
+			b.seedEmpty(name, x);
+			b.start();
+			b.awaitUpgraded(name);
+			settle();
+			check("the purchase came");
+		}
+		return name;
+	}
+
+	/** What the window that calculates the past again shows before Apply. */
+	private static MigrationPreview reviewed(Pc p, String x, String name) throws Exception
+	{
+		assertTrue(p.rt.review(x).join());
+		for (int i = 0; i < 600; i++)
+		{
+			MigrationStatus s = p.rt.statuses().get(name + ".json");
+			if (s != null && s.getState() == MigrationStatus.State.REVIEW)
+			{
+				return s.getPreview();
+			}
+			Thread.sleep(50);
+		}
+		throw new AssertionError("no review of " + name);
+	}
+
+	/** Answers the suggestion as the player does. */
+	private void recalculateLateTrades(String how, Pc p, String x)
+	{
+		try (UnresolvedService review = new UnresolvedService(p.rt.engine(), UnresolvedService.Options.builder().clock(site::now).inline(true)
+			.recipes(new RecipeIndex(() -> null)).build()))
+		{
+			review.start();
+			review.fullPass();
+			List<com.flippingutilities.v2.unresolved.Suggestion> late = new ArrayList<>();
+			review.view().getSuggestions().stream().filter(s -> s.getKey().startsWith("rematch:" + PROBE_ITEM)).forEach(late::add);
+			assertEquals(how + ": " + p + " asks about the late trades", 1, late.size());
+			review.accept(late.get(0).getKey(), late.get(0).getGuessChoice(), null, false, false);
+			review.fullPass();
+			assertTrue(how + ": answered", review.view().getSuggestions().stream().noneMatch(s -> s.getKey().startsWith("rematch:" + PROBE_ITEM)));
+		}
+	}
+
+	private static long allTime(Pc p, String x)
+	{
+		return p.rt.engine().totals(0, Long.MAX_VALUE, Collections.singleton(x)).join().getTotal().getProfit();
 	}
 
 	/** Old trades deleted, one of them brought back, one kept: a rebuild changes nothing of that, here or on the site. */
