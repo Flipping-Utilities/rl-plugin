@@ -7,6 +7,7 @@ import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TradeState;
 import com.flippingutilities.v2.storage.fills.FactLog;
 import com.flippingutilities.v2.storage.fills.FillCoalescer;
+import com.flippingutilities.v2.storage.fills.OfferSeen;
 import com.flippingutilities.v2.storage.fills.SlotSnapshot;
 import java.io.IOException;
 import java.lang.reflect.Proxy;
@@ -223,6 +224,34 @@ public class FillCoalescerTest
 			assertTrue(c.flushDue(T0 + 59 * SEC).isEmpty());
 			assertEquals(2, c.flushDue(T0 + MIN).size());
 			assertTiles(s);
+		}
+	}
+
+	/** Who flips one item at one price has hundreds of equal orders in a slot: looking for the one an offer goes on with reads them once. */
+	@Test
+	public void manyEqualOrdersAreReadOnce() throws Exception
+	{
+		try (AccountStore s = open(tempRoot("fc")))
+		{
+			FactLog real = FactLog.of(s);
+			AtomicInteger reads = new AtomicInteger();
+			FillCoalescer c = new FillCoalescer((FactLog) Proxy.newProxyInstance(FactLog.class.getClassLoader(), new Class<?>[]{FactLog.class}, (p, m, args) ->
+			{
+				reads.addAndGet(m.getName().equals("loadItem") ? 1 : 0);
+				return m.invoke(real, args);
+			}));
+			List<TradeRecord> slots = new ArrayList<>();
+			for (int i = 0; i < 500; i++)
+			{
+				slots.add(snap("e" + i, 1, 10, 1000, TradeState.COMPLETE, T0 + i * MIN));
+			}
+			long login = T0 + 500 * MIN;
+			slots.add(snap("open", 1, 4, 400, TradeState.CANCELLED, login).toBuilder().extra("{\"" + FillCoalescer.UNOBSERVED + "\":1}").build());
+			s.append(slots);
+			OfferSeen seen = new OfferSeen(snap("new", 1, 6, 600, TradeState.ACTIVE, login + 5 * SEC), login, login + 5 * SEC, Quality.LIVE,
+				OfferSeen.Start.RUNNING);
+			assertEquals("open", c.endedByLogin(seen, slots).getId());
+			assertEquals(1, reads.get());
 		}
 	}
 
