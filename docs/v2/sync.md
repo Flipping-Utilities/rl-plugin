@@ -564,8 +564,12 @@ the engine match a sale after the cutover themselves.
   2.0 heard of it (a purchase is in stock). `noteThen` marks it `Then.NOT_YET`, and its id stays in account.json (`migration.cameLater`), as
   a rebuild can give it its own time in the journal. A file the account took over that has it too keeps the result it had with it
   (`aLatePurchaseLeaves1xResultsAlone`).
-- A recipe made in 1.x after the upgrade isn't a recipe in 2.0, as before the rebuild: its purchases and sales count by themselves.
-  Only "The 2.0 way" reads all of the file's recipes, whenever they were made. One can use more units of an order than that had at the
+- A recipe flip made in 1.x after the upgrade is one here in every mode (`V2Runtime.recipesOf1x`, after each import that brings a newer one,
+  and after a rebuild). It becomes the decision a recalculation makes of it. Its id is made from what it is (`MigrationBuild.nameOf`), not
+  from its place in the file, so another PC or a rebuild makes the same one, and one the player undid stays undone. In "As 1.x showed it" and
+  "Start at zero" the units an order had at the upgrade are closed: the recipe is about the others, with their share of the ingredients
+  (`aRecipeMadeIn1xIsOneHere`). A recipe flip removed in 1.x later stays here.
+- "The 2.0 way" reads all of the file's recipes, whenever they were made. One can use more units of an order than that had at the
   upgrade: then all parts of the order are converted, each a fill as osrs.cloud has it, and the recipe names the units in each
   (`MigrationBuild.since`, `pieces`). A sale in two parts has a decision for each, with its share of the ingredients
   (`aRecipeOfAnOrderThatWasRunning`).
@@ -605,8 +609,12 @@ that gives an item still is, because the item it made has another id each time.
 So nothing is lost and nothing counts twice. The cost is that a moved result's cost basis is 1.x's FIFO guess, as for
 any 1.x result.
 
-Known limit: a second PC that upgraded "The 2.0 way" has no 1.x results. A sale that only its 1.x file has, from before the site's
-cutover, then counts nowhere when the site keeps 1.x's figures: it is frozen, and nobody made a result of it.
+**A second PC that upgraded "The 2.0 way" has no 1.x results.** When the site keeps 1.x's figures, a sale from before its cutover that only
+this PC's file has would count nowhere: it is frozen, and nobody made a result of it. So when the reconcile finds a sale of its own that the
+site has no result of, it marks the account (`migration.siteWay`), and `V2Runtime.countTheSitesWay` calculates it once more, now as the site
+does (`aSecondPcBringsItsOwnSales`). That is a rebuild like any other: what 2.0 recorded and what the player chose is carried over. The mark
+goes with the old folder, and the new one is reconciled like any second PC that kept 1.x's figures. A rebuild that fails is tried again at
+the next start.
 
 The reconcile only knows what the site has at that pull. When the other PC's first upload was cut short (RuneLite
 closed, offline) and resumes after this one reconciled, its pushes are answered by the refusal rules above: a 1.x result

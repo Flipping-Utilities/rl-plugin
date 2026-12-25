@@ -751,6 +751,12 @@ public final class V1Baseline
 	{
 		private final Map<String, Long> next = new HashMap<>();
 
+		/** Units of an offer that are used already. */
+		void startAt(String uuid, long units)
+		{
+			next.putIfAbsent(uuid, units);
+		}
+
 		public Part place(Part p)
 		{
 			long at = next.getOrDefault(p.uuid, 0L);

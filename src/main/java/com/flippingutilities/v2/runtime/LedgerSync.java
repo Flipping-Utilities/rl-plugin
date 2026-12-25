@@ -6,6 +6,7 @@ import com.flippingutilities.v2.ledger.LiveTransactions;
 import com.flippingutilities.v2.ledger.StoredRecord;
 import com.flippingutilities.v2.migration.MigrationBuild;
 import com.flippingutilities.v2.migration.MigrationMode;
+import com.flippingutilities.v2.migration.Migrator;
 import com.flippingutilities.v2.model.AccountRecord;
 import com.flippingutilities.v2.model.DecisionOp;
 import com.flippingutilities.v2.model.DecisionRecord;
@@ -3187,6 +3188,7 @@ public final class LedgerSync implements SyncLedger
 		{
 			any |= !takesTheirIds(hash) && reconcile(hash);
 		}
+		runtime.countTheSitesWay();
 		return any;
 	}
 
@@ -3320,6 +3322,8 @@ public final class LedgerSync implements SyncLedger
 		final Set<String> remoteVoided = new HashSet<>();
 		final List<Long> ownAcct = new ArrayList<>();
 		final Map<Long, JournalEntry> ownLegacy = new LinkedHashMap<>();
+		/** This PC's own sales; only when its upgrade was "The 2.0 way", which makes no 1.x results. */
+		final List<FillRecord> ownSales = new ArrayList<>();
 		/** Units of the fills some of this PC's results must move on (second pass). */
 		final Map<String, Long> fillQty = new HashMap<>();
 	}
@@ -3345,6 +3349,8 @@ public final class LedgerSync implements SyncLedger
 	 * files sold more of those buys than they hold), kept as a numbers-only result on no lot ({@code merge.legacyNumbersOnly}).</li>
 	 * </ul>
 	 * Trades and fills all go up: the same 1.x offer has the same trade id on both PCs, so a shared one is one trade.
+	 * An upgrade "The 2.0 way" made no 1.x results. When the site counts as 1.x did, and this PC's file has sales from then that the site
+	 * has no result of, the account is calculated once more the site's way ({@link Migrator#SITE_WAY}).
 	 * Sync thread.
 	 */
 	private boolean reconcile(String hash)
@@ -3463,6 +3469,8 @@ public final class LedgerSync implements SyncLedger
 		}
 		int noLots = onNoLot;
 		boolean startsAtZero = fresh;
+		boolean onlyHere = sv.siteFz != null && !fresh && sv.ownSales.stream().anyMatch(f -> f.getAtMin() < sv.siteFz
+			&& sv.claimed.getOrDefault(f.ref(), Collections.emptyList()).stream().mapToLong(u -> u[1] - u[0]).sum() < f.getQty());
 		int[] counts = runtime.read(() ->
 		{
 			AccountRuntime a = writable(hash);
@@ -3510,6 +3518,10 @@ public final class LedgerSync implements SyncLedger
 				MigrationMode own = V2Runtime.modeOf(a);
 				runtime.countsLike(a, sv.siteFz == null ? MigrationMode.RECALC : startsAtZero ? MigrationMode.FRESH
 					: sv.remoteKept || sv.remoteClosed || own != MigrationMode.FRESH ? MigrationMode.HYBRID : own);
+				if (onlyHere)
+				{
+					a.store.state().section("migration").addProperty(Migrator.SITE_WAY, true);
+				}
 			}
 			a.store.saveState();
 			return new int[]{drop.size()};
@@ -3583,6 +3595,13 @@ public final class LedgerSync implements SyncLedger
 					if (r instanceof FillRecord && fillsOf.contains(((FillRecord) r).ref()))
 					{
 						sv.fillQty.merge(((FillRecord) r).ref(), ((FillRecord) r).getQty(), Long::sum); // fills are deltas
+					}
+				}
+				else if (r instanceof FillRecord)
+				{
+					if (!en.isRemote() && !((FillRecord) r).isBuy() && V2Runtime.modeOf(a) == MigrationMode.RECALC)
+					{
+						sv.ownSales.add((FillRecord) r);
 					}
 				}
 				else if (r instanceof VoidRecord)

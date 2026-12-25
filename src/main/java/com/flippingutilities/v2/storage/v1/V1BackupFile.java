@@ -174,6 +174,10 @@ public final class V1BackupFile
 							{
 								known.put(estimate(V1Mapping.tradeId(o, itemId), o.filled, o.price), 1);
 							}
+							else if (o.filled > 0)
+							{
+								known.put(estimate(V1Mapping.tradeId(o, itemId), o.filled, -o.spent()), 1);
+							}
 						}
 					});
 				}
@@ -191,6 +195,12 @@ public final class V1BackupFile
 		{
 			return exact.getFilledQty() > 0 && !V1Mapping.isEstimate(exact.getExtra())
 				&& known.get(estimate(exact.getId(), exact.getFilledQty(), exact.getSpent() / exact.getFilledQty()), 0) != 0;
+		}
+
+		/** The file has this order with as many units and gp, exactly. */
+		public boolean hasAllOf(TradeRecord exact)
+		{
+			return exact.getFilledQty() > 0 && known.get(estimate(exact.getId(), exact.getFilledQty(), -exact.getSpent()), 0) != 0;
 		}
 
 		boolean has(String tradeId, int itemId, boolean buy, Long time, long filled, long price)

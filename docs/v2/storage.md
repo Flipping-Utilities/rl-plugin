@@ -427,7 +427,9 @@ groups are decoded. Closing a month costs about 27 µs a line, most of it checki
   saved since the last import is imported first, then trades journaled past the mirror cursor are written into
   `<rsn>.json` through 1.x's own `TradePersister` (same format and cost as a 1.x save: ~2 s for the largest corpus
   file). Nothing new → no write. The file is never written after an incomplete read; `createIfMissing` creates it for an
-  account that has none (an account 2.0 started).
+  account that has none (an account 2.0 started). Two things look different in 1.x then: an order that ran at the upgrade, that 1.x had
+  dropped from the file and that ended in 2.0 is in it again, whole; and one that ended without another unit has the time it ended, not that
+  of its last unit. The units and gp are right in both cases. 1.x pairs in the file's order, so its profit for that item can change.
 - **Re-import**: when the v1 file's size/mtime (then SHA-256) moved, 1.x ran on it. Its new orders, extra fills
   (`legacy`, estimated when no exact average), closes, notes and exclusions are journaled; fields an older 1.x doesn't
   know are never cleared by their absence; trades deleted in 2.0 stay deleted. **A re-import never deletes**: trades

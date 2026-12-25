@@ -1583,6 +1583,7 @@ public final class V1Sync
 				}
 			});
 			report.fileVersion = s.version;
+			report.newestRecipe = s.newestRecipe;
 			stamp[0] = s.lastModifiedAt;
 			// (one of another name the account had is what 1.x goes on in, when it looked later than in any other)
 			if (latest || !linked && Math.max(newest(slotNewest), V1LastOffers.newest(s.lastOffers)) >= Math.max(lastLook(),
