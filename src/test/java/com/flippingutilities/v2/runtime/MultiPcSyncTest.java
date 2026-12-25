@@ -5648,6 +5648,78 @@ public class MultiPcSyncTest
 		stays("rebuilt, then played");
 	}
 
+	/**
+	 * 1.x saved a purchase into the file days after it was made, and 2.0 has a later sale since. It came too late to fund that, on every PC. A
+	 * rebuild reads it from the file again, where it has its own time: this PC gave it to the sale then, the other one didn't, and the site had
+	 * the results of whichever played last.
+	 */
+	@Test
+	public void aLatePurchaseStaysLateAfterARebuild() throws Exception
+	{
+		for (boolean onSite : new boolean[]{true, false})
+		{
+			String when = onSite ? "the site has it: " : "never synced: ", x = h(onSite ? "8011" : "8012");
+			long day = 86_400_000L, now = site.now();
+			Pc a = pc("A" + onSite), b = pc("B" + onSite);
+			String name = a.seedFuzz(onSite ? 83 : 84, 20, x), late = java.util.UUID.randomUUID().toString();
+			Path file = a.root.resolve(name + ".json");
+			addItemOffer(file, java.util.UUID.randomUUID().toString(), true, 10, 1_000_000, now - 10 * day);
+			addItemOffer(file, java.util.UUID.randomUUID().toString(), true, 10, 2_000_000, now - 8 * day);
+			addItemOffer(file, java.util.UUID.randomUUID().toString(), false, 20, 3_000_000, now - 7 * day);
+			b.seedEmpty(name, x);
+			a.net.offline = !onSite;
+			a.start();
+			a.awaitUpgraded(name);
+			assertTrue(a.rt.rebuild(x, MigrationMode.RECALC, null, null).join());
+			settle();
+			addItemOffer(file, late, true, 10, 1_500_000, now - 9 * day);
+			a.rt.checkV1Soon();
+			for (int i = 0; i < 100 && a.trades(x).stream().noneMatch(t -> t.getId().equals(late)); i++)
+			{
+				Thread.sleep(50);
+			}
+			assertTrue(when + "2.0 has the purchase", a.trades(x).stream().anyMatch(t -> t.getId().equals(late)));
+			long before = allTime(a, x);
+			if (onSite)
+			{
+				b.start();
+				b.awaitUpgraded(name);
+				settle();
+				check(when + "the purchase came");
+			}
+			assertTrue(a.rt.rebuild(x, MigrationMode.RECALC, null, null).join());
+			// what no other PC has yet can go where it belongs
+			assertEquals(when + "calculated again", before + (onSite ? 0 : 5_000_000), allTime(a, x));
+			if (!onSite)
+			{
+				a.net.offline = false;
+				b.start();
+				b.awaitUpgraded(name);
+			}
+			settle();
+			check(when + "calculated again");
+			for (Pc p : new Pc[]{b, a, b})
+			{
+				p.login(x, name);
+				p.flip(x, PROBE_ITEM, 1, 1_000_000, 1_100_000);
+				p.logout(x);
+				settle();
+				check(when + p + " played it");
+			}
+			assertTrue(a.rt.rebuild(x, MigrationMode.RECALC, null, null).join());
+			settle();
+			check(when + "and once more");
+			sameOnANewPc(when + "a new PC", a, x);
+			a.stop();
+			b.stop();
+		}
+	}
+
+	private static long allTime(Pc p, String x)
+	{
+		return p.rt.engine().totals(0, Long.MAX_VALUE, Collections.singleton(x)).join().getTotal().getProfit();
+	}
+
 	/** Old trades deleted, one of them brought back, one kept: a rebuild changes nothing of that, here or on the site. */
 	@Test
 	public void choicesStayAfterARebuild() throws Exception

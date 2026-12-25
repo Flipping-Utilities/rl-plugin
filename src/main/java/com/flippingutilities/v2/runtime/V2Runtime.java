@@ -5207,6 +5207,11 @@ public final class V2Runtime implements AutoCloseable
 		/** The 1.x file's own ids of orders 2.0 recorded the start of ({@link V1Sync#ALIASES}). */
 		com.google.gson.JsonElement orderIds;
 		Map<String, String> orderIdsByFile = Collections.emptyMap();
+		/**
+		 * Orders of the file that 2.0 heard of late, and when, if osrs.cloud has the account: it and the other PCs have them as that late,
+		 * and a purchase that late funds no earlier sale. With its own time here, this PC would match the same trades otherwise.
+		 */
+		final Map<String, Long> late = new HashMap<>();
 		/** What the user chose to keep though the 1.x file lacks it ({@link V1Sync#KEPT}). */
 		com.google.gson.JsonElement kept;
 		/** Those of them, and others, to write into the file when the user asks ({@link V1Sync#REMIRROR}). */
@@ -5340,6 +5345,7 @@ public final class V2Runtime implements AutoCloseable
 				r.facts.clear();
 				r.choices.clear();
 				r.firstParts.clear();
+				r.late.clear();
 				r.orderIds = a.store.state().v1().get(V1Sync.ALIASES);
 				r.orderIdsByFile = a.v1.orderIds();
 				r.kept = a.store.state().v1().get(V1Sync.KEPT);
@@ -5369,6 +5375,7 @@ public final class V2Runtime implements AutoCloseable
 					}
 				});
 				noteFirstParts(a, r, dead);
+				noteLate(a, r, dead);
 				if (!backedUp.equals(journalEnds(a)))
 				{
 					// another client flushed its fills meanwhile: the folder goes once a backup holds all of it
@@ -5434,6 +5441,33 @@ public final class V2Runtime implements AutoCloseable
 		});
 	}
 
+	/** {@link Rebuild#late}: orders with one fill, as the file has them (what else 2.0 recorded of an order is carried over as it is). */
+	private static void noteLate(AccountRuntime a, Rebuild r, Set<Long> dead) throws IOException
+	{
+		if (r.sync == null || !r.sync.has(LedgerSync.REGISTERED))
+		{
+			return;
+		}
+		Set<String> inParts = new HashSet<>();
+		a.store.loadAll(e ->
+		{
+			if (!(e.getRecord() instanceof FillRecord) || dead.contains(e.getPosition()))
+			{
+				return;
+			}
+			FillRecord f = (FillRecord) e.getRecord();
+			if (f.getSeq() > 0)
+			{
+				inParts.add(f.getTradeId());
+			}
+			else if (e.getArrivedAt() > f.getAtMax())
+			{
+				r.late.putIfAbsent(f.getTradeId(), e.getArrivedAt());
+			}
+		});
+		r.late.keySet().removeAll(inParts);
+	}
+
 	/** How far each journal month reaches: a change means something was journaled since. */
 	private static String journalEnds(AccountRuntime a) throws IOException
 	{
@@ -5488,7 +5522,7 @@ public final class V2Runtime implements AutoCloseable
 		try
 		{
 			// cleanups run on this thread too: whichever of the two is read here stays while it is
-			V1Source source = V1Archive.fullSource(profile.gameRoot(), r.hash, r.file).withOrderIds(r.orderIdsByFile);
+			V1Source source = V1Archive.fullSource(profile.gameRoot(), r.hash, r.file).withOrderIds(r.orderIdsByFile).withArrivals(r.late);
 			Migrator.Baseline base = Migrator.baseline(profile, source, host.gson());
 			int orders = base.getResult().getOrders();
 			MigrationPreview p = r.preview;
