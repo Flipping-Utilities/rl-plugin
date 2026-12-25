@@ -10251,6 +10251,9 @@ public class MultiPcSyncTest
 		/** Account records the site refused because of that, and pushes with a line it refused. */
 		final java.util.concurrent.atomic.AtomicInteger refusedRecords = new java.util.concurrent.atomic.AtomicInteger();
 		final java.util.concurrent.atomic.AtomicInteger refusedPushes = new java.util.concurrent.atomic.AtomicInteger();
+		/** Trades the site refuses whatever this PC does, and how often it was asked to take one. */
+		final Set<String> neverTakes = ConcurrentHashMap.newKeySet();
+		final java.util.concurrent.atomic.AtomicInteger triesOfRefused = new java.util.concurrent.atomic.AtomicInteger();
 		/** How many account records this PC sent. */
 		final java.util.concurrent.atomic.AtomicInteger accountRecords = new java.util.concurrent.atomic.AtomicInteger();
 		/** Accounts whose lease this PC asked for (not releases). */
@@ -10377,7 +10380,7 @@ public class MultiPcSyncTest
 				}
 			}
 			long t0 = System.nanoTime();
-			SyncWire.PushResponse r = inner.push(game, deviceId, since, seen, records);
+			SyncWire.PushResponse r = pushTo(game, deviceId, since, seen, records);
 			pushMs.add((System.nanoTime() - t0) / 1_000_000);
 			for (int i = 0; i < r.getResults().size(); i++)
 			{
@@ -10416,6 +10419,26 @@ public class MultiPcSyncTest
 				afterPush.run();
 			}
 			return r;
+		}
+
+		/** The site, which takes none of {@link #neverTakes}. */
+		private SyncWire.PushResponse pushTo(String game, String deviceId, long since, Long seen, List<SyncLedger.Outgoing> records)
+			throws IOException, SyncException
+		{
+			List<SyncLedger.Outgoing> sent = new ArrayList<>(records);
+			sent.removeIf(o -> o.getRecord() instanceof TradeRecord && neverTakes.contains(((TradeRecord) o.getRecord()).getId()));
+			if (sent.size() == records.size())
+			{
+				return inner.push(game, deviceId, since, seen, records);
+			}
+			triesOfRefused.addAndGet(records.size() - sent.size());
+			java.util.Iterator<SyncResult> taken = sent.isEmpty() ? Collections.emptyIterator() : inner.push(game, deviceId, since, seen, sent).getResults().iterator();
+			List<SyncResult> out = new ArrayList<>();
+			for (SyncLedger.Outgoing o : records)
+			{
+				out.add(sent.contains(o) ? taken.next() : SyncResult.rejected("t", SyncWire.idOf(o.getRecord()), "INVALID: not this one (test)", null));
+			}
+			return SyncWire.PushResponse.builder().results(out).build();
 		}
 
 		@Override
@@ -12610,8 +12633,8 @@ public class MultiPcSyncTest
 	}
 
 	/**
-	 * Alt takes a set apart and Main sells a piece of it, moved over. Then the recipe changes, on the PC of either account: the flip that
-	 * the site had of Main goes or changes with it, though Main's PC writes that one and Alt's PC the lot it was made of.
+	 * Alt takes a set apart and Main sells a piece of it, moved over. Then the recipe changes, on the PC of either account: Main's flip
+	 * follows it on the site, though Main's PC writes that one and Alt's PC the lot it was made of.
 	 */
 	@Test
 	public void aRecipeChangesAfterItsPieceWasMoved() throws Exception
@@ -12663,13 +12686,16 @@ public class MultiPcSyncTest
 					p.rt.engine().apply(alt, undone).join();
 				}
 				rounds(4, 20_000);
-				org.junit.Assert.assertNotEquals(what + ": Main's flip follows", was, siteResults(main));
+				String now = siteResults(main);
+				assertEquals(what + ": " + now, !then.startsWith("taken back"), now.startsWith("FLIP "));
+				org.junit.Assert.assertNotEquals(what + ": Main's flip follows", was, now);
 				check(what);
 				if (then.endsWith("again"))
 				{
 					site.advance(1_000);
 					(onMains ? other : one).rt.engine().apply(alt, recipe.toBuilder().modifiedAt(site.now()).build()).join();
 					rounds(4, 20_000);
+					assertEquals(what, was, siteResults(main));
 				}
 				linkedAgree(what);
 				startOver();
@@ -12780,6 +12806,63 @@ public class MultiPcSyncTest
 		other.start();
 		rounds(4, 20_000);
 		linkedAgree("made offline");
+	}
+
+	/**
+	 * The site refuses a purchase for days (a rule of its own, a fault there). It counts here, everything else goes up, and the site is
+	 * asked once a day. Once it takes it, the sale's flip gets there too, also after a restart and when this PC gave up on that flip.
+	 */
+	@Test
+	public void aTradeTheSiteTakesDaysLater() throws Exception
+	{
+		int id = 3_600;
+		for (boolean restart : new boolean[]{false, true})
+		{
+			String what = restart ? "after a restart" : "in the same session";
+			Pc a = pc("A");
+			String x = h("" + id++);
+			a.start();
+			played(a, x);
+			a.login(x, "Name " + x);
+			a.offer(x, WHIP, true, 5, 900);
+			a.net.neverTakes.add(a.lastTrade);
+			a.offer(x, WHIP, false, 5, 1_000);
+			a.flip(x, RUNE, 50, 100, 120);
+			for (int hour = 0; hour < 72; hour++)
+			{
+				settle();
+				site.advance(3_600_000);
+			}
+			assertEquals(what, "FLIP 900", siteResults(x));
+			assertTrue(what, a.ledger.refusedForGood() > 0);
+			assertEquals(what + ": nothing waits, it is refused", 0, a.ledger.rejectedWaiting());
+			int tries = a.net.triesOfRefused.get();
+			for (int hour = 0; hour < 72; hour++)
+			{
+				settle();
+				site.advance(3_600_000);
+			}
+			assertTrue(what + ": tried once a day, not " + (a.net.triesOfRefused.get() - tries) + " times in three days", a.net.triesOfRefused.get() - tries <= 4
+				&& a.net.triesOfRefused.get() > tries);
+
+			a.net.neverTakes.clear();
+			if (restart)
+			{
+				a.stop();
+				a.restart();
+				a.login(x, "Name " + x);
+			}
+			for (int hour = 0; hour < 30; hour++)
+			{
+				settle();
+				site.advance(3_600_000);
+			}
+			refusals.clear();
+			assertEquals(what, "FLIP 400, FLIP 900", siteResults(x));
+			assertEquals(what, 0, a.ledger.refusedForGood());
+			check(what);
+			startOver();
+		}
 	}
 
 	/** Random play of two linked accounts on two PCs; -Dv2.linked.runs and -Dv2.linked.seed for more, or one of them again. */

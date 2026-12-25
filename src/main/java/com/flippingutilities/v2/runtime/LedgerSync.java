@@ -63,8 +63,9 @@ import lombok.extern.slf4j.Slf4j;
  * found (review M4). A phase's cursor passes the other phase's lines, so neither phase rescans what the other holds
  * back. A line is done once the server accepted it, or when it was pulled ({@code @s}), dead, not synced, or refused for
  * good. Derived lines accepted past their cursor are kept in {@code acked} (they must never be dropped as unsent).</li>
- * <li><b>Rejections</b> ({@link #acknowledged}): retried later with backoff ({@code retry}); given up after
- * {@link #GIVE_UP_AFTER} tries ({@code refused}, counted in the status). A void of a transaction the site never
+ * <li><b>Rejections</b> ({@link #acknowledged}): retried later with backoff ({@code retry}). After
+ * {@link #GIVE_UP_AFTER} tries a result is given up and a trade or choice tried once a day ({@code refused}, counted in the status);
+ * once the site takes one of those, everything it refused goes again. A void of a transaction the site never
  * accepted resolves here (nothing to void there). A derived line the site refuses (another result holds its units) is
  * dropped and the account repaired: pulled again from the start ({@link #takeRepairs}), then recalculated. A 1.x
  * result another PC's 1.x result already covers is dropped (M2).</li>
@@ -162,7 +163,7 @@ public final class LedgerSync implements SyncLedger
 	/** Retries of a rejected line: after 30 s, then doubling up to an hour. */
 	static final long RETRY_FIRST_MS = 30_000;
 	static final long RETRY_MAX_MS = 3_600_000;
-	/** Tries before a refused line is given up (about 4 hours of retries). */
+	/** Tries before a refused result is given up, and a trade or choice is tried once a day only (about 4 hours of retries). */
 	static final int GIVE_UP_AFTER = 10;
 	/** An acct record is never given up, or nothing of the account would ever go up: tried again after this, and at every start. */
 	static final long REGISTER_AGAIN_MS = 24 * 3_600_000L;
@@ -173,6 +174,7 @@ public final class LedgerSync implements SyncLedger
 	 * an end when that account is on this PC.
 	 */
 	private static final int WAITS = 2;
+	static final long RETRY_REFUSED_MS = 24 * 3_600_000L;
 	/** Longest stretch of ledger-thread work per call: a live trade waits at most about this long. */
 	static final long SLICE_NS = 40_000_000L;
 	/** A repair (pull the account again) at most this often per account, then 4 times longer each time. */
@@ -261,6 +263,7 @@ public final class LedgerSync implements SyncLedger
 		final Set<Long> acked = new HashSet<>();
 		/** Rejected lines: when each may go again, how many times it went, and 1 for a derived one or {@link #WAITS} (positions saved). */
 		final Map<Long, long[]> retry = new HashMap<>();
+		/** Results given up on, and trades and choices tried once a day (those are in {@link #retry} too). */
 		final Set<Long> refused = new HashSet<>();
 		final Set<Long> later = new HashSet<>();
 		final Set<Long> keepSet = new HashSet<>();
@@ -316,7 +319,8 @@ public final class LedgerSync implements SyncLedger
 		readPositions(section, RETRY, retry);
 		for (Long p : retry)
 		{
-			s.retry.put(p, new long[]{0, 0, 1}); // a new session tries them again at once (kind unknown: as if derived)
+			// a new session tries them again at once (kind unknown: as if derived, but for what is tried once a day)
+			s.retry.put(p, s.refused.contains(p) ? new long[]{0, GIVE_UP_AFTER, 0} : new long[]{0, 0, 1});
 		}
 		if (!section.has(PUSHED_DERIVED) && section.has(PUSHED) && section.get(PUSHED).isJsonObject())
 		{
@@ -1415,6 +1419,10 @@ public final class LedgerSync implements SyncLedger
 				{
 					s.dirty = true;
 				}
+				if (s.refused.remove(p))
+				{
+					refusedGoAgain(g.getAccount(), s);
+				}
 			}
 			else if (SyncResult.LEASE_NOT_HELD.equals(r.code()) && derived(g.getRecord()) && ofAnother(g, a))
 			{
@@ -1532,6 +1540,21 @@ public final class LedgerSync implements SyncLedger
 		{
 			s.add(i);
 		}
+	}
+
+	/** The site takes what it refused for days: whatever it refused because of that (its fills, its flips) goes again. Ledger thread. */
+	private void refusedGoAgain(String hash, Acct s)
+	{
+		for (Long p : s.refused)
+		{
+			s.retry.put(p, new long[]{0, 0, s.retry.containsKey(p) ? 0 : 1});
+		}
+		s.refused.clear();
+		s.repairCount = 0;
+		s.repairAfter = 0;
+		repairsStopped.remove(hash);
+		s.derivedWaiting = null;
+		s.dirty = true;
 	}
 
 	/** What a refusal does to a line (see the class comment). Ledger thread. */
@@ -1727,10 +1750,20 @@ public final class LedgerSync implements SyncLedger
 		}
 		if (attempts + 1 >= GIVE_UP_AFTER)
 		{
-			log.warn("sync v2: {} {} of {} refused {} times ({}); not sent again", rec.kind(), r.getId(), hash,
-				attempts + 1, r.getReason());
-			s.retry.remove(p);
-			s.refused.add(p);
+			boolean daily = !derived(rec);
+			if (s.refused.add(p))
+			{
+				log.warn("sync v2: {} {} of {} refused {} times ({}); {}", rec.kind(), r.getId(), hash, attempts + 1, r.getReason(),
+					daily ? "tried once a day from now on" : "not sent again");
+			}
+			if (daily)
+			{
+				s.retry.put(p, new long[]{now + RETRY_REFUSED_MS, GIVE_UP_AFTER, 0});
+			}
+			else
+			{
+				s.retry.remove(p);
+			}
 			s.dirty = true;
 			return;
 		}
@@ -1905,14 +1938,15 @@ public final class LedgerSync implements SyncLedger
 				// another user's account, or one removed there: its record is tried again, nothing else waits
 				if (!foreign.contains(e.getKey()) && !removed.contains(e.getKey()))
 				{
-					n += (int) e.getValue().retry.values().stream().filter(r -> r[2] != WAITS).count();
+					Acct s = e.getValue();
+					n += (int) s.retry.entrySet().stream().filter(r -> r.getValue()[2] != WAITS && !s.refused.contains(r.getKey())).count();
 				}
 			}
 			return n;
 		}).join();
 	}
 
-	/** Lines the server refused for good (status: they never reach the site). */
+	/** Lines the server keeps refusing (status: they aren't on the site). */
 	@Override
 	public int refusedForGood()
 	{

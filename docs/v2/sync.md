@@ -327,7 +327,7 @@ seq) skip remote copies of lines this PC already holds.
 Saved with the offsets:
 
 - `acked`: derived lines accepted past `pushedD` (an earlier line still waits). They are never dropped (B1).
-- `retry`, `refused`: lines rejected for now, and lines given up on (below).
+- `retry`, `refused`: lines rejected for now, and lines given up on or tried once a day (in both lists then; below).
 - `keep` / `keepSet`: after a resync (`resendAll`) the offsets go back to 0, and what they covered is kept here, so the
   resent derived lines aren't taken for unpushed ones if the lease moves before they go up again. `keepNot`: the lines
   under `keep` the site had refused (retry or refused then): not kept, so they can be dropped (m-new-3). All three are
@@ -411,9 +411,12 @@ A page went to the month of its first line before, and item reads that start at 
   that one holds them all.
 - A 1.x result refused `IMMUTABLE`: the site has the same result from another PC's upgrade of the same file (only the
   conversion time `cr` differs). This PC's copy dies; the site's comes with the pull (`merge.legacyAdopted`).
-- Any other rejection: retried after 30 s, doubling up to an hour, then **refused for good** after 10 tries
-  (`refusedForGood` in the status). The lists survive restarts. An account record is never refused for good, as nothing of the account
-  would go up: after 10 tries it goes once a day, and at every start.
+- Any other rejection: retried after 30 s, doubling up to an hour. After 10 tries a result is **refused for good**; a trade, fill or
+  choice is tried once a day from then on, and at each start (both count as `refusedForGood` in the status). When the site takes one
+  after all (its rules changed), everything it refused of that account goes again, and its flips are repaired
+  (`aTradeTheSiteTakesDaysLater`). Before, a refused trade never went up, and the site missed it for good. The lists survive restarts.
+  An account record is never refused for good, as nothing of the account would go up: after 10 tries it goes once a day, and at every
+  start.
 - A push that fails (offline, 5xx, lost answer): its lines are pending again at once (`unsent`).
 
 Failures back off 5 s to 5 min, or `Retry-After`, plus the random part. An unexpected exception in a round backs off too.
