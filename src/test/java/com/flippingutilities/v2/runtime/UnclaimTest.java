@@ -195,6 +195,53 @@ public class UnclaimTest extends ClaimFixture
 		assertStays(what + ", claimed again and started again", last, all);
 	}
 
+	/** The account is deleted and brought back, with the file or after it gave it back: the file can be offered again either way. */
+	@Test
+	public void deletedAndBroughtBack() throws Exception
+	{
+		for (String how : ACCOUNTS)
+		{
+			for (boolean undoneFirst : new boolean[]{false, true})
+			{
+				String what = how + (undoneFirst ? ", given back, then deleted" : ", deleted with the file");
+				Client w = ready(how, 9016);
+				byte[] was = Files.readAllBytes(root.resolve(old + ".json"));
+				w.rt.claim(old + ".json", A, NEW).join();
+				settle();
+				if (undoneFirst)
+				{
+					w.rt.unclaim(A).join();
+					settle();
+				}
+				String key = w.rt.deleteAccount(A, false).join();
+				looksAgain(w);
+				if (undoneFirst)
+				{
+					assertOffered(what + ", deleted", w);
+				}
+				else
+				{
+					assertEquals(what, Collections.emptyList(), offered(w));
+				}
+				close(w);
+				w = client();
+				w.rt.read(() -> null).join();
+				w.rt.bringBack(key).join();
+				looksAgain(w);
+				if (!undoneFirst)
+				{
+					assertEquals(what, plus(fromFile, own), filled(w.rt, A));
+					w.rt.unclaim(A).join();
+					settle();
+				}
+				assertArrayEquals(what, was, Files.readAllBytes(root.resolve(old + ".json")));
+				assertOffered(what, w);
+				goesOn(what, w, how);
+				again();
+			}
+		}
+	}
+
 	/** An order of the file that went on in 2.0 is the account's: it stays, and whoever gets the file later doesn't get that one. */
 	@Test
 	public void anOrderThatWentOn() throws Exception
