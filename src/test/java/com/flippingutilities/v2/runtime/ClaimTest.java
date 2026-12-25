@@ -444,6 +444,185 @@ public class ClaimTest extends ClaimFixture
 		}
 	}
 
+	/**
+	 * 1.x gives an offer it first sees at a login the start of the one before it in the slot. Two orders of the same item and size then have
+	 * one start, and the player has a copy of the file under the new name: they stay two orders, whichever of them the copy has.
+	 */
+	@Test
+	public void twoOrdersWithOneStart() throws Exception
+	{
+		for (int first : new int[]{100, 30})
+		{
+			for (String copied : new String[]{"before the second", "after the second", "after it, 1.x goes on", "after it, 2.0 goes on"})
+			{
+				String what = first + " units, copied " + copied;
+				Path f = file(9012);
+				expected();
+				V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+				x.login(old);
+				V1ClientSim.Order o = x.place(1333, true, 100, 9_000, 0, now.addAndGet(60_000));
+				x.snapshot(o, first, true, now.addAndGet(60_000));
+				x.logout();
+				Path copy = root.resolve(NEW + ".json");
+				if (copied.startsWith("before"))
+				{
+					Files.copy(f, copy);
+				}
+				GameSim.Order second = new GameSim.Order(1333, true, 100, 9_000);
+				second.filled = 40;
+				second.spent = 40 * 9_000;
+				now.addAndGet(3_600_000);
+				x.login(old);
+				assertTrue(x.changed(o.slot, second, now.get(), true));
+				x.logout();
+				long all = units(fromFile) + first + 40;
+				if (!copied.startsWith("before"))
+				{
+					Files.copy(f, copy);
+				}
+				v1MayChange(copy);
+				if (copied.endsWith("1.x goes on"))
+				{
+					V1ClientSim y = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+					y.login(NEW);
+					second.filled = 70;
+					second.spent = 70 * 9_000;
+					y.changed(o.slot, second, now.addAndGet(600_000), false);
+					y.logout();
+					all += 30;
+				}
+				Client w = waiting();
+				w.rt.onLogin(A, NEW, now.addAndGet(60_000));
+				await("open", () -> w.rt.upgraded(A));
+				if (copied.endsWith("2.0 goes on"))
+				{
+					w.rt.observe(A, in(o.slot, 80, TradeState.ACTIVE, now.get()), now.get() - 1000, now.get(), Quality.OFFLINE).join();
+					all += 40;
+				}
+				w.rt.onLogout(A);
+				settle();
+				w.rt.claim(old + ".json", A).join();
+				settle();
+				assertEquals(what, all, units(filled(w.rt, A)));
+				w.rt.rebuild(A, MigrationMode.RECALC, null, null).join();
+				settle();
+				assertEquals(what + ", rebuilt", all, units(filled(w.rt, A)));
+				again();
+			}
+		}
+	}
+
+	/**
+	 * The file is a copy of the account's own, saved with an order further than 2.0's upgrade had read it: 2.0 knows already which one that
+	 * is. Another order of the same item and size, that 2.0 first saw running, came after it in the slot.
+	 */
+	@Test
+	public void theOpenOrderIsKnownAlready() throws Exception
+	{
+		V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+		x.startEmpty(NEW);
+		V1ClientSim.Order o = x.place(1333, true, 100, 9_000, 40, now.addAndGet(60_000));
+		x.place(561, true, 4, 100, 4, now.addAndGet(60_000));
+		x.logout();
+		Client w = client();
+		w.rt.onLogin(A, NEW, now.addAndGet(60_000));
+		awaitUpgraded(w, NEW);
+		w.rt.onLogout(A);
+		settle();
+		x.login(NEW);
+		x.snapshot(o, 5, now.addAndGet(600_000));
+		x.logout();
+		looksAgain(w);
+		assertEquals("one order so far", 4 + 45, units(filled(w.rt, A)));
+		old = "Old Name";
+		Path copy = root.resolve(old + ".json");
+		Files.copy(root.resolve(NEW + ".json"), copy);
+		v1MayChange(copy);
+		w.rt.onLogin(A, NEW, now.addAndGet(600_000));
+		w.rt.observe(A, in(0, 50, TradeState.CANCELLED, now.get()), now.get(), now.get(), Quality.LIVE).join();
+		w.rt.onLogout(A);
+		w.rt.onLogin(A, NEW, now.addAndGet(600_000));
+		w.rt.observe(A, in(0, 60, TradeState.ACTIVE, now.get()).toBuilder().id("second").build(), now.get() - 1000, now.get(), Quality.OFFLINE).join();
+		w.rt.onLogout(A);
+		settle();
+		Map<String, Long> all = filled(w.rt, A);
+		assertEquals("two orders", 4 + 50 + 60, units(all));
+		Map<String, String> ids = w.rt.accountRuntime(A).v1.orderIds();
+		assertEquals("1.x gave the order a second id", 1, ids.size());
+		await("read", () -> w.rt.claimable().stream().anyMatch(c -> c.getOrders() != null));
+		w.rt.claim(old + ".json", A).join();
+		settle();
+		assertEquals("still the same order", ids, w.rt.accountRuntime(A).v1.orderIds());
+		assertStays("claimed", w, all);
+	}
+
+	/**
+	 * The file has only an order that was running when 1.x first saw it: 1.x noted no start. Saved once more, as it was, further or
+	 * complete, it stays the account's. A file of somebody who has the name now, with an order that only looks like one of them, is theirs.
+	 */
+	@Test
+	public void anOpenOfferWithoutAStart() throws Exception
+	{
+		for (boolean ownFile : new boolean[]{false, true})
+		{
+			for (int more : new int[]{0, 30, 60, -1})
+			{
+				String what = more + " more" + (ownFile ? ", own file" : "");
+				old = "Old Name";
+				V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+				x.startEmpty(old);
+				V1ClientSim.Order o = x.found(0, 1333, true, 100, 9_000, 20);
+				x.snapshot(o, 20, now.addAndGet(60_000));
+				boolean another = more < 0;
+				if (another)
+				{
+					x.snapshot(x.found(1, 561, false, 1_000, 100, 200), 300, now.addAndGet(60_000));
+				}
+				x.logout();
+				if (ownFile)
+				{
+					ownFile(true);
+				}
+				Client w = waiting();
+				w.rt.onLogin(A, NEW, now.addAndGet(60_000));
+				await("open", () -> w.rt.upgraded(A));
+				w.rt.onLogout(A);
+				settle();
+				w.rt.claim(old + ".json", A).join();
+				v1MayChange(root.resolve(NEW + ".json")); // the file got that name, or the account has one of its own
+				long had = units(filled(w.rt, A));
+				if (another)
+				{
+					x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+					x.startEmpty(old);
+					o = x.found(0, 1333, true, 100, 9_000, 40);
+				}
+				x.login(old);
+				x.view(old);
+				if (more != 0)
+				{
+					x.snapshot(o, Math.max(more, 10), now.addAndGet(600_000));
+				}
+				x.logout();
+				looksAgain(w);
+				looksAgain(w);
+				if (another)
+				{
+					assertEquals(what, Collections.singletonList(old + ".json"), offered(w));
+				}
+				w.rt.onLogin("9832", old, now.addAndGet(60_000));
+				await("open", () -> w.rt.upgraded("9832"));
+				looksAgain(w);
+				w.rt.onLogout("9832");
+				settle();
+				assertEquals(what, another ? 50 : 0, units(filled(w.rt, "9832")));
+				assertEquals(what, had + Math.max(0, more), units(filled(w.rt, A)));
+				assertEquals(what, Collections.emptyList(), offered(w));
+				again();
+			}
+		}
+	}
+
 	/** The file has open offers only. 1.x saves it once more, further along: it stays the account's, and nobody else gets it. */
 	@Test
 	public void aFileWithoutAFinishedOffer() throws Exception

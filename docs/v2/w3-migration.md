@@ -316,7 +316,10 @@ read). Files that belong to another account, `accountwide.json`, backups and "(e
   under its name meanwhile gets nothing of it. A file somebody else starts under that name later is theirs.
 - **An order open in 1.x's last look** is one order (`V1OpenOrders`): when 2.0 went on with it, when the player copied the file to the new
   name and 1.x went on in the copy, and when a 1.x client still open under the old name saves the file once more. An order that started
-  exactly when 1.x says is the same one, also when 1.x has fewer units of it. Else it is the first in that slot after the last look.
+  exactly when 1.x says is the same one, also when 1.x has fewer units of it, unless the file has that one as well: 1.x gives an offer it
+  first sees at a login the start of the one before it in the slot. Else it is the first in that slot after the last look. An order that
+  was running when 1.x first saw it has no start: a file with only such orders is the account's when all of them are in it, as far or
+  further, and none of them got a start.
 - **Orders another account of this profile has** are left out of it (`heldElsewhere`, saved as `claim.leftOut`): they would count twice
   here, and osrs.cloud keeps a trade under one account. `leftOutOfClaim(hash)` says how many. When it is every order of the file,
   nobody can claim it, and the message says who has them.
@@ -332,8 +335,9 @@ read). Files that belong to another account, `accountwide.json`, backups and "(e
   since. Trades recorded since the claim are in the folder that was moved away. What osrs.cloud has of the file stays there under the
   account, and comes back with the next pull: with sync on this helps only before the first upload.
 
-  Known limit: the PC's clock was set back between 1.x's last save and 2.0's first login, with an order open then. Nothing says it is the
-  same order, and its first units count twice after the claim.
+  Known limits, each about an order that was open then, whose first units count twice after the claim: the PC's clock was set back between
+  1.x's last save and 2.0's first login; or 1.x noted no start for it, and went on with it under the old name after the player had copied
+  the file to the new one. Nothing says that it is the same order.
 - **A restore** changes the history, not whose file it is: a backup made since the claim can be restored, and the claim stays. One
   from before it is refused with a sentence, and nothing changes: the file would only be imported into it again. So is one with a
   claimed file in it that the account gave back since.

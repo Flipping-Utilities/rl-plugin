@@ -414,10 +414,12 @@ public class HttpSyncTransport implements SyncTransport
 	{
 		String code = "HTTP_" + status;
 		String message = raw == null ? "" : raw;
+		boolean removed = false;
 		try
 		{
 			JsonObject o = object(raw);
 			JsonObject e = obj(o, "error");
+			removed = e.has("removed") && e.get("removed").getAsBoolean();
 			if (e.has("code"))
 			{
 				code = e.get("code").getAsString();
@@ -440,7 +442,7 @@ public class HttpSyncTransport implements SyncTransport
 		{
 			// an HTTP date: use the default backoff
 		}
-		return new SyncException(status, code, message.length() > 300 ? message.substring(0, 300) : message, wait);
+		return new SyncException(status, code, message.length() > 300 ? message.substring(0, 300) : message, wait, removed);
 	}
 
 	@SuppressWarnings("deprecation")
