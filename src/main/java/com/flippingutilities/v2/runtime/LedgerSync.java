@@ -2436,7 +2436,7 @@ public final class LedgerSync implements SyncLedger
 			{
 				LongLongMap byId = r instanceof TransactionRecord ? h.txPos : h.voidPos;
 				long own = byId.get(key);
-				if (own != LongLongMap.MISSING && own >= 0 && !dead.contains(own))
+				if (own != LongLongMap.MISSING && own >= 0 && !dead.contains(own) && !isDecidedLater(a, r))
 				{
 					// this PC's line under the same id, with other content: the site's version stands. Either the site
 					// stored this PC's push differently (its answer lost: acknowledged by identity, m-new-4), or another
@@ -2466,6 +2466,16 @@ public final class LedgerSync implements SyncLedger
 			acknowledgedByPull++;
 		}
 		return true;
+	}
+
+	/**
+	 * A 1.x result of an account that took over a file: the site may have voided its version when the file was given back, and then this
+	 * PC's is made again. {@link #reconcile} knows at the end of the pull.
+	 */
+	private static boolean isDecidedLater(AccountRuntime a, LedgerRecord r)
+	{
+		return r instanceof TransactionRecord && ((TransactionRecord) r).getMethod() == Method.LEGACY && a.store.state().claim() != null
+			&& !flag(a.store.state().section(SECTION), RECONCILED);
 	}
 
 	private static boolean isVoidedHere(Hashes h, String txId)
@@ -3552,14 +3562,14 @@ public final class LedgerSync implements SyncLedger
 					drop.add(e.getKey()); // moved, and stopped before the one it was moved from died: once more
 				}
 				else if (sv.siteFz == null || !again && x.getClosedAt() >= sv.siteFz || fresh && !closed(x) || again && !fresh && fresh(x) && (sv.remoteKept || sv.remoteClosed)
-					|| sv.remoteTxIds.contains(x.getId()))
+					|| sv.remoteTxIds.contains(x.getId()) && !(sv.claims && sv.remoteVoided.contains(x.getId())))
 				{
 					drop.add(e.getKey());
 				}
 				else
 				{
 					TransactionRecord y = sv.claims && sv.remoteVoided.contains(x.getId()) ? madeAgain(x, sv) : x;
-					if (y == null)
+					if (y == null || y == x && sv.remoteTxIds.contains(x.getId()))
 					{
 						drop.add(e.getKey());
 					}
