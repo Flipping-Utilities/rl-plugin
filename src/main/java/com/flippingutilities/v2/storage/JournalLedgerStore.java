@@ -288,16 +288,21 @@ public final class JournalLedgerStore implements LedgerStore
 	/** Marks lines dead (saved in the account state at once). Ledger thread; the engine reloads their items. */
 	public void markDead(String account, java.util.Collection<Long> positions) throws IOException
 	{
+		noteDead(account, positions);
+		profile.account(account).saveState();
+	}
+
+	/** {@link #markDead} for a caller that saves the account state itself, right after. */
+	public void noteDead(String account, java.util.Collection<Long> positions) throws IOException
+	{
 		java.util.Set<Long> d = dead(account);
 		d.addAll(positions);
-		AccountStore store = profile.account(account);
 		JsonArray a = new JsonArray();
 		for (long p : new java.util.TreeSet<>(d))
 		{
 			a.add(p);
 		}
-		store.state().section(SYNC_SECTION).add(DEAD, a);
-		store.saveState();
+		profile.account(account).state().section(SYNC_SECTION).add(DEAD, a);
 	}
 
 	private AccountStore.Sink live(String account, RecordSink sink) throws IOException

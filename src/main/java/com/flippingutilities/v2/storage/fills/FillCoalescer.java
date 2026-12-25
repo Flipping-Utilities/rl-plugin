@@ -589,11 +589,16 @@ public final class FillCoalescer
 		{
 			return null;
 		}
+		Map<String, TradeRecord> trades = null;
 		for (TradeRecord t : slots)
 		{
 			if (s.getSlot().equals(t.getSlot()) && SameOrder.fits(SameOrder.of(t), SameOrder.of(s)))
 			{
-				TradeRecord now = journaled(t.getId(), t.getItemId()).trade;
+				if (trades == null)
+				{
+					trades = tradesOf(s.getItemId()); // (read once: who flips one item at one price has hundreds of equal orders in a slot)
+				}
+				TradeRecord now = trades.get(t.getId());
 				// (ended unseen: updated at the login that found the slot without it)
 				if (now != null && !now.isDeleted() && unobserved(now) && SameOrder.cameLate(now.getUpdatedAt(), seen.getAtMax())
 					&& SameOrder.fits(SameOrder.of(now), SameOrder.of(s))
@@ -992,6 +997,20 @@ public final class FillCoalescer
 		String tradeLine;
 		/** The last trade line under this id. */
 		TradeRecord trade;
+	}
+
+	/** The item's trades as last recorded, by id. */
+	private Map<String, TradeRecord> tradesOf(int itemId) throws IOException
+	{
+		Map<String, TradeRecord> out = new HashMap<>();
+		store.loadItem(itemId, e ->
+		{
+			if (e.getRecord() instanceof TradeRecord)
+			{
+				out.put(((TradeRecord) e.getRecord()).getId(), (TradeRecord) e.getRecord());
+			}
+		});
+		return out;
 	}
 
 	private Journaled journaled(String tradeId, int itemId) throws IOException
