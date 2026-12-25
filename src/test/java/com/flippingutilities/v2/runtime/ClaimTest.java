@@ -513,6 +513,50 @@ public class ClaimTest extends ClaimFixture
 	}
 
 	/**
+	 * The file is a copy of the account's own, saved with an order further than 2.0's upgrade had read it: 2.0 knows already which one that
+	 * is. Another order of the same item and size, that 2.0 first saw running, came after it in the slot.
+	 */
+	@Test
+	public void theOpenOrderIsKnownAlready() throws Exception
+	{
+		V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+		x.startEmpty(NEW);
+		V1ClientSim.Order o = x.place(1333, true, 100, 9_000, 40, now.addAndGet(60_000));
+		x.place(561, true, 4, 100, 4, now.addAndGet(60_000));
+		x.logout();
+		Client w = client();
+		w.rt.onLogin(A, NEW, now.addAndGet(60_000));
+		awaitUpgraded(w, NEW);
+		w.rt.onLogout(A);
+		settle();
+		x.login(NEW);
+		x.snapshot(o, 5, now.addAndGet(600_000));
+		x.logout();
+		looksAgain(w);
+		assertEquals("one order so far", 4 + 45, units(filled(w.rt, A)));
+		old = "Old Name";
+		Path copy = root.resolve(old + ".json");
+		Files.copy(root.resolve(NEW + ".json"), copy);
+		v1MayChange(copy);
+		w.rt.onLogin(A, NEW, now.addAndGet(600_000));
+		w.rt.observe(A, in(0, 50, TradeState.CANCELLED, now.get()), now.get(), now.get(), Quality.LIVE).join();
+		w.rt.onLogout(A);
+		w.rt.onLogin(A, NEW, now.addAndGet(600_000));
+		w.rt.observe(A, in(0, 60, TradeState.ACTIVE, now.get()).toBuilder().id("second").build(), now.get() - 1000, now.get(), Quality.OFFLINE).join();
+		w.rt.onLogout(A);
+		settle();
+		Map<String, Long> all = filled(w.rt, A);
+		assertEquals("two orders", 4 + 50 + 60, units(all));
+		Map<String, String> ids = w.rt.accountRuntime(A).v1.orderIds();
+		assertEquals("1.x gave the order a second id", 1, ids.size());
+		await("read", () -> w.rt.claimable().stream().anyMatch(c -> c.getOrders() != null));
+		w.rt.claim(old + ".json", A).join();
+		settle();
+		assertEquals("still the same order", ids, w.rt.accountRuntime(A).v1.orderIds());
+		assertStays("claimed", w, all);
+	}
+
+	/**
 	 * The file has only an order that was running when 1.x first saw it: 1.x noted no start. Saved once more, as it was, further or
 	 * complete, it stays the account's. A file of somebody who has the name now, with an order that only looks like one of them, is theirs.
 	 */

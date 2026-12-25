@@ -93,9 +93,9 @@ public final class V1OpenOrders
 		open.forEach((slot, o) ->
 		{
 			String id = V1Mapping.tradeId(o, o.itemId);
-			if (trades.containsKey(id))
+			if (trades.containsKey(id) || trades.containsKey(orderIds.getOrDefault(id, id)))
 			{
-				return;
+				return; // known already: the account's own file had it too
 			}
 			TradeRecord same = null, next = null;
 			for (TradeRecord t : trades.values())
