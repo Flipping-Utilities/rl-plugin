@@ -1,6 +1,8 @@
 package com.flippingutilities.v2.sync;
 
 import com.flippingutilities.v2.model.LedgerRecord;
+import com.flippingutilities.v2.model.Method;
+import com.flippingutilities.v2.model.TransactionRecord;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -1485,6 +1487,10 @@ public class SyncV2Engine
 				throw e;
 			}
 			boolean behind = pushed(answer);
+			if (behind)
+			{
+				results = pullFirst(batch, results);
+			}
 			Set<String> leaseTrouble = new TreeSet<>();
 			for (int i = 0; i < batch.size(); i++)
 			{
@@ -1527,6 +1533,27 @@ public class SyncV2Engine
 			}
 		}
 		again = true; // more to push: come back right away
+	}
+
+	/**
+	 * Others wrote since this PC last pulled: units that a result of its shares with another one are perhaps only the units of what they
+	 * wrote. (The site looks at the lease for automatic results only, so a sale the player matched gets this far from a computer that slept
+	 * while another one played.) That comes with the pull, and what still differs then is refused again. Without this the account would
+	 * be repaired, a pull of all of it.
+	 */
+	private static List<SyncResult> pullFirst(List<SyncLedger.Outgoing> batch, List<SyncResult> results)
+	{
+		List<SyncResult> out = new ArrayList<>(results);
+		for (int i = 0; i < batch.size(); i++)
+		{
+			SyncResult r = results.get(i);
+			LedgerRecord line = batch.get(i).getRecord();
+			if (SyncResult.OVER_ALLOCATED.equals(r.code()) && line instanceof TransactionRecord && ((TransactionRecord) line).getMethod() != Method.LEGACY)
+			{
+				out.set(i, SyncResult.rejected(r.getKind(), r.getId(), SyncResult.PULL_REQUIRED, r.getConflicts()));
+			}
+		}
+		return out;
 	}
 
 	/**

@@ -3,9 +3,12 @@ package com.flippingutilities.v2.sync;
 import com.flippingutilities.Logged;
 import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
+import com.flippingutilities.v2.model.Method;
 import com.flippingutilities.v2.model.Quality;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TradeState;
+import com.flippingutilities.v2.model.TransactionRecord;
+import com.flippingutilities.v2.model.TxKind;
 import com.google.gson.JsonObject;
 import java.io.IOException;
 import java.util.ArrayList;
@@ -414,6 +417,44 @@ public class SyncV2EngineTest
 		engine.tick();
 		assertEquals(0, host.cursor);
 		assertEquals("everything queued again", 1, ledger.resends);
+	}
+
+	/**
+	 * A result is refused for units another one has. When the answer says that others wrote since this PC pulled, that is what the pull
+	 * brings; the repair, a pull of the whole account, is for a refusal without that.
+	 */
+	@Test
+	public void unitsThatAreTakenWhenOthersWroteMeanPullFirst()
+	{
+		for (long others : new long[]{3, 0})
+		{
+			Host host = new Host();
+			host.cursor = 10;
+			Stub stub = new Stub()
+			{
+				@Override
+				public SyncWire.PushResponse push(String game, String deviceId, long since, Long seen, List<SyncLedger.Outgoing> records)
+				{
+					List<SyncResult> results = new ArrayList<>();
+					records.forEach(o -> results.add(SyncResult.rejected("x", SyncWire.idOf(o.getRecord()), SyncResult.OVER_ALLOCATED, null)));
+					return SyncWire.PushResponse.builder().results(results).base(10 + others).cursor(10 + others).build();
+				}
+			};
+			stub.serverCursor = 10;
+			stub.seen = true;
+			Ledger ledger = new Ledger();
+			ledger.outbox.add(result("mine", Method.V2));
+			ledger.outbox.add(result("from1x", Method.LEGACY));
+			new SyncV2Engine(stub, ledger, host, clock::get, new Random(1)).tick();
+			assertEquals(others > 0 ? SyncResult.PULL_REQUIRED : SyncResult.OVER_ALLOCATED, ledger.acks.get(0).get(0).code());
+			assertEquals("1.x's results are looked at on their own", SyncResult.OVER_ALLOCATED, ledger.acks.get(0).get(1).code());
+			assertEquals("pulled", others > 0, stub.pulls > 0);
+		}
+	}
+
+	private static TransactionRecord result(String id, Method method)
+	{
+		return TransactionRecord.builder().id(id).account("1").type(TxKind.FLIP).method(method).build();
 	}
 
 	@Test

@@ -466,6 +466,9 @@ A page went to the month of its first line before, and item reads that start at 
   that goes up together with its void is there for one more round.
 - `INVALID` on a result: the site's rules don't allow it. It stays here and counts, and isn't sent again (`refusedForGood`).
 - A recipe with several products, or the sale of one of them, on a site of format 1: see above.
+- `OVER_ALLOCATED` when the answer says that others wrote since this PC last pulled: pulled first, then sent again if it still stands
+  (`SyncV2Engine.pullFirst`). A computer that slept while another one played pushes before it knows; the site checks the lease for
+  automatic results only, so a sale the player matched is refused for its units.
 - Other `OVER_ALLOCATED` on a derived line, or a derived line refused three times: the line is marked dead and the account
   **repaired**: held from rev 0, pulled again, and its components recalculated before it may write again (M4). Repairs
   are 30 s, 2 min, 8 min, 32 min, about 2 h and 8.5 h apart (saved in `account.json`, `repairs`), and stop after six:
