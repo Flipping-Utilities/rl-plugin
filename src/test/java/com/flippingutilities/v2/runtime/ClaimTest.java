@@ -1,9 +1,11 @@
 package com.flippingutilities.v2.runtime;
 
+import com.flippingutilities.v2.migration.MigrationBuild;
 import com.flippingutilities.v2.migration.MigrationMode;
 import com.flippingutilities.v2.migration.MigrationStatus;
 import com.flippingutilities.v2.migration.V1Baseline;
 import com.flippingutilities.v2.model.FillRecord;
+import com.flippingutilities.v2.model.Pool;
 import com.flippingutilities.v2.model.Quality;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TradeState;
@@ -256,6 +258,261 @@ public class ClaimTest extends ClaimFixture
 				}
 			}
 		}
+	}
+
+	/** What happened to the account's own 1.x file between its upgrade and the claim. */
+	private enum Lacks
+	{
+		/** 1.x started the file anew: only trades from after the upgrade are in it. */
+		ALL,
+		/** Offers were removed in 1.x, and 2.0 still asks about them. */
+		A_SALE,
+		/** 2.0 was told to keep them. */
+		A_SALE_THAT_WAS_KEPT,
+		/** 2.0 was told to remove them too: nothing is missing. */
+		A_REMOVED_SALE,
+		/** One was removed in both, 2.0 still asks about another one. */
+		A_SALE_AND_A_REMOVED_ONE,
+	}
+
+	/**
+	 * The account's own 1.x file is there, but trades that 2.0 has from it are not in it any more. What 1.x made of them is counted from
+	 * the copy 2.0 has, and what 1.x added since stays too. Without such a copy the claim is refused, and changes nothing.
+	 */
+	@Test
+	public void itsOwnFileLacksTrades() throws Exception
+	{
+		for (Lacks how : Lacks.values())
+		{
+			for (MigrationMode mode : new MigrationMode[]{MigrationMode.HYBRID, MigrationMode.RECALC})
+			{
+				for (boolean copy : new boolean[]{true, false})
+				{
+					String what = how + ", " + mode + (copy ? "" : ", no copy");
+					again();
+					long day = 86_400_000L, t = now.get() - 100 * day;
+					V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+					x.startEmpty("Old Name");
+					x.place(2434, true, 10, 2_000, 10, t - 5 * day);
+					x.place(2434, false, 10, 2_400, 10, t - 4 * day);
+					Map<String, Long> oldUnits = x.finished().stream().collect(Collectors.toMap(id -> id, id -> 10L));
+					x.logout();
+					x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+					x.startEmpty(NEW);
+					x.place(4151, true, 10, 1_000, 10, t);
+					x.place(4151, false, 5, 1_500, 5, t + day);
+					x.place(4151, false, 3, 1_600, 3, t + 2 * day);
+					x.place(4151, false, 2, 1_700, 2, t + 3 * day);
+					x.logout();
+					long old = V1Baseline.compute(V1Baseline.load(Filepath.Unchecked.getRooted(root.resolve("Old Name.json")), GSON)).getAllTime();
+					Client w = waiting();
+					w.rt.onLogin(A, NEW, now.addAndGet(60_000));
+					await("open", () -> w.rt.upgraded(A));
+					w.rt.onLogout(A);
+					settle();
+					assertTrue(w.rt.rebuild(A, mode, null, null).join());
+					now.addAndGet(day);
+					x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+					if (how == Lacks.ALL)
+					{
+						Files.delete(root.resolve(NEW + ".json"));
+						x.startEmpty(NEW);
+					}
+					else
+					{
+						x.login(NEW);
+						List<String> done = x.finished();
+						x.delete(done.get(1));
+						if (how == Lacks.A_SALE_AND_A_REMOVED_ONE)
+						{
+							x.logout();
+							looksAgain(w);
+							w.rt.resolvePendingDeletions(A, true).join();
+							x.login(NEW);
+							x.delete(done.get(2));
+						}
+					}
+					x.place(561, true, 7, 100, 7, now.addAndGet(60_000));
+					x.place(561, false, 7, 150, 7, now.addAndGet(60_000));
+					x.logout();
+					looksAgain(w);
+					if (how == Lacks.A_SALE_THAT_WAS_KEPT || how == Lacks.A_REMOVED_SALE)
+					{
+						assertEquals(what, 1, w.rt.pendingDeletions(A).join().getTrades().size());
+						w.rt.resolvePendingDeletions(A, how == Lacks.A_REMOVED_SALE).join();
+					}
+					settle();
+					if (!copy)
+					{
+						com.google.common.io.MoreFiles.deleteRecursively(root.resolve("accounts").resolve(".backups"),
+							com.google.common.io.RecursiveDeleteOption.ALLOW_INSECURE);
+					}
+					Map<String, Long> units = filled(w.rt, A);
+					// as 1.x showed it, the result of a sale that was removed in 2.0 too goes when the file is read without it
+					boolean without = how == Lacks.A_REMOVED_SALE || how == Lacks.A_SALE_AND_A_REMOVED_ONE && !copy;
+					long before = profit(w);
+					if (!copy && how != Lacks.A_REMOVED_SALE)
+					{
+						String said = refused(w.rt.claim("Old Name.json", A));
+						assertTrue(said, said.startsWith("New Name.json lacks " + (how == Lacks.ALL ? "4 trades" : "1 trade") + " 2.0 has from it"));
+						settle();
+						assertEquals(what, before, profit(w));
+						assertEquals(what, units, filled(w.rt, A));
+						assertEquals(what, Collections.singletonList("Old Name.json"), offered(w));
+						assertEquals(what, Collections.emptyList(), copies());
+						// it says what to do, and that helps
+						if (how != Lacks.A_SALE_THAT_WAS_KEPT)
+						{
+							assertTrue(said, said.contains("First say whether to keep"));
+							w.rt.resolvePendingDeletions(A, false).join();
+							said = refused(w.rt.claim("Old Name.json", A));
+						}
+						assertTrue(said, said.contains("Add my 2.0 trades to it"));
+						assertEquals(1, w.rt.writeV1Copy(A).join().getWritten());
+						v1MayChange(root.resolve(NEW + ".json"));
+					}
+					w.rt.claim("Old Name.json", A).join();
+					settle();
+					assertEquals(what, (without ? 3_365 : before) + old, profit(w));
+					units.putAll(oldUnits);
+					for (MigrationMode m : new MigrationMode[]{MigrationMode.HYBRID, MigrationMode.RECALC, MigrationMode.HYBRID})
+					{
+						assertTrue(w.rt.rebuild(A, m, null, null).join());
+						settle();
+						boolean removed = without || m == MigrationMode.RECALC && how == Lacks.A_SALE_AND_A_REMOVED_ONE;
+						assertEquals(what + ", then " + m, (removed ? 3_365 : 5_715) + old, profit(w));
+						assertEquals(what + ", then " + m, units, filled(w.rt, A));
+						assertEquals(what, 0, w.rt.pendingDeletions(A).join().getTrades().size());
+					}
+				}
+			}
+		}
+	}
+
+	/** Its own file is there, but it can't be read: 2.0's copy says what 1.x showed. Without one the claim says which file it is about. */
+	@Test
+	public void itsOwnFileCantBeRead() throws Exception
+	{
+		for (String how : new String[]{"null", "damaged", "open in another program"})
+		{
+			for (boolean copy : new boolean[]{true, false})
+			{
+				String what = how + (copy ? "" : ", no copy");
+				UpgradeScenes s = new UpgradeScenes(now.get(), java.time.ZoneOffset.UTC);
+				try
+				{
+					s.file("Novitas", 400, 1, 0).file("Old name", 400, 4, 10).start();
+					long own = in1x(s, "Novitas"), both = own + in1x(s, "Old name");
+					s.await(() -> s.runtime().claimable().stream().anyMatch(x -> x.getFile().startsWith("Old") && x.getOrders() != null));
+					s.login(A, "Novitas");
+					s.await(() -> s.runtime().upgraded(A));
+					assertTrue(s.runtime().rebuild(A, MigrationMode.HYBRID, null, null).join());
+					Path file = s.root.resolve("Novitas.json");
+					if (!how.startsWith("open"))
+					{
+						Files.write(file, how.equals("null") ? "null".getBytes() : Arrays.copyOf(Files.readAllBytes(file), 4_000));
+						s.v1MayChange(file);
+					}
+					if (!copy)
+					{
+						com.google.common.io.MoreFiles.deleteRecursively(s.root.resolve("accounts").resolve(".backups"),
+							com.google.common.io.RecursiveDeleteOption.ALLOW_INSECURE);
+					}
+					try (java.nio.channels.FileChannel c = java.nio.channels.FileChannel.open(file, java.nio.file.StandardOpenOption.WRITE);
+						java.nio.channels.FileLock l = how.startsWith("open") ? c.lock() : null)
+					{
+						if (!copy)
+						{
+							String said = refused(s.runtime().claim("Old name.json", A));
+							assertTrue(what + ": " + said, said.startsWith(l != null ? "Novitas.json couldn't be copied, so nothing changed. "
+								: "Novitas.json is damaged, and the profit 1.x showed is in it. Put a good copy of it back into "));
+							assertEquals(what, own, profit(s));
+							assertTrue(what, s.runtime().claimable().stream().anyMatch(x -> x.getFile().startsWith("Old")));
+							continue;
+						}
+						s.runtime().claim("Old name.json", A).join();
+						assertEquals(what, both, profit(s));
+					}
+					assertTrue(s.runtime().rebuild(A, MigrationMode.HYBRID, null, null).join());
+					assertEquals(what, both, profit(s));
+				}
+				finally
+				{
+					s.close();
+				}
+			}
+		}
+	}
+
+	/** What the player said to have still, at the upgrade, stays after a claim. Of the file it takes over nothing is open: nobody asked. */
+	@Test
+	public void whatWasStillHeldStays() throws Exception
+	{
+		for (MigrationMode mode : new MigrationMode[]{MigrationMode.HYBRID, MigrationMode.FRESH})
+		{
+			for (Pool pool : new Pool[]{Pool.FLIP, Pool.MERCH})
+			{
+				String what = mode + ", " + pool;
+				again();
+				long day = 86_400_000L, t = now.get() - 100 * day;
+				V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+				x.startEmpty("Old Name");
+				// of the same item, and newer than what the account has
+				x.place(4151, true, 7, 1_100, 7, t + 5 * day);
+				x.place(2434, true, 5, 2_000, 5, t + 6 * day);
+				x.logout();
+				x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+				x.startEmpty(NEW);
+				x.place(4151, true, 8, 900, 8, t);
+				x.place(4151, true, 2, 1_000, 2, t + day);
+				x.place(4151, false, 6, 1_500, 6, t + 2 * day);
+				x.place(561, true, 9, 100, 9, t + 3 * day);
+				x.logout();
+				Client w = waiting();
+				w.rt.onLogin(A, NEW, now.addAndGet(60_000));
+				await("open", () -> w.rt.upgraded(A));
+				assertTrue(w.rt.rebuild(A, mode, Collections.singletonMap(4151, new MigrationBuild.CarryIn(4, pool)), null).join());
+				settle();
+				assertEquals(what, Collections.singletonMap(4151, Collections.singletonMap(pool, 4L)), held(w));
+				if (pool == Pool.FLIP)
+				{
+					long since = profit(w);
+					w.rt.observe(A, TradeRecord.builder().id("since").itemId(4151).buy(false).slot(0).offerPrice(2_000L).totalQty(3).filledQty(3).spent(6_000)
+						.state(TradeState.COMPLETE).createdAt(now.get() + 1_000).updatedAt(now.addAndGet(60_000)).source("plugin").build(), now.get(), now.get(),
+						Quality.LIVE).join();
+					settle();
+					assertEquals(what, Collections.singletonMap(4151, Collections.singletonMap(pool, 1L)), held(w));
+					assertTrue(what, profit(w) > since);
+				}
+				w.rt.onLogout(A);
+				settle();
+				Map<Integer, Map<Pool, Long>> held = held(w);
+				long profit = profit(w);
+				w.rt.claim("Old Name.json", A).join();
+				settle();
+				assertEquals(what, mode, w.rt.statusOf(A).getMode());
+				assertEquals(what, held, held(w));
+				assertEquals(what, profit, profit(w));
+			}
+		}
+	}
+
+	private static Map<Integer, Map<Pool, Long>> held(Client w)
+	{
+		Map<Integer, Map<Pool, Long>> out = new HashMap<>();
+		w.rt.snapshot().getPositions().getOrDefault(A, Collections.emptyMap()).forEach((item, p) ->
+		{
+			if (p.getHeldQty() != 0)
+			{
+				out.put(item, p.getByPool());
+			}
+		});
+		return out;
+	}
+
+	private static long profit(Client w)
+	{
+		return w.rt.engine().totals(0, Long.MAX_VALUE, Collections.singleton(A)).join().getTotal().getProfit();
 	}
 
 	private static long in1x(UpgradeScenes s, String name) throws Exception

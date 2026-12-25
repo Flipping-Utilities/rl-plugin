@@ -64,11 +64,24 @@ public final class MigrationBuild implements V1Converter.Extra
 	{
 		public final long qty;
 		public final Pool pool;
+		/** Units by the purchase they are of. Null: the newest ones. */
+		private final Map<String, Long> of;
 
 		public CarryIn(long qty, Pool pool)
 		{
+			this(qty, pool, null);
+		}
+
+		public CarryIn(long qty, Pool pool, Map<String, Long> of)
+		{
 			this.qty = qty;
 			this.pool = pool == null ? Pool.FLIP : pool;
+			this.of = of;
+		}
+
+		private long of(String trade)
+		{
+			return of == null ? qty : of.getOrDefault(trade, 0L);
 		}
 	}
 
@@ -719,7 +732,11 @@ public final class MigrationBuild implements V1Converter.Extra
 				{
 					continue;
 				}
-				long q = Math.min(want - got, p.getTo() - p.getFrom());
+				long q = Math.min(Math.min(want - got, e.getValue().of(f.tradeId)), p.getTo() - p.getFrom());
+				if (q <= 0)
+				{
+					continue;
+				}
 				for (long[] r : f.take(p.getTo() - q, p.getTo()))
 				{
 					got += r[1] - r[0];
