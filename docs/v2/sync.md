@@ -72,6 +72,11 @@ results and its name go up by themselves.
   that), and doesn't bring back one that was deleted here. If another character turns out to have the name, by logging in, an
   upgrade that runs is stopped and the file goes to that character (`takeBack`). If it was upgraded and the site doesn't have
   it yet, the account is kept here until the player switches it on (`keepWrongName`). What the site has stays there.
+- **A file another account took over** (`V2Runtime.claim`, on another PC) is that account's, whatever name RuneLite's list has for it. A
+  1.x order has the same trade id on every PC, so a few of the file's trades tell. If they came from the site already, the file isn't
+  upgraded for the name and waits as unknown (`isOthersAlready`). If they came after the upgrade, the account made of the file stays on
+  this computer, also when it is switched on (`isItsOwn`, asked once after its first complete pull and before anything of it goes up). It
+  counts twice there until the player deletes it on that computer.
 - **A login doesn't wait**: its own file is upgraded next, and its trades are recorded meanwhile.
 - **Played accounts first.** `LedgerSync.pending` takes the accounts played now, then the others in their own lane: at most `LANE`
   (2,000) lines a round, one round per 5 s tick while there are more (`laneFull`). Results of an account go once its facts were

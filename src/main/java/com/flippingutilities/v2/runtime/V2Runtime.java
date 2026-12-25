@@ -257,8 +257,12 @@ public final class V2Runtime implements AutoCloseable
 	private final java.util.Set<String> away = ConcurrentHashMap.newKeySet();
 	/** Files whose account was told by RuneLite's list of characters, not by the file ({@link V1Files.Candidate#isByName}). */
 	private final Set<String> byName = ConcurrentHashMap.newKeySet();
+	/** Of those, the ones whose trades another account has already ({@link #whoHas}): the name says nothing then. */
+	private final Set<String> othersAlready = ConcurrentHashMap.newKeySet();
 	/** {@code migration} key of an account whose 1.x file was one of those. */
 	static final String BY_NAME = "byName";
+	/** {@code migration} key beside it: no other account has the file's trades ({@link #isItsOwn}). */
+	private static final String OWN = "own";
 	/** The accounts the player keeps on this computer. */
 	private final LeftOut leftOut;
 	/** Accounts whose history came from osrs.cloud alone: nothing of them is this computer's to send. */
@@ -3222,6 +3226,10 @@ public final class V2Runtime implements AutoCloseable
 		{
 			return id;
 		}
+		if (othersAlready.contains(c.getFile()))
+		{
+			return null;
+		}
 		AccountRuntime a = accounts.get(id);
 		return isDeletedHere(id) || heldAside.containsKey(id) || (a != null && a.v1.fileName() != null) ? null : id;
 	}
@@ -4822,6 +4830,14 @@ public final class V2Runtime implements AutoCloseable
 		{
 			progress(file, hash, x -> x.withIds(hash, name).running(0, 0, 0));
 			Migrator.Baseline base = baselines.computeIfAbsent(file, f -> load(f));
+			if (hash != null && byName.contains(file) && !hash.equals(loggedIn) && isOthersAlready(file, hash))
+			{
+				byName.remove(file);
+				othersAlready.add(file);
+				publish(file, MigrationStatus.queued(null, name, file));
+				queueUpgrade(file);
+				return;
+			}
 			int orders = base.getResult().getOrders();
 			long backupAt = backupAt(file);
 			progress(file, hash, x -> x.running(0, 0, orders).withBackupAt(backupAt)
@@ -4849,6 +4865,90 @@ public final class V2Runtime implements AutoCloseable
 		{
 			upgrading = null;
 		}
+	}
+
+	/** How many trades tell that two histories are one: they have the same ids wherever a 1.x file is upgraded. */
+	private static final int SAME_TRADES = 5;
+
+	/**
+	 * Another account has the file's trades: it took the file over on another PC ({@link #claim}), and they came from osrs.cloud. RuneLite's
+	 * list still has the name as somebody's, but they aren't to count, or go up, a second time. Migration thread.
+	 */
+	private boolean isOthersAlready(String file, String hash) throws Exception
+	{
+		if (accounts.keySet().stream().allMatch(hash::equals))
+		{
+			return false;
+		}
+		Map<String, Integer> some = sourceOf(file).someTrades(SAME_TRADES);
+		String has = onLedger(() -> whoHas(some, hash));
+		if (has != null)
+		{
+			log.info("{} is account {}'s by RuneLite's list, but account {} has its trades: it waits for its login", file, hash, has);
+		}
+		return has != null;
+	}
+
+	/** An account other than this one that has one of these trades (id to item), or null. Ledger thread. */
+	private String whoHas(Map<String, Integer> trades, String but) throws IOException
+	{
+		for (AccountRuntime a : accounts.values())
+		{
+			boolean[] found = {false};
+			for (Map.Entry<String, Integer> t : a.hash.equals(but) ? Collections.<Map.Entry<String, Integer>>emptySet() : trades.entrySet())
+			{
+				a.store.loadItem(t.getValue(), en -> found[0] |= en.getRecord() instanceof TradeRecord && t.getKey().equals(((TradeRecord) en.getRecord()).getId()));
+				if (found[0])
+				{
+					return a.hash;
+				}
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * Before anything of an account goes up whose 1.x file is its own by name only: the same, for a claim that came from the site after the
+	 * upgrade. The account stays on this computer then. Ledger thread.
+	 *
+	 * @return false: it doesn't go up
+	 */
+	boolean isItsOwn(AccountRuntime a) throws IOException
+	{
+		JsonObject m = a.store.state().section("migration");
+		if (!m.has(BY_NAME) || m.has(OWN))
+		{
+			return true;
+		}
+		Map<String, Integer> some = new HashMap<>();
+		for (YearMonth month : a.store.months())
+		{
+			a.store.scanMonthFrom(month, 0, en ->
+			{
+				if (en.getRecord() instanceof TradeRecord && !en.isRemote())
+				{
+					some.put(((TradeRecord) en.getRecord()).getId(), ((TradeRecord) en.getRecord()).getItemId());
+				}
+				if (some.size() >= SAME_TRADES)
+				{
+					throw AccountStore.StopScan.INSTANCE;
+				}
+			});
+			if (some.size() >= SAME_TRADES)
+			{
+				break;
+			}
+		}
+		String has = whoHas(some, a.hash);
+		if (has == null)
+		{
+			m.addProperty(OWN, true);
+			a.store.saveState();
+			return true;
+		}
+		log.info("account {}: account {} has the trades of its 1.x file, so it isn't synced", a.hash, has);
+		keepHere(a.hash, true);
+		return false;
 	}
 
 	private void waitForLogin(String file, String name)
@@ -6845,6 +6945,11 @@ public final class V2Runtime implements AutoCloseable
 		if (!Claims.waits(s) || converting.contains(hash))
 		{
 			throw new IllegalStateException(name + " is being set up; try again once it is done");
+		}
+		if (whoHas(sourceOf(file).someTrades(SAME_TRADES), hash) != null)
+		{
+			// taken over on another PC, or it joined an account at a login: a file without an account id says neither
+			throw new IllegalStateException("Another account has the trades of " + name + " already");
 		}
 		AccountRuntime a = accounts.get(hash);
 		if (a == null)

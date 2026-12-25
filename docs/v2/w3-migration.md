@@ -302,6 +302,8 @@ read). Files that belong to another account, `accountwide.json`, backups and "(e
   becomes its original and the normal rebuild runs, in the recommended mode. Everything the account has stays: 2.0's trades,
   those of a file 1.x started under the new name, those the site sent. An account that has a history from 1.x already and
   took one over refuses a second one.
+  So does one whose trades another account has already (taken over on another PC, or joined at a login before a restart: the file
+  itself says neither).
 - **Its file.** An account without a 1.x file gets this one, renamed to the account's name when no other file has it. An account
   with a file of its own keeps it: a compressed copy of the claimed one stands in (`.1x/`), as if 1.x had started its file since,
   and the claimed file stays where it is. While the claim stands, an offer the user removes in 1.x isn't asked about then: what the

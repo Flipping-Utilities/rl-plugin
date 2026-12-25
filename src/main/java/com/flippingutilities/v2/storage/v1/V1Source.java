@@ -1,12 +1,14 @@
 package com.flippingutilities.v2.storage.v1;
 
 import com.flippingutilities.v2.storage.export.RollingBackups;
+import com.flippingutilities.v2.storage.AccountStore;
 import com.flippingutilities.v2.storage.ProfileStore;
 import java.io.EOFException;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.zip.ZipException;
 import lombok.Value;
@@ -37,6 +39,32 @@ public class V1Source
 	public V1Source withOrderIds(Map<String, String> ids)
 	{
 		return new V1Source(name, file, ids);
+	}
+
+	/** A few of the file's trades of different items: 2.0's id of each to its item. */
+	public Map<String, Integer> someTrades(int most) throws IOException
+	{
+		Map<String, Integer> out = new HashMap<>();
+		try (InputStream in = open())
+		{
+			V1Reader.read(in, (itemId, name, by, offers) ->
+			{
+				if (!offers.isEmpty())
+				{
+					rename(offers.get(0));
+					out.put(V1Mapping.tradeId(offers.get(0), itemId), itemId);
+				}
+				if (out.size() >= most)
+				{
+					throw AccountStore.StopScan.INSTANCE;
+				}
+			});
+		}
+		catch (AccountStore.StopScan e)
+		{
+			return out;
+		}
+		return out;
 	}
 
 	void rename(V1Offer o)

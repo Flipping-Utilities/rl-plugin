@@ -841,6 +841,11 @@ public final class LedgerSync implements SyncLedger
 					scan.nextAccount();
 					continue;
 				}
+				if (!runtime.isItsOwn(a))
+				{
+					scan.nextAccount(); // another account took the file over
+					continue;
+				}
 				if (!registered(section))
 				{
 					if (scan.derivedPhase)

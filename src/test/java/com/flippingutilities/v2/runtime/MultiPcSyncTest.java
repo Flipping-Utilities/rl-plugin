@@ -3007,6 +3007,114 @@ public class MultiPcSyncTest
 		check("and goes on");
 	}
 
+	/**
+	 * Twelve files at once, one of them of 180,000 offers where the heap allows it (-PtestHeap=7g), signed in from the start and RuneLite killed
+	 * in the middle. The account that plays is up before the others, what it records goes up with the next round, and no round asks the site
+	 * more than it allows.
+	 */
+	@Test
+	public void twelveFilesAtOnce() throws Exception
+	{
+		String large = Runtime.getRuntime().maxMemory() > 6L << 30 ? "Novitas" : "TakinaInoue";
+		Assume.assumeTrue("corpus not found", Files.isRegularFile(RuntimeFixture.corpus().resolve(large + ".json")));
+		Pc a = pc("A");
+		a.copyCorpus(large, UUID.randomUUID().toString().substring(0, 8));
+		forgetId(a, large);
+		a.characters.put(V2Runtime.nameKey(large), ids(h("3400")));
+		Set<String> all = ids(h("3400"));
+		List<String> names = new ArrayList<>(Arrays.asList(large));
+		for (int i = 1; i < 12; i++)
+		{
+			String hash = h(String.valueOf(3400 + i));
+			String n = a.seedFuzz(3400 + i, i % 4 == 0 ? 5_000 : 40 * i, hash);
+			if (i % 2 == 0)
+			{
+				forgetId(a, n);
+				a.characters.put(V2Runtime.nameKey(n), ids(hash));
+			}
+			names.add(n);
+			all.add(hash);
+		}
+		String played = names.get(7), x = h("3407");
+		Set<String> sent = java.util.concurrent.ConcurrentHashMap.newKeySet(); // (the whole site is read once, at the end)
+		a.net.beforeEachPush = records -> records.stream().filter(o -> o.getRecord() instanceof FillRecord)
+			.forEach(o -> sent.add(((FillRecord) o.getRecord()).getTradeId()));
+		System.gc();
+		long base = heapUsed();
+		resetPeaks();
+		long t0 = System.nanoTime();
+		a.start();
+		a.login(x, played);
+		HoldProbe hold = new HoldProbe(a);
+		long opened = -1, up = -1, others = 0, late = 0, most = 0, asked = 0, rounds = 0;
+		Map<String, Long> waiting = new java.util.LinkedHashMap<>(); // a recorded trade, and the round it was recorded after
+		boolean crashed = false;
+		for (long quiet = 0; quiet < 6; rounds++)
+		{
+			assertTrue("still going after " + rounds + " rounds", rounds < 3_000);
+			long[] before = a.engine.counters();
+			site.advance(5_000);
+			a.engine.tick();
+			long[] after = a.engine.counters();
+			most = Math.max(most, after[0] - before[0]);
+			asked += after[0] - before[0];
+			boolean upgraded = names.stream().allMatch(n -> a.rt.statuses().get(n + ".json") != null && a.rt.statuses().get(n + ".json").isUpgraded());
+			quiet = upgraded && after[1] == before[1] ? quiet + 1 : 0;
+			if (opened < 0 && a.rt.upgraded(x))
+			{
+				opened = (System.nanoTime() - t0) / 1_000_000;
+			}
+			if (opened >= 0 && up < 0 && sent.containsAll(counted(a.rt, x).keySet()))
+			{
+				up = rounds;
+				others = sent.size() - counted(a.rt, x).size();
+			}
+			for (String t : new ArrayList<>(waiting.keySet()))
+			{
+				if (sent.contains(t))
+				{
+					late = Math.max(late, rounds - waiting.remove(t));
+				}
+			}
+			if (up >= 0 && !upgraded | rounds % 20 == 0 && rounds < 400)
+			{
+				a.offer(x, LOGS, rounds % 2 == 0, 5, 100);
+				a.engine.recorded();
+				waiting.put(a.lastTrade, rounds);
+			}
+			if (!crashed && upgraded && sent.size() > 3_000)
+			{
+				assertTrue("in the middle", quiet == 0);
+				hold.close();
+				a.crash();
+				a.restart();
+				a.login(x, played);
+				hold = new HoldProbe(a);
+				crashed = true;
+			}
+			if (!upgraded)
+			{
+				Thread.sleep(200);
+			}
+		}
+		hold.close();
+		System.out.printf("[e2e %s] 12 files, the largest %s: the played one opened after %d ms and is up after round %d (with %d trades of others); %d rounds in %d ms, %d requests, at most %d"
+				+ " in one; heap peak %d MB over the baseline; a recorded trade was up after %d rounds at most; a trade waits: %s%n", kind, large, opened, up, others, rounds,
+			(System.nanoTime() - t0) / 1_000_000, asked, most, (heapPeak() - base) >> 20, late, hold);
+		assertTrue(crashed);
+		assertEquals("recorded trades that never went up", Collections.emptyMap(), waiting);
+		assertTrue("a trade waited " + late + " rounds", late <= 4); // (they are gathered for 15 s)
+		assertTrue(most + " requests in a round", most <= 30); // the site takes 120 at once, and 2 a second for good
+		assertTrue(asked + " requests in " + rounds + " rounds", asked < 10 * rounds);
+		site.advance(LEASE_OVER_MS);
+		settle();
+		check("all are up");
+		assertEquals(all, siteState().accounts);
+		assertEquals(ids(), isFake() ? fake().neverLeased(user) : ids());
+		brandNew();
+		check("a new PC");
+	}
+
 	/** RuneLite's list is old: another character has the name now, and logs in. Whatever the upgrade was doing. */
 	@Test
 	public void aLoginShowsThatRuneLitesListWasOld() throws Exception
@@ -4078,6 +4186,12 @@ public class MultiPcSyncTest
 		awaitTrue("read", () -> p.rt.claimable().stream().anyMatch(c -> c.getOrders() != null));
 	}
 
+	private void readsTheFiles(Pc p) throws Exception
+	{
+		awaitTrue("read", () -> p.rt.statuses().values().stream().noneMatch(s -> s.getState() == MigrationStatus.State.QUEUED
+			|| s.getState() == MigrationStatus.State.RUNNING));
+	}
+
 	private void claimsWrongly(Pc a) throws Exception
 	{
 		a.rt.claim(oldFile, wrong, "Wrong").join();
@@ -4163,9 +4277,15 @@ public class MultiPcSyncTest
 	/** No trade was ever deleted on the site. */
 	private void nothingDeleted(String when) throws Exception
 	{
-		SyncWire.PullPage page = site.transport(user).pull("osrs", 0, 10_000);
-		assertFalse(page.isHasMore());
-		assertTrue(when, page.getRecords().stream().noneMatch(x -> x.getRecord() instanceof TradeRecord && ((TradeRecord) x.getRecord()).isDeleted()));
+		SyncWire.PullPage page;
+		long at = 0;
+		do
+		{
+			page = site.transport(user).pull("osrs", at, 10_000);
+			at = page.getCursor();
+			assertTrue(when, page.getRecords().stream().noneMatch(x -> x.getRecord() instanceof TradeRecord && ((TradeRecord) x.getRecord()).isDeleted()));
+		}
+		while (page.isHasMore());
 	}
 
 	/** How often this PC pulled one of them again from the start because the site refused its results. */
@@ -4631,6 +4751,143 @@ public class MultiPcSyncTest
 			hasTheFile(what, wrong);
 			nothingDeleted(what);
 			anotherUser();
+		}
+	}
+
+	/**
+	 * On a second PC RuneLite's list has the file's old name, as the claiming account's or another character's: either way the file's trades
+	 * go up once, as those of the account that claimed it, and there is no third account.
+	 */
+	@Test
+	public void aClaimedFileIsNotAnAccountOfItsOwnElsewhere() throws Exception
+	{
+		for (String when : new String[]{"pulled before", "upgraded before", "at once"})
+		{
+			for (boolean same : new boolean[]{true, false})
+			{
+				String what = when + (same ? ", the same account's name" : ", another character's name");
+				Pc a = withAnOldName(when.equals("pulled before") ? 205 : when.equals("at once") ? 206 : 207, true);
+				Pc b = pc("B");
+				b.waitsForOthers = true;
+				String z = same ? wrong : h("9813");
+				b.characters.put(V2Runtime.nameKey(oldFile.replace(".json", "")), ids(z));
+				if (when.equals("pulled before"))
+				{
+					b.start();
+					claimsWrongly(a);
+					settle();
+					assertEquals(what, plus(wrongHad, true), counted(b.rt, wrong));
+					Files.write(b.root.resolve(oldFile), oldBytes);
+					b.rt.scanFilesForTest().join();
+					awaitTrue(what, () -> b.rt.statuses().get(oldFile) == null || b.rt.statuses().get(oldFile).getState() != MigrationStatus.State.QUEUED
+						&& b.rt.statuses().get(oldFile).getState() != MigrationStatus.State.RUNNING);
+				}
+				else
+				{
+					Files.write(b.root.resolve(oldFile), oldBytes);
+					b.net.offline = true;
+					b.start();
+					b.awaitUpgraded(oldFile.replace(".json", ""));
+					claimsWrongly(a);
+					b.net.offline = false;
+				}
+				settle();
+				site.advance(LEASE_OVER_MS);
+				settle();
+				a.rt.scanFilesForTest().join();
+				b.stop();
+				b.restart();
+				days(2);
+				assertEquals(what, ids(wrong, right), siteState().accounts);
+				synchronized (refusals)
+				{
+					assertEquals(what, Collections.emptyList(), refusals);
+				}
+				staysClaimed(what, a);
+				nothingDeleted(what);
+				State s = siteState();
+				for (Pc p : pcs)
+				{
+					assertEquals(what + ": " + p, plus(wrongHad, true), counted(p.rt, wrong));
+					assertEquals(what + ": " + p, rightHad, counted(p.rt, right));
+					assertEquals(what + ": " + p, s.profit, p.rt.engine().totals(0, Long.MAX_VALUE, ids(wrong, right)).join().getTotal().getProfit());
+				}
+				for (com.flippingutilities.v2.runtime.Claims.Claimable c : b.rt.claimable())
+				{
+					String no = b.rt.claim(c.getFile(), right, null).handle((v, x) -> x == null ? "" : x.getMessage()).join();
+					assertTrue(what + ": " + no, no.startsWith("Another account has the trades of "));
+				}
+				Map<String, Long> twice = same ? new TreeMap<>() : counted(b.rt, z);
+				assertTrue(what + ": counted twice on B, and synced", twice.isEmpty() || b.rt.leftOut().contains(z));
+				anotherUser();
+			}
+		}
+	}
+
+	/** The claiming account's own file waits behind a large one when the claim is made, or the other way round: it has both, once. */
+	@Test
+	public void aFileIsClaimedWhileOthersWait() throws Exception
+	{
+		for (boolean listed : new boolean[]{false, true})
+		{
+			for (String when : new String[]{"at once", "makes way"})
+			{
+				String what = when + (listed ? ", its name is known" : "");
+				wrong = h("9811");
+				right = h("9812");
+				Pc a = pc("A");
+				a.waitsForOthers = true;
+				String large = a.seedFuzz(208, 3_000, right);
+				oldName(a, 209);
+				String own = a.seedFuzz(210, 1_500, wrong), played = a.seedFuzz(211, 20, h("9814"));
+				if (listed)
+				{
+					forgetId(a, own);
+					a.characters.put(V2Runtime.nameKey(own), ids(wrong));
+				}
+				a.start();
+				if (when.equals("makes way"))
+				{
+					awaitTrue(what, () -> a.rt.statuses().values().stream().anyMatch(s -> s.getState() == MigrationStatus.State.RUNNING));
+					a.login(h("9814"), played);
+				}
+				java.util.concurrent.CompletableFuture<Void> claim = a.rt.claim(oldFile, wrong, "Wrong");
+				// (its own file is imported when the claim came first: then it has no status of its own)
+				awaitTrue(what, () -> a.rt.statuses().values().stream().noneMatch(s -> s.getState() == MigrationStatus.State.QUEUED
+					|| s.getState() == MigrationStatus.State.RUNNING) && Arrays.asList(large, own, played).stream().allMatch(n ->
+					a.rt.statuses().get(n + ".json") == null || a.rt.statuses().get(n + ".json").isUpgraded()));
+				String said = claim.handle((v, x) -> x == null ? null : x.toString()).join();
+				if (said != null)
+				{
+					System.out.println("[e2e] " + what + ": " + said);
+					a.rt.claim(oldFile, wrong, "Wrong").join();
+				}
+				settle();
+				site.advance(LEASE_OVER_MS);
+				settle();
+				check(what);
+				assertEquals(what, ids(wrong, right, h("9814")), siteState().accounts);
+				assertEquals(what, oldFile, a.rt.claimedFile(wrong).join());
+				Map<String, Long> has = counted(a.rt, wrong);
+				assertTrue(what + ": " + has.size(), has.size() > 1_000);
+				a.stop();
+				a.restart();
+				settle();
+				assertEquals(what, has, counted(a.rt, wrong));
+				readsTheFiles(a);
+				for (com.flippingutilities.v2.runtime.Claims.Claimable c : a.rt.claimable())
+				{
+					// a file without an account id, imported before the restart: it waits for its login again, but nobody else gets it
+					assertEquals(what, own + ".json", c.getFile());
+					String no = a.rt.claim(c.getFile(), right, null).handle((v, x) -> x == null ? "" : x.getMessage()).join();
+					assertTrue(what + ": " + no, no.contains("Another account has the trades of " + own));
+				}
+				check(what + ", restarted");
+				brandNew();
+				check(what + ", a new PC");
+				nothingDeleted(what);
+				anotherUser();
+			}
 		}
 	}
 
