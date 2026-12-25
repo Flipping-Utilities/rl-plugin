@@ -3420,6 +3420,84 @@ public class MultiPcSyncTest
 		}
 	}
 
+	/**
+	 * The account was removed on the site (by the player, or its rows by hand) when it takes the file: the claim works here, the site gets
+	 * nothing of it meanwhile, and all of it, with the file, once the account is allowed or sent again.
+	 */
+	@Test
+	public void aFileIsClaimedByAnAccountRemovedOnTheSite() throws Exception
+	{
+		int seed = 231;
+		for (boolean byHand : isFake() ? new boolean[]{false, true} : new boolean[]{false})
+		{
+			for (boolean own : new boolean[]{false, true})
+			{
+				// removed before the claim, or after it went up. (Not by hand then: what the claim's rebuild pulled counts as another PC's,
+				// and "Send again" doesn't send that, as docs/v2/sync.md says)
+				for (boolean before : byHand ? new boolean[]{true} : new boolean[]{true, false})
+				{
+					ownFileToo = own;
+					String what = (byHand ? "deleted by hand" : "removed") + (before ? " before" : " after") + (own ? ", with a file of its own" : "");
+					Pc a = withAnOldName(seed++, true);
+					if (!before)
+					{
+						claimsWrongly(a);
+					}
+					if (byHand)
+					{
+						fake().delete(user, wrong);
+					}
+					else
+					{
+						a.net.removed.add(wrong);
+					}
+					if (before)
+					{
+						a.rt.claim(oldFile, wrong, "Wrong").join();
+						fromFile = counted(a.rt, wrong);
+						fromFile.keySet().removeAll(wrongHad.keySet());
+						assertTrue(what, fromFile.size() > 20);
+					}
+					plays(a, wrong);
+					a.flip(wrong, WHIP, 2, 900, 950);
+					a.logout(wrong);
+					for (Map.Entry<String, Long> e : counted(a.rt, wrong).entrySet())
+					{
+						if (!fromFile.containsKey(e.getKey()))
+						{
+							wrongHad.put(e.getKey(), e.getValue());
+						}
+					}
+					a.stop();
+					a.restart();
+					days(1);
+					if (byHand)
+					{
+						assertEquals(what, Collections.singleton(right), siteState().accounts);
+					}
+					else if (before)
+					{
+						assertTrue(what, siteState().fills.keySet().stream().noneMatch(fromFile::containsKey));
+					}
+					staysClaimed(what, a);
+
+					a.net.removed.remove(wrong);
+					a.engine.sendAgain(wrong);
+					settle();
+					refusals.clear(); // the first push after the account was deleted by hand
+					rounds(3, LEASE_OVER_MS);
+					staysClaimed(what + ", sent again", a);
+					hasTheFile(what + ", sent again", wrong);
+					brandNew();
+					playsBoth(a);
+					hasTheFile(what + ", a new PC", wrong);
+					nothingDeleted(what);
+					anotherUser();
+				}
+			}
+		}
+	}
+
 	private static Path copy(Path from)
 	{
 		try
