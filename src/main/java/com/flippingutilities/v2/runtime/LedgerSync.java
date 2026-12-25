@@ -772,7 +772,7 @@ public final class LedgerSync implements SyncLedger
 					stoppedAt[0] = off;
 					throw AccountStore.StopScan.INSTANCE;
 				}
-				if (result && h.voidPos.get(voidHash(((TransactionRecord) r).getId())) != LongLongMap.MISSING)
+				if (result && voidedHere(hash, h, (TransactionRecord) r))
 				{
 					// made and voided before it went up: it would only be in the way of what came after it. The void goes, in case an
 					// answer was lost and the site has it
@@ -895,7 +895,7 @@ public final class LedgerSync implements SyncLedger
 				if (want.contains(en.getPosition()))
 				{
 					if (derivedPhase && en.getRecord() instanceof TransactionRecord
-						&& h.voidPos.get(voidHash(((TransactionRecord) en.getRecord()).getId())) != LongLongMap.MISSING)
+						&& voidedHere(hash, h, (TransactionRecord) en.getRecord()))
 					{
 						gone.add(en.getPosition()); // the site refused it, and it was voided here since: only the void still matters
 					}
@@ -939,6 +939,17 @@ public final class LedgerSync implements SyncLedger
 			s.acked.add(p);
 			s.dirty = true;
 		}
+	}
+
+	/**
+	 * Whether a result of this journal was voided. That of another account (made without sync, it is in the journal of the choice) is
+	 * voided in that one's journal: sent after its void, it would count on the site. Ledger thread.
+	 */
+	private boolean voidedHere(String journal, Hashes h, TransactionRecord x) throws IOException
+	{
+		long id = voidHash(x.getId());
+		AccountRuntime of = x.getAccount() == null || x.getAccount().equals(journal) ? null : runtime.accountRuntime(x.getAccount());
+		return h.voidPos.get(id) != LongLongMap.MISSING || of != null && hashesNow(of.hash, of).voidPos.get(id) != LongLongMap.MISSING;
 	}
 
 	/**
@@ -4691,7 +4702,10 @@ public final class LedgerSync implements SyncLedger
 			for (; month[0] < months.size(); month[0]++, resume[0] = -1)
 			{
 				YearMonth m = months.get(month[0]);
-				long from = Math.max(resume[0], cursorOf(derivedCursors, m));
+				long cursor = cursorOf(derivedCursors, m);
+				// (from the first one the site refused, which the cursor passed)
+				long from = Math.max(resume[0], s.retry.entrySet().stream().filter(r -> r.getValue()[2] == 1 && JournalLines.monthOf(r.getKey()).equals(m))
+					.mapToLong(r -> JournalLines.offsetOf(r.getKey())).filter(off -> off < cursor).min().orElse(cursor));
 				long kept = cursorOf(keep, m);
 				if (a.store.monthEnd(m) <= from)
 				{
@@ -4705,6 +4719,10 @@ public final class LedgerSync implements SyncLedger
 					{
 						stoppedAt[0] = JournalLines.offsetOf(p);
 						throw AccountStore.StopScan.INSTANCE;
+					}
+					if (JournalLines.offsetOf(p) < cursor && (!s.retry.containsKey(p) || s.retry.get(p)[2] != 1))
+					{
+						return;
 					}
 					// never a line the site holds: accepted, pulled back, or sent (and not refused) before a resync
 					boolean sentBefore = (JournalLines.offsetOf(p) < kept && !s.keepNot.contains(p)) || s.keepSet.contains(p);
