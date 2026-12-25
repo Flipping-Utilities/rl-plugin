@@ -72,6 +72,9 @@ public final class AccountLock implements AutoCloseable
 	{
 		if (!channel.isOpen() && !closed)
 		{
+			// until the interrupted thread is through closing it: Linux drops all of this process's locks on the file then, also new ones. It
+			// needs none of our monitors; on Windows it waits for a write that another client's seal holds up, as that write does
+			channel.close();
 			channel = open(file);
 			lease = lease == null ? null : tryLock(0);
 			leaseOwner = lease == null ? null : leaseOwner;

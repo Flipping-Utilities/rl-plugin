@@ -264,7 +264,7 @@ package-private part per concern. Each file starts with who owns it and from whi
 | Class | Responsibility |
 |---|---|
 | `StoreContext` | What every part shares: folder, options, lock and lease owner, `StorageHealth`, `ItemResolver`, the read-only flag, line decoding (`decode`, counted once per line), file stamps |
-| `AccountLock` | The leases and guards of `account.lock`: one open file per folder for all clients of this JVM. Java closes it when a thread is interrupted while it locks; the next use opens it again and takes the leases again |
+| `AccountLock` | The leases and guards of `account.lock`: one open file per folder for all clients of this JVM. Java closes it when a thread is interrupted while it locks; the next use waits until it is closed (Linux drops all locks of the process on the file then), opens it again and takes the leases again |
 | `StateFile` | `account.json` and `.bak`: load (falls back to the backup, keeps unreadable copies), save with backup rotation, change detection |
 | `JournalCaches` | Owns the in-memory views the parts share and every invalidation of them, named for the event: `journalFilesChanged`, `plainRewritten`, `followIndex` (another writer sealed), `leaseTaken`, `reloaded`. Holds the plain journals' item indexes and the follow positions |
 | `SealedIndex` | `index.json.gz` in memory (held by `JournalCaches`): load, save, `check` against the closed files, crash-left entries (`dropUnreplacedSeals`), stream base and merged prefix |
