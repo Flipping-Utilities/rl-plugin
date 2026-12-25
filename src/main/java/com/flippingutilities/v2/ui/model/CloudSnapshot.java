@@ -68,6 +68,25 @@ public class CloudSnapshot
 		boolean synced;
 		/** Why osrs.cloud doesn't have it any more, so nothing of it is synced until it is sent again; null: it does, or it never had it. */
 		Gone gone;
+		/** It can't be switched on: the account of this computer that has the same history. Else null. */
+		String sameAs;
+		/** osrs.cloud has it. */
+		boolean onSite;
+
+		public Account(String id, String name, boolean synced, Gone gone, String sameAs, boolean onSite)
+		{
+			this.id = id;
+			this.name = name;
+			this.synced = synced;
+			this.gone = gone;
+			this.sameAs = sameAs;
+			this.onSite = onSite;
+		}
+
+		public Account(String id, String name, boolean synced, Gone gone)
+		{
+			this(id, name, synced, gone, null, false);
+		}
 	}
 
 	public enum Gone

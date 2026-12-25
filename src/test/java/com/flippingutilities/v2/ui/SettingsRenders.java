@@ -151,6 +151,8 @@ public final class SettingsRenders
 			r.cloud.set(b -> b.linkedWaiting(3).unknownFiles(Arrays.asList("Zezima", "Woox")));
 		}, cloud, FOLD, TALL, NARROW_FOLD));
 		m.put("15-other-user", new Shot(r -> r.cloud.signedIn(CloudSnapshot.Sync.SYNCED).set(b -> b.othersAccounts(Arrays.asList("Pak hem"))), cloud));
+		m.put("19-same-history", new Shot(r -> r.cloud.sameHistory(true), cloud, FOLD, TALL, NARROW_FOLD));
+		m.put("19-same-history-here", new Shot(r -> r.cloud.sameHistory(false), cloud, FOLD));
 		m.put("19-removed", new Shot(r -> r.cloud.gone(CloudSnapshot.Gone.REMOVED), cloud, FOLD, TALL, NARROW_FOLD));
 		m.put("19-vanished", new Shot(r -> r.cloud.gone(CloudSnapshot.Gone.VANISHED), cloud, FOLD, TALL, NARROW_FOLD));
 		m.put("20-data", new Shot(none, data, FOLD, TALL, NARROW_FOLD));
@@ -170,6 +172,8 @@ public final class SettingsRenders
 			r.ctl.act(() -> r.data.delete(SampleSidebarData.PAK_HEM, false));
 			s.refresh();
 		}, FOLD));
+		m.put("27-set-aside", new Shot(r -> r.data.deleted.add(new com.flippingutilities.v2.ui.model.DataSnapshot.Deleted("k", "Old main",
+			System.currentTimeMillis(), "Novitas")), r -> r.data().refresh(), FOLD, NARROW));
 		m.put("28-busy", new Shot(none, r ->
 		{
 			DataScreen s = r.data();

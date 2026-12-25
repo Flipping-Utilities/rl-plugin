@@ -75,12 +75,18 @@ results and its name go up by themselves.
   (`keepWrongName`). What the site has stays there.
 - **A file another account took over** (`V2Runtime.claim`, on another PC) is that account's, whatever name RuneLite's list has for it. A
   1.x order has the same trade id on every PC, so a few of the file's trades tell. If they came from the site already, the file isn't
-  upgraded for the name and waits as unknown (`isOthersAlready`). If they came after the upgrade, the account made of the file stays on
-  this computer, also when it is switched on (`isItsOwn`, asked once after its first complete pull and before anything of it goes up). The
-  account's folder has a few of the file's trades for that (`migration.byName`), also after its past is counted another way or a backup
-  is restored.
-- **Known limits.** Such an account counts twice on that computer, and switching it on turns it off again without a word. The way out: log
-  out, delete the account on that computer, and switch it on again; what osrs.cloud has of it comes back. And if the PC that took the file over
+  upgraded for the name and waits as unknown (`isOthersAlready`). If they came after the upgrade, nothing of the account made of the file
+  goes up (`isItsOwn`, asked after its first complete pull). The account's folder has a few of the file's trades for that
+  (`migration.byName`), also after its past is counted another way or a backup is restored.
+  - **It is set aside by itself** when nothing in it would be missed: the site doesn't have it, nobody played it here, the player decided
+    nothing about it, and the other account has every trade of it (`TwiceUpgraded`, read a month at a time while nobody is logged in here).
+    Its folder goes to `accounts/.deleted/<hash>-<ms>-twice`, and "Deleted accounts" lists it with the reason and "Bring back". It doesn't
+    count as deleted: what is played as that account elsewhere comes here. The mark (`migration.twice`) is written before the move, so a
+    client killed in between does it again at the next start, and one that was brought back stays.
+  - **Else it stays on this computer**, switched off, and switching it on turns it off again. The page says why (`migration.sameAs`).
+- **Known limits.** While both are here, the file's profit counts for both. Its open units show under one of the two only, as the engine has
+  each order once: the account that took the file over can show too few. Deleting the one that stays ends both (the others made of the file
+  are calculated again), and what osrs.cloud has of it comes back when it is switched on. And if the PC that took the file over
   was offline, and the second one sent the file for its name first, the site has the trades as the other account's and refuses them for
   the right one: the first PC counts them for both.
 - **A login doesn't wait**: its own file is upgraded next, and its trades are recorded meanwhile.

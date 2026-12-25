@@ -259,6 +259,25 @@ public class SettingsPagesTest
 		});
 	}
 
+	@Test
+	public void anAccountThatCantBeSwitchedOnSaysWhy() throws Exception
+	{
+		edt(() ->
+		{
+			SettingsRenders.Run r = opened();
+			CloudScreen s = r.cloud();
+			r.cloud.sameHistory(true);
+			s.refresh();
+			assertTrue(text(s), text(s).contains("Stays off: Novitas has the same history. Delete it here to get it back from osrs.cloud."));
+			r.cloud.sameHistory(false);
+			s.refresh();
+			assertTrue(text(s), text(s).contains("Stays off: Novitas has the same history. Its profit counts twice on this computer."));
+			r.cloud.accounts();
+			s.refresh();
+			assertFalse(text(s), text(s).contains("Stays off"));
+		});
+	}
+
 	// ------------------------------------------------------------------ backup and data
 
 	@Test

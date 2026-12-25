@@ -99,7 +99,7 @@ final class CloudAccounts extends Stack
 			JCheckBox box = boxes.get(a.getId());
 			box.setSelected(a.isSynced());
 			Back back = backs.get(a.getId());
-			back.why.set(Glyph.ALERT, Theme.WARN, a.getGone() == null ? null : a.getGone() == CloudSnapshot.Gone.REMOVED
+			back.why.set(Glyph.ALERT, Theme.WARN, a.getGone() == null ? staysOff(a) : a.getGone() == CloudSnapshot.Gone.REMOVED
 				? "You removed it on osrs.cloud. Allow it there, then send it again." : "It isn't on osrs.cloud any more.");
 			if (a.getGone() == null && back.again.isFocusOwner())
 			{
@@ -122,6 +122,12 @@ final class CloudAccounts extends Stack
 		filesRow.setVisible(f > 0);
 		renamed.setVisible(canBeMine);
 		later.setVisible(!c.signedIn());
+	}
+
+	private static String staysOff(CloudSnapshot.Account a)
+	{
+		return a.isSynced() || a.getSameAs() == null ? null : "Stays off: " + a.getSameAs() + " has the same history. "
+			+ (a.isOnSite() ? "Delete it here to get it back from osrs.cloud." : "Its profit counts twice on this computer.");
 	}
 
 	private static void say(WrapText line, String words)

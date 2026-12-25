@@ -25,7 +25,7 @@ public final class SampleData implements DataSource
 	private final List<AccountRef> accounts = new ArrayList<>(Arrays.asList(
 		new AccountRef(SampleSidebarData.NOVITAS, "Novitas", new ArrayList<>(), true),
 		new AccountRef(SampleSidebarData.PAK_HEM, "Pak hem", new ArrayList<>(), false)));
-	private final List<DataSnapshot.Deleted> deleted = new ArrayList<>();
+	public final List<DataSnapshot.Deleted> deleted = new ArrayList<>();
 	public boolean running = true;
 	public boolean recorded = true;
 	public boolean backups = true;

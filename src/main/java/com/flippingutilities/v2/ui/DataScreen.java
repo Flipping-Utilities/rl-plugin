@@ -555,7 +555,8 @@ public class DataScreen extends Screen
 			Stack card = new Stack(0).with(line);
 			if (d.getTwiceOf() != null)
 			{
-				WrapText why = WrapText.small("You didn't delete it: " + d.getTwiceOf() + " has the same history, so it counted twice.", Theme.LIGHT);
+				Stack why = new Stack(0).with(WrapText.small("You didn't delete it: " + d.getTwiceOf() + " has the same history, so its profit counted twice.",
+					Theme.LIGHT));
 				why.setBorder(new EmptyBorder(0, 7, 6, 6));
 				card.add(why);
 			}

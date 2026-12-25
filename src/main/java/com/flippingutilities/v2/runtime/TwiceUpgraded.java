@@ -27,6 +27,8 @@ import java.util.Set;
  */
 final class TwiceUpgraded
 {
+	/** {@code migration} key: the other account that has the history of this one ({@link V2Runtime#isItsOwn}). */
+	static final String SAME_AS = "sameAs";
 	/** {@code migration} key: {@code {"of": <the account that has the file>, "key": <the folder's name in .deleted>}}, before it is moved. */
 	static final String MARK = "twice";
 	/** In {@link #MARK}: the player brought it back, so it stays. */

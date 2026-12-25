@@ -5993,6 +5993,7 @@ public class MultiPcSyncTest
 			readsTheFiles(b);
 			days(1);
 			countsOnce(then + ", restarted", b, z);
+			assertEquals("the open units of the file too", 7, held(b, wrong));
 			check(then);
 			if (then.equals("brought back"))
 			{
@@ -6007,6 +6008,9 @@ public class MultiPcSyncTest
 				days(1);
 				assertEquals("switched on: it stays here all the same", fromFile, counted(b.rt, z));
 				assertTrue(then, b.rt.leftOut().contains(z));
+				V2Runtime.Synced row = b.rt.synced().stream().filter(x -> z.equals(x.getHash())).findFirst().get();
+				assertEquals("and the page says why", "Wrong", row.getSameAs());
+				assertFalse(then, row.isOnSite());
 				assertEquals(then, Collections.emptyList(), b.rt.deletedAccounts());
 				assertEquals(then, ids(wrong, right), siteState().accounts);
 			}
@@ -6093,6 +6097,94 @@ public class MultiPcSyncTest
 			nothingDeleted(more);
 			anotherUser();
 		}
+	}
+
+	/** Units the PC shows as held of these accounts. */
+	private static long held(Pc p, String... of)
+	{
+		long n = 0;
+		for (String x : of)
+		{
+			for (long[] h : p.rt.snapshot().getHoldings().getOrDefault(x, Collections.emptyMap()).values())
+			{
+				n += h[0];
+			}
+		}
+		return n;
+	}
+
+	/** One that has more in it stays, and the player deletes it: what the other account holds is right then, whatever else is here. */
+	@Test
+	public void theOneThatStaysIsDeletedByThePlayer() throws Exception
+	{
+		for (String how : new String[]{"", "the other one is off", "a third one has the file too"})
+		{
+			String z = h("9813"), third = h("9815");
+			boolean three = how.startsWith("a third");
+			Pc b = upgradedForItsName(212, z, p ->
+			{
+				p.login(z, oldFile.replace(".json", ""));
+				p.offer(z, LOGS, true, 5, 100);
+				p.logout(z);
+				if (three)
+				{
+					// a copy of the file that says whose it is: not sent, as the player wants
+					p.rt.keepHere(third, true).join();
+					JsonObject o = new JsonParser().parse(new String(oldBytes, StandardCharsets.UTF_8)).getAsJsonObject();
+					o.addProperty("accountId", third);
+					Files.write(p.root.resolve("Third.json"), o.toString().getBytes(StandardCharsets.UTF_8));
+					p.rt.scanFilesForTest().join();
+					p.awaitUpgraded("Third");
+				}
+			});
+			settle();
+			days(1);
+			awaitTrue(how, () -> b.rt.leftOut().contains(z));
+			for (int start = 0; start < 2; start++)
+			{
+				System.out.println("[e2e] " + how + (start == 0 ? "" : ", restarted") + ": held X " + held(b, wrong) + " Z " + held(b, z) + " third " + held(b, third) + ", profit X "
+					+ profitOf(b, wrong) + " Z " + profitOf(b, z) + " third " + profitOf(b, third) + " together " + profitOf(b, wrong, z, third));
+				b.stop();
+				b.restart();
+				readsTheFiles(b);
+				settle();
+			}
+			if (how.endsWith("off"))
+			{
+				b.rt.keepHere(wrong, true).join();
+				settle();
+			}
+			b.rt.deleteAccount(z, false).join();
+			if (three)
+			{
+				b.rt.deleteAccount(third, true).join();
+			}
+			assertEquals(how, 7, held(b, wrong));
+			days(1);
+			b.stop();
+			b.restart();
+			readsTheFiles(b);
+			days(1);
+			assertEquals(how + ", restarted", 7, held(b, wrong));
+			assertEquals(how, plus(wrongHad, true), counted(b.rt, wrong));
+			if (how.endsWith("off"))
+			{
+				b.rt.keepHere(wrong, false).join();
+				days(1);
+			}
+			assertEquals(how, ids(wrong, right), siteState().accounts);
+			check(how);
+			synchronized (refusals)
+			{
+				assertEquals(how, Collections.emptyList(), refusals);
+			}
+			anotherUser();
+		}
+	}
+
+	private static long profitOf(Pc p, String... of)
+	{
+		return p.rt.engine().totals(0, Long.MAX_VALUE, ids(of)).join().getTotal().getProfit();
 	}
 
 	/** The client is killed right before the folder is moved, and right after it, before anything else is noted: it counts once in the end. */

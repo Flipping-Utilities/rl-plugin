@@ -40,6 +40,14 @@ public final class SampleCloud implements CloudSource
 			new CloudSnapshot.Account("22", "Old main", true, null))).unknownFiles(java.util.Collections.singletonList("Zezima")));
 	}
 
+	/** "Old main" can't be switched on: Novitas has its history. */
+	public SampleCloud sameHistory(boolean onSite)
+	{
+		return accounts().signedIn(CloudSnapshot.Sync.SYNCED).set(b -> b.accounts(java.util.Arrays.asList(
+			new CloudSnapshot.Account("11", "Novitas", true, null), new CloudSnapshot.Account("22", "Old main", false, null, "Novitas", onSite)))
+			.unknownFiles(java.util.Collections.emptyList()));
+	}
+
 	/** "Old main" isn't on osrs.cloud any more. */
 	public SampleCloud gone(CloudSnapshot.Gone why)
 	{
