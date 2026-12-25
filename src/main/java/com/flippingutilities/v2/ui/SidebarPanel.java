@@ -14,6 +14,7 @@ import com.flippingutilities.v2.ui.components.Txt;
 import com.flippingutilities.v2.ui.components.Ui;
 import com.flippingutilities.v2.ui.geimport.GeImportScreen;
 import com.flippingutilities.v2.ui.model.AccountRef;
+import com.flippingutilities.v2.ui.model.AccountScope;
 import com.flippingutilities.v2.ui.model.ActionResult;
 import com.flippingutilities.v2.ui.model.CloudSnapshot;
 import com.flippingutilities.v2.ui.offer.OfferSetupScreen;
@@ -549,6 +550,26 @@ public class SidebarPanel extends PluginPanel implements Nav
 	public void openData()
 	{
 		push(new Entry(DATA, 0, null, null));
+	}
+
+	@Override
+	public void openOldName(String accountId)
+	{
+		String id = accountId;
+		if (id == null)
+		{
+			AccountRef a = ctl.scopedAccount();
+			id = a != null ? a.getId() : ctl.accounts().stream().filter(AccountRef::isLoggedIn).map(AccountRef::getId).findFirst().orElse(null);
+		}
+		if (id != null && !AccountScope.of(id).equals(ctl.scope()))
+		{
+			selectAccount(id, false);
+		}
+		openData();
+		if (id != null)
+		{
+			this.<DataScreen>screen(DATA).openOldName(id);
+		}
 	}
 
 	@Override

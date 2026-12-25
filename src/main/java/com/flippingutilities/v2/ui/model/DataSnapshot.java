@@ -42,6 +42,32 @@ public class DataSnapshot
 		String deleteBlocked;
 		/** Deleting can take the 1.x file along (else it stays for a 1.x client). */
 		boolean v1Deletable;
+		/** 1.x histories nobody logged in to: one of them can be this account's, from before its name changed. */
+		@Builder.Default
+		List<OldName> oldNames = Collections.emptyList();
+	}
+
+	/** A 1.x history that waits for its account. */
+	@Value
+	@Builder(toBuilder = true)
+	public static class OldName
+	{
+		String file;
+		String name;
+		/** What it holds is known: the player can tell whose it is. */
+		boolean read;
+		/** Only the other RuneLite client knows. */
+		boolean elsewhere;
+		int offers;
+		/** Of its first and its last offer; 0: it has none. */
+		int firstYear;
+		int lastYear;
+		/** All time, as 1.x showed it. */
+		long profit;
+		/** The file is damaged: 1.x's backup of it, which has to take its place first. Else null. */
+		String backup;
+		/** Another account here has this name now, and gets the file when it logs in. */
+		boolean taken;
 	}
 
 	/** The account's 1.x file. */

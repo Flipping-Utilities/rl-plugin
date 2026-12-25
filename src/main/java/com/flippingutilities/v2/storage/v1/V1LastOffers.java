@@ -56,6 +56,19 @@ public final class V1LastOffers
 		}
 	}
 
+	/** When the last of a file's {@code lastOffers} was seen; 0: it has none. */
+	static long newest(Map<Integer, V1Offer> last)
+	{
+		return last.values().stream().filter(o -> o.time != null).mapToLong(o -> o.time).max().orElse(0);
+	}
+
+	/** The same of what is kept. */
+	static long newest(JsonObject v1)
+	{
+		return v1 == null || !v1.has(KEY) ? 0
+			: v1.getAsJsonObject(KEY).entrySet().stream().mapToLong(e -> e.getValue().getAsJsonObject().get("t").getAsLong()).max().orElse(0);
+	}
+
 	/** Whether 1.x saw an offer in the slot that its history lacks. */
 	public static boolean has(JsonObject v1, Integer slot)
 	{
