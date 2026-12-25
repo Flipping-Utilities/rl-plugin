@@ -7593,6 +7593,10 @@ public class MultiPcSyncTest
 			a.logout(x);
 			rounds();
 			State was = siteState();
+			// several pages: the site's results come in before this PC's are compared with them
+			a.net.pageLimit = 200;
+			b.net.pageLimit = 200;
+			long sent = a.engine.counters()[1] + (b.engine == null ? 0 : b.engine.counters()[1]);
 			if (how.equals("a rebuild"))
 			{
 				assertTrue(a.rt.rebuild(x, MigrationMode.RECALC, null, null).join());
@@ -7611,6 +7615,8 @@ public class MultiPcSyncTest
 			State is = siteState();
 			assertEquals(how + ": the same results, by their ids", was.liveJson, is.liveJson);
 			assertEquals(how + ": voided", was.voided, is.voided);
+			sent = a.engine.counters()[1] + (b.engine == null ? 0 : b.engine.counters()[1]) - sent;
+			assertTrue(how + ": sent " + sent + " lines", sent <= 20);
 			sameOnANewPc(how + ": a new PC", a, x);
 			startOver();
 		}
