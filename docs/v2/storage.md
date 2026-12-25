@@ -431,7 +431,7 @@ groups are decoded. Closing a month costs about 27 µs a line, most of it checki
   dropped from the file and that ended in 2.0 is in it again, whole; and one that ended without another unit has the time it ended, not that
   of its last unit. The units and gp are right in both cases. 1.x pairs in the file's order, so its profit for that item can change.
 - **Re-import**: when the v1 file's size/mtime (then SHA-256) moved, 1.x ran on it. Its new orders, extra fills
-  (`legacy`, estimated when no exact average), closes, notes and exclusions are journaled; fields an older 1.x doesn't
+  (`legacy`, estimated when no exact average; sync.md, "Estimated prices"), closes, notes and exclusions are journaled; fields an older 1.x doesn't
   know are never cleared by their absence; trades deleted in 2.0 stay deleted. **A re-import never deletes**: trades
   missing from the file (that 2.0 had mirrored, or tombstoned) are kept in `v1.pendingDeletions` until the user picks
   "Keep them" (`keepPendingDeletions`) or reviews them trade by trade (`resolvePendingDeletions`: the ticked ones

@@ -400,7 +400,10 @@ A page went to the month of its first line before, and item reads that start at 
 - `ACCOUNT_REMOVED`: the player removed the account on the site (below).
 - `UNKNOWN_TRANSACTION` on a void, whose transaction never reached the site (dead, refused, or never pushed): settled
   here (M4). Both sides agree it doesn't count.
-- `FILLS_INCONSISTENT` on a fill whose number the site has: the first one stays there.
+- `FILLS_INCONSISTENT` on a fill whose number the site has: the first one stays there. An exact price in the place of an estimate isn't
+  refused ("Estimated prices", below).
+- `FILLS_EXCEED_TRADE` when the order's estimates explain it (more units came for less than 1.x's average): the estimates here are lowered
+  to what the order cost, go up first, and the fill fits after them (`ExactPrices.lower`).
 - A refused result this PC has voided meanwhile (its fill has the site's version now): the result and its void are marked dead. Not a 1.x recipe flip ("A 1.x result that has ended", above).
 - `OVER_ALLOCATED` where this PC voided every result in the way: sent again. The site takes a push's voids first, so a result
   that goes up together with its void is there for one more round.
@@ -427,6 +430,26 @@ A page went to the month of its first line before, and item reads that start at 
 - A push that fails (offline, 5xx, lost answer): its lines are pending again at once (`unsent`).
 
 Failures back off 5 s to 5 min, or `Retry-After`, plus the random part. An unexpected exception in a round backs off too.
+
+## Estimated prices
+
+A released 1.x keeps an average price without its fraction. A fill made from it has the mark `est`, and up to 1 gp each too little. When the
+GE shows the order again, 2.0 knows what it really cost and puts the price right, once:
+
+- **Only when it is surely the same order**, by the rules of "The same order?" (storage.md), and only when rounding explains the
+  difference. In doubt nothing changes. An exact fill is never changed, and no fill gets less than 0 gp (`EstimatedFills.corrected`).
+- The exact fill has the number, units and times of the estimate. In the journal it is a new line with the estimate's arrival time, and the
+  estimate is marked dead (`ExactPrices`), so everything is calculated as if it had been there from the start. The player's choices
+  about these units stay, and a 1.x result keeps 1.x's profit.
+- It is two steps, so the client's inbox keeps the correction until both are done. A crash in between does it again.
+- The site takes such a fill in the place of the estimate (push.ts, `isCorrection`), and voids the results that no longer add up. An estimate that
+  arrives after the exact price changes nothing.
+- **Two PCs with different exact prices**: the one the site had first stands on both (`LedgerSync.exactPrice`).
+- A client that follows this PC's writer calculates the item again when a line was replaced (`JournalLedgerStore.replacedElsewhere`).
+- A rebuild takes the exact price from the journal, as the 1.x file still has the average (`noteExact`).
+
+Tests: `ExactPricesTest`, `ExactPriceTest`, `theGePutsAnEstimateRight`, `twoPcsPutOneEstimateRight`, `theEstimateComesAfterItsExactPrice`,
+`aRefusedPriceBlocksNothing`, `anOrderAboveItsTotalIsPutRight`, `aRebuildKeepsAPriceThatWasPutRight`, `randomEstimatesOnTwoPcs`.
 
 ## Device identity (B2)
 

@@ -738,7 +738,8 @@ All additive (schema version stays 1), except the schema 2 entry below.
   the month's stream; sealing a month writes its bytes verbatim, so positions never change.
 - **Extra flags written by W1** (all in `ex`, all optional):
   - `est: 1` on a `t` and its `f` converted from a v1 offer that filled more than one unit without the exact average
-    (`pE`, never in a released 1.x): `sp` is the floored average times the quantity, an estimate (off by at most q-1 gp).
+    (`pE`, never in a released 1.x): `sp` is the floored average times the quantity, an estimate (off by at most q-1 gp). When the GE
+    shows the order again, the same fill without the mark and with the exact `sp` replaces it (sync.md, "Estimated prices").
   - `v1stuck: 1` on a `t` the converter closed as `CANCELLED`: v1 kept it active although a later order used its slot.
   - `v1dup: "<tradeId>"` on a `t` (and `x: true`, excluded) imported from the GE history that duplicates an order the
     plugin had already tracked (same item, side, filled quantity and gp within 14 days, or an earlier import of the
