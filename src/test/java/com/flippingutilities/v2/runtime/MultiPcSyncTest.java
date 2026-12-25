@@ -7550,6 +7550,154 @@ public class MultiPcSyncTest
 		stays("rebuilt, then played");
 	}
 
+	/** Upgraded "As 1.x showed it", then calculated again, started again, played on: nothing of the past is there twice, or gone. */
+	@Test
+	public void keptResultsStayAfterARebuild() throws Exception
+	{
+		for (int n = 0; n < 2; n++)
+		{
+			String msg = "history " + n + ": ";
+			Pc a = pc("A");
+			String x = h(String.valueOf(8010 + n));
+			String name = a.seedFuzz(71 + n, 100, x);
+			if (n % 2 == 0)
+			{
+				giveIds(a, name);
+			}
+			upgradedAs(a, x, name, MigrationMode.HYBRID);
+			a.login(x, name);
+			a.flip(x, 561, 100, 119, 127);
+			a.logout(x);
+			settle();
+			check(msg + "synced");
+			Map<String, String> was = siteState().liveJson;
+			long held = held(a, x);
+			assertTrue(msg + "it has closed old stock", was.keySet().stream().anyMatch(id -> id.startsWith("lc-")));
+			for (String how : new String[]{"HYBRID", "HYBRID", "a start", "RECALC", "HYBRID"})
+			{
+				site.advance(24L * 3_600_000L);
+				if (how.equals("a start"))
+				{
+					a.stop();
+					a.restart();
+				}
+				else
+				{
+					assertTrue(a.rt.rebuild(x, MigrationMode.valueOf(how), null, null).join());
+				}
+				settle();
+				check(msg + how);
+				assertEquals(msg + how, "", mapDiff(was, siteState().liveJson));
+				assertEquals(msg + how + ", units held", held, held(a, x));
+				assertEquals(msg + how, MigrationMode.HYBRID, a.rt.statusOf(x).getMode());
+				a.login(x, name);
+				a.flip(x, 561, 10, 119, 127);
+				a.logout(x);
+				settle();
+				check(msg + how + ", played");
+				was = siteState().liveJson;
+				held = held(a, x);
+			}
+			sameOnANewPc(msg + "a new PC", a, x);
+			startOver();
+		}
+	}
+
+	/** The one answer the window still takes for a synced account: it is the same after the next pull, and on another PC. */
+	@Test
+	public void oldStockAnsweredWithSyncOn() throws Exception
+	{
+		Pc a = pc("A");
+		String x = h("8040");
+		String name = a.seedFuzz(84, 150, x);
+		neverSold(a, name, 12);
+		upgradedAs(a, x, name, MigrationMode.RECALC);
+		a.login(x, name);
+		a.flip(x, 561, 10, 119, 127);
+		a.logout(x);
+		rounds();
+		check("synced");
+		long held = held(a, x);
+		a.rt.review(x).join();
+		a.await(name + ".json", s -> s.getPreview() != null);
+		assertTrue("it has old stock", a.rt.statusOf(x).getPreview().getOldStock() != null);
+		a.rt.apply(name + ".json", MigrationMode.HYBRID, null, com.flippingutilities.v2.migration.OldStock.Answer.CLOSE);
+		a.await(name + ".json", s -> s.getState() == MigrationStatus.State.CONFIRMED);
+		assertEquals("the way it counts stays", MigrationMode.RECALC, a.rt.statusOf(x).getMode());
+		long left = held(a, x);
+		assertTrue(held + " > " + left, left < held);
+		rounds();
+		check("answered");
+		assertEquals("after the pull", left, held(a, x));
+		sameOnANewPc("a new PC", a, x);
+	}
+
+	/** Items bought once, years ago, in the 1.x file. */
+	private static void neverSold(Pc p, String name, int items) throws Exception
+	{
+		Path f = p.root.resolve(name + ".json");
+		JsonObject file = new JsonParser().parse(new String(Files.readAllBytes(f), StandardCharsets.UTF_8)).getAsJsonObject();
+		for (int i = 0; i < items; i++)
+		{
+			String offer = "{\"uuid\":\"" + UUID.randomUUID() + "\",\"b\":true,\"id\":" + (20_000 + i) + ",\"cQIT\":3,\"tQIT\":3,\"p\":500,\"t\":"
+				+ (1_600_000_000_000L + i) + ",\"s\":1,\"st\":\"BOUGHT\",\"tAA\":9,\"tSFO\":9}";
+			file.getAsJsonArray("trades").add(new JsonParser().parse("{\"id\":" + (20_000 + i) + ",\"name\":\"Old " + i + "\",\"tGL\":100,\"h\":{\"sO\":[" + offer + "]}}"));
+		}
+		Files.write(f, file.toString().getBytes(StandardCharsets.UTF_8));
+	}
+
+	private static long held(Pc p, String x)
+	{
+		return p.rt.snapshot().getPositions().getOrDefault(x, Collections.emptyMap()).values().stream().mapToLong(LedgerPosition::getHeldQty).sum();
+	}
+
+	/** Two PCs upgrade the same file, each in its own way: the first one's figures count on both, and both say so. */
+	@Test
+	public void twoPcsCountOnePastInTwoWays() throws Exception
+	{
+		int n = 0;
+		for (MigrationMode first : new MigrationMode[]{MigrationMode.HYBRID, MigrationMode.RECALC, MigrationMode.FRESH})
+		{
+			for (MigrationMode second : new MigrationMode[]{MigrationMode.HYBRID, MigrationMode.RECALC})
+			{
+				String msg = first + ", then " + second + ": ";
+				Pc a = pc("A"), b = pc("B");
+				String x = h(String.valueOf(8020 + n));
+				String name = a.seedFuzz(80 + n++, 60, x);
+				Files.copy(a.root.resolve(name + ".json"), b.root.resolve(name + ".json"));
+				upgradedAs(a, x, name, first);
+				a.login(x, name);
+				a.flip(x, 561, 10, 119, 127);
+				a.logout(x);
+				rounds();
+				Map<String, String> was = siteState().liveJson;
+				long profit = siteState().profit;
+				site.advance(3L * 24 * 3_600_000L);
+				upgradedAs(b, x, name, second);
+				check(msg + "synced");
+				assertEquals(msg + "results on the site", was.size(), siteState().liveJson.size());
+				assertEquals(msg + "profit on the site", profit, siteState().profit);
+				for (Pc p : Arrays.asList(a, b))
+				{
+					assertEquals(msg + p, first, p.rt.statusOf(x).getMode());
+					p.rt.review(x).join();
+					p.await(name + ".json", s -> s.getPreview() != null);
+					assertTrue(msg + p + " can't count it another way", p.rt.statusOf(x).isOnSite());
+				}
+				b.login(x, name);
+				b.flip(x, 561, 10, 119, 127);
+				settle();
+				check(msg + "played");
+				startOver();
+			}
+		}
+	}
+
+	private static long totalOf(Pc p, String x)
+	{
+		return p.rt.engine().totals(0, Long.MAX_VALUE, Collections.singleton(x)).join().getTotal().getProfit();
+	}
+
 	/**
 	 * 1.x saved a purchase into the file days after it was made, and 2.0 has a later sale since. It came too late to fund that, on every PC. A
 	 * rebuild reads it from the file again, where it has its own time: this PC gave it to the sale then, the other one didn't, and the site had
@@ -7820,6 +7968,491 @@ public class MultiPcSyncTest
 	private static long allTime(Pc p, String x)
 	{
 		return p.rt.engine().totals(0, Long.MAX_VALUE, Collections.singleton(x)).join().getTotal().getProfit();
+	}
+
+	private static String offerOf(String id, int item, boolean buy, int filled, int total, long price, long at, int slot)
+	{
+		return "{'uuid':'" + id + "','b':" + buy + ",'id':" + item + ",'cQIT':" + filled + ",'tQIT':" + total + ",'p':" + price + ",'t':" + at + ",'s':" + slot
+			+ ",'st':'" + (filled < total ? buy ? "BUYING" : "SELLING" : buy ? "BOUGHT" : "SOLD") + "','tAA':9,'tSFO':9}";
+	}
+
+	private static String recipeOf(long at, String bought, int item, String sold, int made)
+	{
+		return "{'timeOfCreation':" + at + ",'coinCost':0,'inputs':{'" + item + "':{'" + bought + "':{'offerUuid':'" + bought + "','amountConsumed':2}}},'outputs':{'"
+			+ made + "':{'" + sold + "':{'offerUuid':'" + sold + "','amountConsumed':2}}}}";
+	}
+
+	/** @param offers each item's, in turn: its id, then its offers as one text */
+	private static void file(Pc p, String name, String hash, String recipes, Object... offers) throws Exception
+	{
+		List<String> items = new ArrayList<>();
+		for (int i = 0; i < offers.length; i += 2)
+		{
+			items.add("{'id':" + offers[i] + ",'name':'Item " + offers[i] + "','tGL':100,'h':{'sO':[" + offers[i + 1] + "]}}");
+		}
+		Files.write(p.root.resolve(name + ".json"), ("{'trades':[" + String.join(",", items) + "],'lastOffers':{},'recipeFlipGroups':["
+			+ (recipes.isEmpty() ? "" : "{'recipeKey':'r','recipeFlips':[" + recipes + "]}") + "],'accountId':'" + hash + "','lastModifiedAt':1700000000000}")
+			.replace('\'', '"').getBytes(StandardCharsets.UTF_8));
+	}
+
+	/**
+	 * An account that keeps 1.x's figures, and what a 1.x client did after the upgrade: 2.0 counts that itself, also when the account is
+	 * calculated another way and back while sync is off. An order that was running at the upgrade keeps what 1.x showed of it then.
+	 */
+	@Test
+	public void tradesOf1xAfterTheUpgradeCountOnce() throws Exception
+	{
+		String suffix = folderSuffix;
+		long t = 1_690_000_000_000L;
+		long day = 86_400_000L;
+		String before = offerOf("b1", 4151, true, 10, 10, 1_000, t, 1) + ",";
+		for (boolean synced : new boolean[]{false, true})
+		{
+			for (String what : new String[]{"nothing", "a sale", "a purchase and its sale", "orders that were running", "a recipe"})
+			{
+				String msg = (synced ? "synced" : "never synced") + ", " + what;
+				folderSuffix = String.valueOf(folderRun++);
+				String x = h(NEW_FOLDER);
+				String name = "After" + folderSuffix;
+				Pc a = pc("A");
+				String recipe = recipeOf(t + 3 * day, "p1", 4161, "m1", 4163);
+				String part = offerOf("p1", 4161, true, 2, 2, 1_000, t, 3);
+				String made = offerOf("m1", 4163, false, 2, 2, 9_000, t + 2 * day, 4);
+				file(a, name, x, recipe, 4151, before + offerOf("s1", 4151, false, 4, 6, 2_000, t + day, 1), 561, offerOf("b2", 561, true, 40, 100, 10, t, 2),
+					4161, part, 4163, made);
+				a.signedIn = synced;
+				upgradedAs(a, x, name, MigrationMode.HYBRID);
+				rounds();
+				long upgraded = totalOf(a, x);
+				site.advance(3_600_000L);
+				long now = site.now();
+				boolean ran = what.startsWith("orders");
+				boolean cooked = what.equals("a recipe");
+				String more = what.startsWith("a purchase") ? "," + offerOf("b3", 4151, true, 3, 3, 1_500, now, 3) : "";
+				more += ran ? "," + offerOf("b4", 4151, true, 3, 3, 1_500, now - 60_000, 5) : "";
+				more += what.contains("sale") ? "," + offerOf("s3", 4151, false, 3, 3, 1_600, now + 60_000, 4) : "";
+				file(a, name, x, cooked ? recipe + "," + recipeOf(now + 120_000, "p2", 4161, "m2", 4163) : recipe,
+					4151, before + offerOf("s1", 4151, false, ran ? 6 : 4, 6, 2_000, ran ? now : t + day, 1) + more,
+					561, offerOf("b2", 561, true, ran ? 100 : 40, 100, 10, ran ? now : t, 2) + (ran ? "," + offerOf("s2", 561, false, 50, 50, 20, now + 60_000, 3) : ""),
+					4161, cooked ? part + "," + offerOf("p2", 4161, true, 2, 2, 1_100, now, 3) : part,
+					4163, cooked ? made + "," + offerOf("m2", 4163, false, 2, 2, 9_500, now + 60_000, 4) : made);
+				site.advance(180_000);
+				a.rt.checkV1Soon();
+				a.rt.syncNow().join();
+				rounds();
+				long was = totalOf(a, x);
+				assertEquals(msg, upgraded + (what.startsWith("a purchase") ? 3 * (1_600 - 32 - 1_500) : ran ? 50 * 10 + 2 * (2_000 - 40 - 1_500) : 0), was);
+				long held = held(a, x);
+				if (synced)
+				{
+					check(msg);
+					a.stop();
+					a.signedIn = false;
+					a.restart();
+				}
+				int there = siteState().liveJson.size();
+				for (MigrationMode mode : new MigrationMode[]{MigrationMode.HYBRID, MigrationMode.RECALC, MigrationMode.HYBRID})
+				{
+					assertTrue(a.rt.rebuild(x, mode, null, null).join());
+					if (mode == MigrationMode.HYBRID)
+					{
+						assertEquals(msg, was, totalOf(a, x));
+						assertEquals(msg, held, held(a, x));
+					}
+				}
+				a.stop();
+				a.signedIn = true;
+				a.restart();
+				rounds();
+				rounds();
+				check(msg + ", synced");
+				assertEquals(msg, was, siteState().profit);
+				assertTrue(msg, !synced || there == siteState().liveJson.size());
+				sameOnANewPc(msg + ", a new PC", a, x);
+				startOver();
+			}
+		}
+		folderSuffix = suffix;
+	}
+
+	/**
+	 * An order ran at the upgrade, ended in 1.x, and 1.x made a recipe flip with it. "The 2.0 way" counts every recipe flip of the file, so the
+	 * rebuild needs all units of that order for it, not only those it had at the upgrade.
+	 */
+	@Test
+	public void aRecipeOfAnOrderThatWasRunning() throws Exception
+	{
+		String suffix = folderSuffix;
+		long day = 86_400_000L;
+		for (boolean synced : new boolean[]{false, true})
+		{
+			for (String what : new String[]{"the product", "the product, nothing sold,", "an ingredient", "one of two products"})
+			{
+				String msg = (synced ? "synced, " : "never synced, ") + what + " was running";
+				boolean product = !what.equals("an ingredient"), two = what.startsWith("one");
+				folderSuffix = String.valueOf(folderRun++);
+				String x = h(NEW_FOLDER);
+				String name = "Ran" + folderSuffix;
+				Pc a = pc("A");
+				a.signedIn = synced;
+				long t = site.now() - 3 * day;
+				String others = offerOf("b1", 4151, true, 10, 10, 1_000, t, 1) + "," + offerOf("s1", 4151, false, 4, 4, 2_000, t + day, 1);
+				file(a, name, x, "", 4151, others, 4161, offerOf("p1", 4161, true, product ? 2 : 1, 2, 1_000, t, 3),
+					4163, product ? offerOf("m1", 4163, false, what.contains("nothing") ? 0 : 1, 2, 9_000, t + day, 4) : "");
+				upgradedAs(a, x, name, MigrationMode.RECALC);
+				rounds();
+				site.advance(day);
+				long now = site.now();
+				String recipe = recipeOf(now + 120_000, "p1", 4161, "m1", 4163);
+				file(a, name, x, two ? recipe.replace("'outputs':{", "'outputs':{'4165':{'n1':{'offerUuid':'n1','amountConsumed':2}},") : recipe, 4151, others,
+					4161, offerOf("p1", 4161, true, 2, 2, 1_000, product ? t : now, 3), 4163, offerOf("m1", 4163, false, 2, 2, 9_000, now + 60_000, 4),
+					4165, two ? offerOf("n1", 4165, false, 2, 2, 500, now + 60_000, 5) : "");
+				site.advance(180_000);
+				a.rt.checkV1Soon();
+				a.rt.syncNow().join();
+				rounds();
+				if (synced)
+				{
+					a.stop();
+					a.signedIn = false;
+					a.restart();
+				}
+				long all = 4 * (2_000 - 40 - 1_000) + 2 * (9_000 - 180 - 1_000) + (two ? 2 * (500 - 10) : 0);
+				for (MigrationMode mode : new MigrationMode[]{MigrationMode.RECALC, MigrationMode.HYBRID, MigrationMode.RECALC})
+				{
+					assertTrue(a.rt.rebuild(x, mode, null, null).join());
+					if (mode == MigrationMode.RECALC)
+					{
+						assertEquals(msg, all, totalOf(a, x));
+						assertEquals(msg, 6, held(a, x));
+					}
+				}
+				a.stop();
+				a.signedIn = true;
+				a.restart();
+				rounds();
+				rounds();
+				check(msg + ", synced");
+				assertEquals(msg, all, siteState().profit);
+				assertEquals(msg, 6, held(a, x));
+				sameOnANewPc(msg + ", a new PC", a, x);
+				startOver();
+			}
+		}
+		folderSuffix = suffix;
+	}
+
+	/**
+	 * 1.x takes an order that goes on out of its list and adds it at the end. A rebuild pairs as at the upgrade, or another sale (or a dearer
+	 * purchase) got into 1.x's results.
+	 */
+	@Test
+	public void anOrderThatWentOnKeepsItsPlace() throws Exception
+	{
+		String suffix = folderSuffix;
+		long day = 86_400_000L;
+		for (boolean synced : new boolean[]{false, true})
+		{
+			for (boolean sale : new boolean[]{true, false})
+			{
+				String msg = (synced ? "synced, " : "never synced, ") + (sale ? "a sale" : "a purchase") + " was running";
+				folderSuffix = String.valueOf(folderRun++);
+				String x = h(NEW_FOLDER);
+				String name = "Place" + folderSuffix;
+				Pc a = pc("A");
+				a.signedIn = synced;
+				long t = site.now();
+				String b1 = offerOf("b1", 4151, true, 10, 10, 1_000, t - 1_000_000, 3);
+				String[] rest = sale
+					? new String[]{offerOf("s2", 4151, false, 3, 4, 2_000, t - 800_000, 2), offerOf("s3", 4151, false, 8, 8, 2_000, t - 700_000, 4)}
+					: new String[]{offerOf("b2", 4151, true, 10, 10, 1_500, t - 800_000, 2), offerOf("s1", 4151, false, 10, 10, 2_000, t - 700_000, 4)};
+				file(a, name, x, "", 4151, (sale ? b1 + "," + offerOf("s1", 4151, false, 6, 12, 2_000, t - 900_000, 1)
+					: offerOf("b1", 4151, true, 10, 20, 1_000, t - 900_000, 1)) + "," + String.join(",", rest));
+				upgradedAs(a, x, name, MigrationMode.HYBRID);
+				rounds();
+				long all = 10 * (2_000 - 40 - 1_000);
+				assertEquals(msg, all, totalOf(a, x));
+				site.advance(day);
+				long now = site.now();
+				// (of the sales two were running, and the later one ended first)
+				file(a, name, x, "", 4151, sale
+					? b1 + "," + rest[1] + "," + offerOf("s2", 4151, false, 4, 4, 2_000, now, 2) + "," + offerOf("s1", 4151, false, 12, 12, 2_000, now + 60_000, 1)
+					: rest[0] + "," + rest[1] + "," + offerOf("b1", 4151, true, 20, 20, 1_000, now, 1));
+				site.advance(180_000);
+				a.rt.checkV1Soon();
+				a.rt.syncNow().join();
+				rounds();
+				long held = held(a, x);
+				State there = siteState();
+				if (synced)
+				{
+					check(msg);
+					a.stop();
+					a.signedIn = false;
+					a.restart();
+				}
+				for (MigrationMode mode : new MigrationMode[]{MigrationMode.HYBRID, MigrationMode.RECALC, MigrationMode.HYBRID})
+				{
+					assertTrue(a.rt.rebuild(x, mode, null, null).join());
+					if (mode == MigrationMode.HYBRID)
+					{
+						assertEquals(msg, all, totalOf(a, x));
+						assertEquals(msg, held, held(a, x));
+					}
+				}
+				a.stop();
+				a.signedIn = true;
+				a.restart();
+				rounds();
+				rounds();
+				check(msg + ", synced");
+				assertEquals(msg, all, siteState().profit);
+				if (synced)
+				{
+					same(msg, there);
+				}
+				sameOnANewPc(msg + ", a new PC", a, x);
+				startOver();
+			}
+		}
+		folderSuffix = suffix;
+	}
+
+	/**
+	 * Removed on the site, the account is the player's to count again: the window offers every way, also after a start. Once the site takes
+	 * it back, everything there is of the way chosen meanwhile.
+	 */
+	@Test
+	public void removedOnTheSiteThenCountedAnotherWay() throws Exception
+	{
+		Assume.assumeTrue("the test server can't delete", isFake());
+		String suffix = folderSuffix;
+		int n = 0;
+		for (MigrationMode first : MigrationMode.values())
+		{
+			for (MigrationMode then : MigrationMode.values())
+			{
+				String msg = first + ", then " + then;
+				folderSuffix = String.valueOf(folderRun++);
+				String x = h(NEW_FOLDER);
+				Pc a = pc("A");
+				String name = a.seedFuzz(72_000 + n++, 60, x);
+				upgradedAs(a, x, name, first);
+				a.login(x, name);
+				a.flip(x, 561, 10, 119, 127);
+				a.logout(x);
+				rounds();
+				a.net.removed.add(x);
+				fake().delete(user, x);
+				a.login(x, name);
+				a.flip(x, 561, 10, 119, 127);
+				a.logout(x);
+				rounds();
+				a.stop();
+				a.restart();
+				rounds();
+				assertFalse(msg, a.rt.statusOf(x).isOnSite());
+				assertTrue(a.rt.rebuild(x, then, null, null).join());
+				rounds();
+				assertEquals(msg, then, a.rt.statusOf(x).getMode());
+				assertFalse(msg, a.rt.statusOf(x).isOnSite());
+				long shown = totalOf(a, x);
+				a.net.removed.remove(x);
+				a.engine.sendAgain(x);
+				rounds();
+				refusals.clear();
+				check(msg);
+				assertEquals(msg, shown, siteState().profit);
+				assertEquals(msg, then, a.rt.statusOf(x).getMode());
+				sameOnANewPc(msg, a, x);
+				startOver();
+			}
+		}
+		folderSuffix = suffix;
+	}
+
+	/**
+	 * The first PC's file has purchases and no sale, so its upgrade has no 1.x result to send. The second PC's copy has a sale from before
+	 * that upgrade: it counts when the account keeps 1.x's figures, and doesn't when it starts at zero.
+	 */
+	@Test
+	public void aFirstPcWithoutASale() throws Exception
+	{
+		String suffix = folderSuffix;
+		long t = 1_690_000_000_000L;
+		for (MigrationMode first : new MigrationMode[]{MigrationMode.HYBRID, MigrationMode.FRESH})
+		{
+			folderSuffix = String.valueOf(folderRun++);
+			String x = h(NEW_FOLDER);
+			String name = "Kept" + folderSuffix;
+			Pc a = pc("A"), b = pc("B");
+			String buy = offerOf("b1", 4151, true, 10, 10, 1_000, t, 1);
+			file(a, name, x, "", 4151, buy);
+			file(b, name, x, "", 4151, buy + "," + offerOf("s1", 4151, false, 10, 10, 2_000, t + 86_400_000L, 1));
+			upgradedAs(a, x, name, first);
+			rounds();
+			site.advance(86_400_000L);
+			upgradedAs(b, x, name, MigrationMode.HYBRID);
+			rounds();
+			check(first.toString());
+			assertEquals(first.toString(), first == MigrationMode.HYBRID ? 10 * (2_000 - 20 - 1_000) : 0, siteState().profit);
+			for (Pc p : Arrays.asList(a, b))
+			{
+				assertEquals(first, p.rt.statusOf(x).getMode());
+			}
+			startOver();
+		}
+		folderSuffix = suffix;
+	}
+
+	/** With sync off the player may choose another way. The site's stands once sync is on again: its results stay, and no others come. */
+	@Test
+	public void anotherWayWhileSyncWasOff() throws Exception
+	{
+		String suffix = folderSuffix;
+		int n = 0;
+		for (MigrationMode first : MigrationMode.values())
+		{
+			for (MigrationMode then : MigrationMode.values())
+			{
+				String msg = first + ", then " + then;
+				folderSuffix = String.valueOf(folderRun++);
+				String x = h(NEW_FOLDER);
+				Pc a = pc("A");
+				String name = a.seedFuzz(71_000 + n++, 60, x);
+				upgradedAs(a, x, name, first);
+				a.login(x, name);
+				a.flip(x, 561, 10, 119, 127);
+				a.logout(x);
+				rounds();
+				State was = siteState();
+				a.stop();
+				a.signedIn = false;
+				a.restart();
+				assertTrue(a.rt.rebuild(x, then, null, null).join());
+				a.stop();
+				a.signedIn = true;
+				a.restart();
+				rounds();
+				same(msg, was);
+				assertEquals(msg, was.profit, siteState().profit);
+				assertEquals(msg, first, a.rt.statusOf(x).getMode());
+				startOver();
+			}
+		}
+		folderSuffix = suffix;
+	}
+
+	/**
+	 * A file from before offers had ids. A 1.x client gives them random ones when it loads it, and saves those: they are the same trades,
+	 * when 2.0 reads the file and in a rebuild.
+	 */
+	@Test
+	public void oneXGaveTheOffersIdsAfterTheUpgrade() throws Exception
+	{
+		int n = 0;
+		// (the last history has offers twice under one id, and 1.x's results count both)
+		long[] seeds = {98, 99, 326_107_356};
+		for (MigrationMode mode : new MigrationMode[]{MigrationMode.HYBRID, MigrationMode.RECALC, MigrationMode.HYBRID})
+		{
+			String msg = mode + ", history " + n + ": ";
+			Pc a = pc("A");
+			String x = h(String.valueOf(8030 + n));
+			String name = a.seedFuzz(seeds[n++], 100, x);
+			Path file = a.root.resolve(name + ".json");
+			String of1x = new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
+			for (String later : V1ClientSim.RELEASED_UNKNOWN_OFFER_FIELDS)
+			{
+				of1x = of1x.replaceAll("\"" + later + "\":[^,}]*,?", "").replace(",}", "}"); // such a file never had them
+			}
+			Files.write(file, of1x.getBytes(StandardCharsets.UTF_8));
+			upgradedAs(a, x, name, mode);
+			a.login(x, name);
+			a.flip(x, 561, 10, 119, 127);
+			a.logout(x);
+			rounds();
+			check(msg + "synced");
+			State was = siteState();
+			assertTrue(msg + "without ids", was.fills.keySet().stream().anyMatch(id -> id.startsWith("v1-")));
+			site.advance(3_600_000L);
+			V1ClientSim old = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, a.root, GSON);
+			old.login(name);
+			old.logout();
+			String saved = new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
+			assertFalse(msg + "1.x saved its own ids", saved.contains("\"v1-"));
+			a.rt.checkV1Soon();
+			a.rt.syncNow().join();
+			settle();
+			same(msg + "saved by 1.x", was);
+			assertTrue(msg, a.rt.rebuild(x, mode, null, null).join());
+			settle();
+			same(msg + "rebuilt", was);
+			a.login(x, name);
+			a.flip(x, 561, 10, 119, 127);
+			settle();
+			check(msg + "played");
+			sameOnANewPc(msg + "a new PC", a, x);
+			startOver();
+		}
+	}
+
+	/** A few minutes: whoever has results that wait gets the lease, and sends them. */
+	private void rounds() throws Exception
+	{
+		for (int i = 0; i < 4; i++)
+		{
+			site.advance(70_000);
+			settle();
+		}
+	}
+
+	private void same(String when, State was) throws Exception
+	{
+		check(when);
+		State is = siteState();
+		assertEquals(when, was.fills, is.fills);
+		assertEquals(when, "", mapDiff(was.liveJson, is.liveJson));
+	}
+
+	/** What 2.0 matched gets new ids when it is calculated again; 1.x's results keep theirs. */
+	private static String content(Map<String, String> results)
+	{
+		return results.values().stream().map(r -> r.contains("\"m\":\"v2\"") ? r.replaceFirst("\"i\":\"[^\"]*\",", "") : r).sorted()
+			.collect(java.util.stream.Collectors.joining(NL));
+	}
+
+	private static String mapDiff(Map<String, String> was, Map<String, String> is)
+	{
+		return lineDiff(content(was), content(is));
+	}
+
+	/** Upgraded without the site, in this way; then synced. */
+	private void upgradedAs(Pc p, String x, String name, MigrationMode mode) throws Exception
+	{
+		p.net.offline = true;
+		p.start();
+		p.awaitUpgraded(name);
+		if (p.rt.statusOf(x).getMode() != mode)
+		{
+			assertTrue(p.rt.rebuild(x, mode, null, null).join());
+		}
+		p.net.offline = false;
+		settle();
+	}
+
+	/** An id for every offer of the file that has none. */
+	private static void giveIds(Pc p, String name) throws Exception
+	{
+		Path f = p.root.resolve(name + ".json");
+		JsonObject o = new JsonParser().parse(new String(Files.readAllBytes(f), StandardCharsets.UTF_8)).getAsJsonObject();
+		o.getAsJsonArray("trades").forEach(t -> t.getAsJsonObject().getAsJsonObject("h").getAsJsonArray("sO").forEach(e ->
+		{
+			if (!e.getAsJsonObject().has("uuid"))
+			{
+				e.getAsJsonObject().addProperty("uuid", UUID.randomUUID().toString());
+			}
+		}));
+		Files.write(f, o.toString().getBytes(StandardCharsets.UTF_8));
 	}
 
 	/** Old trades deleted, one of them brought back, one kept: a rebuild changes nothing of that, here or on the site. */
