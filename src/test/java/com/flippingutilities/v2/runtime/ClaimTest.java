@@ -397,6 +397,10 @@ public class ClaimTest extends ClaimFixture
 	{
 		for (String how : new String[]{"null", "damaged", "open in another program"})
 		{
+			if (how.startsWith("open") && java.io.File.separatorChar != '\\')
+			{
+				continue; // only Windows refuses to read a file that another program has locked
+			}
 			for (boolean copy : new boolean[]{true, false})
 			{
 				String what = how + (copy ? "" : ", no copy");
