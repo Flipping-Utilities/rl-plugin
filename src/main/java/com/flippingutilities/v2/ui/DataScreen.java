@@ -419,7 +419,7 @@ public class DataScreen extends Screen
 			case "before-rebuild":
 				return "a new upgrade";
 			case "before-claim":
-				return "adding an old name";
+				return "an old 1.x history was added";
 			case "before-deletions":
 				return "deleting trades";
 			default:
@@ -600,31 +600,37 @@ public class DataScreen extends Screen
 
 	private static String holds(DataSnapshot.OldName o)
 	{
-		return !o.isRead() ? "being read" : UiFormat.plural(o.getOffers(), "offer", "offers") + (o.getFirstYear() == 0 ? "" : " since " + o.getFirstYear());
+		return !o.isRead() ? unread(o) : UiFormat.plural(o.getOffers(), "offer", "offers") + (o.getFirstYear() == 0 ? "" : " since " + o.getFirstYear());
 	}
 
 	/** Everything there is to tell whose it is: it can't be taken out again. */
 	private void askTakeOver(DataSnapshot.Account a, DataSnapshot.OldName o, String wait)
 	{
 		String name = a.getRef().getDisplayName();
+		boolean elsewhere = o.isElsewhere() && !o.isRead();
 		oldNamePicked = o.getFile();
 		oldName.clear();
 		oldName.card.add(WrapText.small("Is " + o.getName() + " the old name of " + name + "?", Theme.TEXT));
 		String years = o.getFirstYear() == 0 ? "" : o.getFirstYear() == o.getLastYear() ? ", " + o.getFirstYear() : ", " + o.getFirstYear() + " to " + o.getLastYear();
 		oldName.card.add(new Stack(2).with(fact("1.x file", Txt.small(o.getFile(), Theme.TEXT)),
-			fact("Offers", Txt.small(o.isRead() ? UiFormat.exact(o.getOffers()) + years : "being read", Theme.TEXT)),
-			fact("Profit in 1.x", o.isRead() ? Txt.small(UiFormat.signedGp(o.getProfit()), Theme.profit(o.getProfit())) : Txt.small("being read", Theme.TEXT)),
+			fact("Offers", Txt.small(o.isRead() ? UiFormat.exact(o.getOffers()) + years : unread(o), Theme.TEXT)),
+			fact("Profit in 1.x", o.isRead() ? Txt.small(UiFormat.signedGp(o.getProfit()), Theme.profit(o.getProfit())) : Txt.small(unread(o), Theme.TEXT)),
 			fact("Will be added to", Txt.small(name, Theme.TEXT))));
-		oldName.card.add(WrapText.small("Be sure: it can't be taken out again.", Theme.WARN));
+		oldName.card.add(WrapText.small(elsewhere ? "Your other RuneLite client reads the 1.x files. Add it there." : "Be sure: it can't be taken out again.", Theme.WARN));
 		oldName.card.add(Ui.buttons(FlatButton.primary("Yes, add it", () ->
 		{
 			closeAll();
 			act(oldName.row, "Adding the history…", () -> source().takeOver(a.getRef().getId(), o.getFile()));
-		}).disabled(wait != null ? wait : o.isRead() ? null : "2.0 is still reading the file"), FlatButton.outline("No", () ->
+		}).disabled(wait != null ? wait : o.isRead() ? null : elsewhere ? "Add it in the other RuneLite client" : "2.0 is still reading the file"), FlatButton.outline("No", () ->
 		{
 			pickOldName(a, null);
 			revalidate();
 		})));
+	}
+
+	private static String unread(DataSnapshot.OldName o)
+	{
+		return o.isElsewhere() ? "" : "being read";
 	}
 
 	private static JComponent fact(String label, Txt value)

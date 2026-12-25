@@ -76,6 +76,10 @@ final class Transactions
 		{
 			t.openedAt = opened;
 		}
+		if ((t.kind == TxKind.WRITEOFF || t.kind == TxKind.TRANSFER) && opened != null && t.closedAt < opened)
+		{
+			t.closedAt = opened; // chosen while the clock was behind: a result that ends before it begins can't be stored
+		}
 		t.tax = tax;
 		switch (t.kind)
 		{
@@ -185,6 +189,7 @@ final class Transactions
 		}
 		for (Tx.L l : t.in)
 		{
+			state.touch(l.src);
 			for (Seg g : l.src.cut(l.from, l.to))
 			{
 				if (g.owner == t)
@@ -198,6 +203,7 @@ final class Transactions
 		}
 		for (Tx.L l : t.out)
 		{
+			state.touch(l.src);
 			for (Seg g : l.src.cut(l.from, l.to))
 			{
 				if (g.owner == t)
@@ -312,6 +318,7 @@ final class Transactions
 			MovementRecord last = state.engineMovements.remove(id);
 			if (last != null)
 			{
+				state.retractedLots.add(id);
 				out.add(last.toBuilder().deleted(true).modifiedAt(state.now).build());
 			}
 		}
@@ -321,7 +328,9 @@ final class Transactions
 			if (last == null || !Reconciler.sameEncoding(last, e.getValue()))
 			{
 				state.engineMovements.put(e.getKey(), e.getValue());
-				out.add(e.getValue());
+				// (one written before, or taken back: the site keeps the version it has unless this one says it is newer)
+				out.add(last == null && !state.retractedLots.contains(e.getKey()) ? e.getValue()
+					: e.getValue().toBuilder().modifiedAt(state.now).build());
 			}
 		}
 		for (Tx t : fresh)

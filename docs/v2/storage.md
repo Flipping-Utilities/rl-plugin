@@ -24,6 +24,7 @@ every file access, Gson tree API only (no `new Gson()`).
       session.json                 player-owned: last logout/seen, the GE tracker's slots, limit windows, session (below)
     <hash>.building-<ms>/          a conversion or restore being built (swapped in atomically)
     <hash>.before-restore-<ms>/    what a restore replaced; <hash>.replaced-<ms>/ what stood in the account's place during a swap
+    <hash>.before-claim-<ms>/      what the account had before it took over a 1.x file (w3-migration.md, "A file under an old name")
     <hash>.rebuild-<ms>[-n]/       the history a rebuild moved aside, until its backup is read back (Copies 2.0 removes)
     stars.json, stars.lock         starred items per account (`StarStore`: read, changed and replaced under the lock)
     <hash>.old-format-<ms>/        a history of a 2.0 test build whose closed months nothing reads any more (never deleted)
@@ -31,7 +32,12 @@ every file access, Gson tree API only (no `new Gson()`).
     .backups/                      automatic backups (RollingBackups)
     .1x/<hash>.json.gz             the account's 1.x file, compressed once nothing uses it (V1Archive, below)
     .1x/<hash>-<ms>.json.gz        a copy whose file was put back; <hash>-<ms>-since.json.gz: a file 1.x started meanwhile
+    .1x/kept-<hash>-<ms>.json.gz   a copy of a file the account couldn't take over after all, when that file is gone; never read
+    .1x/claimed-<hash>-<ms>.json.gz  a file under an old name as it was when the account took it over; never read, never deleted
 ```
+
+`<ms>` is the clock's time, or the last such folder's of the account with one more `-n` when the clock was set back since: the names
+give the order they were made in (`Asides`), and after a crash the last one is put back.
 
 Nothing v2 is written at the game root except `*.special.json` files (`selfcheck.special.json`, the recipe catalog):
 1.x lists every other `*.json` there as an account, so a rollback must not find new ones (`V1FilesTest` lists every
@@ -126,10 +132,8 @@ section ("What a 1.x client records").
 |---|---|
 | `ProfileStore(gameRoot, StoreOptions)` | `accounts()`, `account(hash)` (cached `AccountStore`), `closeAccount`, profile journal (`appendProfile`, `loadProfile`, raw `readProfileLines`/`mergeProfileLines`) |
 | `AccountStore` | `tryAcquireLease()` (runs housekeeping), `append(records)` / `appendBatch(Append(record, arrivedAt, items))` (validated, all or nothing, returns positions), `loadHot(fromMonth)`, `loadRecent(n)` (tests only so far), `loadMonths(from, to)`, `loadItem(itemId)`, `loadAll`, `poll()`, `sealDue()` / `seal(m)`, `state()` + `saveState()`, `writeFile`/`readFile` (whole-file caches), `health()` |
-| `JournalLedgerStore(profile)` | W2's `LedgerStore`: append, loads, `saveDerived`/`loadDerived` (lots.json + totals.json, refused when their positions disagree or their `v` is newer; totals in an older build's index.json are still read), profile records |
-| `FillCoalescer(store)` | `observe(snapshot, a0, a1, quality)`, `flushDue(now)` (hourly), `flushAll()` (logout), `recover()` (start), `openOrder` / `endOthers` / `reconcileLogin(slots, elsewhere, lastLogout, login)` ("The same order?") |
+| `FillCoalescer(store)` | `observe(snapshot, a0, a1, quality)`, `flushDue(now)` (10 s after a fill, records.md §8), `flushAll()` (logout), `recover()` (start), `openOrder` / `endOthers` / `reconcileLogin(slots, elsewhere, lastLogout, login)` ("The same order?") |
 | `JournalLedgerStore(profile)` | W2's `LedgerStore`: append, loads, `saveDerived`/`loadDerived` (`lots.json.gz` + `totals.json.gz`, refused when their positions disagree, their `v` is newer, or a month before the position got lines since), profile records |
-| `FillCoalescer(store)` | `observe(snapshot, a0, a1, quality)`, `flushDue(now)` (hourly), `flushAll()` (logout), `recover()` (start), `reconcileLogin(slots, lastLogout, login)` |
 | `V1Converter.convert(profile, file, hash, name, game, extra)` | v1 file → journal (two passes, SHA-256 must match; the v1 file is only read) |
 | `V1Sync(store, gameRoot, gson)` | `checkForExternalChanges()` (re-import 1.x changes), `importNow()`, `importOnce(file)`, `freeze()`, `confirm()` / `isConfirmedByUser()`, `writeNow(createIfMissing)` (the escape hatch: re-import first, then write 2.0's trades), pending deletions |
 | `V1Files` | `scan(profile)` (v1 files listed exactly like 1.x, with `accountId` and link), `unclaimedFor(profile, hash, name)`, `attach(...)` (see Unclaimed files) |
@@ -137,7 +141,7 @@ section ("What a 1.x client records").
 | `RollingBackups` | automatic backups in `accounts/.backups/` (gzip, fsync'd): `journal(profile, hash, reason)`, `v1File(profile, hash, file, reason)`, `v1Copy(profile, hash, sha256)`, `list`, `open` (gzip or plain), `prune` (the newest 2 readable ones per account and reason stay) |
 | `V1Archive` | the v1 file kept compressed after 90 days: `prepare` / `replace`, `standsIn`, `source` (the file or the copy, for whatever reads it), `moveAll` (The 1.x file, compressed) |
 | `V1BackupFile` | removes 1.x's own `<name>.backup.json` of an upgraded account (Copies 2.0 removes) |
-| `CsvExporter.export(store, TRADES/FILLS/TRANSACTIONS, from, to, includeRemoved, out)` | RFC 4180 CSV, ISO-8601 UTC times, exact gp |
+| `CsvExporter.export(ledgerStore, account, journals, TRADES/FILLS/TRANSACTIONS, from, to, includeRemoved, out)` | RFC 4180 CSV, ISO-8601 UTC times, exact gp. A transaction row names its sell order (`sale_trade_id`), so the rows of one sale add up. A file has what is the account's own: its flips from whichever journal they are in (`journals`: `LedgerEngine.journalsOf`), each once, and none of another account's that its journal has |
 | `StoreOptions` | clock, app version, fsync (on), seal grace (1 day), validate on read |
 
 Threading: the ledger thread is the only caller (records.md §15), except `poll()` from the same thread and appends
@@ -169,6 +173,14 @@ only grow; it ends once; a slot holds one order at a time.
 4. **A slot holds one order.** Of the recorded orders, a slot can only still show the newest one, open or finished: an older one
    isn't continued, whatever its id, nor is one the tracker saw before that and nothing was recorded of. When another order is recorded in the slot, or a login shows another one or nothing, what was
    open there ended unseen: closed as cancelled with what is known, flagged `unobs`. If it shows again after all, it opens again.
+   What a 1.x client saw **after** the login that found the slot without the order is another order, however alike
+   (`V1Sync.endedBefore`); what it saw before that, or in the same millisecond, is the first one's.
+   A login whose slots are all empty ends nothing, whoever recorded the open orders: the GE is more likely not loaded yet. An
+   offer that nobody saw start, and that comes up to 90 seconds after a login found its slot without it, also at another login in
+   that time, opens the order that login had ended (`FillCoalescer.endedByLogin`; for the ids the tracker gave,
+   `GeOfferTracker.cleared`; the limit is `SameOrder.LATE_MS`). Offers come within a few ticks, a slow hop makes that seconds, and
+   who logs out and in again because the GE looks empty needs most of a minute. Later than that, an offer with units at its first
+   event was placed since and filled at once: another order.
    An order seen starting says so before its first fill (`GeOfferTracker.Result.placed`): it isn't recorded yet, but what was open
    in the slot is over from then on. Else a 1.x client that goes on with the new one would have its fills taken for the old one's.
 5. **A cancelled order that still grows is the same order**, within 5 ticks and without an empty slot in between: its last fill
@@ -195,6 +207,15 @@ only grow; it ends once; a slot holds one order at a time.
 | An order part-filled at the upgrade ends in 2.0, 1.x drops it from its file, and the account is rebuilt | one: a trade the file lacks is carried over whole, with what the upgrade read of it |
 | An order placed in 2.0 went on in a 1.x client, and the account is rebuilt from the 1.x file | one: the file's ids of 2.0's orders (`aliases`) are read as those orders' (`V1Source.orderIds`) and kept for the next import |
 | An offer that waited in a file is older than what its slot has now | recorded, and it ends nothing that came later |
+| It went on in 1.x and ended on mobile; a login in 2.0 finds the slot empty or with another order; then the same offer is placed in 1.x and gets further | two (4) |
+| The offers of a login come only after the GE was read, or only this one's does | one (4) |
+| The same, and the player logs out and in again before it came | one (4), within the 90 seconds. Later: two, its units so far count twice |
+| It ended on mobile and a login found the slot without it; hours later in that session the same offer is placed, and its first event has units already | two (4) |
+| The same, placed within 90 seconds of that login | **one, and the first one's units are lost**: it looks like an offer that comes late. An offer whose first event has nothing filled is always another one (2) |
+| It ended on mobile, and nothing else was in the GE: every login finds all slots empty. Then the same offer is placed on mobile or in 1.x and gets further | **one, and the first one's units are lost**: an empty GE ends nothing (4), so the first one is still open here. The other guess would count every order twice whose GE loads late |
+| This PC's clock is set back between two looks at an order | not known: what was seen before the change can seem later than what comes after it. Some of its units can count twice then, or be missing |
+| Only this one's offer comes late, and the player leaves before it does and goes on in 1.x | not known: two |
+| The clock of the PC with the 1.x client is ahead of the one with 2.0 | one, unless it is so far ahead that what 1.x saw before the login seems later than it: the lead has to be more than the time between the two. Then what it saw counts twice; if its file is read only after the login, what filled since is missing. No tolerance covers it (`SameOrder.RACE_MS` is for a fill that races a cancel) |
 | Filled further while logged out, the tracker's state lost | one (3), with its first creation time |
 | 1.x's order cancelled and listed again while logged out, same slot, item, size | **not always known.** 1.x doesn't save the listed price: two when what the first one paid rules the new price out (a buy never costs more than listed, a sale never brings less), else one, and the first one's units are lost. The other guess would count units twice |
 | An order cancelled and the same one placed again, both on mobile | not known: one, the units of the first are missing until the GE history import |
@@ -209,7 +230,8 @@ start of the offer that was last in the slot. So:
   and each import keep those, from the file's `lastOffers`, in the link (`lastOffers`: item, side, size, filled, when). The first
   look at a slot after a login is asked against them (`V1LastOffers.withStart`), when 1.x saw the offer after 2.0 last watched the
   account: if it can be that one further along, it was seen running, and with nothing filled then, any order that had fills by
-  then is another one (rule 2).
+  then is another one (rule 2). A look that waited for the other PCs' lines is judged by when the account was watched before
+  **it**, not by a minute or a session since (`Player.watchedBefore`).
 - An unknown snapshot is asked against the slot's open order (rule 3), then against its last order, also when that one ended
   (`V1Sync.endedBefore`, with `SameOrder.underItsId` as for a login in 2.0): the end of an order both clients see is one end.
 - A start that is from before another order seen in the slot isn't this order's (`V1Sync.forgetForeignStarts`).
@@ -242,6 +264,7 @@ package-private part per concern. Each file starts with who owns it and from whi
 | Class | Responsibility |
 |---|---|
 | `StoreContext` | What every part shares: folder, options, lock and lease owner, `StorageHealth`, `ItemResolver`, the read-only flag, line decoding (`decode`, counted once per line), file stamps |
+| `AccountLock` | The leases and guards of `account.lock`: one open file per folder for all clients of this JVM. Java closes it when a thread is interrupted while it locks; the next use opens it again and takes the leases again |
 | `StateFile` | `account.json` and `.bak`: load (falls back to the backup, keeps unreadable copies), save with backup rotation, change detection |
 | `JournalCaches` | Owns the in-memory views the parts share and every invalidation of them, named for the event: `journalFilesChanged`, `plainRewritten`, `followIndex` (another writer sealed), `leaseTaken`, `reloaded`. Holds the plain journals' item indexes and the follow positions |
 | `SealedIndex` | `index.json.gz` in memory (held by `JournalCaches`): load, save, `check` against the closed files, crash-left entries (`dropUnreplacedSeals`), stream base and merged prefix |
@@ -380,7 +403,7 @@ groups are decoded. Closing a month costs about 27 µs a line, most of it checki
 
 - **Convert** (`V1Converter`): both `Instant` encodings (epoch millis and `{seconds,nanos}`); one trade + one `legacy`
   fill per distinct v1 order, best snapshot kept; order time from `tradeStartedAt` (or `firstSeenAt`) when known; floored averages flagged `est`
-  (records.md §20); stuck orders closed (`v1stuck`); GE-history duplicates kept but excluded (`v1dup`); v1 files of
+  (records.md §20); stuck orders closed (`v1stuck`); GE-history duplicates kept but excluded (`v1dup`), both also when a file is imported (`V1Converter.duplicatesOf`, `stuck`); v1 files of
   every plugin version read (missing fields, legacy ids). `account.json` records the migration report and the v1 link
   (name, size, mtime, SHA-256, mirror position).
 - **Frozen file (WP1).** Once upgraded, the v1 file is frozen: `freeze()` records `migration.state = confirmed` and
@@ -433,7 +456,7 @@ alone.
 | `<hash>.rebuild-<ms>` | the rebuild finished and an automatic backup holds every journal line of the folder (compared month by month). It stays while it holds bytes 2.0 couldn't read (`.torn-`, `.damaged-`, `.unreadable-`), up to 30 days |
 | `<hash>.before-restore-<ms>` | 30 days, and an automatic backup holds all of it, or two newer ones took that backup's place |
 | `<hash>.failed-<ms>`, `.stale-<ms>`, `.replaced-<ms>` | 30 days (made from the v1 file, which stays) |
-| `<hash>.before-claim-<ms>` | never: undoing the claim needs it ([w3-migration.md](w3-migration.md), "A file under an old name") |
+| `<hash>.before-claim-<ms>` | never: a later version needs it to take the claim back ([w3-migration.md](w3-migration.md), "A file under an old name") |
 | automatic backups | the newest 2 per account and reason that read back in full stay |
 
 A folder with offers in its inbox that were never journaled always stays. What a `.replaced-` folder has was carried over; it goes

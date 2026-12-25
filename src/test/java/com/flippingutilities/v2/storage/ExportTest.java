@@ -188,7 +188,7 @@ public class ExportTest
 		try (ProfileStore p = new ProfileStore(root, options(clock)))
 		{
 			AccountStore s = p.account(ACC);
-			String trades = csv(s, CsvExporter.Kind.TRADES, null, null, false);
+			String trades = csv(p, CsvExporter.Kind.TRADES, null, null, false);
 			String[] rows = trades.split("\r\n");
 			assertEquals(String.join(",", CsvExporter.columns(CsvExporter.Kind.TRADES)), rows[0]);
 			assertEquals(13, rows.length); // 6 flips x 2 trades
@@ -197,22 +197,23 @@ public class ExportTest
 
 			long from = T0 + 31 * DAY;
 			long to = T0 + 3 * 31 * DAY;
-			assertEquals(5, csv(s, CsvExporter.Kind.TRADES, from, to, false).split("\r\n").length);
-			assertEquals(5, csv(s, CsvExporter.Kind.FILLS, from, to, false).split("\r\n").length);
+			assertEquals(5, csv(p, CsvExporter.Kind.TRADES, from, to, false).split("\r\n").length);
+			assertEquals(5, csv(p, CsvExporter.Kind.FILLS, from, to, false).split("\r\n").length);
 
-			String tx = csv(s, CsvExporter.Kind.TRANSACTIONS, null, null, false);
+			String tx = csv(p, CsvExporter.Kind.TRANSACTIONS, null, null, false);
 			assertEquals("f5-x is voided", 6, tx.split("\r\n").length);
-			String withVoided = csv(s, CsvExporter.Kind.TRANSACTIONS, null, null, true);
+			String withVoided = csv(p, CsvExporter.Kind.TRANSACTIONS, null, null, true);
 			assertEquals(7, withVoided.split("\r\n").length);
 			assertTrue(withVoided.contains(",f5-x,flip,v2,105,2,2,200,300,0,0,100,"));
-			assertTrue(withVoided.trim().endsWith(",1"));
+			assertTrue(withVoided.trim().endsWith(",1,f5-s"));
+			assertTrue("the sell order: " + tx, tx.split("\r\n")[1].endsWith(",f0-s"));
 
 			// the sidebar's spreadsheet: names at the end, and a second account goes under the first without a header
 			for (CsvExporter.Kind kind : CsvExporter.Kind.values())
 			{
 				ByteArrayOutputStream both = new ByteArrayOutputStream();
-				int first = CsvExporter.export(s, kind, null, null, false, new CsvExporter.Extra(true, "Pak hem", id -> "Item " + id), both);
-				int second = CsvExporter.export(s, kind, null, null, false, new CsvExporter.Extra(false, null, id -> null), both);
+				int first = CsvExporter.export(new JournalLedgerStore(p), ACC, Collections.singleton(ACC), kind, null, null, false, new CsvExporter.Extra(true, "Pak hem", id -> "Item " + id), both);
+				int second = CsvExporter.export(new JournalLedgerStore(p), ACC, Collections.singleton(ACC), kind, null, null, false, new CsvExporter.Extra(false, null, id -> null), both);
 				String[] lines = both.toString("UTF-8").split("\r\n");
 				assertEquals(1 + first + second, lines.length);
 				assertTrue(lines[0], lines[0].endsWith(",item,account_name"));
@@ -253,11 +254,11 @@ public class ExportTest
 		}
 	}
 
-	private static String csv(AccountStore s, CsvExporter.Kind kind, Long from, Long to, boolean removed)
+	private static String csv(ProfileStore p, CsvExporter.Kind kind, Long from, Long to, boolean removed)
 		throws IOException
 	{
 		ByteArrayOutputStream out = new ByteArrayOutputStream();
-		CsvExporter.export(s, kind, from, to, removed, out);
+		CsvExporter.export(new JournalLedgerStore(p), ACC, Collections.singleton(ACC), kind, from, to, removed, out);
 		return new String(out.toByteArray(), StandardCharsets.UTF_8);
 	}
 

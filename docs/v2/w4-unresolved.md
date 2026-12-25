@@ -24,7 +24,7 @@ Renders: `./gradlew renderUnresolved -Pout=<dir>` (see Renders).
 | `SuggestionStore` | The published `View` (`publish`, `hide`, the dismissal `Filter`), suggestion lists by scope, the "new" badge |
 | `AnswerService` | One answer: `plan`, `preview`, `ruleEffect`, `accept`, `undo`, `undoResolved`; the all-or-nothing `runAll` (taken back, last first, on a failure) |
 | `BulkAnswers` | Many answers: sure batches (`checkSure`, `sureBatch` ahead of the click, `acceptSure`), `bulk`/`checkBulk`/`bulkAsync`, grouping by engine component, background progress |
-| `ResolvedHistory` | "Your answers": the answers of the last 30 days by key, described in words |
+| `ResolvedHistory` | "Your answers": the answers of the last 30 days by key, described in words; before them, however old, every choice that isn't in effect (`LedgerSnapshot.getNotApplied`: its trades are hidden, missing or used elsewhere), also edits made on an item's page |
 | `UnresolvedSidebar` (`v2.ui.unresolved`) | The W5 seams: `UnresolvedSource`, `actions(delegate)`, `ledger(delegate)` (Profit tile + History inline fix), `missingBuyHint()` |
 
 ### Threading
@@ -68,6 +68,10 @@ Each sale is claimed by the first detector that explains it, so later detectors 
    least 0.5, closest to 1, ties go to more inputs; a recipe whose integer batch fits in the sale wins first). Guess: a
    `recipe` decision from the catalog template: sure, or likely when the engine's FIFO would use stock older than the
    7-day window (see below).
+   Where Flip stock has enough for only some of the batches, the guess is likely, says for how many units, and its figure is
+   the profit of those (`Detectors.costOf`): what the ledger books, the rest being without a cost. It shows no figure when some of
+   the ingredients were bought between two parts of the sale: which units have a cost then depends on what was there at each part.
+   Parts that sold before any ingredient was bought aren't in the answer: they stay without a buy, a question of their own.
    A multi-output recipe (a set break, a dismantle) makes the sold item and the other outputs as co-products (records.md
    §6.3), splitting the batch cost by the outputs' latest wiki prices, rounded to 8 steps per doubling (`PriceBuckets`,
    within ±4.5%), or by units when one has no price; coins are `otherCost`. The rounding keeps a guess's estimate (and
@@ -119,7 +123,7 @@ Every suggestion has:
 | Choice | Writes |
 |---|---|
 | guess / any choice | its records, pinned, origin `SUGGESTION`, key set; event decisions backdated to sale−1 |
-| I know what it cost | `OPENING` movement (qty × gp at sale−1) + `ANSWER/NONE` marker with key and `m:<id>` ref |
+| I know what it cost | `OPENING` movement (qty × gp at sale−1) + `ANSWER/NONE` marker with key and `m:<id>` ref. It is for the units sold so far: what the order sells after it is asked about, as after any other answer |
 | Bought on X | transfers of that account's lots, oldest first, as many units as the sale needs |
 | Not a flip, or not sure / It was a regular flip / Both orders are real / Still flipping it | `DISMISS/NONE` with the key |
 | Always do this | also a `RULE` (pinned, origin `USER`); `applyTo` = `FUTURE` unless "also change the earlier ones" is ticked |
@@ -127,11 +131,22 @@ Every suggestion has:
 
 An answer that has a buy for only a part of a sale (3 of 5) books that part; the rest stays a question of its own.
 
+A sale can be answered while its order is still in a slot. What it sells after that isn't asked about at every part: it waits
+(`SuggestionStore.waiting`) and is one question when the order ends, whoever saw it end (its trade is no longer in
+`LedgerSnapshot.selling`). An order that sold nothing since last month began isn't waited for, so one whose end nobody sees is
+asked about too. Recipes and decants follow to the later parts by themselves; the other answers name lots or a cost, and don't.
+The waiting units are in no profit: `UnresolvedSnapshot.notCounted` and `ProfitSnapshot.unresolvedNotCounted` include them, the
+page says that they are asked about later, and it doesn't say "Nothing to review". Nothing about this is stored: it follows from the
+answers and the orders' states, after a restart and on every PC. An answer that is undone makes it a question again at once.
+When it is asked it counts as new (the dot on the tab), also when the player opened "To review" while it waited
+(`SuggestionStore.notShown`). A question the player has seen isn't new again because it was hidden for a moment, while another buy was on
+its way. That is known until RuneLite closes.
+
 Every bulk answer is check-then-apply (review B5, N5):
 
 - **Sure guesses** ("Yes to N sure recipes" on the list, "Yes to the N sure guesses" on the page of many): `checkSure`, then `acceptSure`. Each engine
   component's guesses are previewed together; a guess that changes another's effect (two products drawing on the same
-  inputs) is left for "a look", greedily. A guess's own check is reused from the lazy-check cache while its items are
+  inputs) is left for "a look", greedily. So is one about a sale with a choice that isn't in effect at the moment. A guess's own check is reused from the lazy-check cache while its items are
   unchanged.
 - **Every other bulk** ("Yes to our guesses", leave, Investments, Kept, Used up, Sold or used elsewhere, and any `bulk` call):
   `checkBulk` plans every answer, groups them by engine component and previews each group. A group is written whole when
@@ -190,6 +205,8 @@ as decisions and survive restarts and sync.
 - **Chat**: `missingBuyHint()` is a `MissingBuyHint` for `LiveLoop.setMissingBuyHint`. The `[Flip]` line of a sale with a
   missing buy becomes "… missing buy, guess: from Kept +73M, fix it in the sidebar" once the detectors have seen the sale.
   The first line after a sale usually has no hint yet, because the detectors run after the ledger.
+- **A sale whose buy can still come** (`Options.buyMayCome`, w11-strip-spike.md "`BuysOnTheWay`") isn't in any list or count
+  until it can't: `SuggestionStore.suggestions` leaves it out when it is read, so no scan has to run for it to come back.
 
 ## Lazy checks of backlog guesses
 

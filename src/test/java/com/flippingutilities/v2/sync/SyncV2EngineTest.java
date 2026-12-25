@@ -1,5 +1,6 @@
 package com.flippingutilities.v2.sync;
 
+import com.flippingutilities.Logged;
 import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.Quality;
@@ -275,6 +276,11 @@ public class SyncV2EngineTest
 		}
 
 		@Override
+		public void resend(String account)
+		{
+		}
+
+		@Override
 		public void resendAll()
 		{
 			resends++;
@@ -412,7 +418,7 @@ public class SyncV2EngineTest
 	public void refusesAnotherProtocol()
 	{
 		Stub stub = new Stub();
-		stub.protocol = 3;
+		stub.protocol = 4;
 		Ledger ledger = new Ledger();
 		SyncV2Engine engine = new SyncV2Engine(stub, ledger, new Host(), clock::get, new Random(1));
 		assertEquals(SyncV2Status.State.INCOMPATIBLE, engine.tick().getState());
@@ -939,7 +945,7 @@ public class SyncV2EngineTest
 	public void stopAfterAnIncompatibleRoundSendsNothing()
 	{
 		Stub stub = new Stub();
-		stub.protocol = 3;
+		stub.protocol = 4;
 		Ledger ledger = new Ledger();
 		ledger.outbox.add(trade("t1", "1"));
 		SyncV2Engine engine = new SyncV2Engine(stub, ledger, new Host(), clock::get, new Random(1));
@@ -1092,11 +1098,11 @@ public class SyncV2EngineTest
 	public void aSiteThatStillSpeaksThisProtocolIsCompatible()
 	{
 		Stub stub = new Stub();
-		stub.protocol = 3;
+		stub.protocol = 4;
 		stub.protocols = java.util.Arrays.asList(2, 3);
 		assertEquals(SyncV2Status.State.SYNCED,
 			new SyncV2Engine(stub, new Ledger(), new Host(), clock::get, new Random(1)).tick().getState());
-		stub.protocols = Collections.singletonList(3);
+		stub.protocols = Collections.singletonList(4);
 		assertEquals(SyncV2Status.State.INCOMPATIBLE,
 			new SyncV2Engine(stub, new Ledger(), new Host(), clock::get, new Random(1)).tick().getState());
 	}
@@ -1474,5 +1480,34 @@ public class SyncV2EngineTest
 		assertFalse(round.isAlive());
 		assertEquals("the round stopped after the page it was in", 1, stub.pulls);
 		assertEquals("the lease is released", 1, stub.releases);
+	}
+
+	/** Like any other failure: it backs off, a login doesn't wait for it, and the next round runs. */
+	@Test
+	public void anErrorInARoundIsAFailedRound()
+	{
+		Stub stub = new Stub();
+		SyncV2Engine engine = new SyncV2Engine(stub, new Ledger(), new Host(), clock::get);
+		engine.tick();
+		stub.remote.add(trade("r1", "1"));
+		stub.serverCursor = 1;
+		stub.onPull = () ->
+		{
+			throw new NoClassDefFoundError("round boom");
+		};
+		try (Logged log = new Logged())
+		{
+			CompletableFuture<Void> f = engine.nextPull();
+			SyncV2Status status = engine.tick();
+			assertEquals(1, log.count("round boom"));
+			assertTrue(f.isDone());
+			assertEquals(SyncV2Status.Reason.SITE_ERROR, status.getReason());
+			assertNull("backing off", engine.nextPull());
+		}
+		stub.onPull = () -> { };
+		clock.addAndGet(SyncV2Engine.MAX_BACKOFF_MS);
+		CompletableFuture<Void> f = engine.nextPull();
+		assertNull(engine.tick().getReason());
+		assertTrue(f.isDone());
 	}
 }

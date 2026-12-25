@@ -1,8 +1,11 @@
 package com.flippingutilities.v2.runtime;
 
+import com.flippingutilities.v2.ledger.Edits;
 import com.flippingutilities.v2.ledger.LedgerEngine;
+import com.flippingutilities.v2.ledger.LiveTransactions;
 import com.flippingutilities.v2.ledger.StoredRecord;
 import com.flippingutilities.v2.model.AccountRecord;
+import com.flippingutilities.v2.model.DecisionOp;
 import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.Leg;
@@ -20,6 +23,7 @@ import com.flippingutilities.v2.storage.AccountStore;
 import com.flippingutilities.v2.storage.JournalEntry;
 import com.flippingutilities.v2.storage.JournalLedgerStore;
 import com.flippingutilities.v2.storage.JournalLines;
+import com.flippingutilities.v2.storage.Months;
 import com.flippingutilities.v2.sync.SyncLedger;
 import com.flippingutilities.v2.sync.SyncResult;
 import com.flippingutilities.v2.sync.SyncWire;
@@ -73,8 +77,11 @@ import lombok.extern.slf4j.Slf4j;
  * or is written before ({@link #PULL}).</li>
  * <li><b>A fill the site has otherwise</b> ({@link #overtaken}): this PC recorded units of an order without knowing what another
  * PC, or itself before a restore, had sent of it. The site's fills stand, and what this PC saw beyond them is one more fill.</li>
+ * <li><b>The player's word</b> ({@link LatestEdits}): marks and choices of the site that are older than this PC's, or cut short,
+ * don't replace them ({@link #keepLatestEdits}). What the site's format can't hold stays here until it can ({@link #siteSchema}).</li>
  * <li><b>Writer flag</b> goes to the engine ({@link LedgerEngine#setSyncWriter}).</li>
- * <li><b>Dropped derived lines</b> ({@link #dropDerived}): marked dead in the store, then their items are rebuilt.</li>
+ * <li><b>Dropped derived lines</b> ({@link #dropDerived}): marked dead in the store, then their items are rebuilt. This PC asks for the
+ * lease until the site has what they said ({@link #waitsForItsWriter}).</li>
  * </ul>
  */
 @Slf4j
@@ -99,6 +106,12 @@ public final class LedgerSync implements SyncLedger
 	static final String REPAIRS = "repairs";
 	/** The site accepted (or sent) the account's acct record: its other lines may go. */
 	static final String REGISTERED = "registered";
+	/** The player removed the account on the site: only its acct record is sent, now and then, until the site takes that ({@link #removed}). */
+	static final String REMOVED = "removedThere";
+	/** The site had the account and doesn't know it any more: not even its acct record is sent ({@link #vanished}). */
+	static final String VANISHED = "vanishedThere";
+	/** Everything of the account is to go up again, and the site hasn't taken its acct record since ({@link #sendAgain}). */
+	static final String SEND_AGAIN = "sendAgain";
 	/** The first complete pull of the account was compared with this PC's own upgrade ({@link #reconcile}). */
 	static final String RECONCILED = "reconciled";
 	/**
@@ -115,6 +128,27 @@ public final class LedgerSync implements SyncLedger
 	private static final String WHOLE = "whole";
 	/** {@code {<trade id>: what this PC had seen of the order}} until the pull is complete ({@link #settleOvertaken}). */
 	static final String OVERTAKEN = "overtaken";
+	/**
+	 * {@code {<trade id>: units}} of a folder made anew: the first fill of an order as it was sent, where the 1.x file has more of the
+	 * order in one fill by now. The site has the rest apart, so its fills stand ({@link #known}).
+	 */
+	static final String FIRST_PARTS = "firstParts";
+	/** Lines that wait for a site that reads their format ({@link #needsProducts}). */
+	static final String LATER = "later";
+	/** The site's format when this folder's lines were last looked over for it ({@link #siteSchema}). */
+	static final String SCHEMA = "schema";
+	/** The journal was looked over for marks and choices an older line of the site had replaced ({@link #keepLatestEdits}). */
+	static final String EDITS = "edits";
+	/** What is still to do about pulled lines in the journal: {@link #KEEP_EDITS}, {@link #CHECK}. */
+	static final String LOOK = "look";
+	/** {@link #keepLatestEdits}. */
+	private static final int KEEP_EDITS = 1;
+	/** {@link #verify}: there were voids, or a refused result was dropped. */
+	private static final int CHECK = 2;
+	/** The results were compared with what they are made from, once ({@link #verify}). */
+	static final String VERIFIED = "verified";
+	/** The format that knows recipes with several products. */
+	static final int PRODUCTS_SCHEMA = 2;
 	/** Counts of what reconcile and refusals dropped (status, support). */
 	static final String MERGE = "merge";
 	/** Retries of a rejected line: after 30 s, then doubling up to an hour. */
@@ -122,6 +156,15 @@ public final class LedgerSync implements SyncLedger
 	static final long RETRY_MAX_MS = 3_600_000;
 	/** Tries before a refused line is given up (about 4 hours of retries). */
 	static final int GIVE_UP_AFTER = 10;
+	/** An acct record is never given up, or nothing of the account would ever go up: tried again after this, and at every start. */
+	static final long REGISTER_AGAIN_MS = 24 * 3_600_000L;
+	/** How long the site's word holds that it has an account ({@link #isThere}). */
+	private static final long THERE_MS = 60_000;
+	/**
+	 * In {@link Acct#retry}: the line waits for the account it is about, which isn't this journal's ({@link #waitsForItsAccount}). Without
+	 * an end when that account is on this PC.
+	 */
+	private static final int WAITS = 2;
 	/** Longest stretch of ledger-thread work per call: a live trade waits at most about this long. */
 	static final long SLICE_NS = 40_000_000L;
 	/** A repair (pull the account again) at most this often per account, then 4 times longer each time. */
@@ -141,11 +184,24 @@ public final class LedgerSync implements SyncLedger
 	private final Map<String, Acct> accts = new HashMap<>();
 	/** Per account (ledger thread): content hashes of journal lines, for skipping remote copies of what we have. */
 	private final Map<String, Hashes> hashes = new HashMap<>();
+	/** Those of the running ledger task, up to date ({@link #hashesNow}); null outside of one. */
+	private Map<String, Hashes> current;
 	private final Map<String, Boolean> writer = new ConcurrentHashMap<>();
 	/** Accounts whose derived lines were refused: to be pulled again from the start (sync engine). */
 	private final Set<String> repairs = ConcurrentHashMap.newKeySet();
 	/** Accounts the site says belong to another osrs.cloud user. */
 	private final Set<String> foreign = ConcurrentHashMap.newKeySet();
+	/** Accounts the player removed on the site ({@link #REMOVED}). */
+	private final Set<String> removed = ConcurrentHashMap.newKeySet();
+	/** Those of them that somebody deleted on the site by hand ({@link #VANISHED}): it would take their acct record as a new account's. */
+	private final Set<String> vanished = ConcurrentHashMap.newKeySet();
+	/** Accounts to put back in the outbox at the next round ({@link #SEND_AGAIN}). */
+	private final Set<String> again = ConcurrentHashMap.newKeySet();
+	/** Accounts with a new acct record that waits for the site to say it still has them, and when it said so ({@link #isThere}). */
+	private final Set<String> unsure = ConcurrentHashMap.newKeySet();
+	private final Map<String, Long> there = new ConcurrentHashMap<>();
+	/** The site lost data in this session: an account it doesn't know goes up again. */
+	private volatile boolean siteLostData;
 	/** Accounts not reconciled yet (they wait for a complete pull). */
 	private final Set<String> unreconciled = ConcurrentHashMap.newKeySet();
 	/** Accounts this PC plays ({@link #playedHere}; only ever added). */
@@ -161,6 +217,19 @@ public final class LedgerSync implements SyncLedger
 	private final Set<String> openOrders = ConcurrentHashMap.newKeySet();
 	/** Accounts with {@link #OVERTAKEN} orders. */
 	private final Set<String> overtaken = ConcurrentHashMap.newKeySet();
+	/** Accounts whose journals got pulled lines since the last {@link #pullDone}. */
+	private final Set<String> pulledInto = ConcurrentHashMap.newKeySet();
+	/** Accounts that got a void since their results were last checked ({@link #verify}), and when each may be checked again. */
+	private final Set<String> toVerify = ConcurrentHashMap.newKeySet();
+	private final Map<String, Long> verifyAfter = new ConcurrentHashMap<>();
+	/** What the last hello said; 1 again once an answer contradicts it, until the next hello ({@link #oldSiteAnswered}). */
+	private volatile int siteSchema = 1;
+	/** When to ask for another hello because of that, 0: no need. */
+	private volatile long askSchemaAt;
+	/** How often that happened. A site that keeps answering so is left alone until the next start: the lines wait, they aren't given up. */
+	private volatile int schemaDoubts;
+	private static final int SCHEMA_DOUBTS_MAX = 8;
+	private static final long ASK_SCHEMA_FIRST_MS = 30_000;
 	private volatile long adopted;
 	private volatile long skipped;
 	private volatile long dropped;
@@ -182,9 +251,10 @@ public final class LedgerSync implements SyncLedger
 		final Set<Long> answered = new HashSet<>();
 		/** Derived lines accepted past the derived cursors (saved). */
 		final Set<Long> acked = new HashSet<>();
-		/** Rejected lines: when each may go again, and how many times it went (positions saved). */
+		/** Rejected lines: when each may go again, how many times it went, and 1 for a derived one or {@link #WAITS} (positions saved). */
 		final Map<Long, long[]> retry = new HashMap<>();
 		final Set<Long> refused = new HashSet<>();
+		final Set<Long> later = new HashSet<>();
 		final Set<Long> keepSet = new HashSet<>();
 		final Set<Long> keepNot = new HashSet<>();
 		/**
@@ -220,6 +290,7 @@ public final class LedgerSync implements SyncLedger
 		JsonObject section = a.store.state().section(SECTION);
 		readPositions(section, ACKED, s.acked);
 		readPositions(section, REFUSED, s.refused);
+		readPositions(section, LATER, s.later);
 		readPositions(section, KEEP_SET, s.keepSet);
 		readPositions(section, KEEP_NOT, s.keepNot);
 		if (section.has(REPAIRS) && section.get(REPAIRS).isJsonObject())
@@ -252,6 +323,18 @@ public final class LedgerSync implements SyncLedger
 		if (!reconciled(section))
 		{
 			unreconciled.add(hash);
+		}
+		if (section.has(REMOVED))
+		{
+			removed.add(hash);
+		}
+		if (section.has(VANISHED))
+		{
+			vanished.add(hash);
+		}
+		if (section.has(SEND_AGAIN))
+		{
+			again.add(hash);
 		}
 		if (section.has(OVERTAKEN))
 		{
@@ -297,6 +380,7 @@ public final class LedgerSync implements SyncLedger
 		section.add(ACKED, positions(s.acked));
 		section.add(RETRY, positions(s.retry.keySet()));
 		section.add(REFUSED, positions(s.refused));
+		putOrRemove(section, LATER, s.later);
 		pruneKeep(section, s);
 		putOrRemove(section, KEEP_SET, s.keepSet);
 		putOrRemove(section, KEEP_NOT, s.keepNot);
@@ -411,6 +495,8 @@ public final class LedgerSync implements SyncLedger
 		boolean full;
 		/** The current account has lines of this phase not done. */
 		boolean accountBlocked;
+		/** The current account has results or lots to send: which are voided or have a newer version has to be known ({@link #scanMonths}). */
+		boolean needsHashes;
 
 		Scan(boolean derivedPhase, Set<String> only)
 		{
@@ -429,6 +515,7 @@ public final class LedgerSync implements SyncLedger
 		{
 			account++;
 			accountBlocked = false;
+			needsHashes = false;
 			month = 0;
 			resume = -1;
 			blocked = -1;
@@ -507,6 +594,10 @@ public final class LedgerSync implements SyncLedger
 				scan.nextAccount();
 				continue;
 			}
+			if (scan.needsHashes && !hashesOf(hash, a, deadline).complete)
+			{
+				return true; // read on in the next slice
+			}
 			if (scan.month == 0 && scan.resume < 0)
 			{
 				// the start of this account: what goes before its lines
@@ -518,16 +609,30 @@ public final class LedgerSync implements SyncLedger
 					scan.nextAccount();
 					continue;
 				}
-				if (!scan.derivedPhase)
+				if (!registered(section))
 				{
-					if (!registered(section))
+					if (scan.derivedPhase)
+					{
+						// its trades and fills go first. An account 1.x synced has made-up fills on the site under the same names: it
+						// would take the results on those, and void every one of them once the real fills come
+						s.derivedWaiting = true;
+					}
+					else
 					{
 						// the acct record registers the account: alone, until the site has it (another user's account
 						// would refuse every line)
 						registerFirst(hash, a, s, fly, now, max, out);
-						scan.nextAccount();
-						continue;
 					}
+					scan.nextAccount();
+					continue;
+				}
+				if (siteSchema >= PRODUCTS_SCHEMA && !s.later.isEmpty() && section.has(SCHEMA))
+				{
+					// put off before the first hello of this start said the format, in a folder that was looked over for it
+					// long ago ({@link #sendForProducts}): they never went up, so they do now
+					s.later.forEach(p -> s.retry.put(p, new long[]{0, 0, 1}));
+					s.later.clear();
+					s.dirty = true;
 				}
 				dueRetries(hash, a, s, scan.derivedPhase, fly, now, max, out);
 			}
@@ -561,9 +666,15 @@ public final class LedgerSync implements SyncLedger
 		JsonObject derivedCursors = cursors(section, PUSHED_DERIVED);
 		Set<Long> dead = runtime.ledgerStore().dead(hash);
 		Set<Long> done = scan.derivedPhase ? s.acked : s.answered;
+		Hashes h = scan.needsHashes ? hashes.get(hash) : null;
+		List<Long> gone = new ArrayList<>();
 		List<YearMonth> months = a.store.months();
 		for (; scan.month < months.size(); scan.nextMonth())
 		{
+			if (scan.month > 0 && System.nanoTime() > deadline)
+			{
+				return false; // (asking a month for its size takes a moment too, and there can be a hundred)
+			}
 			YearMonth m = months.get(scan.month);
 			long cursor = cursorOf(cursors, m);
 			long end = a.store.monthEnd(m);
@@ -593,23 +704,54 @@ public final class LedgerSync implements SyncLedger
 				boolean d = derived(r);
 				if (d != scan.derivedPhase)
 				{
-					if (d && off >= derivedCursor && !s.acked.contains(p) && !s.refused.contains(p))
+					if (d && off >= derivedCursor && !s.acked.contains(p) && !s.refused.contains(p) && !s.later.contains(p))
 					{
 						// derived lines wait for a writer (or to be dropped)
 						s.derivedWaiting = true;
 					}
 					return;
 				}
-				if (done.contains(p) || s.retry.containsKey(p) || s.refused.contains(p)
+				if (done.contains(p) || s.retry.containsKey(p) || s.refused.contains(p) || s.later.contains(p)
 					|| (!d && s.onSite != null && s.onSite.contains(hash(r))))
 				{
+					return;
+				}
+				boolean result = r instanceof TransactionRecord && !fly.contains(p);
+				if ((result || (engineLot(r) && !fly.contains(p))) && h == null)
+				{
+					scan.needsHashes = true;
+					stoppedAt[0] = off;
+					throw AccountStore.StopScan.INSTANCE;
+				}
+				if (result && h.voidPos.get(voidHash(((TransactionRecord) r).getId())) != LongLongMap.MISSING)
+				{
+					// made and voided before it went up: it would only be in the way of what came after it. The void goes, in case an
+					// answer was lost and the site has it
+					gone.add(p);
+					return;
+				}
+				JournalEntry up = newest(en, h);
+				if (up == null)
+				{
+					return;
+				}
+				if (!fly.contains(p) && waitsForItsAccount(hash, r))
+				{
+					s.retry.put(p, new long[]{Long.MAX_VALUE, 0, WAITS});
+					s.dirty = true;
+					return;
+				}
+				if (siteSchema < PRODUCTS_SCHEMA && needsProducts(r))
+				{
+					s.later.add(p);
+					s.dirty = true;
 					return;
 				}
 				if (scan.blocked < 0)
 				{
 					scan.blocked = off;
 				}
-				if (fly.contains(p))
+				if (fly.contains(p) || r instanceof AccountRecord && !isThere(hash))
 				{
 					return;
 				}
@@ -619,8 +761,13 @@ public final class LedgerSync implements SyncLedger
 					stoppedAt[0] = off;
 					throw AccountStore.StopScan.INSTANCE;
 				}
-				out.add(outgoing(hash, en));
+				out.add(outgoing(hash, up, p));
 			});
+			if (!gone.isEmpty())
+			{
+				runtime.ledgerStore().markDead(hash, gone);
+				gone.clear();
+			}
 			if (stoppedAt[0] >= 0)
 			{
 				// everything before the stop is done, unless something was blocked
@@ -661,7 +808,7 @@ public final class LedgerSync implements SyncLedger
 	{
 		for (long[] r : s.retry.values())
 		{
-			if (r[2] != 0)
+			if (r[2] == 1 || r[2] == WAITS && r[0] < Long.MAX_VALUE)
 			{
 				return true;
 			}
@@ -677,6 +824,10 @@ public final class LedgerSync implements SyncLedger
 		{
 			return;
 		}
+		Hashes h = derivedPhase ? hashesOf(hash, a, Long.MAX_VALUE) : null;
+		List<Long> gone = new ArrayList<>();
+		List<Long> done = new ArrayList<>();
+		List<Long> waits = new ArrayList<>();
 		Map<YearMonth, Set<Long>> due = new TreeMap<>();
 		for (Map.Entry<Long, long[]> e : s.retry.entrySet())
 		{
@@ -694,9 +845,26 @@ public final class LedgerSync implements SyncLedger
 			{
 				if (want.contains(en.getPosition()))
 				{
-					if (out.size() < max && derivedPhase == derived(en.getRecord()))
+					if (derivedPhase && en.getRecord() instanceof TransactionRecord
+						&& h.voidPos.get(voidHash(((TransactionRecord) en.getRecord()).getId())) != LongLongMap.MISSING)
 					{
-						out.add(outgoing(hash, en));
+						gone.add(en.getPosition()); // the site refused it, and it was voided here since: only the void still matters
+					}
+					else if (derivedPhase && newest(en, h) == null)
+					{
+						done.add(en.getPosition());
+					}
+					else if (derivedPhase == derived(en.getRecord()) && waitsForItsAccount(hash, en.getRecord()))
+					{
+						waits.add(en.getPosition());
+					}
+					else if (en.getRecord() instanceof AccountRecord && !isThere(hash))
+					{
+						return; // the next round
+					}
+					else if (out.size() < max && derivedPhase == derived(en.getRecord()))
+					{
+						out.add(outgoing(hash, derivedPhase ? newest(en, h) : en, en.getPosition()));
 					}
 					if (--left[0] == 0)
 					{
@@ -705,20 +873,91 @@ public final class LedgerSync implements SyncLedger
 				}
 			});
 		}
+		if (!gone.isEmpty())
+		{
+			runtime.ledgerStore().markDead(hash, gone);
+			gone.forEach(s.retry::remove);
+			s.dirty = true;
+		}
+		for (long p : waits)
+		{
+			s.retry.put(p, new long[]{Long.MAX_VALUE, 0, WAITS});
+			s.dirty = true;
+		}
+		for (long p : done)
+		{
+			s.retry.remove(p);
+			s.acked.add(p);
+			s.dirty = true;
+		}
 	}
 
-	/** The account's newest acct record alone, unless it waits (in flight, retry not due, refused). Ledger thread. */
+	/**
+	 * Whether a line of this journal is about another account that the site doesn't have now: it doesn't know it yet, it was removed
+	 * there, or another user has it. The site judges a line by the account it names, so this one waits for that account, and the
+	 * journal's own goes on. {@link #setRegistered} ends it. Ledger thread.
+	 */
+	private boolean waitsForItsAccount(String journal, LedgerRecord r) throws IOException
+	{
+		String of = accountOf(r);
+		if (of == null || of.equals(journal))
+		{
+			return false;
+		}
+		AccountRuntime a = runtime.accountRuntime(of);
+		return foreign.contains(of) || removed.contains(of) || a != null && !registered(a.store.state().section(SECTION));
+	}
+
+	/**
+	 * The site takes the acct record of an account it doesn't have as a new account's. So a new one, after a rename or a rebuild, waits
+	 * until the site says that it still has the account ({@link #confirmed}): one that was deleted there must not come back that way.
+	 */
+	private boolean isThere(String hash)
+	{
+		Long at = there.get(hash);
+		if (at != null && Math.abs(runtime.options().now() - at) <= THERE_MS)
+		{
+			return true;
+		}
+		unsure.add(hash);
+		return false;
+	}
+
+	@Override
+	public Set<String> unconfirmed()
+	{
+		return new HashSet<>(unsure);
+	}
+
+	@Override
+	public void confirmed(String account)
+	{
+		if (unsure.remove(account))
+		{
+			there.put(account, runtime.options().now());
+		}
+	}
+
+	/** The account's newest acct record alone, unless it waits (in flight, retry not due). Ledger thread. */
 	private void registerFirst(String hash, AccountRuntime a, Acct s, Set<Long> fly, long now, int max, List<Outgoing> out)
 		throws IOException
 	{
-		if (s.acctLine == null)
+		if (vanished.contains(hash))
+		{
+			return;
+		}
+		if (s.acctLine == null || s.acctLine < 0 && runtime.engine().account(hash).join() != null) // it got one since
 		{
 			s.acctLine = findAcctLine(hash, a);
 		}
 		long p = s.acctLine;
-		if (p < 0 || fly.contains(p) || s.refused.contains(p) || out.size() >= max)
+		if (p < 0 || fly.contains(p) || out.size() >= max)
 		{
 			return;
+		}
+		if (s.refused.remove(p))
+		{
+			s.dirty = true; // an earlier version gave it up
 		}
 		long[] r = s.retry.get(p);
 		if (r != null && r[0] > now)
@@ -738,7 +977,8 @@ public final class LedgerSync implements SyncLedger
 
 	/**
 	 * The newest local acct record (it is journaled at the upgrade's cutover or later: the newest months first), -1
-	 * when none. A remote one registers the account instead. Ledger thread.
+	 * when none. A remote one registers the account instead, unless it was removed there since, or everything is sent again: then it is as
+	 * good as an own one to ask with. Ledger thread.
 	 */
 	private long findAcctLine(String hash, AccountRuntime a) throws IOException
 	{
@@ -747,13 +987,14 @@ public final class LedgerSync implements SyncLedger
 		Collections.reverse(months);
 		long[] found = {-1};
 		boolean[] remote = {false};
+		boolean gone = removed.contains(hash) || a.store.state().section(SECTION).has(SEND_AGAIN);
 		for (YearMonth m : months)
 		{
 			a.store.scanMonthFrom(m, 0, en ->
 			{
 				if (en.getRecord() instanceof AccountRecord && !dead.contains(en.getPosition()))
 				{
-					if (en.isRemote())
+					if (en.isRemote() && !gone)
 					{
 						remote[0] = true;
 					}
@@ -803,14 +1044,170 @@ public final class LedgerSync implements SyncLedger
 		if (!registered(section))
 		{
 			section.addProperty(REGISTERED, true);
+			section.remove(REMOVED);
+			section.remove(VANISHED);
+			section.remove(SEND_AGAIN);
 			a.store.saveState();
 		}
 		foreign.remove(a.hash);
+		vanished.remove(a.hash);
+		for (Acct s : accts.values())
+		{
+			for (long[] r : s.retry.values())
+			{
+				if (r[2] == WAITS)
+				{
+					// (one that waits for yet another account is put off again)
+					r[0] = 0;
+					r[2] = 1;
+					s.derivedWaiting = true;
+				}
+			}
+		}
+		if (removed.remove(a.hash))
+		{
+			log.info("sync v2: account {} is allowed on osrs.cloud again: everything that waited goes up", a.hash);
+		}
+	}
+
+	/** The player removed it on the site. What it has here stays, and nothing of it goes up but its acct record. Ledger thread. */
+	private void setRemoved(String hash, AccountRuntime a) throws IOException
+	{
+		JsonObject section = a.store.state().section(SECTION);
+		if (removed.add(hash) | !section.has(REMOVED))
+		{
+			log.warn("sync v2: account {} was removed on osrs.cloud; nothing of it is sent until it is allowed there again", hash);
+			section.addProperty(REMOVED, true);
+			section.addProperty(REGISTERED, false);
+			acct(hash, a).acctLine = null;
+			a.store.saveState();
+		}
+	}
+
+	/**
+	 * The site answered that it doesn't know an account it had. After it lost data everything goes up again. Otherwise somebody deleted the
+	 * account there, and it stays away until the player asks for it ({@link #resend(String)}). Ledger thread.
+	 */
+	private void notThere(String hash, AccountRuntime a) throws IOException
+	{
+		if (siteLostData)
+		{
+			resend(hash, a); // it wasn't open when the others were put back
+			return;
+		}
+		if (vanished.add(hash))
+		{
+			log.warn("sync v2: account {} isn't on osrs.cloud any more; nothing of it is sent until the player asks for it", hash);
+			a.store.state().section(SECTION).addProperty(VANISHED, true);
+			a.store.saveState();
+		}
+		setRemoved(hash, a);
+	}
+
+	@Override
+	public void notRegistered(String account)
+	{
+		unsure.remove(account);
+		runtime.read(() ->
+		{
+			AccountRuntime a = writable(account);
+			if (a != null && registered(a.store.state().section(SECTION)))
+			{
+				notThere(account, a);
+			}
+			return null;
+		}).join();
+	}
+
+	@Override
+	public Set<String> vanishedAccounts()
+	{
+		return new HashSet<>(vanished);
+	}
+
+	@Override
+	public void removedThere(String account)
+	{
+		unsure.remove(account);
+		runtime.read(() ->
+		{
+			AccountRuntime a = writable(account);
+			if (a != null)
+			{
+				setRemoved(account, a);
+			}
+			return null;
+		}).join();
+	}
+
+	@Override
+	public Set<String> removedAccounts()
+	{
+		return new HashSet<>(removed);
 	}
 
 	private static Outgoing outgoing(String hash, JournalEntry en)
 	{
-		return new Outgoing(hash, en.getRecord(), en.getPosition(), en.getArrivedAt(), en.getItems());
+		return outgoing(hash, en, en.getPosition());
+	}
+
+	/** @param token the position the answer is for: that of an older version of the same lot, or the line's own */
+	private static Outgoing outgoing(String hash, JournalEntry en, long token)
+	{
+		return new Outgoing(hash, LatestEdits.dated(en.getRecord()), token, en.getArrivedAt(), en.getItems());
+	}
+
+	/** A lot the engine made (a recipe's, the leg of a transfer): written again under its id when it changes. */
+	private static boolean engineLot(LedgerRecord r)
+	{
+		return r instanceof MovementRecord && ((MovementRecord) r).getOrigin() == Origin.ENGINE;
+	}
+
+	/**
+	 * What goes up for a line: the line, but the newest version of a lot in place of an older one, null when that came from the site.
+	 * The site keeps the version its writer sent last, whatever its time of edit. After a push whose answer was lost, the pull brings
+	 * the newest only: an older one that then went up alone would replace it. The newest is the one the engine goes by ({@link
+	 * com.flippingutilities.v2.ledger.LedgerEngine#newerLot}): the pull can also bring an older one than this PC calculated meanwhile.
+	 */
+	private static JournalEntry newest(JournalEntry en, Hashes h)
+	{
+		if (h == null || !engineLot(en.getRecord()))
+		{
+			return en;
+		}
+		JournalEntry n = h.lots.get(((MovementRecord) en.getRecord()).getId());
+		return n == null || n.getPosition() == en.getPosition() ? en : n.isRemote() ? null : n;
+	}
+
+	/** A recipe that makes several items: a site of an older format cuts them out of the choice, and refuses its result. */
+	static boolean needsProducts(LedgerRecord r)
+	{
+		return r instanceof DecisionRecord ? products(((DecisionRecord) r).getTree())
+			: r instanceof MovementRecord ? ((MovementRecord) r).getOrigin() == Origin.ENGINE && PRODUCT_LOT.matcher(((MovementRecord) r).getId()).matches()
+			: r instanceof TransactionRecord && products(((TransactionRecord) r).getTree());
+	}
+
+	/** Ids of the lots {@code co} makes ({@code RecipeCatalog}, {@code MigrationBuild}). */
+	private static final java.util.regex.Pattern PRODUCT_LOT = java.util.regex.Pattern.compile(".*\\.co\\d+");
+
+	private static boolean products(com.flippingutilities.v2.model.RecipeNode n)
+	{
+		if (n == null)
+		{
+			return false;
+		}
+		if (!n.getCoProducts().isEmpty())
+		{
+			return true;
+		}
+		for (com.flippingutilities.v2.model.RecipeNode c : n.getChildren())
+		{
+			if (products(c))
+			{
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/** An account this client may sync now (open, written by this client, not read-only), or null. Ledger thread. */
@@ -874,64 +1271,206 @@ public final class LedgerSync implements SyncLedger
 		}
 		// per account: items to recalculate (null: the whole account)
 		Map<String, Set<Integer>> reload = new TreeMap<>();
-		runtime.read(() ->
+		runtime.read(() -> inOneTask(() ->
 		{
 			long now = runtime.options().now();
 			Map<String, AccountRuntime> touched = new LinkedHashMap<>();
-			for (int i = 0; i < sent.size(); i++)
+			// (not those this very push registered)
+			Set<String> had = new HashSet<>();
+			Set<String> notThere = new TreeSet<>();
+			for (Outgoing g : sent)
 			{
-				Outgoing g = sent.get(i);
-				SyncResult r = results.get(i);
-				AccountRuntime a = writable(g.getAccount());
-				if (a == null || !whole(a.store.state().section(SECTION)))
+				AccountRuntime a = had.contains(about(g)) ? null : writable(about(g));
+				if (a != null && registered(a.store.state().section(SECTION)))
 				{
-					continue; // the lines were another folder's: these positions mean nothing in this one
-				}
-				Acct s = acct(g.getAccount(), a);
-				touched.put(g.getAccount(), a);
-				long p = g.getToken();
-				if (r.isAccepted())
-				{
-					if (derived(g.getRecord()))
-					{
-						s.acked.add(p);
-						s.dirty = true;
-					}
-					else
-					{
-						s.answered.add(p);
-					}
-					if (g.getRecord() instanceof AccountRecord)
-					{
-						setRegistered(a);
-					}
-					if (s.retry.remove(p) != null)
-					{
-						s.dirty = true;
-					}
-				}
-				else if (!r.isLeaseProblem())
-				{
-					rejected++;
-					refusedLine(g.getAccount(), a, s, g, r, now, reload);
+					had.add(about(g));
 				}
 			}
-			for (Map.Entry<String, AccountRuntime> e : touched.entrySet())
+			try
 			{
-				save(e.getValue(), acct(e.getKey(), e.getValue()));
+				answers(sent, results, now, touched, reload, had, notThere);
+			}
+			finally
+			{
+				for (String hash : reload.keySet())
+				{
+					// in the same save as the lines that die: a client killed before the items are calculated again, or a folder that can't be
+					// written just then, compares after its next pull
+					JsonObject section = touched.get(hash).store.state().section(SECTION);
+					section.addProperty(LOOK, look(section) | CHECK);
+					acct(hash, touched.get(hash)).dirty = true;
+				}
+				for (Map.Entry<String, Set<Long>> e : dying.entrySet())
+				{
+					runtime.ledgerStore().noteDead(e.getKey(), e.getValue());
+				}
+				dying.clear();
+				for (Map.Entry<String, AccountRuntime> e : touched.entrySet())
+				{
+					save(e.getValue(), acct(e.getKey(), e.getValue()));
+				}
+			}
+			for (String hash : notThere)
+			{
+				AccountRuntime a = writable(hash);
+				if (a != null)
+				{
+					notThere(hash, a);
+				}
 			}
 			return null;
-		}).join();
+		})).join();
+		Runnable hook = reload.isEmpty() ? null : beforeReloadForTest;
+		if (hook != null)
+		{
+			hook.run();
+		}
 		for (Map.Entry<String, Set<Integer>> e : reload.entrySet())
 		{
-			runtime.engine().reloadItems(e.getKey(), e.getValue() == null ? Collections.emptySet() : e.getValue(),
-				e.getValue() == null || e.getValue().isEmpty()).join();
+			reload(e.getKey(), e.getValue() == null ? Collections.emptySet() : e.getValue());
 		}
 		if (!reload.isEmpty())
 		{
 			// lines journaled by a refusal (a 1.x result kept for its numbers) are taken in like pulled ones
 			runtime.engine().settleRemote().join();
 		}
+	}
+
+	/**
+	 * What the site said about each line it got. Ledger thread.
+	 *
+	 * @param had the accounts the site had before this push
+	 * @param notThere gets those of them it says it doesn't have
+	 */
+	private void answers(List<Outgoing> sent, List<SyncResult> results, long now, Map<String, AccountRuntime> touched,
+		Map<String, Set<Integer>> reload, Set<String> had, Set<String> notThere) throws IOException
+	{
+		for (int i = 0; i < sent.size(); i++)
+		{
+			Outgoing g = sent.get(i);
+			SyncResult r = results.get(i);
+			AccountRuntime a = writable(g.getAccount());
+			if (a == null || !whole(a.store.state().section(SECTION)))
+			{
+				continue; // the lines were another folder's: these positions mean nothing in this one
+			}
+			Acct s = acct(g.getAccount(), a);
+			touched.put(g.getAccount(), a);
+			long p = g.getToken();
+			if (r.isAccepted())
+			{
+				if (derived(g.getRecord()))
+				{
+					s.acked.add(p);
+					s.dirty = true;
+				}
+				else
+				{
+					s.answered.add(p);
+				}
+				if (g.getRecord() instanceof AccountRecord)
+				{
+					there.remove(g.getAccount());
+					setRegistered(a);
+				}
+				if (s.retry.remove(p) != null)
+				{
+					s.dirty = true;
+				}
+			}
+			else if (SyncResult.LEASE_NOT_HELD.equals(r.code()) && derived(g.getRecord()) && ofAnother(g, a))
+			{
+				leaveToItsWriter(g, s, reload);
+			}
+			else if (!r.isLeaseProblem())
+			{
+				rejected++;
+				if ("ACCOUNT_NOT_REGISTERED".equals(r.code()) && had.contains(about(g)))
+				{
+					notThere.add(about(g));
+					// (it goes as soon as the site has the account again)
+					long[] before = s.retry.get(p);
+					s.retry.put(p, new long[]{now, before == null ? 0 : before[1], derived(g.getRecord()) ? 1 : 0});
+					s.dirty = true;
+					continue;
+				}
+				refusedLine(g.getAccount(), a, s, g, r, now, reload);
+			}
+		}
+	}
+
+	private boolean hasResult(String hash, int[] items, String id) throws IOException
+	{
+		boolean[] here = {false};
+		for (int item : items == null ? new int[0] : items)
+		{
+			runtime.ledgerStore().loadItem(hash, item, l -> here[0] |= l.getRecord() instanceof TransactionRecord
+				&& id.equals(((TransactionRecord) l.getRecord()).getId()));
+		}
+		return here[0];
+	}
+
+	/** The account the site judges a line by: the one it names, or that of its journal (a void names none). */
+	private static String about(Outgoing g)
+	{
+		String of = accountOf(g.getRecord());
+		return of == null ? g.getAccount() : of;
+	}
+
+	/** Lines that die with the answers being gone through: no read returns them any more, and they are saved with the rest. Ledger thread. */
+	private final Map<String, Set<Long>> dying = new TreeMap<>();
+
+	/**
+	 * A refused line dies. The account's state is saved once for all of an answer: after a rebuild the site can refuse over a thousand
+	 * voids, and a save for each kept the ledger thread busy for a minute.
+	 */
+	private void dies(String hash, long position) throws IOException
+	{
+		runtime.ledgerStore().dead(hash).add(position);
+		dying.computeIfAbsent(hash, k -> new HashSet<>()).add(position);
+	}
+
+	/**
+	 * Whether a line is another account's result that this PC doesn't write. Without sync, what follows from a trade or a choice is in
+	 * the journal of the account it was made in, also when it is the result of one linked with it. Ledger thread.
+	 */
+	private boolean ofAnother(Outgoing g, AccountRuntime a) throws IOException
+	{
+		LedgerRecord r = g.getRecord();
+		if (r instanceof VoidRecord)
+		{
+			return hashesNow(g.getAccount(), a).txPos.get(idHash(((VoidRecord) r).getTransactionId())) == LongLongMap.MISSING;
+		}
+		String owner = accountOf(r);
+		return owner != null && !owner.equals(g.getAccount()) && !runtime.engine().writes(owner);
+	}
+
+	/**
+	 * The site refused such a line because another PC writes that account, and would refuse it every round. It goes here too. Its items
+	 * are calculated again: whoever writes the account writes what it said, this PC if it gets the lease ({@link
+	 * LedgerEngine#waitForWriter}). Never a line the site has: that one it answers with "unchanged". Ledger thread.
+	 */
+	private void leaveToItsWriter(Outgoing g, Acct s, Map<String, Set<Integer>> reload) throws IOException
+	{
+		long p = g.getToken();
+		dies(g.getAccount(), p);
+		s.retry.remove(p);
+		s.dirty = true;
+		dropped++;
+		hashes.remove(g.getAccount());
+		waitsForItsWriter(g.getAccount(), g.getRecord(), g.getItems());
+		reloadItems(reload, g.getAccount(), g.getItems());
+	}
+
+	/**
+	 * A result goes from this journal: it is still work for its account's writer. The PC that writes the account now may have given the
+	 * lease back before it pulls the trades of this one, and then leaves their results to it, so this PC asks for the lease until its
+	 * account needs nothing any more ({@link SyncRoles#waitDone}: the site's results are what it calculates). Ledger thread.
+	 */
+	private void waitsForItsWriter(String journal, LedgerRecord r, int[] items)
+	{
+		String owner = r instanceof VoidRecord ? null : accountOf(r);
+		runtime.engine().waitForWriter(owner != null ? owner : journal, items == null ? new int[0] : items).join();
 	}
 
 	private static void reloadWide(Map<String, Set<Integer>> reload, String hash)
@@ -968,23 +1507,67 @@ public final class LedgerSync implements SyncLedger
 		{
 			// another osrs.cloud user synced this account: nothing of it goes up from here (the acct record is tried
 			// again hourly, in case it is released)
-			if (!foreign.contains(hash))
+			if (foreign.add(about(g)))
 			{
-				log.warn("sync v2: account {} belongs to another osrs.cloud user; it isn't synced here", hash);
+				log.warn("sync v2: account {} belongs to another osrs.cloud user; it isn't synced here", about(g));
 			}
-			foreign.add(hash);
 			s.retry.put(p, new long[]{now + RETRY_MAX_MS, 1, 0});
+			s.dirty = true;
+			return;
+		}
+		if (!about(g).equals(hash) && runtime.accountRuntime(about(g)) == null
+			&& ("ACCOUNT_REMOVED".equals(code) || "ACCOUNT_NOT_REGISTERED".equals(code)))
+		{
+			// that account isn't on this PC, so nothing here hears when the site has it again: tried as seldom as a removed account's own
+			// record, and at every start
+			s.retry.put(p, new long[]{now + REGISTER_AGAIN_MS, 0, WAITS});
+			s.dirty = true;
+			return;
+		}
+		if ("ACCOUNT_REMOVED".equals(code))
+		{
+			AccountRuntime of = about(g).equals(hash) ? a : writable(about(g));
+			if (of != null)
+			{
+				setRemoved(of.hash, of);
+			}
+			// (any other line goes as soon as the site takes the acct record)
+			long[] before = s.retry.get(p);
+			s.retry.put(p, rec instanceof AccountRecord ? new long[]{now + REGISTER_AGAIN_MS, 1, 0}
+				: new long[]{now, before == null ? 0 : before[1], derived(rec) ? 1 : 0});
 			s.dirty = true;
 			return;
 		}
 		if (rec instanceof VoidRecord && "UNKNOWN_TRANSACTION".equals(code) && !txMayReachSite(hash, a, s,
 			((VoidRecord) rec).getTransactionId()))
 		{
-			// the site never had the transaction: nothing to void there, the void only matters here
+			// the site never had the transaction: nothing to void there. Nor here, when the result itself is dead
 			s.retry.remove(p);
-			s.acked.add(p);
+			long of = hashesNow(hash, a).txPos.get(idHash(((VoidRecord) rec).getTransactionId()));
+			if (of == LongLongMap.MISSING || runtime.ledgerStore().dead(hash).contains(of))
+			{
+				dies(hash, p);
+			}
+			else
+			{
+				s.acked.add(p);
+			}
 			s.dirty = true;
 			settledVoids++;
+			return;
+		}
+		boolean ofProducts = needsProducts(rec)
+			|| (!s.later.isEmpty() && r.getReason() != null && r.getReason().startsWith("UNKNOWN_REF m:"));
+		if (ofProducts && siteSchema >= PRODUCTS_SCHEMA && "INVALID".equals(code))
+		{
+			oldSiteAnswered(a, r.getReason());
+		}
+		if (ofProducts && siteSchema < PRODUCTS_SCHEMA)
+		{
+			// a recipe with several products, or the sale of one of them: counted here, sent once the site reads their format
+			s.retry.remove(p);
+			s.later.add(p);
+			s.dirty = true;
 			return;
 		}
 		// (IMMUTABLE: the site has the result, so its void still has to go there)
@@ -993,11 +1576,21 @@ public final class LedgerSync implements SyncLedger
 		{
 			// made from a fill the site's version replaced since, and voided for it: the site doesn't have it and needn't. Sending
 			// it again would end in a repair, a pull of the whole history
-			runtime.ledgerStore().markDead(hash, java.util.Arrays.asList(p, voidedAt));
+			dies(hash, p);
+			dies(hash, voidedAt);
 			s.retry.remove(p);
 			s.retry.remove(voidedAt);
 			s.dirty = true;
 			dropped++;
+			return;
+		}
+		if (rec instanceof TransactionRecord && "INVALID".equals(code))
+		{
+			// the site's rules don't allow it, whatever else happens there: it counts here, and trying again changes nothing
+			log.warn("sync v2: {} {} of {} refused ({}); it stays on this computer only", rec.kind(), r.getId(), hash, r.getReason());
+			s.retry.remove(p);
+			s.refused.add(p);
+			s.dirty = true;
 			return;
 		}
 		long[] prev = s.retry.get(p);
@@ -1032,7 +1625,7 @@ public final class LedgerSync implements SyncLedger
 			{
 				// another result holds these units on the site: drop this one, pull the account again and recalculate
 				log.info("sync v2: {} {} of {} refused ({}); repairing the account", rec.kind(), r.getId(), hash, r.getReason());
-				runtime.ledgerStore().markDead(hash, Collections.singleton(p));
+				dies(hash, p);
 				s.retry.remove(p);
 				s.dirty = true;
 				s.repairAfter = now + REPAIR_FIRST_MS * (1L << (2 * Math.min(s.repairCount, 10)));
@@ -1050,7 +1643,7 @@ public final class LedgerSync implements SyncLedger
 		{
 			// the site has this 1.x result already, from another PC's upgrade of the same file (its conversion time
 			// differs): the site's copy counts, and it comes with the pull (N1)
-			runtime.ledgerStore().markDead(hash, Collections.singleton(p));
+			dies(hash, p);
 			s.retry.remove(p);
 			s.dirty = true;
 			hashes.remove(hash);
@@ -1059,21 +1652,39 @@ public final class LedgerSync implements SyncLedger
 			mergeCount(a, "legacyAdopted", 1);
 			return;
 		}
-		if (legacy(rec) && SyncResult.OVER_ALLOCATED.equals(code))
+		Map<String, List<long[]>> taken = new HashMap<>();
+		if (legacy(rec) && SyncResult.OVER_ALLOCATED.equals(code) && !hasNumbers((TransactionRecord) rec))
+		{
+			claimedOnSite(hash, g.getItems(), (TransactionRecord) rec, taken);
+		}
+		// (a closing of old stock waits for the result that holds its units: it comes with this round's pull)
+		if (legacy(rec) && SyncResult.OVER_ALLOCATED.equals(code)
+			&& (hasNumbers((TransactionRecord) rec) || overlaps((TransactionRecord) rec, taken)))
 		{
 			// another result on the site holds these units (another PC's 1.x sale of the same stock, or a 2.0 result on
 			// units that looked free): its numbers stay, on no lot, as 1.x does with a sale it can't match (N1). Never
 			// dropped: that lost the sale's profit on every PC and on the site.
-			TransactionRecord x = numbersOnly((TransactionRecord) rec, ".n");
-			runtime.ledgerStore().markDead(hash, Collections.singleton(p));
+			// 1.x's closing of old stock has no numbers to keep: it closes what the other result left of its units
+			TransactionRecord x = hasNumbers((TransactionRecord) rec) ? numbersOnly((TransactionRecord) rec, ".n")
+				: withoutTaken((TransactionRecord) rec, taken, ".n");
+			if (x != null && !hasResult(hash, g.getItems(), x.getId()))
+			{
+				// before the refused line dies: a client killed between them has both, and gets this answer again
+				runtime.engine().appendImported(hash, Collections.singletonList(StoredRecord.of(g.getArrivedAt(), g.getItems(), x)))
+					.join();
+			}
+			dies(hash, p);
 			s.retry.remove(p);
 			s.dirty = true;
 			hashes.remove(hash);
-			// on the ledger thread: journaled in the same task the refused line dies in (a stop between them can't lose it)
-			runtime.engine().appendImported(hash, Collections.singletonList(StoredRecord.of(g.getArrivedAt(), g.getItems(), x)))
-				.join();
 			reloadItems(reload, hash, g.getItems());
 			mergeCount(a, "legacyNumbersOnly", 1);
+			return;
+		}
+		if (attempts + 1 >= GIVE_UP_AFTER && rec instanceof AccountRecord)
+		{
+			s.retry.put(p, new long[]{now + REGISTER_AGAIN_MS, attempts, 0});
+			s.dirty = true;
 			return;
 		}
 		if (attempts + 1 >= GIVE_UP_AFTER)
@@ -1092,12 +1703,103 @@ public final class LedgerSync implements SyncLedger
 	}
 
 	/**
+	 * The hello said the site reads recipes with several products, and this answer is one of a site that doesn't: during a deploy a
+	 * request can still reach the old one. What it cut or refused goes up again after the next hello. Ledger thread.
+	 */
+	private void oldSiteAnswered(AccountRuntime a, String what) throws IOException
+	{
+		if (siteSchema >= PRODUCTS_SCHEMA)
+		{
+			schemaDoubts++;
+			log.info("sync v2: the site said it reads format {}, but answered like an older one ({}); asked again", siteSchema, what);
+			siteSchema = 1;
+			askSchemaAt = schemaDoubts >= SCHEMA_DOUBTS_MAX ? 0 : runtime.options().now() + (ASK_SCHEMA_FIRST_MS << (schemaDoubts - 1));
+		}
+		a.store.state().section(SECTION).remove(SCHEMA);
+		a.store.saveState();
+	}
+
+	@Override
+	public boolean schemaInDoubt()
+	{
+		if (askSchemaAt == 0 || runtime.options().now() < askSchemaAt)
+		{
+			return false;
+		}
+		askSchemaAt = 0;
+		return true;
+	}
+
+	/** Whether a 1.x result says something without its lots: the closing of old stock doesn't (no proceeds, profit 0). */
+	private static boolean hasNumbers(TransactionRecord x)
+	{
+		return x.getType() != com.flippingutilities.v2.model.TxKind.WRITEOFF;
+	}
+
+	/** Units of {@code x}'s lots that pulled results hold. Ledger thread. */
+	private void claimedOnSite(String hash, int[] items, TransactionRecord x, Map<String, List<long[]>> taken) throws IOException
+	{
+		Set<String> refs = new HashSet<>();
+		x.getInputs().forEach(l -> refs.add(l.getRef()));
+		LiveTransactions<TransactionRecord> live = new LiveTransactions<>();
+		for (String journal : runtime.engine().journalsOf(hash))
+		{
+			for (int item : items)
+			{
+				runtime.ledgerStore().loadItem(journal, item, e -> live.add(e.getRecord(), e.getRecord() instanceof TransactionRecord
+					&& !((TransactionRecord) e.getRecord()).getId().equals(x.getId()) ? (TransactionRecord) e.getRecord() : null));
+			}
+		}
+		live.all().forEach(o -> claim(o, taken));
+		taken.keySet().retainAll(refs);
+	}
+
+	/** A closing of old stock on the units nobody else holds, null when there are none left. */
+	static TransactionRecord withoutTaken(TransactionRecord x, Map<String, List<long[]>> taken, String suffix)
+	{
+		TransactionRecord.TransactionRecordBuilder b = x.toBuilder().clearInputs();
+		long units = 0;
+		for (Leg l : x.getInputs())
+		{
+			long at = l.getFrom();
+			List<long[]> used = new ArrayList<>(taken.getOrDefault(l.getRef(), Collections.emptyList()));
+			used.sort((p, q) -> Long.compare(p[0], q[0]));
+			for (long[] u : used)
+			{
+				if (u[1] <= at || u[0] >= l.getTo())
+				{
+					continue;
+				}
+				if (u[0] > at)
+				{
+					b.input(Leg.of(l.getRef(), at, u[0]));
+					units += u[0] - at;
+				}
+				at = Math.max(at, u[1]);
+			}
+			if (at < l.getTo())
+			{
+				b.input(Leg.of(l.getRef(), at, l.getTo()));
+				units += l.getTo() - at;
+			}
+		}
+		if (units == 0)
+		{
+			return null;
+		}
+		String id = x.getId() + suffix;
+		// (its cost is told, not counted: a closing has profit 0)
+		Long cost = x.getCost() == null ? null : com.flippingutilities.v2.model.Shares.share(x.getCost(), 0, units, x.inputQty());
+		return b.id(id.length() <= 64 ? id : x.getId().substring(0, 64 - suffix.length()) + suffix).cost(cost).build();
+	}
+
+	/**
 	 * Whether the transaction a void names may be (or come to be) on the site: a live line of this journal that was
 	 * pulled, accepted, or is still waiting to go. Ledger thread.
 	 */
 	private boolean txMayReachSite(String hash, AccountRuntime a, Acct s, String txId) throws IOException
 	{
-		Hashes h = hashesOf(hash, a, Long.MAX_VALUE);
+		Hashes h = hashesNow(hash, a);
 		long p = h.txPos.get(idHash(txId));
 		if (p == LongLongMap.MISSING)
 		{
@@ -1107,7 +1809,7 @@ public final class LedgerSync implements SyncLedger
 		{
 			return true; // pulled: the site has it
 		}
-		return !runtime.ledgerStore().dead(hash).contains(p) && !s.refused.contains(p);
+		return !runtime.ledgerStore().dead(hash).contains(p) && !s.refused.contains(p) && !s.later.contains(p);
 	}
 
 	private boolean allVoidedHere(String hash, AccountRuntime a, List<String> txIds) throws IOException
@@ -1125,7 +1827,7 @@ public final class LedgerSync implements SyncLedger
 	/** Where this PC voided the transaction itself, or -1. Ledger thread. */
 	private long ownVoid(String hash, AccountRuntime a, String txId) throws IOException
 	{
-		long p = hashesOf(hash, a, Long.MAX_VALUE).voidPos.get(voidHash(txId));
+		long p = hashesNow(hash, a).voidPos.get(voidHash(txId));
 		return p == LongLongMap.MISSING ? -1 : p;
 	}
 
@@ -1162,10 +1864,10 @@ public final class LedgerSync implements SyncLedger
 			int n = 0;
 			for (Map.Entry<String, Acct> e : accts.entrySet())
 			{
-				// another user's account: its record is tried again hourly, nothing else waits
-				if (!foreign.contains(e.getKey()))
+				// another user's account, or one removed there: its record is tried again, nothing else waits
+				if (!foreign.contains(e.getKey()) && !removed.contains(e.getKey()))
 				{
-					n += e.getValue().retry.size();
+					n += (int) e.getValue().retry.values().stream().filter(r -> r[2] != WAITS).count();
 				}
 			}
 			return n;
@@ -1190,6 +1892,7 @@ public final class LedgerSync implements SyncLedger
 	@Override
 	public void resendAll()
 	{
+		siteLostData = true;
 		synchronized (inflight)
 		{
 			inflight.clear();
@@ -1199,39 +1902,107 @@ public final class LedgerSync implements SyncLedger
 			for (String hash : runtime.upgradedAccounts())
 			{
 				AccountRuntime a = writable(hash);
-				if (a == null)
+				if (a != null)
 				{
-					continue;
+					resend(hash, a);
 				}
-				Acct s = acct(hash, a);
-				JsonObject section = a.store.state().section(SECTION);
-				// derived lines that reached the site once are never dropped as unsent: they go again when this PC writes
-				JsonObject keep = cursors(section, KEEP);
-				JsonObject derivedCursors = cursors(section, PUSHED_DERIVED);
-				for (Map.Entry<String, JsonElement> e : derivedCursors.entrySet())
-				{
-					long was = keep.has(e.getKey()) ? keep.get(e.getKey()).getAsLong() : 0;
-					keep.addProperty(e.getKey(), Math.max(was, e.getValue().getAsLong()));
-				}
-				s.keepSet.addAll(s.acked);
-				// lines the cursor passed without the site taking them (waiting for a retry, or refused): not kept (m-new-3)
-				s.keepNot.addAll(s.retry.keySet());
-				s.keepNot.addAll(s.refused);
-				s.keepNot.removeAll(s.keepSet);
-				s.acked.clear();
-				s.answered.clear();
-				s.retry.clear();
-				s.refused.clear();
-				s.acctLine = null;
-				s.derivedWaiting = null;
-				section.remove(PUSHED);
-				section.remove(PUSHED_DERIVED);
-				section.remove(REGISTERED);
-				s.dirty = true;
-				save(a, s);
 			}
 			return null;
 		}).join();
+	}
+
+	@Override
+	public void sendAgain(String account)
+	{
+		again.add(account);
+		runtime.read(() ->
+		{
+			AccountRuntime a = writable(account);
+			if (a != null)
+			{
+				a.store.state().section(SECTION).addProperty(SEND_AGAIN, true);
+				a.store.saveState();
+			}
+			return null;
+		}).whenComplete((x, e) ->
+		{
+			if (e != null)
+			{
+				log.warn("sync v2: couldn't save that {} is to be sent again", account, e);
+			}
+		});
+	}
+
+	@Override
+	public Set<String> toSendAgain()
+	{
+		runtime.read(() ->
+		{
+			for (String hash : runtime.upgradedAccounts())
+			{
+				AccountRuntime a = runtime.accountRuntime(hash);
+				if (a != null)
+				{
+					acct(hash, a);
+				}
+			}
+			return null;
+		}).join();
+		return new HashSet<>(again);
+	}
+
+	@Override
+	public void resend(String account)
+	{
+		again.remove(account);
+		runtime.read(() ->
+		{
+			AccountRuntime a = writable(account);
+			if (a != null)
+			{
+				log.info("sync v2: everything of {} goes up again", account);
+				resend(account, a);
+			}
+			return null;
+		}).join();
+	}
+
+	/** Ledger thread; nothing of the account is on its way. */
+	private void resend(String hash, AccountRuntime a) throws IOException
+	{
+		Acct s = acct(hash, a);
+		JsonObject section = a.store.state().section(SECTION);
+		// derived lines that reached the site once are never dropped as unsent: they go again when this PC writes
+		JsonObject keep = cursors(section, KEEP);
+		JsonObject derivedCursors = cursors(section, PUSHED_DERIVED);
+		for (Map.Entry<String, JsonElement> e : derivedCursors.entrySet())
+		{
+			long was = keep.has(e.getKey()) ? keep.get(e.getKey()).getAsLong() : 0;
+			keep.addProperty(e.getKey(), Math.max(was, e.getValue().getAsLong()));
+		}
+		s.keepSet.addAll(s.acked);
+		// lines the cursor passed without the site taking them (waiting for a retry, or refused): not kept (m-new-3)
+		s.keepNot.addAll(s.retry.keySet());
+		s.keepNot.addAll(s.refused);
+		s.keepNot.removeAll(s.keepSet);
+		s.acked.clear();
+		s.answered.clear();
+		s.retry.clear();
+		s.refused.clear();
+		s.later.clear();
+		s.acctLine = null;
+		s.derivedWaiting = null;
+		section.remove(PUSHED);
+		section.remove(PUSHED_DERIVED);
+		section.remove(REGISTERED);
+		section.remove(REMOVED);
+		section.remove(VANISHED);
+		section.addProperty(SEND_AGAIN, true); // until the site takes the acct record
+		removed.remove(hash);
+		vanished.remove(hash);
+		foreign.remove(hash);
+		s.dirty = true;
+		save(a, s);
 	}
 
 	// ------------------------------------------------------------------ remote
@@ -1242,8 +2013,115 @@ public final class LedgerSync implements SyncLedger
 		return runtime.read(() -> writable(account) != null).join();
 	}
 
+	/** Test hook: runs on the sync thread between the look at pulled lines and their journaling. */
+	volatile Runnable beforeJournalForTest;
+	/** Test hook: runs after a refused result was dropped, before anything is calculated again. */
+	volatile Runnable beforeReloadForTest;
+
+	/**
+	 * Journals an account's pulled lines, in one ledger task with the look whether it is open here. Since the lines were read it can
+	 * have been deleted (then they aren't wanted: should it be here again later, its history is pulled from the start, {@link
+	 * #newFolders}). Closed for any other reason (2.0 stops, its folder is being replaced), this throws: the pull stays where it is
+	 * and gets the page again. Lines that are skipped here while the position moves on would never come again.
+	 */
+	private void journal(String hash, List<StoredRecord> lines)
+	{
+		runtime.read(() ->
+		{
+			AccountRuntime a = runtime.accountRuntime(hash);
+			if (a == null)
+			{
+				if (runtime.isDeletedHere(hash))
+				{
+					return null;
+				}
+				throw new IllegalStateException("account " + hash + " was closed while lines of it arrived; they are pulled again");
+			}
+			Map<YearMonth, Long> before = ends(a, lines);
+			try
+			{
+				runtime.engine().appendRemote(hash, lines).join();
+			}
+			catch (RuntimeException e)
+			{
+				if (!ends(a, lines).equals(before))
+				{
+					// some of the lines are on disk, and the engine doesn't have them: the next pull finds them there and skips them
+					runtime.engine().open().join();
+				}
+				throw e;
+			}
+			return null;
+		}).join();
+	}
+
+	/** How long the months are that these lines go to. */
+	private static Map<YearMonth, Long> ends(AccountRuntime a, List<StoredRecord> lines) throws IOException
+	{
+		Map<YearMonth, Long> out = new TreeMap<>();
+		for (StoredRecord s : lines)
+		{
+			YearMonth m = Months.of(s.getArrivedAt());
+			if (!out.containsKey(m))
+			{
+				out.put(m, a.store.monthEnd(m));
+			}
+		}
+		return out;
+	}
+
+	/**
+	 * Reads an account's items again (none: all of them), if it is still open here: otherwise there is nothing in memory to renew, and
+	 * the lines are read when it is opened.
+	 */
+	private void reload(String hash, Set<Integer> items)
+	{
+		runtime.read(() ->
+		{
+			if (runtime.accountRuntime(hash) != null)
+			{
+				runtime.engine().reloadLater(hash, items, items.isEmpty()).join();
+			}
+			return null;
+		}).join();
+	}
+
+	/** The account's pulled lines can't be taken now: later, unless it was deleted here (then they aren't wanted). Ledger thread. */
+	private void hold(String account, Set<String> held) throws IOException
+	{
+		if (!runtime.isDeletedHere(account))
+		{
+			held.add(account);
+		}
+	}
+
 	@Override
 	public Set<String> applyRemote(List<SyncWire.Remote> records, Set<String> only)
+	{
+		try
+		{
+			return apply(records, only);
+		}
+		catch (RuntimeException e)
+		{
+			// the look noted the page's lines as here, and not all of them are: the journals are read again for the next one
+			try
+			{
+				runtime.read(() ->
+				{
+					hashes.clear();
+					return null;
+				}).join();
+			}
+			catch (RuntimeException closed)
+			{
+				e.addSuppressed(closed);
+			}
+			throw e;
+		}
+	}
+
+	private Set<String> apply(List<SyncWire.Remote> records, Set<String> only)
 	{
 		Map<String, List<SyncWire.Remote>> byAccount = new LinkedHashMap<>();
 		for (SyncWire.Remote r : records)
@@ -1279,19 +2157,24 @@ public final class LedgerSync implements SyncLedger
 		Set<String> held = new TreeSet<>();
 		// per account: this PC's lines the site holds another version of (same id)
 		Map<String, List<Long>> replaced = new TreeMap<>();
-		Map<String, List<StoredRecord>> fresh = runtime.read(() ->
+		Map<String, List<StoredRecord>> fresh = runtime.read(() -> inOneTask(() ->
 		{
+			if (runtime.isClosed())
+			{
+				// no account is open any more: a void in this page would look like one of a result this PC never had
+				throw new IllegalStateException("2.0 stops; the page is pulled again");
+			}
 			Map<String, List<StoredRecord>> out = new LinkedHashMap<>();
 			for (Map.Entry<String, List<SyncWire.Remote>> e : byAccount.entrySet())
 			{
 				AccountRuntime a = writable(e.getKey());
 				if (a == null)
 				{
-					held.add(e.getKey());
+					hold(e.getKey(), held);
 					continue;
 				}
 				Acct s = acct(e.getKey(), a);
-				Hashes known = hashesOf(e.getKey(), a, Long.MAX_VALUE);
+				Hashes known = hashesNow(e.getKey(), a);
 				Set<Long> dead = runtime.ledgerStore().dead(e.getKey());
 				List<Long> gone = replaced.computeIfAbsent(e.getKey(), k -> new ArrayList<>());
 				List<StoredRecord> lines = new ArrayList<>();
@@ -1304,7 +2187,7 @@ public final class LedgerSync implements SyncLedger
 					}
 					if (!known(a, known, s, r.getRecord(), dead, gone))
 					{
-						lines.add(stored(r));
+						lines.add(stored(r, known));
 						if (r.getRecord() instanceof FillRecord && open.contains(((FillRecord) r.getRecord()).getTradeId()))
 						{
 							openOrders.add(e.getKey());
@@ -1334,11 +2217,21 @@ public final class LedgerSync implements SyncLedger
 				AccountRuntime a = writable(hash);
 				if (a != null)
 				{
-					save(a, acct(hash, a));
+					Acct s = acct(hash, a);
+					// (on disk before the lines: a client killed in between looks at nothing new, one killed after them at all of them)
+					JsonObject section = a.store.state().section(SECTION);
+					int look = look(section) | (out.get(hash).isEmpty() ? 0 : KEEP_EDITS)
+						| (out.get(hash).stream().anyMatch(x -> x.getRecord() instanceof VoidRecord) ? CHECK : 0);
+					if (look != look(section))
+					{
+						section.addProperty(LOOK, look);
+						s.dirty = true;
+					}
+					save(a, s);
 				}
 			}
 			return out;
-		}).join();
+		})).join();
 		for (Map.Entry<String, List<StoredRecord>> e : fresh.entrySet())
 		{
 			if (e.getValue().isEmpty())
@@ -1352,7 +2245,25 @@ public final class LedgerSync implements SyncLedger
 					adopted++;
 				}
 			}
-			runtime.engine().appendRemote(e.getKey(), e.getValue()).join();
+			Runnable hook = beforeJournalForTest;
+			if (hook != null)
+			{
+				hook.run();
+			}
+			journal(e.getKey(), e.getValue());
+			pulledInto.add(e.getKey());
+			if (e.getValue().stream().anyMatch(s -> s.getRecord() instanceof VoidRecord))
+			{
+				toVerify.add(e.getKey());
+			}
+		}
+		if (fresh.values().stream().flatMap(List::stream).anyMatch(s -> s.getRecord() instanceof AccountRecord))
+		{
+			runtime.read(() ->
+			{
+				runtime.nameAccounts();
+				return null;
+			}).join();
 		}
 		return held;
 	}
@@ -1365,6 +2276,17 @@ public final class LedgerSync implements SyncLedger
 	{
 		long hash = hash(r);
 		long mine = r instanceof FillRecord ? h.ownFills.get(hash) : LongLongMap.MISSING;
+		if (mine != LongLongMap.MISSING && ((FillRecord) r).getQuality() == com.flippingutilities.v2.model.Quality.LEGACY)
+		{
+			// the site made this one up of what 1.x had told it of the order; this PC saw the order fill, and sends that
+			skipped++;
+			return true;
+		}
+		if (r instanceof FillRecord && sentFirst(a, (FillRecord) r))
+		{
+			overtake(a, s, h, (FillRecord) r, dead, replaced);
+			return false;
+		}
 		if (mine != LongLongMap.MISSING)
 		{
 			h.ownFills.put(hash, LongLongMap.MISSING); // once
@@ -1398,7 +2320,8 @@ public final class LedgerSync implements SyncLedger
 			return false;
 		}
 		skipped++;
-		if (s.onSite != null)
+		// (a fill the site has otherwise, one it made up for a 1.x trade: ours goes up and replaces it)
+		if (s.onSite != null && (!(r instanceof FillRecord) || h.ownUnits.contains(units((FillRecord) r))))
 		{
 			s.onSite.add(hash);
 		}
@@ -1411,6 +2334,19 @@ public final class LedgerSync implements SyncLedger
 			acknowledgedByPull++;
 		}
 		return true;
+	}
+
+	/** Whether it is the first fill of an order as this PC had sent it, before its folder was made anew ({@link #FIRST_PARTS}). */
+	private static boolean sentFirst(AccountRuntime a, FillRecord f)
+	{
+		JsonObject section = a.store.state().section(SECTION);
+		if (f.getSeq() != 0 || !section.has(FIRST_PARTS)
+			|| (section.has(OVERTAKEN) && section.getAsJsonObject(OVERTAKEN).has(f.getTradeId()))) // it came already
+		{
+			return false;
+		}
+		JsonElement units = section.getAsJsonObject(FIRST_PARTS).get(f.getTradeId());
+		return units != null && units.getAsLong() == f.getQty();
 	}
 
 	/** A fill and what it says: another under its number, with other units or times, gives another value. */
@@ -1526,6 +2462,7 @@ public final class LedgerSync implements SyncLedger
 			}
 			// after the lines: a stop in between finds nothing more to add
 			section.remove(OVERTAKEN);
+			section.remove(FIRST_PARTS);
 			mergeCount(a, "overtaken", 1);
 			openOrders.add(hash);
 			return !lines.isEmpty();
@@ -1574,7 +2511,7 @@ public final class LedgerSync implements SyncLedger
 				{
 					continue;
 				}
-				Hashes h = hashesOf(hash, a, Long.MAX_VALUE);
+				Hashes h = hashesNow(hash, a);
 				for (String id : missing)
 				{
 					if (h.txPos.get(idHash(id)) != LongLongMap.MISSING)
@@ -1604,29 +2541,466 @@ public final class LedgerSync implements SyncLedger
 			AccountRuntime a = writable(account);
 			if (a == null)
 			{
-				held.add(account);
+				hold(account, held);
 				continue;
 			}
-			if (!known(a, hashesOf(account, a, Long.MAX_VALUE), acct(account, a), v.getRecord(),
+			if (!known(a, hashesNow(account, a), acct(account, a), v.getRecord(),
 				runtime.ledgerStore().dead(account), replaced.computeIfAbsent(account, k -> new ArrayList<>())))
 			{
-				out.computeIfAbsent(account, k -> new ArrayList<>()).add(stored(v));
+				out.computeIfAbsent(account, k -> new ArrayList<>()).add(stored(v, hashesNow(account, a)));
 			}
 		}
 	}
 
-	private StoredRecord stored(SyncWire.Remote r)
+	/** Why the site voids a result itself (push.ts, voids.ts). */
+	private static final Set<String> SITE_REASONS = new HashSet<>(java.util.Arrays.asList("sync", "delete", "cascade"));
+
+	private StoredRecord stored(SyncWire.Remote r, Hashes h)
 	{
 		LedgerRecord rec = r.getRecord();
 		long at = r.getArrivedAt() != null ? r.getArrivedAt() : timeOf(rec);
 		int[] items = r.getItems() != null ? r.getItems() : JournalLines.derivedItems(rec);
+		if (items.length == 0 && (rec instanceof TransactionRecord || rec instanceof VoidRecord))
+		{
+			items = h.itemsOf(rec);
+		}
+		// (the lines after it in this page can name it)
+		h.items.resolve(rec);
+		if (rec instanceof TransactionRecord && items.length > 1)
+		{
+			h.severalItems.put(idHash(((TransactionRecord) rec).getId()), items);
+		}
 		return StoredRecord.of(at, items, rec);
 	}
 
 	@Override
 	public void pullDone()
 	{
+		Set<String> look = new TreeSet<>(pulledInto);
+		pulledInto.removeAll(look);
+		look.addAll(runtime.read(() ->
+		{
+			Set<String> out = withoutFlag(EDITS);
+			for (String hash : runtime.upgradedAccounts())
+			{
+				AccountRuntime a = runtime.accountRuntime(hash);
+				JsonObject section = a == null || !a.store.holdsLease() || a.store.isReadOnly() ? null : a.store.state().section(SECTION);
+				int left = section == null ? 0 : look(section);
+				if ((left & KEEP_EDITS) != 0)
+				{
+					out.add(hash);
+				}
+				if ((left & CHECK) != 0)
+				{
+					toVerify.add(hash);
+				}
+			}
+			return out;
+		}).join());
+		for (String hash : look)
+		{
+			keepLatestEdits(hash);
+		}
 		runtime.engine().settleRemote().join();
+		for (String hash : look)
+		{
+			looked(hash, KEEP_EDITS);
+		}
+		for (String hash : new ArrayList<>(toVerify))
+		{
+			if (isWriter(hash))
+			{
+				verify(hash);
+			}
+		}
+	}
+
+	/** The accounts synced here whose folder doesn't have this flag yet. Ledger thread. */
+	private Set<String> withoutFlag(String flag)
+	{
+		Set<String> out = new TreeSet<>();
+		for (String hash : runtime.upgradedAccounts())
+		{
+			AccountRuntime a = runtime.accountRuntime(hash);
+			if (a != null && a.store.holdsLease() && !a.store.isReadOnly() && !a.store.state().section(SECTION).has(flag))
+			{
+				out.add(hash);
+			}
+		}
+		return out;
+	}
+
+	private static int look(JsonObject section)
+	{
+		return section.has(LOOK) ? section.get(LOOK).getAsInt() : 0;
+	}
+
+	/** This was done about the pulled lines ({@link #LOOK}). */
+	private void looked(String hash, int what)
+	{
+		runtime.read(() ->
+		{
+			AccountRuntime a = writable(hash);
+			JsonObject section = a == null ? null : a.store.state().section(SECTION);
+			if (section != null && (look(section) & what) != 0)
+			{
+				section.addProperty(LOOK, look(section) & ~what);
+				a.store.saveState();
+			}
+			return null;
+		}).join();
+	}
+
+	private void setFlag(String hash, String flag, int value)
+	{
+		runtime.read(() ->
+		{
+			AccountRuntime a = writable(hash);
+			if (a != null)
+			{
+				a.store.state().section(SECTION).addProperty(flag, value);
+				a.store.saveState();
+			}
+			return null;
+		}).join();
+	}
+
+	/**
+	 * What the player set stands until a later edit, whatever the pull brought: an older or poorer line of the site is followed
+	 * by ours again ({@link LatestEdits}), which also goes up. Before the pulled lines are counted. Sync thread.
+	 */
+	private void keepLatestEdits(String hash)
+	{
+		boolean[] here = {false};
+		sliced(() ->
+		{
+			AccountRuntime a = writable(hash);
+			here[0] = a != null;
+			return a != null && !hashesOf(hash, a, deadline()).complete;
+		});
+		if (!here[0])
+		{
+			return;
+		}
+		List<StoredRecord> voids = new ArrayList<>();
+		List<StoredRecord> looked = new ArrayList<>();
+		List<StoredRecord> again = runtime.read(() ->
+		{
+			AccountRuntime a = writable(hash);
+			if (a == null)
+			{
+				return Collections.<StoredRecord>emptyList();
+			}
+			Hashes h = hashesOf(hash, a, Long.MAX_VALUE);
+			if (!a.store.state().section(SECTION).has(EDITS) && cursors(a.store.state().section(SECTION), PUSHED).size() > 0)
+			{
+				// synced by a plugin that journaled them as they came
+				looked.addAll(h.siteVoids);
+				for (StoredRecord v : looked)
+				{
+					int[] items = h.itemsOf(v.getRecord());
+					if (items.length > 0)
+					{
+						voids.add(StoredRecord.of(v.getArrivedAt(), items, v.getRecord()));
+					}
+				}
+			}
+			else
+			{
+				h.siteVoids.clear();
+			}
+			List<LatestEdits.Again> over = h.edits.overruled();
+			if (a.store.state().section(SECTION).has(SCHEMA) && over.stream().anyMatch(x -> x.cut && needsProducts(x.record)))
+			{
+				if (cursors(a.store.state().section(SECTION), PUSHED).size() > 0)
+				{
+					oldSiteAnswered(a, "a recipe came back cut");
+				}
+				else
+				{
+					// nothing went up from here yet: an older plugin left them so. As edited now, or the site keeps the one it has, and
+					// refuses the results that sell what they make
+					over.replaceAll(x -> x.cut && needsProducts(x.record) ? editedNow(x) : x);
+				}
+			}
+			return lines(over);
+		}).join();
+		if (!voids.isEmpty())
+		{
+			runtime.engine().appendRemote(hash, voids).join();
+			log.info("sync v2: {}: {} voids of the site filed under their items", hash, voids.size());
+		}
+		if (!again.isEmpty())
+		{
+			runtime.engine().appendImported(hash, again).join();
+			runtime.read(() ->
+			{
+				AccountRuntime a = writable(hash);
+				if (a != null)
+				{
+					mergeCount(a, "editsKept", again.size());
+					a.store.saveState();
+				}
+				return null;
+			}).join();
+			log.info("sync v2: {}: the site had {} marks or choices older than the player's, or cut short; they stay as they were", hash,
+				again.size());
+		}
+		if (!looked.isEmpty())
+		{
+			// (once they are written: after a failure the next round finds them again)
+			runtime.read(() ->
+			{
+				AccountRuntime a = writable(hash);
+				if (a != null)
+				{
+					hashesOf(hash, a, Long.MAX_VALUE).siteVoids.removeAll(looked);
+				}
+				return null;
+			}).join();
+		}
+		setFlag(hash, EDITS, 1);
+	}
+
+	/** The choice, newer than every copy of this version of it. */
+	private static LatestEdits.Again editedNow(LatestEdits.Again x)
+	{
+		return new LatestEdits.Again(((DecisionRecord) x.record).toBuilder()
+			.modifiedAt(com.flippingutilities.v2.ledger.Edits.changedAt(x.record) + 1).build(), x.items, true, x.after);
+	}
+
+	private List<StoredRecord> lines(List<LatestEdits.Again> again)
+	{
+		List<StoredRecord> out = new ArrayList<>();
+		long now = runtime.options().now();
+		for (LatestEdits.Again x : again)
+		{
+			out.add(StoredRecord.of(Math.max(now, x.after), x.items, x.record));
+		}
+		return out;
+	}
+
+	@Override
+	public void siteSchema(int schema)
+	{
+		siteSchema = schemaDoubts >= SCHEMA_DOUBTS_MAX ? 1 : Math.max(1, schema);
+		if (siteSchema < PRODUCTS_SCHEMA)
+		{
+			return;
+		}
+		for (String hash : runtime.read(() -> withoutFlag(SCHEMA)).join())
+		{
+			sendForProducts(hash);
+		}
+	}
+
+	/**
+	 * The site reads recipes with several products now. What waited for that goes up, and so does what an older plugin had sent:
+	 * the choices once more, as edited now (the site has them cut), and the results it refused. Once per folder. Sync thread.
+	 */
+	private void sendForProducts(String hash)
+	{
+		sliced(() ->
+		{
+			AccountRuntime a = writable(hash);
+			return a != null && !hashesOf(hash, a, deadline()).complete;
+		});
+		List<StoredRecord> choices = runtime.read(() ->
+		{
+			AccountRuntime a = writable(hash);
+			if (a == null)
+			{
+				return null;
+			}
+			Acct s = acct(hash, a);
+			JsonObject section = a.store.state().section(SECTION);
+			List<LatestEdits.Again> out = new ArrayList<>();
+			if (!s.later.isEmpty() || cursors(section, PUSHED).size() > 0)
+			{
+				Hashes h = hashesOf(hash, a, Long.MAX_VALUE);
+				for (LatestEdits.Again x : h.edits.choices(LedgerSync::needsProducts))
+				{
+					out.add(editedNow(x));
+				}
+				Set<Long> results = new HashSet<>(s.refused);
+				results.addAll(s.later);
+				results.addAll(h.ownProducts);
+				Set<Long> dead = runtime.ledgerStore().dead(hash);
+				for (long p : results)
+				{
+					if (!dead.contains(p) && !h.ownChoices.contains(p) && !s.acked.contains(p))
+					{
+						s.retry.put(p, new long[]{0, 0, 1});
+					}
+				}
+				s.refused.clear();
+				s.later.clear();
+				s.repairCount = 0;
+				s.dirty = true;
+				save(a, s);
+			}
+			return lines(out);
+		}).join();
+		if (choices == null)
+		{
+			return;
+		}
+		if (!choices.isEmpty())
+		{
+			runtime.engine().appendImported(hash, choices).join();
+			runtime.engine().settleRemote().join();
+			log.info("sync v2: {}: {} recipes with several products go to osrs.cloud, which reads them now", hash, choices.size());
+		}
+		setFlag(hash, SCHEMA, PRODUCTS_SCHEMA);
+	}
+
+	/**
+	 * When this PC writes the account and its history is whole, once per folder and after a pull that brought voids: its results in the
+	 * journals (some can be in those of accounts it is or was linked with) are those the engine has, and cover every unit sold but the ones it lists as missing a purchase. Otherwise the account is
+	 * calculated again from its trades, fills and choices. A refused, dropped or voided result must not leave a hole. It reads the
+	 * whole journal (in slices), so not more often than takes a twentieth of the time. Sync thread.
+	 */
+	private void verify(String hash)
+	{
+		long t0 = System.nanoTime();
+		if (System.nanoTime() - verifyAfter.getOrDefault(hash, t0) < 0)
+		{
+			return; // still in toVerify
+		}
+		boolean again = toVerify.remove(hash);
+		LiveTransactions<long[]> live = new LiveTransactions<>();
+		Map<String, Long> sold = new HashMap<>();
+		// the last word on each sale: when it was marked, and 1 when it doesn't count; the choices that delete it or let it count again
+		Map<String, long[]> marks = new HashMap<>();
+		Map<String, JournalEntry> toggles = new HashMap<>();
+		List<String> journals = new ArrayList<>();
+		int[] journal = {0};
+		int[] month = {0};
+		long[] resume = {0};
+		boolean[] here = {false};
+		boolean[] v1 = {false};
+		sliced(() ->
+		{
+			AccountRuntime a = writable(hash);
+			here[0] = a != null && whole(a.store.state().section(SECTION)) && (again || !a.store.state().section(SECTION).has(VERIFIED));
+			if (!here[0])
+			{
+				return false;
+			}
+			if (journals.isEmpty())
+			{
+				journals.addAll(runtime.engine().journalsOf(hash));
+			}
+			long deadline = deadline();
+			while (journal[0] < journals.size())
+			{
+				String of = journals.get(journal[0]);
+				List<YearMonth> months = runtime.ledgerStore().months(of);
+				if (month[0] >= months.size())
+				{
+					journal[0]++;
+					month[0] = 0;
+					continue;
+				}
+				boolean own = of.equals(hash);
+				Set<Long> dead = runtime.ledgerStore().dead(of);
+				long[] stoppedAt = {-1};
+				runtime.ledgerStore().profile().account(of).scanMonthFrom(months.get(month[0]), resume[0], en ->
+				{
+					if (System.nanoTime() > deadline)
+					{
+						stoppedAt[0] = JournalLines.offsetOf(en.getPosition());
+						throw AccountStore.StopScan.INSTANCE;
+					}
+					LedgerRecord r = en.getRecord();
+					if (dead.contains(en.getPosition()))
+					{
+						return;
+					}
+					if (r instanceof VoidRecord)
+					{
+						live.add(r, null);
+					}
+					else if (r instanceof TransactionRecord)
+					{
+						TransactionRecord x = (TransactionRecord) r;
+						if (!hash.equals(x.getAccount() == null ? of : x.getAccount()))
+						{
+							return;
+						}
+						v1[0] |= x.getMethod() == Method.LEGACY;
+						long units = 0;
+						for (Leg l : x.getOutputs())
+						{
+							units += l.getRef().startsWith("f:") ? l.qty() : 0;
+						}
+						live.add(x, new long[]{x.getProfit() == null ? 0 : x.getProfit(), units});
+					}
+					else if (!own)
+					{
+						return; // the other account's own trades
+					}
+					else if (r instanceof FillRecord && !((FillRecord) r).isBuy())
+					{
+						sold.merge(((FillRecord) r).getTradeId(), ((FillRecord) r).getQty(), Long::sum);
+					}
+					else if (r instanceof TradeRecord && !((TradeRecord) r).isBuy())
+					{
+						TradeRecord t = (TradeRecord) r;
+						long at = Edits.markedAt(t);
+						if (at > 0 && at >= marks.getOrDefault(t.getId(), new long[2])[0])
+						{
+							marks.put(t.getId(), new long[]{at, t.isExcluded() || t.isDeleted() ? 1 : 0});
+						}
+					}
+					else if (r instanceof DecisionRecord && (((DecisionRecord) r).getOp() == DecisionOp.DELETE_TRADE
+						|| ((DecisionRecord) r).getOp() == DecisionOp.INCLUDE_TRADE))
+					{
+						toggles.merge(((DecisionRecord) r).getId(), en, (x, y) -> Edits.changedAt(x.getRecord()) > Edits.changedAt(y.getRecord()) ? x : y);
+					}
+				});
+				if (stoppedAt[0] >= 0)
+				{
+					resume[0] = stoppedAt[0];
+					return true;
+				}
+				month[0]++;
+				resume[0] = 0;
+			}
+			return false;
+		});
+		if (!here[0])
+		{
+			return;
+		}
+		long profit = 0, covered = 0, units = 0;
+		for (long[] x : live.all())
+		{
+			profit += x[0];
+			covered += x[1];
+		}
+		Map<String, Boolean> chosen = new HashMap<>(); // as Policies.tradeUsable: the last one that wasn't taken back
+		toggles.values().stream().filter(x -> ((DecisionRecord) x.getRecord()).isActive()).sorted((x, y) -> Edits.compare(x.getRecord(),
+			x.getArrivedAt(), ((DecisionRecord) x.getRecord()).getId(), y.getRecord(), y.getArrivedAt(), ((DecisionRecord) y.getRecord()).getId()))
+			.forEach(x -> chosen.put(((DecisionRecord) x.getRecord()).getTradeId(), ((DecisionRecord) x.getRecord()).getOp() == DecisionOp.INCLUDE_TRADE));
+		for (Map.Entry<String, Long> e : sold.entrySet())
+		{
+			units += chosen.getOrDefault(e.getKey(), !marks.containsKey(e.getKey()) || marks.get(e.getKey())[1] == 0) ? e.getValue() : 0;
+		}
+		long shown = runtime.engine().totals(0, Long.MAX_VALUE, Collections.singleton(hash)).join().getTotal().getProfit();
+		long[] missing = runtime.engine().snapshot().getUnresolved().get(hash);
+		// (1.x results kept as they were can be on no lot: their sales aren't covered by design)
+		boolean same = profit == shown && (v1[0] || units - covered == (missing == null ? 0 : missing[0]));
+		if (!same)
+		{
+			log.warn("sync v2: {}: the saved results don't match its trades (profit {} and {}, {} of {} units sold covered, {} without a"
+				+ " purchase); calculated again", hash, profit, shown, covered, units, missing == null ? 0 : missing[0]);
+			runtime.engine().reloadLater(hash, Collections.emptySet(), true).join();
+			runtime.engine().settleRemote().join();
+		}
+		setFlag(hash, VERIFIED, same ? 1 : 2);
+		looked(hash, CHECK);
+		verifyAfter.put(hash, System.nanoTime() + 20 * (System.nanoTime() - t0));
 	}
 
 	@Override
@@ -1762,7 +3136,8 @@ public final class LedgerSync implements SyncLedger
 	{
 		JsonObject out = section.deepCopy();
 		for (String key : new String[]{PULL, OVERTAKEN, PUSHED, PUSHED_DERIVED, ACKED, RETRY, REFUSED, KEEP, KEEP_SET, KEEP_NOT, PLAYED_SCAN,
-			REPAIRS, JournalLedgerStore.DEAD})
+			REPAIRS, LATER, SCHEMA, EDITS, LOOK, VERIFIED,
+			JournalLedgerStore.DEAD})
 		{
 			out.remove(key);
 		}
@@ -1841,10 +3216,16 @@ public final class LedgerSync implements SyncLedger
 		if (sv.remoteAcct)
 		{
 			drop.addAll(sv.ownAcct);
+			Set<String> ids = new HashSet<>();
+			sv.ownLegacy.values().forEach(e -> ids.add(((TransactionRecord) e.getRecord()).getId()));
 			for (Map.Entry<Long, JournalEntry> e : sv.ownLegacy.entrySet())
 			{
 				TransactionRecord x = (TransactionRecord) e.getValue().getRecord();
-				if (sv.siteFz == null || x.getClosedAt() >= sv.siteFz || sv.remoteTxIds.contains(x.getId()))
+				if (x.getId().endsWith(".m") && ids.contains(x.getId().substring(0, x.getId().length() - 2)))
+				{
+					drop.add(e.getKey()); // moved, and stopped before the one it was moved from died: once more
+				}
+				else if (sv.siteFz == null || x.getClosedAt() >= sv.siteFz || sv.remoteTxIds.contains(x.getId()))
 				{
 					drop.add(e.getKey());
 				}
@@ -1879,8 +3260,13 @@ public final class LedgerSync implements SyncLedger
 		List<StoredRecord> moved = new ArrayList<>();
 		for (Map.Entry<Long, TransactionRecord> e : overlapping.entrySet())
 		{
-			TransactionRecord x = moveOnFreeUnits(e.getValue(), sv);
+			boolean numbers = hasNumbers(e.getValue());
+			TransactionRecord x = numbers ? moveOnFreeUnits(e.getValue(), sv) : withoutTaken(e.getValue(), sv.claimed, ".m");
 			drop.add(e.getKey());
+			if (x == null && !numbers)
+			{
+				continue; // other results hold all it closed
+			}
 			if (x == null)
 			{
 				// no room left (both 1.x files sold more of these buys than they hold): its numbers stay, on no lot
@@ -1901,6 +3287,11 @@ public final class LedgerSync implements SyncLedger
 			}
 			if (!drop.isEmpty())
 			{
+				if (!moved.isEmpty())
+				{
+					// in the task the old lines die in, and before them: a failed write, or a stop in between, can't lose a result
+					runtime.engine().appendImported(hash, moved).join();
+				}
 				runtime.ledgerStore().markDead(hash, drop);
 				hashes.remove(hash);
 				acct(hash, a).acctLine = null;
@@ -1931,16 +3322,13 @@ public final class LedgerSync implements SyncLedger
 			dropped += counts[0];
 			log.info("sync v2: {} was on osrs.cloud already: {} lines of this PC's upgrade replaced ({} 1.x results moved onto"
 				+ " free units, {} of them on no lot)", hash, counts[0], moved.size(), noLots);
-			if (!moved.isEmpty())
-			{
-				runtime.engine().appendImported(hash, moved).join();
-			}
-			runtime.engine().reloadItems(hash, Collections.emptySet(), true).join();
+			reload(hash, Collections.emptySet());
+			runtime.engine().settleRemote().join();
 		}
 		if (isWriter(hash))
 		{
 			// a merge (V2Runtime.mergeInto) stopped the engine writing while it held the lease: it writes again
-			runtime.engine().setSyncWriter(hash, true).join();
+			startWriting(hash);
 		}
 		return true;
 	}
@@ -2146,6 +3534,39 @@ public final class LedgerSync implements SyncLedger
 
 	// ------------------------------------------------------------------ hashes
 
+	/** Runs one ledger task in which {@link #hashesNow} looks at each journal once. */
+	private <T> T inOneTask(Callable<T> task) throws Exception
+	{
+		current = new HashMap<>();
+		try
+		{
+			return task.call();
+		}
+		finally
+		{
+			current = null;
+		}
+	}
+
+	/**
+	 * {@link #hashesOf}, whole. Finding out that nothing was appended asks every month's file for its size (50 ms and more with
+	 * a few years of months), so a task that needs them for each of its lines looks once. Ledger thread.
+	 */
+	private Hashes hashesNow(String account, AccountRuntime a) throws IOException
+	{
+		Hashes h = current == null ? null : current.get(account);
+		if (h != null && h == hashes.get(account) && h.store == a.store)
+		{
+			return h;
+		}
+		h = hashesOf(account, a, Long.MAX_VALUE);
+		if (current != null)
+		{
+			current.put(account, h);
+		}
+		return h;
+	}
+
 	/**
 	 * Content hashes and transaction ids of an account's journal, brought up to date with what was appended since; reads
 	 * until {@code deadline} (then {@link Hashes#complete} is false and the next call goes on). Ledger thread.
@@ -2193,6 +3614,19 @@ public final class LedgerSync implements SyncLedger
 				LedgerRecord r = en.getRecord();
 				long hash = hash(r);
 				hh.add(hash);
+				hh.edits.line(r, !en.isRemote(), en.getArrivedAt(), p, en.getItems());
+				if (!en.isRemote())
+				{
+					LedgerRecord sent = LatestEdits.dated(r);
+					if (sent != r)
+					{
+						hh.add(hash(sent)); // it comes back as it was sent
+					}
+					if (needsProducts(r))
+					{
+						(r instanceof DecisionRecord ? hh.ownChoices : hh.ownProducts).add(p);
+					}
+				}
 				if (r instanceof FillRecord && !en.isRemote() && ((FillRecord) r).getQuality() != com.flippingutilities.v2.model.Quality.LEGACY
 					&& (JournalLines.offsetOf(p) >= factCursor || s.retry.containsKey(p) || s.refused.contains(p)))
 				{
@@ -2202,14 +3636,34 @@ public final class LedgerSync implements SyncLedger
 						hh.ownUnits.add(units((FillRecord) r));
 					}
 				}
+				else if (r instanceof FillRecord && !en.isRemote() && s.onSite != null)
+				{
+					hh.ownUnits.add(units((FillRecord) r));
+				}
 				if (r instanceof TransactionRecord)
 				{
-					hh.txPos.put(idHash(((TransactionRecord) r).getId()), en.isRemote() ? -1 : p);
+					long id = idHash(((TransactionRecord) r).getId());
+					hh.txPos.put(id, en.isRemote() ? -1 : p);
+					int[] items = en.getItems();
+					if (items != null && items.length > 1)
+					{
+						hh.severalItems.put(id, items);
+					}
 				}
 				else if (r instanceof VoidRecord)
 				{
 					hh.voidPos.put(voidHash(((VoidRecord) r).getTransactionId()), en.isRemote() ? -1 : p);
+					if (en.isRemote() && SITE_REASONS.contains(String.valueOf(((VoidRecord) r).getReason())))
+					{
+						hh.siteVoids.add(StoredRecord.of(en.getArrivedAt(), new int[0], r));
+					}
 				}
+				if (engineLot(r))
+				{
+					hh.lots.merge(((MovementRecord) r).getId(), en, (x, y) ->
+						com.flippingutilities.v2.ledger.LedgerEngine.newerLot(x.getArrivedAt(), x.getPosition(), y.getArrivedAt(), y.getPosition()) ? y : x);
+				}
+				hh.items.resolve(r);
 				if (!en.isRemote() && derived(r) && JournalLines.offsetOf(p) >= derivedCursor)
 				{
 					hh.ownDerived.put(hash, p);
@@ -2244,6 +3698,17 @@ public final class LedgerSync implements SyncLedger
 		 */
 		final LongLongMap ownFills = new LongLongMap();
 		final LongSet ownUnits = new LongSet();
+		final LatestEdits edits = new LatestEdits();
+		/** The item of every trade, movement and result, and those of results on several. */
+		final com.flippingutilities.v2.storage.ItemResolver items = new com.flippingutilities.v2.storage.ItemResolver();
+		final Map<Long, int[]> severalItems = new HashMap<>();
+		/** Voids the site made, until they were looked at ({@link #keepLatestEdits}). */
+		final List<StoredRecord> siteVoids = new ArrayList<>();
+		/** The line that counts of every lot the engine made ({@link LedgerSync#newest}). */
+		final Map<String, JournalEntry> lots = new HashMap<>();
+		/** This PC's choices, and results and lots, of recipes with several products ({@link LedgerSync#needsProducts}). */
+		final Set<Long> ownChoices = new HashSet<>();
+		final Set<Long> ownProducts = new HashSet<>();
 		boolean complete;
 
 		Hashes(AccountStore store)
@@ -2254,6 +3719,39 @@ public final class LedgerSync implements SyncLedger
 		boolean add(long h)
 		{
 			return lines.add(h);
+		}
+
+		/**
+		 * The items of a pulled result or void that came without: what the site makes itself doesn't say. They go into the
+		 * journal, where an item's lines are read by item. A void missing there would let its result count again at the next
+		 * recalculation, and have the one made instead of it voided.
+		 */
+		int[] itemsOf(LedgerRecord r)
+		{
+			if (r instanceof VoidRecord)
+			{
+				int[] several = severalItems.get(idHash(((VoidRecord) r).getTransactionId()));
+				if (several != null)
+				{
+					return several;
+				}
+				int item = items.resolve(r);
+				return item == com.flippingutilities.v2.storage.ItemResolver.UNKNOWN ? new int[0] : new int[]{item};
+			}
+			Set<Integer> out = new TreeSet<>();
+			TransactionRecord x = (TransactionRecord) r;
+			for (List<Leg> legs : java.util.Arrays.asList(x.getInputs(), x.getOutputs(), x.getMakes()))
+			{
+				for (Leg l : legs)
+				{
+					int item = items.itemOfRef(l.getRef());
+					if (item != com.flippingutilities.v2.storage.ItemResolver.UNKNOWN)
+					{
+						out.add(item);
+					}
+				}
+			}
+			return out.stream().mapToInt(Integer::intValue).toArray();
 		}
 	}
 
@@ -2427,7 +3925,7 @@ public final class LedgerSync implements SyncLedger
 		return fnv(key);
 	}
 
-	private static long fnv(String key)
+	static long fnv(String key)
 	{
 		long h = 0xcbf29ce484222325L;
 		for (byte b : key.getBytes(StandardCharsets.UTF_8))
@@ -2487,7 +3985,21 @@ public final class LedgerSync implements SyncLedger
 	public void setWriter(String account, boolean value)
 	{
 		writer.put(account, value);
-		runtime.engine().setSyncWriter(account, value).join();
+		if (value)
+		{
+			startWriting(account);
+		}
+		else
+		{
+			runtime.engine().setSyncWriter(account, false).join();
+		}
+	}
+
+	private void startWriting(String account)
+	{
+		runtime.engine().startSyncWriter(account).join();
+		runtime.engine().settleRemote().join();
+		verify(account);
 	}
 
 	@Override
@@ -2665,6 +4177,7 @@ public final class LedgerSync implements SyncLedger
 			}
 		}
 		out.removeAll(foreign);
+		out.removeAll(removed);
 		return out;
 	}
 
@@ -2755,6 +4268,7 @@ public final class LedgerSync implements SyncLedger
 						&& !flying.contains(p) && derived(en.getRecord()))
 					{
 						drop.add(p);
+						waitsForItsWriter(account, en.getRecord(), en.getItems());
 					}
 				});
 				if (stoppedAt[0] >= 0)
@@ -2795,7 +4309,8 @@ public final class LedgerSync implements SyncLedger
 		{
 			dropped += n;
 			log.info("sync v2: {} derived lines of {} dropped: another device writes this account", n, account);
-			runtime.engine().reloadItems(account, Collections.emptySet(), true).join();
+			reload(account, Collections.emptySet());
+			runtime.engine().settleRemote().join();
 		}
 	}
 

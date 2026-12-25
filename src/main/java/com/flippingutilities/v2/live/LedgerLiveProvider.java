@@ -93,6 +93,9 @@ public final class LedgerLiveProvider implements LiveSnapshotProvider
 	private List<SnapshotBuilder.SlotInput> slots = Collections.emptyList();
 	private Function<String, Map<Integer, List<BuyWindow.Buy>>> recentBuys = account -> null;
 	private IntUnaryOperator limitSize = item -> 0;
+	private Function<String, BuysOnTheWay> buysOnTheWay = account -> BuysOnTheWay.NONE;
+	/** Of the snapshot being built, read before the ledger's. */
+	private BuysOnTheWay waits = BuysOnTheWay.NONE;
 	private BiFunction<String, Integer, CompletableFuture<LastPrices>> lookup;
 	private LongSupplier lookupChanges = () -> 0;
 	private long seenChanges;
@@ -209,6 +212,16 @@ public final class LedgerLiveProvider implements LiveSnapshotProvider
 		{
 			this.recentBuys = recentBuys == null ? account -> null : recentBuys;
 			this.limitSize = limitSize == null ? item -> 0 : limitSize;
+			schedulePublish();
+		});
+	}
+
+	/** The buys of an account (by hash) that the ledger can still get; null: none. */
+	public void setBuysOnTheWay(Function<String, BuysOnTheWay> buysOnTheWay)
+	{
+		post(() ->
+		{
+			this.buysOnTheWay = buysOnTheWay == null ? account -> BuysOnTheWay.NONE : buysOnTheWay;
 			schedulePublish();
 		});
 	}
@@ -459,7 +472,7 @@ public final class LedgerLiveProvider implements LiveSnapshotProvider
 				{
 					task.run();
 				}
-				catch (RuntimeException e)
+				catch (Throwable e)
 				{
 					log.warn("live snapshot task failed", e);
 				}
@@ -488,6 +501,7 @@ public final class LedgerLiveProvider implements LiveSnapshotProvider
 			market = buildMarket(latest, avg1h, avg6h, avg24h);
 			marketDirty = false;
 		}
+		waits = accountId == null ? BuysOnTheWay.NONE : buysOnTheWay.apply(accountId);
 		LedgerSnapshot l = ledger.get();
 		if (l == null)
 		{
@@ -512,7 +526,7 @@ public final class LedgerLiveProvider implements LiveSnapshotProvider
 					listener.onSalesFinished(snapshot, finished);
 				}
 			}
-			catch (RuntimeException e)
+			catch (Throwable e)
 			{
 				log.warn("live snapshot listener failed", e);
 			}
@@ -536,10 +550,13 @@ public final class LedgerLiveProvider implements LiveSnapshotProvider
 			}
 			Position p = mine.get(si.getItemId());
 			List<TransactionRecord> soFar = si.getTradeId() == null ? null : sales.get(si.getTradeId());
-			SaleResult sale = soFar == null ? null : sale(accountId, si.getItemId(), si.getTradeId(), soFar, si.getFilledQty(),
-				si.getSpent(), false);
+			TradeRecord known = soFar == null ? null : recordedSell(l, accountId, si.getItemId(), si.getTradeId());
+			// units sold since its last line aren't a sale without a buy
+			boolean behind = known != null && known.getFilledQty() < si.getFilledQty();
+			SaleResult sale = soFar == null ? null : sale(accountId, si.getItemId(), si.getTradeId(), soFar,
+				behind ? known.getFilledQty() : si.getFilledQty(), behind ? known.getSpent() : si.getSpent(), false);
 			slotViews.add(SnapshotBuilder.slot(si, market.get(si.getItemId()), sale, p == null ? null : p.getOpenLots(),
-				settings, now));
+				waits.ofSale(si.getItemId()), settings, now));
 		}
 
 		long profit = 0;
@@ -553,7 +570,7 @@ public final class LedgerLiveProvider implements LiveSnapshotProvider
 			flips = (int) before.getFlips();
 			missing = (int) before.getUnknownCount();
 			Map<String, List<TransactionRecord>> session = new LinkedHashMap<>();
-			Set<String> counted = new HashSet<>();
+			Set<String> counted = new HashSet<>(before.getGoingOn());
 			for (TransactionRecord x : l.getRecent())
 			{
 				if (accountId.equals(x.getAccount()) && x.getClosedAt() >= sessionStartMs)
@@ -580,7 +597,7 @@ public final class LedgerLiveProvider implements LiveSnapshotProvider
 		}
 		return new LiveSnapshot(gen, now, accountId, Collections.unmodifiableMap(positions), Collections.unmodifiableList(slotViews),
 			new SessionTotals(sessionStartMs, profit, flips, missing, loggedInMs.getAsLong()),
-			limits(now), market, Collections.unmodifiableList(sessionSales));
+			limits(now), market, Collections.unmodifiableList(sessionSales), waits);
 	}
 
 	/** The logged-in account's GE limit windows still running. */
@@ -828,6 +845,10 @@ public final class LedgerLiveProvider implements LiveSnapshotProvider
 				List<TransactionRecord> xs = salesByTrade(l, accountId, Collections.singleton(trade))
 					.getOrDefault(trade, Collections.emptyList());
 				SaleResult r = sale(s.getAccount(), s.getItemId(), s.getTradeId(), xs, s.getFilledQty(), s.getSpent(), true);
+				if (SnapshotBuilder.MISSING_BUY.equals(r.unknownReason()) && waits.ofSale(s.getItemId()))
+				{
+					continue; // a line can't be taken back: it goes out once its buy is there, or nothing can come any more
+				}
 				out.add(xs.isEmpty() ? new SaleResult(r.getAccountId(), r.getItemId(), r.getTradeId(), 0, 0, 0, 0, 0,
 					r.getUnmatchedQty(), r.getUnmatchedRevenue(), false, null, s.getAt(), true) : r);
 				reportedTrades.add(s.getTradeId());
@@ -837,6 +858,10 @@ public final class LedgerLiveProvider implements LiveSnapshotProvider
 				}
 				it.remove();
 				waitingSince.remove(s);
+			}
+			else if (waits.isAll())
+			{
+				waitingSince.put(s, now); // the sale itself waits to be recorded
 			}
 			else if (now - waitingSince.getOrDefault(s, now) > SALE_WAIT_MS)
 			{
@@ -862,13 +887,10 @@ public final class LedgerLiveProvider implements LiveSnapshotProvider
 		{
 			return null;
 		}
-		for (int i = p.getRecent().size() - 1; i >= 0; i--)
+		TradeRecord r = recordedSell(l, s.getAccount(), s.getItemId(), s.getTradeId());
+		if (r != null)
 		{
-			TradeRecord r = p.getRecent().get(i);
-			if (!r.isBuy() && ofTrade(r.getId(), s.getTradeId()))
-			{
-				return r.getState() != TradeState.ACTIVE || r.getFilledQty() >= s.getFilledQty() ? s.getTradeId() : null;
-			}
+			return r.getState() != TradeState.ACTIVE || r.getFilledQty() >= s.getFilledQty() ? s.getTradeId() : null;
 		}
 		if (last.getUpdatedAt() >= s.getAt() && last.getState() != TradeState.ACTIVE && last.getFilledQty() == s.getFilledQty())
 		{
@@ -877,6 +899,21 @@ public final class LedgerLiveProvider implements LiveSnapshotProvider
 		}
 		// a later sell of the item is recorded: this one was journaled before it
 		return last.getUpdatedAt() > s.getAt() ? s.getTradeId() : null;
+	}
+
+	/** The ledger's last line of a sell trade, or null when it has none (or many trades of the item since). */
+	private static TradeRecord recordedSell(LedgerSnapshot l, String account, int item, String trade)
+	{
+		LastPrices p = l.lastPrices(account, item);
+		for (int i = p == null ? -1 : p.getRecent().size() - 1; i >= 0; i--)
+		{
+			TradeRecord r = p.getRecent().get(i);
+			if (!r.isBuy() && ofTrade(r.getId(), trade))
+			{
+				return r;
+			}
+		}
+		return null;
 	}
 
 	static Map<Integer, MarketPrices> buildMarket(Map<Integer, WikiItemMargins> latest, Map<Integer, MarketPrices.Window> avg1h,

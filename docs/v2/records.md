@@ -23,8 +23,9 @@ Contents: 1 Principles · 2 Encoding · 3 Ids and refs · 4 Facts (trade, fill, 
 - **Legs are unit ranges, not amounts.** A leg is `[ref, from, to)` of a source. Its value is
   `floor(T·to/Q) − floor(T·from/Q)` of the source total T over its Q units (`Shares.share`), so every partition of a
   source adds up to exactly T, through every split, void and re-match.
-- **The journal is in arrival order.** Replaying it in that order reproduces the locked transactions. The time order
-  is the canonical answer, and a rematch produces it.
+- **The journal is in arrival order.** The time order is the canonical answer, and a rematch produces it.
+- **Results depend on the last version of each record**, never on the order lines came in or on the versions in between: the PC where
+  something was edited has them all, every other PC only the last. How a history is replayed: [§7](#7-time-and-ordering).
 - **Missing buys are derived, never stored.** Units of an outflow that no active transaction covers are a "missing
   buy" (unknown cost). There is no "gap" transaction.
 - **No margin checks.** No `margin` kind, no pairing window, no `marginCheck` field (owner, 2026-12-15).
@@ -258,6 +259,22 @@ One `recipe` transaction holds a whole tree (owner add-on, from `poc/v2-ledger`)
   transaction with exactly `q` units.
 - Expand/collapse = a new recipe decision on the same sale: it replaces the previous recipe (void + new), voiding
   whatever consumed its leftovers.
+- **A sale recorded in parts** (§8) ends like the same sale recorded in one go. A decision is one part's; the parts of an
+  order that name the same recipe share its batches (`RecipeMatcher.batches`, one batch as `RecipeBatch` reads it from the
+  decision's tree):
+  - a part first uses the units the parts before it left over, then makes whole new batches, so batches are rounded up once an
+    order and not once a part;
+  - what is left over is what the **last** batch cost (`rt`), not a share of all batches. At most 1 gp of rounding can stay
+    with the leftover units instead of the profit; with co-products, up to 1 gp a result;
+  - batches whose ingredients are all there have a known cost, the others are a missing buy, so one short ingredient
+    doesn't hide what the rest cost;
+  - a part that is recorded **after** the answer follows it (`DecisionIndex.followed`): what sold after the answer is made by
+    the recipe first and takes a purchase of the product only for the rest; what sold before it (another PC's late record) the
+    other way round. Undoing the answer undoes those parts too. Only recipes are followed: other answers (kept, sold first,
+    another account's) are about units that were there, and a later part is asked about again;
+  - the lots of a following part are named after its record: `m:<decision>.lo.f<seq>`, with `.u<unit>` when it is the
+    record's second result.
+  Recipes that name explicit lots, contain other recipes or make more than the sale needs keep a tree of their own per part.
 
 ### 6.4 Produced items
 
@@ -300,6 +317,38 @@ needs `orderTime(re-buy) > orderTime(sale)`. `user` and `legacy` transactions ar
   and a `rematch` suggestion is raised (key `rematch:<item>:<anchor trade ids>`); accepting it is a `rematch` decision.
 - Moved lots (`move`) are available in their new pool **from the move's time**; craft lots from their inputs' time.
 
+**Replay** (`ComponentBuilder.replay`: every recalculation from the journal, on every PC):
+
+1. Of everything the player can edit, the last version only: the greatest `mt` (`Edits.changedAt`; a trade's facts are those of its
+   newest line, its marks those set last). Of two versions of one moment the line that arrived last; `LatestEdits` sees to it that this
+   is the site's. A version written again counts from the arrival of its first line, as on a PC that only has that one.
+2. Trades with their last marks go first: what is excluded or deleted never counted, whenever that was decided.
+3. Fills and movements by arrival (`@a`), those of one millisecond by their own time. A result of 1.x waits for the last of the units it
+   names: another PC's upgrade can have had one of those fills later.
+4. Choices in the order of their last edit (`mt`, else the arrival their line carries, then id), but not before the fills and
+   movements they name: another PC's clock can be behind. The latest one on a unit wins; the earliest one gets a shared buy. An answer
+   the upgrade gave by itself (old stock used up, a pool) doesn't count on units with a choice of the player's own, whichever came
+   first (`Edits.yields`).
+5. A choice that can't apply stays stored and waits. It is tried again after every choice that follows, and after a fill or movement
+   that comes late for it or for its item (`ComponentBuilder.tryAgain`), and counts from there on. Not at the end: a sale that comes
+   later would take its units then, but only in a recalculation. A recipe is tried only when something it can use changed
+   (`LedgerState.Unfunded`), as that costs a recalculation. One gap: a purchase from before its sale that is free again because a
+   later sale was deleted doesn't start another try, so the recipe stays listed as not counted (only a recipe with picked lots, `in`,
+   gets there, and no page makes one).
+6. A choice sets units aside for itself only while it decides any unit of its sale: not when that trade is hidden, or when later
+   choices have all of it. A deleted purchase funds no swap or recipe that names it (`Reservations`).
+7. A write-off or transfer of a lot that a recipe or a transfer makes applies again whenever that lot is made again, before a sale can
+   take its units (`Rematcher.keepForChoices`). A recipe that lost a part to another choice is made again when units of that part are
+   free (`LedgerState.wanting`).
+
+A recipe that is refused puts back everything its recalculation released, also results of other sales (`LedgerUndo`). The choices of one
+command share recalculations; recipes chosen at different moments don't, or a recalculation could make other batches than the player saw.
+
+So an undone choice leaves what there would be if it had never been made. A command that comes last in this order is applied to the
+ledger as it is; any other one (an undo, a choice made again) is a replay with it, of which the difference is written. Edit times only
+go forward (`EditTimes`): a new version is dated after the one it replaces and after every choice on its items, also when the clock was
+set back.
+
 ## 8. Fill coalescing
 
 Offers can sit for months, so **there is no journal line per partial fill** (owner). Per trade, the plugin keeps the
@@ -307,7 +356,30 @@ fills observed since the last flush in memory and writes **one fill record per t
 
 - when the offer completes or is cancelled;
 - on logout (and plugin shutdown);
-- **at most hourly** while the offer is active and something changed.
+- while the offer is active, **10 s after a fill, if the order's last record is long enough ago**: 1 minute after its
+  first, 5 after its second, 20 after its third, then an hour (`FillCoalescer.flushDue`). What the player sees is made
+  from the records (holdings, profit, the item's page), so a fill shows within seconds, or a few minutes when many follow
+  each other. An order that fills in one go is one record as before, and one that runs for months has at most four more
+  than once an hour. The records are counted by their seq, so a restart or another PC doesn't start over;
+- the running buys of an item, and of the parts it is made from, **once per sell order** of it, when that order is first
+  seen (`FillCoalescer.sellSeen`): units of a running buy can be collected and sold long before it ends, and until its
+  line the sale would have no buy. A buy that filled while logged out counts too when the login showed the sell order
+  first.
+
+What the early records cost (`FillCostProbe`; three orders in five run from 2 minutes to 10 hours):
+
+| | orders | open month, an order | closed month, an order | results |
+|---|---:|---:|---:|---:|
+| small day, hourly only | 12 | 1.6 KB | 144 B | 9 |
+| small day, now | 12 | 3.2 KB | 212 B | 22 |
+| busy day, hourly only | 66 | 1.6 KB | 106 B | 75 |
+| busy day, now | 66 | 2.8 KB | 163 B | 136 |
+
+Each record of a sale makes a result of its own, about as long as before; the pages still show the order as one flip, and so
+do the counts: `totals.json.gz` counts a sale once a month and knows which sales go on in another month
+(`MonthItemTotals.parts`, `across`), so a report over both months has one flip as well. An answer in Unresolved is about the
+order too: what was kept, bought on another account or entered as a cost is there for the first part that sold, and "sold
+first, bought back" compares whole orders, one that is still buying not yet.
 
 The record covers every fill since the previous flush: `q`/`sp` are the deltas, `a0`/`a1` the time range, `s` the next
 seq. A flush mixing qualities takes the worst one (`legacy` > `offline` > `live`). The trade line (with cumulative
@@ -373,7 +445,7 @@ locked transactions keep their stored tax.
 
 Each decision is applied on a preview copy first and journaled **only if it succeeds** (a failed decision must never
 reach the journal). What it changed is written as voids + transactions with `pv: decision:<id>`. **Revert** = the same
-decision rewritten with `rv`: the engine voids what it made and re-matches. **Pinned** (`pin`) decisions are replayed by
+decision rewritten with `rv`: the items are calculated as if it had never been made. **Pinned** (`pin`) decisions are replayed by
 a rematch; unpinned ones (bulk-accepted guesses, migration answers) are dropped by it and their suggestions re-evaluated.
 
 ### 10.2 Policy `pol`
@@ -410,7 +482,11 @@ Example "always treat nature rune buys as used up": `{"when":{"it":[561],"b":tru
 
 **Account `acct`**: `i` account hash (unsigned decimal of `getAccountHash()`), `gm` game (`osrs` default, `osrs-hc`,
 `rs3`), `names` = `[[displayName, firstSeenAt], …]` in the order seen (UI: latest name, older ones in a tooltip), `g`
-group, `fz` hybrid freeze cutover ([§20](#20-changes-after-m1)), `mt`.
+group, `fz` hybrid freeze cutover ([§20](#20-changes-after-m1)), `mt`. Every account has one: an upgrade from 1.x writes it, and
+an account 1.x never saved gets it once its name is known (`V2Runtime.named`). That one has `mt` 1, `NEVER_EDITED`: it only says
+the account is there, so it never replaces a record from another PC. A login under a new name adds the name, with the time as `mt`;
+only a login after the last name's `firstSeenAt` does, so logins that are looked at again (or were left by a client that crashed) name
+nothing. The sidebar shows the name of the record that counts.
 
 **Group `grp`**: `i`, `nm` name, `mem` member account hashes, `del`, `mt`. **One group per account.** Members share lots:
 a buy on one account funds a sale on another; the transaction goes in the **seller's** journal with `g` set, `ac` = the
@@ -477,7 +553,8 @@ null-ness ([§5](#5-transactions-x)); per kind: flips have inputs and outputs wi
 `legacy`), awaiting_rebuy has no inputs and unknown cost/profit, writeoff has proceeds 0 and a mode,
 produced has no inputs and its mode's cost, writeoff outputs are movements only, transfer profit 0, alch/trade/transfer outputs are movements, only recipes
 `mk` and have a `tree`, tree guards ([§6.3](#63-recipe-trees)); decisions carry their op's arguments, writeoffs a mode;
-policies their type's argument; suggestion keys match their parts.
+policies their type's argument; suggestion keys match their parts. A result of the engine that fails here is left out and logged, the
+rest of its batch is written (`Journal.write`): one bad result must not keep a profile from opening.
 
 **Cross-record checks** (need the sources; engine W2 and site W7): refs exist, are usable (trade not excluded/deleted,
 movement not deleted) and belong to the account or its group; inputs are inflows, outputs outflows; one item per
@@ -634,16 +711,20 @@ All additive (schema version stays 1), except the schema 2 entry below.
   - Partial closing of an open short: the `awaiting_rebuy` record is voided and replaced by a closed `reverse` for the
     covered units plus a new `awaiting_rebuy` for the rest.
   - `totals.json.gz` rows come from stored totals only (`DerivedState.MonthItemTotals`, month = UTC month of `a`, recipes
-    under their root item, missing buys on rows with `kind = null` in the sale's month).
+    under their root item, missing buys on rows with `kind = null` in the sale's month). `parts` (`sp`): how many of a row's
+    results are further parts of a sale the month already counts; `across` (`sm`): the ids of the row's sales that other
+    months count too. Only results with a known profit count. `ENGINE_VERSION` 4 (5: results depend on the last version of every
+    record, §7): older files are made again at the first start.
 - **Recipe root leftovers**: the §6.3 node rule applies to the root too: a root whose batch makes more units (`mk`) than
-  the decision's sold range gets a leftover craft lot (`lo`) for the extra units, at the batch's remaining cost. Built by
-  `RecipeCatalog.decision` (W8 seam) when the sold units are not a whole number of batches.
+  the decision's sold range gets a leftover craft lot (`lo`) for the extra units, at the last batch's remaining cost. Built by
+  `RecipeCatalog.decision` (W8 seam) when the sold units are not a whole number of batches; the engine books it over the parts
+  of the order (§6.3, "A sale recorded in parts").
 - **Item tags (`StoredRecord.items`, W1)**: facts: their item; `x`: items of all legs (and tree); `xv`: its
   transaction's items; `d`: target, refs, trade, tree and rule items (plus the items the UI passes); `pol`: its item;
   account-wide choices: none. The engine relies on `loadItem` returning every line tagged with the item.
 - **Derived state (W1)**: `DerivedState.engineState` is an opaque JSON string owned by the engine (book watermarks,
-  pending late data, merch_next progress, open shorts with their sale's facts, running trades, item ties); store it
-  verbatim in `lots.json.gz`. `OpenLot.orderTime` was added (the source's order time).
+  pending late data, merch_next progress, open shorts with their sale's facts, running trades, item ties, items that
+  wait for a sync writer); store it verbatim in `lots.json.gz`. `OpenLot.orderTime` was added (the source's order time).
 - **Storage metadata on journal lines (W1)**: keys starting with `@` belong to the store and are stripped before
   decoding (the fixtures' `@arr` convention). `@a` = arrival (epoch ms), omitted when it equals the record's own time
   (`t`: `u`; `f`: `a1`; `m`: `a`; `x`: `cr`, else `a`; `xv`: `a`; `d`: `ma`; `pol`: `since`; `acct`/`grp`: `mt`; `sug`:

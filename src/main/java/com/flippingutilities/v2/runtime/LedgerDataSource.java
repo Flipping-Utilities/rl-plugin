@@ -99,7 +99,7 @@ public final class LedgerDataSource implements DataSource
 
 	private static List<DataSnapshot.OldName> oldNames(V2Runtime r)
 	{
-		return r.claimable().stream().map(c -> DataSnapshot.OldName.builder().file(c.getFile()).name(c.getDisplayName()).read(c.getOrders() != null)
+		return r.claimable().stream().map(c -> DataSnapshot.OldName.builder().file(c.getFile()).name(c.getDisplayName()).read(c.getOrders() != null).elsewhere(c.isElsewhere())
 				.offers(or0(c.getOrders())).firstYear(or0(c.getFirstYear())).lastYear(or0(c.getLastYear()))
 				.profit(c.getAllTimeProfit() == null ? 0 : c.getAllTimeProfit()).build())
 			.sorted(Comparator.comparing(DataSnapshot.OldName::getName, String.CASE_INSENSITIVE_ORDER))

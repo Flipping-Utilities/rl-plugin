@@ -217,6 +217,16 @@ final class Rebuilds
 			}
 		}
 		state.hot.dropBooks(keys);
+		state.latestChoices.values().removeIf(h -> {
+			if (!accts.contains(h.account))
+			{
+				return false;
+			}
+			String id = Edits.idOf(h.line.getRecord());
+			state.hot.forgetChoice(id);
+			state.notApplied.remove(id);
+			return true;
+		});
 		state.choices.removeIf(h -> accts.contains(h.account));
 		state.tying.removeIf(h -> accts.contains(h.account));
 		state.itemless.removeIf(h -> accts.contains(h.account));
@@ -284,13 +294,13 @@ final class Rebuilds
 			if (r instanceof DecisionRecord || r instanceof PolicyRecord || r instanceof AccountRecord)
 			{
 				graph.addChoice(new EngineState.Held(a, s));
-				state.hot.restoreChoice(r);
+				state.hot.restoreChoice(r, s.getArrivedAt());
 			}
 			else if (r instanceof TradeRecord || (r instanceof MovementRecord && ((MovementRecord) r).getOrigin() != Origin.ENGINE))
 			{
 				if (!(r instanceof TradeRecord) || s.getArrivedAt() >= state.hotStart)
 				{
-					state.hot.restoreChoice(r);
+					state.hot.restoreChoice(r, s.getArrivedAt());
 				}
 				for (int i : s.getItems())
 				{
@@ -323,6 +333,10 @@ final class Rebuilds
 	void finishScan(ScanState st)
 	{
 		String a = st.a;
+		if (!state.store.isHere(a))
+		{
+			return; // another account's choice names it (EngineLoader.openAccount)
+		}
 		state.lastPosition.put(a, st.maxPos);
 		state.dirty.add(a);
 		if (!state.accounts.contains(a))

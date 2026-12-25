@@ -168,9 +168,9 @@ public class RecipeCatalogService
 				{
 					refreshNow(force, result);
 				}
-				catch (RuntimeException e)
+				catch (Throwable e)
 				{
-					log.debug("recipe catalog refresh failed", e);
+					log.warn("recipe catalog refresh failed", e);
 					result.complete(false);
 				}
 			});
@@ -205,6 +205,19 @@ public class RecipeCatalogService
 			inFlight = true;
 			lastAttemptAt = now;
 		}
+		try
+		{
+			download(meta, result);
+		}
+		catch (Throwable e)
+		{
+			inFlight = false; // nothing left: else no download would ever be tried again
+			throw e;
+		}
+	}
+
+	private void download(Meta meta, CompletableFuture<Boolean> result)
+	{
 		// OkHttp asks for gzip on its own: GitHub then answers with a weak ETag, which it honours in If-None-Match as long as
 		// the request asks for gzip again (it always does)
 		Request.Builder req = new Request.Builder().url(url).header("Accept", "application/json")
@@ -234,7 +247,7 @@ public class RecipeCatalogService
 				{
 					changed = handle(res, meta);
 				}
-				catch (Exception e)
+				catch (Throwable e)
 				{
 					log.debug("recipe catalog download failed", e);
 				}

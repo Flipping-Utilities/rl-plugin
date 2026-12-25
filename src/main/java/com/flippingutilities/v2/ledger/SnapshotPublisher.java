@@ -1,9 +1,11 @@
 package com.flippingutilities.v2.ledger;
 
+import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.Leg;
 import com.flippingutilities.v2.model.Pool;
 import com.flippingutilities.v2.model.Tax;
 import com.flippingutilities.v2.model.TradeRecord;
+import com.flippingutilities.v2.model.TradeState;
 import com.flippingutilities.v2.model.TransactionRecord;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -93,6 +95,10 @@ final class SnapshotPublisher
 		for (Map.Entry<String, Map<Integer, OpenAgg>> ae : openByPosition().entrySet())
 		{
 			String account = ae.getKey();
+			if (!state.accounts.contains(account) && !state.store.isHere(account) && !state.store.isAway(account))
+			{
+				continue; // units moved to an account that was deleted, or isn't here yet: nothing of it is shown
+			}
 			for (Map.Entry<Integer, OpenAgg> ie : ae.getValue().entrySet())
 			{
 				int itemId = ie.getKey();
@@ -197,8 +203,8 @@ final class SnapshotPublisher
 		}
 		Map<String, long[]> unresolved = new TreeMap<>();
 		Map<String, Map<Integer, long[]>> activity = new TreeMap<>();
-		Map<String, Long> oldVersions = new TreeMap<>();
 		int hotMonth = IndexMath.epochMonth(state.hotStart);
+		Map<String, Long> oldVersions = new TreeMap<>(state.index.acrossVersions(hotMonth));
 		for (Map.Entry<Long, long[]> e : state.index.rows.entrySet())
 		{
 			long[] v = e.getValue();
@@ -233,7 +239,8 @@ final class SnapshotPublisher
 			Collections.unmodifiableMap(holdingsView), Collections.unmodifiableList(session), CopyOnReadMap.of(sessionTotals),
 			CopyOnReadMap.of(unresolved), Collections.unmodifiableList(state.hot.suggestions()),
 			Collections.unmodifiableList(recent), Collections.unmodifiableMap(activityView), state.answers(),
-			lastPrices(priceItems, lastByItem, lastFlipByItem), state.hotStart, Collections.unmodifiableMap(oldVersions));
+			lastPrices(priceItems, lastByItem, lastFlipByItem), state.hotStart, Collections.unmodifiableMap(oldVersions),
+			selling(), notApplied());
 		state.snapshot = s;
 		for (Consumer<LedgerSnapshot> l : state.listeners)
 		{
@@ -241,12 +248,27 @@ final class SnapshotPublisher
 			{
 				l.accept(s);
 			}
-			catch (RuntimeException e)
+			catch (Throwable e)
 			{
+				// the command is journaled: a listener's failure must not make it look refused, or it is written twice
 				log.warn("ledger snapshot listener failed", e);
 			}
 		}
 		return s;
+	}
+
+	/** One that hasn't sold since before the hot window isn't waited for: its account may never be seen again, nor its end. */
+	private Set<String> selling()
+	{
+		Set<String> out = new HashSet<>();
+		for (TradeRecord t : state.hot.trades().values())
+		{
+			if (!t.isBuy() && t.getState() == TradeState.ACTIVE && !t.isDeleted() && t.getUpdatedAt() >= state.hotStart)
+			{
+				out.add(t.getId());
+			}
+		}
+		return Collections.unmodifiableSet(out);
 	}
 
 	/**
@@ -254,6 +276,25 @@ final class SnapshotPublisher
 	 * {@link #openCache}: the items a command touched, everything after any other change.
 	 */
 	private Map<String, Map<Integer, LastPrices>> tradeCache;
+
+	private Map<DecisionRecord, Integer> notApplied()
+	{
+		if (state.notApplied.isEmpty())
+		{
+			return Collections.emptyMap();
+		}
+		Map<DecisionRecord, Integer> out = new java.util.LinkedHashMap<>();
+		state.notApplied.forEach((id, n) ->
+		{
+			EngineState.Held h = state.latestChoices.get(id);
+			if (h != null && h.line.getRecord() instanceof DecisionRecord && ((DecisionRecord) h.line.getRecord()).isActive())
+			{
+				DecisionRecord d = (DecisionRecord) h.line.getRecord();
+				out.put(d.getAccount() == null ? d.toBuilder().account(h.account).build() : d, n.item);
+			}
+		});
+		return Collections.unmodifiableMap(out);
+	}
 
 	/** The trade-level part of {@link LedgerSnapshot#getLastPrices}, plus each position's latest sale. */
 	private Map<String, Map<Integer, LastPrices>> lastPrices(Set<Integer> items,

@@ -126,7 +126,14 @@ final class ScanCoordinator
 	void start()
 	{
 		engine.addListener(listener);
-		submit(this::fullPass);
+		submit(this::firstPass);
+	}
+
+	/** A first pass that fails is tried again with a later snapshot: nothing is found until one went through. */
+	private void firstPass()
+	{
+		firstPassAt = opt.getClock().getAsLong();
+		fullPass();
 	}
 
 	void stop()
@@ -142,7 +149,7 @@ final class ScanCoordinator
 			{
 				r.run();
 			}
-			catch (RuntimeException e)
+			catch (Throwable e)
 			{
 				log.warn("unresolved detectors failed", e);
 			}
@@ -531,10 +538,18 @@ final class ScanCoordinator
 				else if (snap != null)
 				{
 					publish(snap); // answers changed before the first pass finished
+					if (opt.getClock().getAsLong() - firstPassAt >= FIRST_PASS_AGAIN_MS)
+					{
+						firstPass();
+					}
 				}
 			});
 		}
 	}
+
+	/** When the first full pass last began. Detector thread. */
+	private long firstPassAt;
+	private static final long FIRST_PASS_AGAIN_MS = 60_000;
 
 	/**
 	 * How long incremental passes run phase 2 on the changed account+items only. Long-held rows also change with time
@@ -798,7 +813,7 @@ final class ScanCoordinator
 				phase2.put(AccountItem.of(s.getAccount(), s.getItemId()), s);
 			}
 		}
-		catch (RuntimeException e)
+		catch (Throwable e)
 		{
 			scanErrors.incrementAndGet();
 			log.warn("unresolved: the long-held pass failed; skipped", e);
@@ -832,7 +847,7 @@ final class ScanCoordinator
 		{
 			return verifier.verify(d.scanItem(account, item), snap);
 		}
-		catch (RuntimeException e)
+		catch (Throwable e)
 		{
 			scanErrors.incrementAndGet();
 			log.warn("unresolved: scanning item {} failed; skipped", item, e);

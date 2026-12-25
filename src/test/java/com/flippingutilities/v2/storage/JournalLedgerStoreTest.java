@@ -41,7 +41,7 @@ public class JournalLedgerStoreTest
 				.orderTime(T0).sourceQty(1).sourceTotal(null).tieCreatedAt(0).build())
 			.total(DerivedState.MonthItemTotals.builder().month("2026-01").account(ACC).itemId(4151).kind("flip")
 				.pool("flip").count(3).qty(30).proceeds(3000).tax(60).cost(2500).profit(440).unknownCount(1)
-				.missingQty(2).missingProceeds(200).build())
+				.missingQty(2).missingProceeds(200).parts(1).across("s1").across("s2").build())
 			.build();
 	}
 
@@ -51,7 +51,7 @@ public class JournalLedgerStoreTest
 	{
 		assertEquals(fields(DerivedState.class).toString(), 6, fields(DerivedState.class).size());
 		assertEquals(fields(DerivedState.OpenLot.class).toString(), 12, fields(DerivedState.OpenLot.class).size());
-		assertEquals(fields(DerivedState.MonthItemTotals.class).toString(), 14,
+		assertEquals(fields(DerivedState.MonthItemTotals.class).toString(), 16,
 			fields(DerivedState.MonthItemTotals.class).size());
 	}
 
@@ -125,6 +125,15 @@ public class JournalLedgerStoreTest
 			s.markDead(ACC, Collections.singleton(late));
 			assertEquals("a line of it is gone", Optional.empty(), s.loadDerived(ACC));
 			s.saveDerived(ACC, full(pos));
+		}
+		clock.addAndGet(2 * month);
+		try (ProfileStore p = new ProfileStore(root, options(clock)))
+		{
+			JournalLedgerStore s = new JournalLedgerStore(p);
+			assertTrue("nothing was added since", s.loadDerived(ACC).isPresent());
+			s.append(ACC, Collections.singletonList(StoredRecord.of(T0, null, trade("c", 4151, true, 1, 10, T0))));
+			assertEquals("past the position, in a month the engine reads choices of only", Optional.empty(), s.loadDerived(ACC));
+			clock.addAndGet(-2 * month);
 		}
 		try (ProfileStore p = new ProfileStore(root, options(clock)))
 		{

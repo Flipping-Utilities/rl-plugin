@@ -30,6 +30,8 @@ public class CloudScreen extends Screen
 	static final String THIRD_PARTY = ", a 3rd party not controlled or verified by the RuneLite developers.";
 	private static final String WHAT = "GE trades, offers and IP address";
 	static final String SENT = "Signing in submits your " + WHAT + " to osrs.cloud" + THIRD_PARTY;
+	/** An order that an old version and this one both record can count twice. */
+	static final String EVERY_PC = "Several computers? Restart RuneLite on each one first, so they all have this version.";
 
 	private final StatusCard signedOut = new StatusCard(null);
 	private final StatusCard signingIn = new StatusCard(null);
@@ -41,6 +43,8 @@ public class CloudScreen extends Screen
 	private final StatusCard signedIn;
 	private final Txt user = Txt.small("", Theme.LIGHT);
 	private final Notice others = new Notice();
+	private final Notice removed = new Notice();
+	private final Notice vanished = new Notice();
 	private final SectionHeader sentHead = new SectionHeader("Sent to osrs.cloud");
 	private final CheckRow trades;
 	private final CheckRow offers;
@@ -56,7 +60,7 @@ public class CloudScreen extends Screen
 		add(header, BorderLayout.NORTH);
 
 		signIn = FlatButton.primary("Sign in with Discord", () -> act(() -> source().signIn()));
-		signedOut.with(sent(SENT, WHAT), signIn);
+		signedOut.with(sent(SENT, WHAT), WrapText.small(EVERY_PC, Theme.LIGHT), signIn);
 		body.add(signedOut);
 
 		openPage = FlatButton.primary("Open the page again", () -> source().openSignInPage());
@@ -67,7 +71,7 @@ public class CloudScreen extends Screen
 
 		syncNow = FlatButton.outline("Sync now", this::sync);
 		signedIn = new StatusCard(syncNow);
-		signedIn.with(others, StatusCard.line(user, FlatButton.outline("Sign out", () -> act(() -> source().signOut()))));
+		signedIn.with(others, removed, vanished, StatusCard.line(user, FlatButton.outline("Sign out", () -> act(() -> source().signOut()))));
 		body.add(signedIn);
 
 		trades = option("Trades", "To the site and your other computers", Option.SYNC_TRADES);
@@ -155,6 +159,13 @@ public class CloudScreen extends Screen
 			int n = c.getOthersAccounts().size();
 			others.set(Glyph.ALERT, Theme.WARN, n == 0 ? null : String.join(", ", c.getOthersAccounts()) + (n == 1 ? " isn't" : " aren't")
 				+ " synced: another osrs.cloud user has " + (n == 1 ? "it." : "them."));
+			int r = c.getRemovedAccounts().size();
+			removed.set(Glyph.ALERT, Theme.WARN, r == 0 ? null : String.join(", ", c.getRemovedAccounts()) + (r == 1 ? " isn't" : " aren't")
+				+ " synced: you removed " + (r == 1 ? "it" : "them") + " on osrs.cloud. Allow " + (r == 1 ? "it" : "them") + " there again to sync "
+				+ (r == 1 ? "it." : "them."));
+			int v = c.getVanishedAccounts().size();
+			vanished.set(Glyph.ALERT, Theme.WARN, v == 0 ? null : String.join(", ", c.getVanishedAccounts()) + (v == 1 ? " isn't" : " aren't")
+				+ " on osrs.cloud any more, so " + (v == 1 ? "it isn't" : "they aren't") + " synced.");
 			CloudSnapshot.Sync sync = c.getSync();
 			syncNow.setText(sync == CloudSnapshot.Sync.OFF ? "Turn on"
 				: sync == CloudSnapshot.Sync.OFFLINE || sync == CloudSnapshot.Sync.SITE_ERROR ? "Try now" : "Sync now");

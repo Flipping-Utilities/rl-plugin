@@ -18,6 +18,8 @@ public class UnresolvedSnapshot
 	/** Open rows (2.0 era), most gp first within each kind. */
 	@Builder.Default
 	List<UnresolvedRow> rows = Collections.emptyList();
+	/** Answered sales that sold more: asked about again when their order ends. In {@link #notCounted}, not in {@link #rows}. */
+	int waiting;
 	/** Rows seen for the first time since the view was last opened. */
 	int newCount;
 	/** Pre-2.0 backlog, handled in bulk. */
@@ -51,6 +53,6 @@ public class UnresolvedSnapshot
 
 	public boolean allCaughtUp()
 	{
-		return rows.isEmpty();
+		return rows.isEmpty() && waiting == 0;
 	}
 }

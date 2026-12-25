@@ -127,6 +127,8 @@ public final class UnresolvedSidebar implements UnresolvedSource
 			rows.add(row(scope, s));
 			notCounted += notCounted(s);
 		}
+		List<Suggestion> waiting = service.waiting(scope);
+		notCounted += waiting.stream().mapToLong(UnresolvedSidebar::notCounted).sum();
 		// the button shows what the click writes: the batch check's numbers, once it is done (review m1)
 		List<Suggestion> sureGuesses = service.sure(scope, true);
 		UnresolvedService.SureBatch batch = service.sureBatch(sureGuesses);
@@ -138,6 +140,7 @@ public final class UnresolvedSidebar implements UnresolvedSource
 		UnresolvedService.BulkProgress bp = service.getBulkProgress();
 		return UnresolvedSnapshot.builder()
 			.notCounted(notCounted)
+			.waiting(waiting.size())
 			.rows(rows)
 			.newCount(service.newCount(scope))
 			.olderCount(service.suggestions(scope, false).size())
@@ -474,7 +477,9 @@ public final class UnresolvedSidebar implements UnresolvedSource
 	int unresolvedAfter(AccountScope scope, Suggestion s, Preview p)
 	{
 		After a = after(scope, s, p);
-		return service.suggestions(scope, s.isLive()).size() - (a.missing > 0 ? 0 : 1) - a.others + a.opened;
+		// the rest of an order that is still selling is asked about when it ends
+		boolean stays = a.missing > 0 && !service.isSelling(s);
+		return service.suggestions(scope, s.isLive()).size() - (stays ? 0 : 1) - a.others + a.opened;
 	}
 
 	private After after(AccountScope scope, Suggestion s, Preview p)
@@ -906,11 +911,11 @@ public final class UnresolvedSidebar implements UnresolvedSource
 			for (UnresolvedService.Resolved r : l)
 			{
 				rows.add(new ResolvedRow(r.getKey(), r.getItemId(), r.getItemName(), r.getWhat(), r.getAt(),
-					scope.isAll() ? opt.getAccountNames().apply(r.getAccount()) : null, Collections.emptyList()));
+					scope.isAll() ? opt.getAccountNames().apply(r.getAccount()) : null, Collections.emptyList(), r.isInEffect()));
 			}
 			ResolvedRow first = rows.get(0);
 			out.add(rows.size() == 1 ? first : new ResolvedRow(BULK + first.getAtMs(), first.getItemId(),
-				UiFormat.exact(rows.size()) + " answers at once", null, first.getAtMs(), null, rows));
+				UiFormat.exact(rows.size()) + " answers at once", null, first.getAtMs(), null, rows, true));
 		}
 		return out;
 	}
@@ -992,10 +997,13 @@ public final class UnresolvedSidebar implements UnresolvedSource
 				return null;
 			}
 			List<Suggestion> live = service.suggestions(scope, true);
-			long notCounted = live.stream().mapToLong(UnresolvedSidebar::notCounted).sum();
+			List<Suggestion> waiting = service.waiting(scope);
+			long notCounted = live.stream().mapToLong(UnresolvedSidebar::notCounted).sum()
+				+ waiting.stream().mapToLong(UnresolvedSidebar::notCounted).sum();
 			int newCount = service.newCount(scope);
-			boolean show = !live.isEmpty() || !service.recentAnswers(scope).isEmpty() || !service.suggestions(scope, false).isEmpty();
+			boolean show = !live.isEmpty() || !waiting.isEmpty() || !service.recentAnswers(scope).isEmpty() || !service.suggestions(scope, false).isEmpty();
 			return p.toBuilder().showUnresolved(show || p.isShowUnresolved()).unresolvedCount(live.size()).unresolvedNotCounted(notCounted)
+				.unresolvedWaiting(waiting.size())
 				.unresolvedNew(newCount > 0).build();
 		}
 

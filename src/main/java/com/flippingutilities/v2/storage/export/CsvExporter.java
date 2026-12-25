@@ -1,12 +1,14 @@
 package com.flippingutilities.v2.storage.export;
 
+import com.flippingutilities.v2.ledger.LedgerStore;
+import com.flippingutilities.v2.ledger.StoredRecord;
 import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.Leg;
 import com.flippingutilities.v2.model.LedgerRecord;
+import com.flippingutilities.v2.model.Refs;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TransactionRecord;
 import com.flippingutilities.v2.model.VoidRecord;
-import com.flippingutilities.v2.storage.AccountStore;
 import com.flippingutilities.v2.storage.Months;
 import com.flippingutilities.v2.storage.v1.V1Mapping;
 import java.io.BufferedWriter;
@@ -38,6 +40,9 @@ import java.util.TreeSet;
  * <li>fills: when the latest time they cover ({@code atMax}) is in it;</li>
  * <li>transactions: when closed in it.</li>
  * </ul>
+ * A file has what is the account's own, each once: its trades and fills, and the flips of its sales, wherever they are written.
+ * What follows from another account's trade or choice ("Bought on ...", a group) is in that account's journal, and so is what
+ * voids it. With every account in one file, the rows are all the flips there are.
  */
 public final class CsvExporter
 {
@@ -55,7 +60,7 @@ public final class CsvExporter
 		"spent", "avg_price", "at_min", "at_max", "quality", "estimate");
 	static final List<String> TRANSACTION_COLUMNS = Arrays.asList("account", "transaction_id", "type", "method",
 		"item_ids", "qty_in", "qty_out", "cost", "proceeds", "tax", "other_cost", "profit", "opened_at", "closed_at",
-		"group", "note", "voided");
+		"group", "note", "voided", "sale_trade_id");
 
 	/** Names next to the ids, and several accounts one after the other in one file. */
 	@lombok.Value
@@ -79,29 +84,30 @@ public final class CsvExporter
 	}
 
 	/**
+	 * @param journals the accounts whose journals can hold the account's transactions or voids of them, itself included
+	 *                 ({@code LedgerEngine.journalsOf})
 	 * @param fromMs start of the period, inclusive (null: from the beginning)
 	 * @param toMs end of the period, exclusive (null: up to now)
 	 * @param includeRemoved also export deleted trades (and their fills) and voided transactions
 	 * @return rows written (without the header)
 	 */
-	public static int export(AccountStore store, Kind kind, Long fromMs, Long toMs, boolean includeRemoved,
-		OutputStream out) throws IOException
+	public static int export(LedgerStore store, String account, Set<String> journals, Kind kind, Long fromMs, Long toMs,
+		boolean includeRemoved, OutputStream out) throws IOException
 	{
-		return export(store, kind, fromMs, toMs, includeRemoved, null, out);
+		return export(store, account, journals, kind, fromMs, toMs, includeRemoved, null, out);
 	}
 
 	/** @param extra adds the {@link #NAME_COLUMNS} at the end; null: without */
-	public static int export(AccountStore store, Kind kind, Long fromMs, Long toMs, boolean includeRemoved, Extra extra,
-		OutputStream out) throws IOException
+	public static int export(LedgerStore store, String account, Set<String> journals, Kind kind, Long fromMs, Long toMs,
+		boolean includeRemoved, Extra extra, OutputStream out) throws IOException
 	{
 		long from = fromMs == null ? Long.MIN_VALUE : fromMs;
 		long to = toMs == null ? Long.MAX_VALUE : toMs;
 		Map<String, TradeRecord> trades = new LinkedHashMap<>();
 		Map<String, FillRecord> fills = new LinkedHashMap<>();
-		Map<String, TransactionRecord> txs = new LinkedHashMap<>();
-		Map<String, int[]> txItems = new HashMap<>();
+		Map<String, StoredRecord> txs = new LinkedHashMap<>();
 		Set<String> voided = new HashSet<>();
-		AccountStore.Sink sink = e ->
+		LedgerStore.RecordSink sink = e ->
 		{
 			LedgerRecord r = e.getRecord();
 			if (r instanceof TradeRecord)
@@ -114,33 +120,46 @@ public final class CsvExporter
 				FillRecord f = (FillRecord) r;
 				fills.put(f.getTradeId() + ":" + f.getSeq(), f);
 			}
-			else if (kind == Kind.TRANSACTIONS && r instanceof TransactionRecord)
-			{
-				TransactionRecord x = (TransactionRecord) r;
-				txs.put(x.getId(), x);
-				txItems.put(x.getId(), e.getItems());
-			}
-			else if (kind == Kind.TRANSACTIONS && r instanceof VoidRecord)
-			{
-				voided.add(((VoidRecord) r).getTransactionId());
-			}
 		};
 		// records arrive at (or after) their own time, so later arrival months can only add to the period
 		if (kind == Kind.TRADES || kind == Kind.FILLS)
 		{
 			// a trade's latest line may arrive months after the period (a late edit): the full history is needed
-			store.loadAll(sink);
+			store.loadAll(account, sink);
 		}
 		else
 		{
-			List<YearMonth> months = store.months();
-			if (!months.isEmpty())
+			for (String journal : journals)
 			{
-				YearMonth first = from == Long.MIN_VALUE ? months.get(0) : Months.of(from);
-				store.loadMonths(first, months.get(months.size() - 1), sink);
+				LedgerStore.RecordSink flips = e ->
+				{
+					LedgerRecord r = e.getRecord();
+					if (r instanceof VoidRecord)
+					{
+						voided.add(((VoidRecord) r).getTransactionId());
+					}
+					else if (r instanceof TransactionRecord)
+					{
+						// (converted 1.x lines don't name the account: the journal's)
+						String of = ((TransactionRecord) r).getAccount();
+						if (account.equals(of == null ? journal : of))
+						{
+							txs.put(((TransactionRecord) r).getId(), e);
+						}
+					}
+				};
+				List<YearMonth> months = store.months(journal);
+				if (months == null)
+				{
+					store.loadAll(journal, flips);
+				}
+				else if (!months.isEmpty())
+				{
+					YearMonth first = from == Long.MIN_VALUE ? months.get(0) : Months.of(from);
+					store.loadMonths(journal, first, months.get(months.size() - 1), flips);
+				}
 			}
 		}
-		String account = store.accountHash();
 		Writer w = new BufferedWriter(new OutputStreamWriter(out, StandardCharsets.UTF_8), 1 << 16);
 		int rows = 0;
 		if (extra == null || extra.isHeader())
@@ -182,15 +201,21 @@ public final class CsvExporter
 				}
 				break;
 			default:
-				for (TransactionRecord x : txs.values())
+				List<StoredRecord> sorted = new ArrayList<>(txs.values());
+				if (journals.size() > 1)
 				{
+					sorted.sort(java.util.Comparator.comparingLong(StoredRecord::getArrivedAt)); // as in one journal
+				}
+				for (StoredRecord line : sorted)
+				{
+					TransactionRecord x = (TransactionRecord) line.getRecord();
 					boolean isVoid = voided.contains(x.getId());
 					if (x.getClosedAt() < from || x.getClosedAt() >= to || (isVoid && !includeRemoved))
 					{
 						continue;
 					}
 					TreeSet<Integer> items = new TreeSet<>();
-					int[] it = txItems.get(x.getId());
+					int[] it = line.getItems();
 					if (it != null)
 					{
 						for (int i : it)
@@ -207,12 +232,19 @@ public final class CsvExporter
 							: x.getMethod().wire(), ids.toString(), str(units(x.getInputs())), str(units(x.getOutputs())),
 						opt(x.getCost()), opt(x.getProceeds()), str(x.getTax()), str(x.getOtherCost()), opt(x.getProfit()),
 						x.getOpenedAt() == null ? "" : iso(x.getOpenedAt()), iso(x.getClosedAt()), nz(x.getGroup()),
-						nz(x.getNote()), flag(isVoid)), extra == null ? null : extra.cells(items)));
+						nz(x.getNote()), flag(isVoid), sale(x)), extra == null ? null : extra.cells(items)));
 					rows++;
 				}
 		}
 		w.flush();
 		return rows;
+	}
+
+	/** The sell order ({@code trade_id} of the trades): one recorded in parts, or sold from several buys, has a row for each. */
+	private static String sale(TransactionRecord x)
+	{
+		return x.getOutputs() == null ? "" : x.getOutputs().stream().filter(l -> Refs.isFill(l.getRef())).map(l -> Refs.id(l.getRef())).distinct()
+			.collect(java.util.stream.Collectors.joining(";"));
 	}
 
 	private static List<String> names(Extra extra, int itemId)

@@ -190,7 +190,7 @@ final class ItemPages
 		{
 			if (account.equals(x.getAccount()) && b.shows(account, x.getClosedAt()))
 			{
-				sales.computeIfAbsent(saleKey(x, zone.get()), k -> new ArrayList<>(1)).add(x);
+				sales.computeIfAbsent(saleKey(x, b.itemId, zone.get()), k -> new ArrayList<>(1)).add(x);
 			}
 		}
 		sales.values().forEach(parts -> b.results.add(result(parts, account, b.itemId, edit, movements)));
@@ -235,29 +235,33 @@ final class ItemPages
 
 	/**
 	 * What belongs on one row: an offer that filled in parts is one sale, not one per part. Parts of different days stay
-	 * apart, so that the days add up to the Profit tab's.
+	 * apart, so that the days add up to the Profit tab's; so do units whose profit isn't known (what they were made from ran out),
+	 * so that the row of the others keeps theirs.
 	 */
-	private static String saleKey(TransactionRecord x, ZoneId zone)
+	private static String saleKey(TransactionRecord x, int itemId, ZoneId zone)
 	{
 		if (x.getMethod() == Method.LEGACY || x.getOutputs().isEmpty() || !Refs.isFill(x.getOutputs().get(0).getRef()))
 		{
 			return x.getId();
 		}
-		return Refs.id(x.getOutputs().get(0).getRef()) + ":" + x.getType() + ":" + x.isOpen() + ":" + x.getPool() + ":" + day(x.getClosedAt(), zone);
+		// on the page of what it was made from there is no profit to know
+		boolean used = x.getType() == TxKind.RECIPE && x.getTree() != null && x.getTree().getItemId() != itemId;
+		return Refs.id(x.getOutputs().get(0).getRef()) + ":" + x.getType() + ":" + x.isOpen() + ":" + x.getPool() + ":" + day(x.getClosedAt(), zone)
+			+ ":" + (used || x.getProfit() != null);
 	}
 
 	/** The transactions of the row whose key is {@code id} (its first one's), or none when it is gone. */
-	static List<TransactionRecord> sale(Collection<TransactionRecord> all, String account, String id, ZoneId zone)
+	static List<TransactionRecord> sale(Collection<TransactionRecord> all, String account, int itemId, String id, ZoneId zone)
 	{
 		String key = null;
 		for (TransactionRecord x : all)
 		{
-			key = x.getId().equals(id) && account.equals(x.getAccount()) ? saleKey(x, zone) : key;
+			key = x.getId().equals(id) && account.equals(x.getAccount()) ? saleKey(x, itemId, zone) : key;
 		}
 		List<TransactionRecord> out = new ArrayList<>();
 		for (TransactionRecord x : all)
 		{
-			if (key != null && account.equals(x.getAccount()) && key.equals(saleKey(x, zone)))
+			if (key != null && account.equals(x.getAccount()) && key.equals(saleKey(x, itemId, zone)))
 			{
 				out.add(x);
 			}
@@ -351,7 +355,8 @@ final class ItemPages
 			Row x = rows.computeIfAbsent(pool + ":" + trade, k ->
 			{
 				Row n = new Row();
-				n.key = account + ":h:" + u.ref + ":" + u.from;
+				// (not the unit it starts at: an open row stays open while more of them sell)
+				n.key = account + ":h:" + trade + ":" + pool.wire();
 				n.kind = pool == Pool.MERCH ? HistoryKind.INVEST : pool == Pool.PERSONAL ? HistoryKind.KEPT : HistoryKind.HOLDING;
 				n.account = account;
 				n.cost = 0L;
@@ -382,8 +387,9 @@ final class ItemPages
 		Row lastFlip = null;
 		Map<HistoryKind, Integer> counts = new EnumMap<>(HistoryKind.class);
 		List<Row> results = new ArrayList<>();
-		for (Row x : b.results)
+		for (Row r : b.results)
 		{
+			Row x = r.kind == HistoryKind.MISSING_BUY && runtimes.get().buyMayCome(r.account, itemId, r.at) ? coming(r) : r;
 			boolean sale = x.profit != null && x.cost != null && x.proceeds != null && x.kind != HistoryKind.GONE && x.kind != HistoryKind.MOVED;
 			lastFlip = lastFlip == null && sale ? x : lastFlip;
 			if (!range.contains(x.at))
@@ -424,6 +430,14 @@ final class ItemPages
 			.lastFlip(lastFlip == null ? null : Sales.NONE.plus(lastFlip.qty, lastFlip.cost, lastFlip.proceeds, lastFlip.profit))
 			.lastFlipAt(lastFlip == null ? null : lastFlip.at).bought(bought).sold(sold).kindCounts(counts).filter(filter)
 			.lastTradedAt(lastTraded == 0 ? null : lastTraded).fills(b.fills).groups(groups(b, shown, q, day(Math.max(0, range.getFromMs()), zone.get()), nowMs));
+	}
+
+	/** A sale without a buy, as long as that one can still come. Asked for each page: the book is kept until the ledger moves. */
+	private static Row coming(Row x)
+	{
+		Row out = tradeRow("", HistoryKind.BUY_COMING, x.account, x.trade, x.qty);
+		out.key = x.key;
+		return out;
 	}
 
 	private static LocalDate day(long at, ZoneId zone)

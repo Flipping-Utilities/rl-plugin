@@ -4,7 +4,6 @@ import com.flippingutilities.v2.model.ApplyTo;
 import com.flippingutilities.v2.model.DecisionOp;
 import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.DecisionType;
-import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.PolicyRecord;
 import com.flippingutilities.v2.model.Rule;
 import java.util.Collections;
@@ -17,7 +16,7 @@ import java.util.Set;
 /**
  * Choices: decisions and policies. A decision is validated and stored ({@link #prepare}), then the books it concerns
  * are recalculated from the earliest key it changes ({@link #scope}); a refused one puts everything back
- * ({@link #restore}). A rematch decision drops the unpinned decisions it overrides, and its undo brings them back.
+ * ({@link LedgerUndo}). A rematch decision drops the unpinned decisions it overrides, and its undo brings them back.
  * A policy recalculates the books of its account and items.
  */
 final class Choices
@@ -27,27 +26,21 @@ final class Choices
 	private final Sources sources;
 	private final DecisionIndex decisionIndex;
 	private final Policies policies;
-	private final Transactions txs;
 	private final Rematcher rematcher;
 
-	Choices(LedgerState state, Sources sources, DecisionIndex decisionIndex, Policies policies, Transactions txs,
+	Choices(LedgerState state, Sources sources, DecisionIndex decisionIndex, Policies policies,
 		Rematcher rematcher)
 	{
 		this.state = state;
 		this.sources = sources;
 		this.decisionIndex = decisionIndex;
 		this.policies = policies;
-		this.txs = txs;
 		this.rematcher = rematcher;
 	}
 
 	void onPolicy(PolicyRecord p)
 	{
-		PolicyRecord old = state.policies.remove(p.getId());
-		if (!p.isDeleted())
-		{
-			state.policies.put(p.getId(), p);
-		}
+		PolicyRecord old = state.putPolicy(p, arrival(p.getId()));
 		state.cmdWhy = "decision";
 		state.cmdBy = p.getId();
 		OKey from = OKey.MIN;
@@ -99,35 +92,55 @@ final class Choices
 		{
 			return;
 		}
-		state.strictRecipe = d.isActive() && !c.revert && d.getOp() == DecisionOp.RECIPE ? d.getId() : null;
+		if (!strict(c))
+		{
+			rematcher.rematch(c.bs, c.from);
+			state.unfunded.remove(d.getId());
+			return;
+		}
+		// refused in the middle of its recalculation, it puts back all of it: the results of other sales that it released too
+		LedgerUndo before = new LedgerUndo(state);
+		state.undo = before;
 		try
 		{
 			rematcher.rematch(c.bs, c.from);
+			state.unfunded.remove(d.getId());
 		}
 		catch (LedgerException e)
 		{
-			state.strictRecipe = null;
-			restore(c.prev, d, c.bs, c.from);
+			state.undo = null;
+			before.restore();
+			putBack(c.prev, c.prevArrived, d);
+			state.unfunded.put(d.getId(), new LedgerState.Unfunded(rematcher.decisionBooks(d), sources.src(d.getRef())));
 			throw e;
 		}
 		finally
 		{
-			state.strictRecipe = null;
+			state.undo = null;
+			state.strictRecipes.clear();
 		}
+	}
+
+	/** A recipe chosen now is refused when nothing can fund it. The caller clears this after the recalculation. */
+	boolean strict(Change c)
+	{
+		return c.d.isActive() && !c.revert && c.d.getOp() == DecisionOp.RECIPE && state.strictRecipes.add(c.d.getId());
 	}
 
 	/** A stored decision whose recalculation is still to run: the books and the order key it starts at. */
 	static final class Change
 	{
 		final DecisionRecord prev;
+		final long prevArrived;
 		final DecisionRecord d;
 		final boolean revert;
 		final Set<Book> bs;
 		final OKey from;
 
-		Change(DecisionRecord prev, DecisionRecord d, boolean revert, Set<Book> bs, OKey from)
+		Change(DecisionRecord prev, long prevArrived, DecisionRecord d, boolean revert, Set<Book> bs, OKey from)
 		{
 			this.prev = prev;
+			this.prevArrived = prevArrived;
 			this.d = d;
 			this.revert = revert;
 			this.bs = bs;
@@ -147,6 +160,7 @@ final class Choices
 		{
 			return null;
 		}
+		long prevArrived = state.arrivalOf(d.getId());
 		if (d.getType() == DecisionType.DISMISS || d.getOp() == DecisionOp.NONE)
 		{
 			store(d);
@@ -171,7 +185,7 @@ final class Choices
 			// unpinned decisions in its scope are dropped and their suggestions re-evaluated
 			List<Integer> items = d.getItemId() == null ? null : Collections.singletonList(d.getItemId());
 			Set<String> mine = new HashSet<>();
-			for (DecisionRecord x : state.decisions.values())
+			for (DecisionRecord x : state.inOrder())
 			{
 				if (x != d && !x.isPinned() && x.isActive() && x.getRef() != null && x.getOp() != DecisionOp.REMATCH)
 				{
@@ -202,28 +216,7 @@ final class Choices
 				s.usable = policies.tradeUsable(d.getTradeId()) && !state.frozen(s);
 			}
 		}
-		return bs.isEmpty() || from[0] == null ? null : new Change(prev, d, revert, bs, from[0]);
-	}
-
-	/**
-	 * Undoes a decision refused in the middle of its recalculation: the previous version comes back and the same
-	 * books are recalculated again, so "refused, then nothing changed" holds (review B3). Released transactions
-	 * re-made identically keep their ids.
-	 */
-	private void restore(DecisionRecord prev, DecisionRecord d, Set<Book> bs, OKey from)
-	{
-		rematcher.clearReservations();
-		state.replaying = false;
-		state.lateLots.clear();
-		decisionIndex.decisionChanged(prev == null ? state.decisions.remove(d.getId()) : state.putDecision(prev), prev);
-		rematcher.rematch(bs, from);
-		List<LedgerRecord> diverged = txs.commit();
-		if (!diverged.isEmpty())
-		{
-			// the books were not a time-ordered replay before (stub or late-locked data): what the restore re-derived
-			// is kept, the caller's journal doesn't list it
-			state.stats.restoreDivergences += diverged.size();
-		}
+		return bs.isEmpty() || from[0] == null ? null : new Change(prev, prevArrived, d, revert, bs, from[0]);
 	}
 
 	private void recomputeDropped()
@@ -238,8 +231,25 @@ final class Choices
 
 	void store(DecisionRecord d)
 	{
-		state.decisionOrder.putIfAbsent(d.getId(), state.decisionOrder.size());
-		decisionIndex.decisionChanged(state.putDecision(d), d);
+		store(d, arrival(d.getId()));
+	}
+
+	void store(DecisionRecord d, long arrivedAt)
+	{
+		decisionIndex.decisionChanged(state.putDecision(d, arrivedAt), d);
+	}
+
+	/** The arrival the line of a choice being applied carries: when it is applied, unless a replay said otherwise. */
+	private long arrival(String id)
+	{
+		Long at = state.arrivalOf.remove(id);
+		return at != null ? at : state.now;
+	}
+
+	/** The version of a decision before this one (null: none) is in force again. */
+	void putBack(DecisionRecord prev, long prevArrived, DecisionRecord d)
+	{
+		decisionIndex.decisionChanged(prev == null ? state.removeDecision(d.getId()) : state.putDecision(prev, prevArrived), prev);
 	}
 
 	/** The books a decision touches and the order key its effect starts at. */

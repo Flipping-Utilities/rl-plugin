@@ -42,6 +42,8 @@ public class FakeSiteServer implements Interceptor
 	/** What the sign-in page answers instead of "not yet"; null: normally. */
 	public String deviceError;
 	public int codeSeconds = 600;
+	/** Thrown when a sign-in asks whether it was approved. */
+	public Error failPolls;
 	public boolean slotsFail;
 
 	public OkHttpClient client()
@@ -81,6 +83,10 @@ public class FakeSiteServer implements Interceptor
 					+ SITE + "/plugin-login\",\"verification_uri_complete\":\"" + SITE + "/plugin-login?code=ABCD-1234\","
 					+ "\"expires_in\":" + codeSeconds + ",\"interval\":1}");
 			case "POST /api/auth/device/token":
+				if (failPolls != null)
+				{
+					throw failPolls;
+				}
 				if (deviceError != null)
 				{
 					return respond(request, 400, "{\"error\":\"" + deviceError + "\"}");

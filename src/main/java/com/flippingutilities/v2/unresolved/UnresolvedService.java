@@ -82,6 +82,9 @@ public final class UnresolvedService implements AutoCloseable
 		LongSupplier lastSeen = null;
 		@Builder.Default
 		LongConsumer saveLastSeen = null;
+		/** Whether the buy of a live sale without one can still come: it isn't asked about until then. Any thread. */
+		@Builder.Default
+		BuyMayCome buyMayCome = (account, item, saleAt) -> false;
 		/** Run scans on the caller's thread (tests, measurements). */
 		@Builder.Default
 		boolean inline = false;
@@ -94,6 +97,12 @@ public final class UnresolvedService implements AutoCloseable
 		/** The detectors' version the pass cache is kept under ({@link Det#VERSION}; tests change it). */
 		@Builder.Default
 		int detectorVersion = Det.VERSION;
+	}
+
+	/** {@link Options#buyMayCome}. */
+	public interface BuyMayCome
+	{
+		boolean test(String account, int itemId, long saleAt);
 	}
 
 	/** What the views read: active suggestions (dismissed ones filtered out) and how the last pass went. */
@@ -218,7 +227,7 @@ public final class UnresolvedService implements AutoCloseable
 			t.setPriority(Thread.MIN_PRIORITY);
 			return t;
 		});
-		this.suggestions = new SuggestionStore(options);
+		this.suggestions = new SuggestionStore(options, engine::snapshot);
 		this.scan = new ScanCoordinator(engine, options, thread, suggestions);
 		this.answers = new AnswerService(engine, options, scan, suggestions);
 		this.verifier = new GuessVerifier(engine, options, thread, scan, suggestions, answers);
@@ -382,6 +391,18 @@ public final class UnresolvedService implements AutoCloseable
 	public List<Suggestion> suggestions(AccountScope scope, Boolean live)
 	{
 		return suggestions.suggestions(scope, live);
+	}
+
+	/** Answered sales that sold more and wait for their order to end: no question yet, and not in the profit either. */
+	public List<Suggestion> waiting(AccountScope scope)
+	{
+		return suggestions.waiting(scope);
+	}
+
+	/** Whether the order of the sale a question is about is still in a slot. */
+	public boolean isSelling(Suggestion s)
+	{
+		return suggestions.isSelling(s);
 	}
 
 	/** Live suggestions newer than the last time the Unresolved view was opened. */
@@ -618,6 +639,8 @@ public final class UnresolvedService implements AutoCloseable
 		boolean bulk;
 		/** What it wrote, and the standing rule made with it. */
 		List<DecisionRecord> decisions;
+		/** False: what it names isn't here now, or is used otherwise ({@link LedgerSnapshot#getNotApplied}). */
+		boolean inEffect;
 	}
 
 	/** The answers given in the last {@link ResolvedHistory#RECENT} (30 days), newest first. */

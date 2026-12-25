@@ -6,18 +6,18 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /** Builds small 1.x account files (trades and recipe flips) for migration tests. */
-final class V1Json
+public final class V1Json
 {
-	static final long DAY = 86_400_000L;
+	public static final long DAY = 86_400_000L;
 	/** 2020-09-13: before the GE tax, so v1's and 2.0's tax rules agree and profits compare exactly. */
-	static final long T0 = 1_600_000_000_000L;
+	public static final long T0 = 1_600_000_000_000L;
 
 	private final Map<Integer, JsonArray> offers = new LinkedHashMap<>();
 	private final JsonArray groups = new JsonArray();
 	private int slot;
 
 	/** A completed buy or sell of {@code qty} at {@code price} each, placed an hour before {@code at}. */
-	V1Json offer(String uuid, int item, boolean buy, int qty, long price, long at)
+	public V1Json offer(String uuid, int item, boolean buy, int qty, long price, long at)
 	{
 		return offer(uuid, item, buy, qty, price, at, slot++ % 8, 1);
 	}
@@ -48,7 +48,7 @@ final class V1Json
 	}
 
 	/** One recipe flip: {@code inputs} and {@code outputs} as item → (offer uuid → units consumed). */
-	V1Json recipeFlip(String key, long at, long coinCost, Map<Integer, Map<String, Integer>> inputs,
+	public V1Json recipeFlip(String key, long at, long coinCost, Map<Integer, Map<String, Integer>> inputs,
 		Map<Integer, Map<String, Integer>> outputs)
 	{
 		JsonObject f = new JsonObject();
@@ -93,7 +93,7 @@ final class V1Json
 		return s;
 	}
 
-	String json()
+	public String json()
 	{
 		JsonObject file = new JsonObject();
 		JsonArray trades = new JsonArray();
@@ -113,7 +113,7 @@ final class V1Json
 		return file.toString();
 	}
 
-	static Map<Integer, Map<String, Integer>> parts(Object... itemUuidUnits)
+	public static Map<Integer, Map<String, Integer>> parts(Object... itemUuidUnits)
 	{
 		Map<Integer, Map<String, Integer>> out = new LinkedHashMap<>();
 		for (int i = 0; i < itemUuidUnits.length; i += 3)

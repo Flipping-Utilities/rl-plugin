@@ -64,7 +64,8 @@ file is written by the client playing it); its undo fails with "Log in on that a
 A session lasts until it is reset, and an upgrade carries 1.x's over, so it can be years old. The snapshot has two months
 of sales; what the session sold before them is read once (`LedgerEngine.oldSales`) and read again when
 `LedgerSnapshot.oldVersions` says an old month changed. Sales without a buy have no transaction, so
-`LedgerEngine.salesMissingBuys` counts them for "2 not counted" ("some not counted" when they go back further than that).
+`LedgerEngine.salesMissingBuys` counts them for "2 not counted" ("some not counted" when they go back further than that),
+here and in the Profit tab without those whose buy can still come (`V2Runtime.salesMissingBuys`).
 
 ### Data the sources share (WP3)
 
@@ -86,7 +87,8 @@ of sales; what the session sold before them is read once (`LedgerEngine.oldSales
   imported from 1.x, pulled from another PC). A deleted trade stays a "deleted" row of the same list: open it to
   bring it back (`INCLUDE_TRADE`). For a recipe the first choice takes the recipe itself apart (its decision is reverted).
   Results kept as 1.x had them can't change: the row says so. Sales without a known buy are rows too ("no buy"), so
-  that a wrong one can go; deleting a flip's buy makes its sale one.
+  that a wrong one can go; deleting a flip's buy makes its sale one. While its buy can still be recorded the row says "buy
+  on its way" instead (`BUY_COMING`), and neither the tab's badge nor the group's "not counted" has it.
 - **What a sale is counted against** (`v2.runtime.SaleEdits`). An opened sale has "Change pairing…" (the buy after it instead of
   the one before: `SWAP_REVERSE` / `SWAP_REGULAR`) and, when a recipe makes the item, "Made from parts…" (a `RECIPE` decision with the
   recipe's id). A row can stand for several parts of one offer: they change together, in one undoable step. The preview is worked

@@ -10,10 +10,11 @@ import lombok.extern.slf4j.Slf4j;
  * This matters because runelite drops a client thread task the moment it throws (nothing after the
  * throwing line in that task ever runs), and a repeating task submitted to a scheduled executor
  * that throws stops repeating forever without any log. Catching at these entry points bounds the
- * failure to the step that failed.
+ * failure to the step that failed. Errors too: an AssertionError or a class that can't be loaded is
+ * one step's failure like any other, and an executor keeps it to itself just the same.
  * <p>
  * Catch at these edges rather than inside every method; deep catches hide bugs and let code keep
- * running on half-broken state. Errors (OOM and friends) are deliberately not caught.
+ * running on half-broken state.
  */
 @Slf4j
 public class Safely {
@@ -25,7 +26,7 @@ public class Safely {
     public static void run(String what, Runnable runnable) {
         try {
             runnable.run();
-        } catch (Exception e) {
+        } catch (Throwable e) {
             log.error("error while {}, continuing", what, e);
         }
     }

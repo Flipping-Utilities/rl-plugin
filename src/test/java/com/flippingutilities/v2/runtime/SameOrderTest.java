@@ -10,7 +10,9 @@ import com.flippingutilities.v2.runtime.GameSim.Order;
 import com.flippingutilities.v2.storage.StoreOptions;
 import com.flippingutilities.v2.storage.fills.OfferSeen;
 import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import net.runelite.api.GameState;
 import net.runelite.api.GrandExchangeOfferState;
@@ -555,6 +557,51 @@ public class SameOrderTest extends RecordingFixture
 		assertEquals("the first one ended unseen", TradeState.CANCELLED, trades(c, ITEM).get(0).getState());
 	}
 
+	/**
+	 * The order known here at 5 ended on another PC, which recorded only the one placed after it, just like it, to its end. A login
+	 * here finds that one, and that the first is gone. Then a 1.x client shows it: that is the second one's end again, not more of the
+	 * first (seed 97046).
+	 */
+	@Test
+	public void theEndOfASecondOrderFromAnotherPcIsShownIn1x() throws Exception
+	{
+		begin(59);
+		V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+		x.login(name);
+		x.changed(0, new Order(556, true, 3, 5), now.addAndGet(600), false); // (it records what a login shows only in a slot it knows)
+		x.logout();
+		c.rt.checkV1Soon();
+		settle();
+		login();
+		game.place(5, 555, true, 10, 50);
+		game.fill(5, 1);
+		game.place(0, ITEM, true, 10, 50);
+		game.fill(0, 5);
+		rest();
+		logout();
+		long at = now.addAndGet(600_000);
+		c.rt.engine().append(A, Arrays.asList(
+			TradeRecord.builder().id("other-pc-2").account(A).itemId(ITEM).buy(true).slot(0).offerPrice(50L).totalQty(10).filledQty(10)
+				.spent(500).state(TradeState.COMPLETE).createdAt(at - 1000).updatedAt(at).source("plugin").build(),
+			FillRecord.builder().tradeId("other-pc-2").seq(0).account(A).itemId(ITEM).buy(true).qty(10).spent(500).atMin(at)
+				.atMax(at).quality(Quality.LIVE).build())).join();
+		runsNow(0);
+		game.fill(0, 10);
+		login();
+		logout();
+		assertEquals("ended unseen", TradeState.CANCELLED, trades(c, ITEM).get(0).getState());
+		assertUnits("5 of the first, 10 of the second", 15, ITEM);
+		now.addAndGet(600_000);
+		x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+		x.login(name);
+		assertTrue(x.shows(game.slots, now.addAndGet(600)).contains(0));
+		x.logout();
+		c.rt.checkV1Soon();
+		settle();
+		assertUnits("known already", 15, ITEM);
+		assertEquals(2, trades(c, ITEM).size());
+	}
+
 	/** A 1.x client of this profile instead of another PC. */
 	@Test
 	public void completedIn1xAndPlacedAgainThere() throws Exception
@@ -584,6 +631,306 @@ public class SameOrderTest extends RecordingFixture
 		game.slots[0].spent = 630;
 		isFilledHere(3);
 		assertUnits("10 of each", 20, V1_ITEM);
+	}
+
+	/**
+	 * An order that went on in 1.x ended on mobile and was collected: a login here finds its slot empty, or with something else in it.
+	 * What 1.x places there after that is another order, also when it is just like the first and got further (seed 90034).
+	 */
+	@Test
+	public void placedAgainIn1xAfterTheSlotWasFoundWithoutTheFirst() throws Exception
+	{
+		for (boolean empty : new boolean[]{true, false})
+		{
+			begin(empty ? 60 : 61);
+			login();
+			game.place(5, 555, true, 10, 50); // the GE isn't empty: it is read
+			game.fill(5, 1);
+			game.place(0, V1_ITEM, false, 10, 90);
+			game.fill(0, 1);
+			rest();
+			logout();
+			V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+			x.login(name);
+			x.shows(game.slots, now.addAndGet(600));
+			game.fill(0, 7);
+			x.changed(0, game.slots[0], now.addAndGet(600), false);
+			x.logout();
+			c.rt.checkV1Soon();
+			settle();
+			assertUnits("goes on in 1.x", 8, V1_ITEM);
+			now.addAndGet(600_000);
+			game.fill(0, 2);
+			game.collect(0);
+			if (!empty)
+			{
+				game.place(0, 556, true, 3, 5);
+			}
+			login();
+			logout();
+			now.addAndGet(600_000);
+			x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+			x.login(name);
+			game.slots[0] = new Order(V1_ITEM, false, 10, 90);
+			x.changed(0, game.slots[0], now.addAndGet(600), false);
+			game.fill(0, 9);
+			x.changed(0, game.slots[0], now.addAndGet(600), false);
+			x.logout();
+			c.rt.checkV1Soon();
+			settle();
+			assertUnits("8 of the first, 9 of the second", 17, V1_ITEM);
+			login();
+			game.fill(0, 1);
+			rest();
+			logout();
+			assertUnits("the second to its end", 18, V1_ITEM);
+			assertEquals(2, trades(c, V1_ITEM).size());
+			tearDownClients();
+			clients.clear();
+			setUpClients();
+		}
+	}
+
+	/**
+	 * 1.x's sight counts from when it was seen, not from when its file was saved: of the order a login here found gone when it is from
+	 * before that login (or of the same millisecond), else of another one.
+	 */
+	@Test
+	public void a1xSightWithinSecondsOfTheLoginThatFoundTheSlotEmpty() throws Exception
+	{
+		int seed = 62;
+		for (long apart : new long[]{-5_000, -1_000, -1, 0, 1, 1_000, 5_000})
+		{
+			begin(seed++);
+			V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+			login();
+			game.place(5, 555, true, 10, 50);
+			game.fill(5, 1);
+			game.place(0, V1_ITEM, false, 10, 90);
+			game.fill(0, 1);
+			rest();
+			logout();
+			x.login(name);
+			x.shows(game.slots, now.addAndGet(600));
+			now.addAndGet(600_000);
+			Order o = new Order(V1_ITEM, false, 10, 90);
+			o.filled = 8;
+			o.spent = 8 * 90;
+			game.slots[0] = null;
+			long at = now.get();
+			x.changed(0, o, at + apart, false);
+			game.login(name, true);
+			assertEquals("the login's time", at, now.get());
+			rest();
+			logout();
+			assertEquals("found gone", TradeState.CANCELLED, trades(c, V1_ITEM).get(0).getState());
+			now.addAndGet(600_000);
+			x.logout(); // saved only now
+			c.rt.checkV1Soon();
+			settle();
+			assertUnits("apart " + apart, apart > 0 ? 1 + 8 : 8, V1_ITEM);
+			assertEquals("apart " + apart, apart > 0 ? 2 : 1, trades(c, V1_ITEM).size());
+			tearDownClients();
+			clients.clear();
+			setUpClients();
+		}
+	}
+
+	/** An order only a 1.x client recorded, with 4 of 10; two more fill while nobody watches. */
+	private void runsFrom1x(int seed, boolean another) throws Exception
+	{
+		begin(seed);
+		login();
+		logout();
+		now.addAndGet(600_000);
+		V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+		x.login(name);
+		game.place(0, V1_ITEM, false, 10, 90);
+		x.changed(0, game.slots[0], now.addAndGet(600), false);
+		game.fill(0, 4);
+		x.changed(0, game.slots[0], now.addAndGet(600), false);
+		x.logout();
+		c.rt.checkV1Soon();
+		settle();
+		assertUnits("imported", 4, V1_ITEM);
+		now.addAndGet(600_000);
+		game.fill(0, 2);
+		if (another)
+		{
+			game.place(5, 555, true, 10, 50);
+		}
+	}
+
+	/** The GE is read a few seconds after the login, and its offers come later than that: all of them, or this one. */
+	@Test
+	public void theOffersComeAfterTheGeIsRead() throws Exception
+	{
+		for (boolean another : new boolean[]{false, true})
+		{
+			runsFrom1x(another ? 70 : 71, another);
+			Order o = game.slots[0];
+			game.slots[0] = null;
+			login();
+			game.slots[0] = o;
+			game.send(0);
+			rest();
+			game.fill(0, 4);
+			rest();
+			logout();
+			assertUnits("to its end", 10, V1_ITEM);
+			assertEquals(1, trades(c, V1_ITEM).size());
+			tearDownClients();
+			clients.clear();
+			setUpClients();
+		}
+	}
+
+	/** An order with 4 of 10 recorded, by 2.0 or by a 1.x client; two more fill while nobody watches. */
+	private Order runs(int seed, boolean own) throws Exception
+	{
+		if (own)
+		{
+			begin(seed);
+			login();
+			game.place(0, V1_ITEM, false, 10, 90);
+			game.fill(0, 4);
+			rest();
+			logout();
+			now.addAndGet(600_000);
+			game.fill(0, 2);
+			game.place(5, 555, true, 10, 50);
+		}
+		else
+		{
+			runsFrom1x(seed, true);
+		}
+		Order o = game.slots[0];
+		game.slots[0] = null;
+		return o;
+	}
+
+	/**
+	 * An offer whose first event has units, some time after the login that found its slot empty: soon after, it only came late; two
+	 * hours after, the first one had ended on mobile, and this one was placed since and filled at once.
+	 */
+	@Test
+	public void anOfferLongAfterTheLoginIsAnotherOne() throws Exception
+	{
+		for (int i = 0; i < 4; i++)
+		{
+			boolean own = i % 2 == 0;
+			boolean late = i < 2;
+			runs(200 + i, own);
+			login();
+			now.addAndGet(late ? 60_000 : 7_200_000);
+			c.rt.tickNow().join();
+			Order o = new Order(V1_ITEM, false, 10, 90);
+			o.filled = 6;
+			o.spent = 540;
+			game.slots[0] = o;
+			game.send(0);
+			rest();
+			game.fill(0, 4);
+			rest();
+			logout();
+			String what = (own ? "2.0's" : "1.x's") + (late ? ", a minute later" : ", two hours later");
+			assertUnits(what, late ? 10 : 14, V1_ITEM);
+			assertEquals(what, late ? 1 : 2, trades(c, V1_ITEM).size());
+			tearDownClients();
+			clients.clear();
+			setUpClients();
+		}
+	}
+
+	/** Its offer didn't come at all, and the player logs out and in again. */
+	@Test
+	public void anOfferThatComesAtTheNextLogin() throws Exception
+	{
+		for (boolean own : new boolean[]{false, true})
+		{
+			Order o = runs(own ? 204 : 205, own);
+			login();
+			logout();
+			now.addAndGet(20_000);
+			game.slots[0] = o;
+			login();
+			game.fill(0, 4);
+			rest();
+			logout();
+			assertUnits("own " + own, 10, V1_ITEM);
+			assertEquals("own " + own, 1, trades(c, V1_ITEM).size());
+			tearDownClients();
+			clients.clear();
+			setUpClients();
+		}
+	}
+
+	/**
+	 * What filled while logged out did by the login. The last logout can seem later than that (the clock was set back): it says
+	 * nothing then, also when the next fill is recorded together with those.
+	 */
+	@Test
+	public void aLogoutLaterThanTheLoginDatesNoFill() throws Exception
+	{
+		begin(206);
+		login();
+		game.place(0, ITEM, true, 10, 50);
+		game.fill(0, 2);
+		rest();
+		logout();
+		now.addAndGet(-3_600_000);
+		game.fill(0, 5);
+		game.login(name, true);
+		c.rt.read(() -> null).join();
+		long in = now.get();
+		now.addAndGet(1000);
+		game.fill(0, 1);
+		logout();
+		List<FillRecord> fills = fills(ITEM);
+		assertEquals(2, fills.size());
+		assertEquals(6, fills.get(1).getQty());
+		assertTrue("one record, with the fill after the login", fills.get(1).getAtMax() > in);
+		assertTrue("by the login: " + fills.get(1), fills.get(1).getAtMin() <= in);
+	}
+
+	private List<FillRecord> fills(int item) throws Exception
+	{
+		List<FillRecord> out = new ArrayList<>();
+		c.rt.read(() ->
+		{
+			c.rt.profile().account(A).loadItem(item, e ->
+			{
+				if (e.getRecord() instanceof FillRecord)
+				{
+					out.add((FillRecord) e.getRecord());
+				}
+			});
+			return null;
+		}).join();
+		return out;
+	}
+
+	/** The same, and the player leaves before any offer came: the order goes on in 1.x. */
+	@Test
+	public void theClientLeavesBeforeAnyOfferCame() throws Exception
+	{
+		runsFrom1x(72, false);
+		Order o = game.slots[0];
+		game.slots[0] = null;
+		login();
+		logout();
+		game.slots[0] = o;
+		now.addAndGet(600_000);
+		V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+		x.login(name);
+		x.shows(game.slots, now.addAndGet(600));
+		game.fill(0, 1);
+		x.changed(0, o, now.addAndGet(600), false);
+		x.logout();
+		c.rt.checkV1Soon();
+		settle();
+		assertUnits("one order", 7, V1_ITEM);
+		assertEquals(1, trades(c, V1_ITEM).size());
 	}
 
 	/**

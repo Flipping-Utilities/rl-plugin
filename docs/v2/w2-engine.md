@@ -33,17 +33,18 @@ The parts of `Ledger` and `LedgerEngine` are package-private classes, one concer
 | `Reservations` | The units each decision holds in one recalculation, worked out only for the decisions it reaches. |
 | `Choices` | Decisions and policies: validation, scope and change. |
 | `Facts` | Fills, trades and movements. |
-| `LedgerBatch`, `LedgerUndo` | `applyAll` (batches, quiet mode) and its undo snapshot. |
+| `LedgerBatch`, `LedgerUndo` | `applyAll` (batches, quiet mode); what a recalculation changed, saved as it goes, to put a refused recipe or a batch back. |
 
 | `LedgerEngine` part | role |
 |---|---|
 | `EngineState` | Shared state: store, options, ledger thread, hot ledger, index, choices, hot window, settle state. |
 | `ItemTags` | Items a record concerns (static). |
-| `ComponentGraph` | Ties, clusters and components. |
+| `ComponentGraph` | Ties, clusters and components; which accounts are or were linked (`everLinked`). |
 | `SyncRoles` | Sync v2 writer and follower accounts. |
 | `SnapshotPublisher` | Snapshots, the open-lot cache and the hot window. |
 | `PeriodReports` | `totals`: whole months from the index, cut months from the hot window or one read of the journal. |
 | `Journal` | Journal writes and what was journaled. |
+| `LiveTransactions` | The transactions of several journals that weren't voided, in whatever order the lines come. |
 | `ComponentBuilder` | Component ledgers: gather, replay, repair, reseed, adopt. |
 | `RebuildAnswers` | Choices made during a rebuild (`answerOnRebuild`). |
 | `Rebuilds` | Whole-cluster rebuilds and the journal scan. |
@@ -59,6 +60,26 @@ The parts of `Ledger` and `LedgerEngine` are package-private classes, one concer
 - **Preview.** Same path, but the component ledger is thrown away, so a preview is exactly what an apply would journal (`LedgerEngineTest.previewIsWhatApplyJournals`).
 - **Account-wide choices** (policies or rules without an item) run on every component of the cluster, one at a time.
 - **Open.** Derived state (`lots.json.gz` open lots, the index, and the engine state) plus the hot window (2 arrival months) plus every choice. Lines journaled after the derived state was saved (after a crash, or lines from another device) refresh only their items. Another PC's lines go to the months they were recorded in, before the position the state was saved at: `lots.json.gz` keeps how far each month was (`ends`) and how many lines were dead, and a state that missed some is refused. Missing or stale derived state means a rebuild, one component at a time.
+
+### Which journal has a transaction
+
+What follows from a command is written into the journal of the account it was applied to, also when it is another account's: after
+"Bought on Main", the flip of Alt's sale and what it replaced are in Main's journal. So a transaction and its void can be in
+different journals (with sync, each goes into its own account's journal: [sync.md](sync.md), "Linked accounts"), and when the accounts are no longer linked (the answer taken back, the group split), those lines stay where they
+are. Whoever reads an account's transactions from journals has to:
+
+- read every journal of `LedgerEngine.journalsOf(account)`: the accounts it is or ever was linked with, also over a third one;
+- take only the account's own (`x.acct`; converted 1.x lines don't name it: the journal's), and every void (`LiveTransactions`).
+
+The item page, the detectors, period totals, the spreadsheet, the question about trades removed from the 1.x file and sync's check
+of the saved results all do (`AcrossAccountsTest`: after random answers, undos, transfers, rebuilds, restores and deletions, they
+agree on units and profit). An account whose folder goes or comes back (delete, bring back, restore, "Calculate again") takes some
+of the others' lines with it: those accounts are recalculated. Each saved state says which linked accounts were here (`with` in the
+engine state), and opening recalculates an account when that changed: after a delete and a bring back, when RuneLite died before that
+calculation, and in a second client. A restore and "Calculate again" don't open everything: `V2Runtime.calculateLinked` does it there.
+An account whose folder is moved aside for a moment, or that has none, isn't read, and nothing is written for it
+(`LedgerStore.isAway`, `isHere`): a choice of it is refused (an answer taken back after the delete), and units that were moved to it
+are in nobody's stock until it is here (`LinkedAccountGoneTest`).
 
 ### Guarantees tested
 
@@ -143,7 +164,7 @@ The apply of the same decision takes the same time, plus the journal write. W1's
 - `loadHot(fromMonth)` returns the months from `fromMonth` on, plus every `acct`, `pol` and `d` line of older months.
 - `DerivedState.engineState` is an opaque string: store it verbatim. `OpenLot.orderTime` was added.
 - Positions only need to be increasing per account.
-- Accounts without a journal of their own (a transfer target, a group member) still get `saveDerived` and `loadDerived` calls. `accounts()` may omit them; the engine finds them through transfers and groups.
+- Accounts without a journal of their own (a transfer target, a group member) still get `saveDerived` and `loadDerived` calls, unless `isHere` says that this PC doesn't have them (deleted, never here): a folder made for them would be in the way of the real one. Such an account isn't open; its first line here rebuilds it with the accounts it is linked with, so units moved to it are there (`EngineCommands.doAppend`). `accounts()` may omit them; the engine finds them through transfers and groups.
 - Profile lines (`grp`) go through `appendProfile`.
 
 **W3 (migration).**

@@ -26,6 +26,13 @@ final class UnresolvedWords
 	{
 	}
 
+	/** Answered sales that go on selling, or null without any. */
+	static String waiting(int n)
+	{
+		return n == 0 ? null : n == 1 ? "A sale you answered has sold more. You're asked about the rest when its order ends."
+			: UiFormat.exact(n) + " sales you answered have sold more. You're asked about the rest when their orders end.";
+	}
+
 	// ---- a row of the list -------------------------------------------------------------------------------------
 
 	/** @param canAnswer whether a guess can be taken here */
@@ -237,6 +244,10 @@ final class UnresolvedWords
 		String who = r.getAccountName() == null ? "" : r.getAccountName() + ", ";
 		List<String> asks = new ArrayList<>();
 		asks.add(what);
+		if (!r.isInEffect())
+		{
+			asks.add("Not counted now: its trades are used elsewhere or missing");
+		}
 		return ReviewRow.Model.builder()
 			.itemId(many ? 0 : r.getItemId())
 			.name(r.getItemName())

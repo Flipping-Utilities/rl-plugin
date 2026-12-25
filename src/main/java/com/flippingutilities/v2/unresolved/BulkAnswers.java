@@ -3,10 +3,12 @@ package com.flippingutilities.v2.unresolved;
 import com.flippingutilities.v2.ledger.LedgerEngine;
 import com.flippingutilities.v2.ledger.LedgerSnapshot;
 import com.flippingutilities.v2.ledger.Preview;
+import com.flippingutilities.v2.ledger.RecipeBatch;
 import com.flippingutilities.v2.model.Confidence;
 import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.Origin;
+import com.flippingutilities.v2.model.Refs;
 import com.flippingutilities.v2.ui.model.AccountScope;
 import com.flippingutilities.v2.unresolved.GuessVerifier.Check;
 import com.flippingutilities.v2.unresolved.GuessVerifier.Checked;
@@ -104,13 +106,26 @@ final class BulkAnswers
 		return bulkThread != null && n > opt.getBackgroundBulk();
 	}
 
-	/** The sure guesses ("Accept N sure guesses"): engine-checked recipe and decant guesses only, live or pre-2.0. */
+	/**
+	 * The sure guesses ("Accept N sure guesses"): engine-checked recipe and decant guesses only, live or pre-2.0. Not about a sale the
+	 * player chose something for that doesn't count at the moment ({@link LedgerSnapshot#getNotApplied}): the guess would take its place
+	 * without having been looked at.
+	 */
 	public List<Suggestion> sure(AccountScope scope, boolean live)
 	{
 		List<Suggestion> out = new ArrayList<>();
+		Set<String> chosen = new HashSet<>();
+		for (DecisionRecord d : engine.snapshot().getNotApplied().keySet())
+		{
+			if (d.getRef() != null && Refs.isFill(d.getRef()))
+			{
+				chosen.add(Refs.id(d.getRef()));
+			}
+		}
 		for (Suggestion s : suggestions.suggestions(scope, live))
 		{
-			if (Det.bulkSure(s.getDetector()) && s.getConfidence() == Confidence.SURE && s.hasGuess())
+			if (Det.bulkSure(s.getDetector()) && s.getConfidence() == Confidence.SURE && s.hasGuess()
+				&& (chosen.isEmpty() || Collections.disjoint(chosen, s.getAnchors())))
 			{
 				out.add(s);
 			}
@@ -391,7 +406,7 @@ final class BulkAnswers
 						remember(keys, checkSure(copy));
 						scan.submit(scan::republish); // the screens refresh on the view's version
 					}
-					catch (RuntimeException e)
+					catch (Throwable e)
 					{
 						log.warn("unresolved: batch check of sure guesses failed", e);
 					}
@@ -575,16 +590,16 @@ final class BulkAnswers
 			if (c != null && Det.RECIPE.equals(c.getId()) && !c.getRecords().isEmpty())
 			{
 				DecisionRecord d = (DecisionRecord) c.getRecords().get(0);
-				String lk = s.getAccount() + "|" + s.getItemId() + "|" + d.getTree().getChildren().size() + "|" + d.getTree().batch();
+				RecipeBatch batch = RecipeBatch.of(d);
+				String lk = s.getAccount() + "|" + s.getItemId() + "|" + d.getTree().getChildren().size() + "|" + batch.getMakes();
 				long have = leftover.getOrDefault(lk, 0L);
 				if (have >= s.getQty())
 				{
 					leftover.put(lk, have - s.getQty());
 					continue;
 				}
-				long makes = d.getTree().getProduced() > 0 ? d.getTree().getProduced() : d.getTree().batch();
 				long units = s.getQty() - have;
-				leftover.put(lk, makes > units ? makes - units : 0);
+				leftover.put(lk, batch.batches(units) * batch.getMakes() - units);
 			}
 			Plan p = answers.plan(fs, choice, null, Origin.BULK, false, opt.getIds(), at);
 			if (p.getError() != null)
@@ -759,10 +774,10 @@ final class BulkAnswers
 				{
 					a = bulk(targets, choiceOf, label, progress);
 				}
-				catch (RuntimeException e)
+				catch (Throwable e)
 				{
 					log.warn("bulk answer failed", e);
-					failure = e;
+					failure = e instanceof RuntimeException ? (RuntimeException) e : new IllegalStateException(e);
 				}
 				finally
 				{

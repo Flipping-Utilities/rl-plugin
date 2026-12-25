@@ -4,12 +4,16 @@ import com.flippingutilities.SlowTests;
 import org.junit.experimental.categories.Category;
 import com.flippingutilities.model.AccountData;
 import com.flippingutilities.v2.fixtures.V1FuzzGenerator;
+import com.flippingutilities.v2.ledger.Edits;
+import com.flippingutilities.v2.ledger.PeriodTotals;
 import com.flippingutilities.v2.ledger.Ledger;
 import com.flippingutilities.v2.ledger.LedgerPosition;
 import com.flippingutilities.v2.ledger.LedgerSnapshot;
 import com.flippingutilities.v2.ledger.StoredRecord;
 import com.flippingutilities.v2.migration.MigrationMode;
 import com.flippingutilities.v2.migration.MigrationStatus;
+import com.flippingutilities.v2.sync.SyncV2Status;
+import com.flippingutilities.v2.model.RecipeNode;
 import com.flippingutilities.v2.model.AccountRecord;
 import com.flippingutilities.v2.model.DecisionOp;
 import com.flippingutilities.v2.model.DecisionRecord;
@@ -55,6 +59,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
@@ -122,10 +127,12 @@ public class MultiPcSyncTest
 	private ScheduledExecutorService scheduler;
 	private final List<Pc> pcs = new ArrayList<>();
 	private final List<String> refusals = Collections.synchronizedList(new ArrayList<>());
+	/** Ids of the results any PC tried to send. */
+	private final Set<String> resultsSent = java.util.concurrent.ConcurrentHashMap.newKeySet();
 	private final List<String> leaseRefusals = Collections.synchronizedList(new ArrayList<>());
 	private final Random random = new Random(42);
 	/** Account ids are global on the site: each run uses its own. */
-	private final String run = String.valueOf(100_000_000 + new Random().nextInt(800_000_000));
+	private String run = String.valueOf(100_000_000 + new Random().nextInt(800_000_000));
 
 	public MultiPcSyncTest(String kind)
 	{
@@ -257,6 +264,1608 @@ public class MultiPcSyncTest
 			assertFalse(p + ": no fill came with it", p.localState(Collections.singleton(h("7101"))).fills.containsKey(id));
 		}
 		check("after the 1.x push");
+	}
+
+	/** A new player, or a new account: 1.x never saved a file for it. It syncs like any other, from its first offer on. */
+	@Test
+	public void anAccountThat1xNeverSaved() throws Exception
+	{
+		Pc a = pc("A");
+		Pc b = pc("B");
+		a.start();
+		b.start();
+		String x = h("1003");
+		a.login(x, "Brand New");
+		awaitTrue("opened", () -> a.rt.upgraded(x));
+		settle();
+		a.flip(x, 4151, 2, 1_500_000, 1_560_000);
+		settle();
+		site.advance(LEASE_OVER_MS); // the account was unknown to the site when the lease was asked for
+		settle();
+		check("played");
+		assertTrue("A writes it", a.engine.isWriter(x));
+		State s = siteState();
+		assertEquals(Collections.singleton(x), s.accounts);
+		assertEquals("the buy and the sale", 2, s.fills.size());
+		assertEquals("one flip", 1, s.live.size());
+		assertEquals(Collections.singletonList("Brand New"), names(x));
+		assertEquals(names(x), b.names(x));
+		// it goes on after a restart, and there is one account record still
+		a.logout(x);
+		a.stop();
+		a.restart();
+		a.login(x, "Brand New");
+		a.flip(x, 561, 100, 120, 130);
+		settle();
+		check("after a restart");
+		assertEquals(4, siteState().fills.size());
+		assertEquals("sent once", 1, a.net.accountRecords.get());
+		// renamed
+		a.logout(x);
+		a.login(x, "Other Name");
+		settle();
+		stops(a, b);
+		assertEquals(Arrays.asList("Brand New", "Other Name"), names(x));
+		for (Pc p : pcs)
+		{
+			assertEquals(names(x), p.names(x));
+		}
+		assertEquals("sent once more", 2, a.net.accountRecords.get() + b.net.accountRecords.get());
+	}
+
+	/** Months of rounds, a login on both, and a restart: nothing is sent or written again. */
+	private void stops(Pc... of) throws Exception
+	{
+		int sent = Arrays.stream(of).mapToInt(Pc::recordsTaken).sum();
+		for (int i = 0; i < 5; i++)
+		{
+			site.advance(24 * 3_600_000L);
+			for (Pc p : of)
+			{
+				p.rt.tickNow().join();
+			}
+			settle();
+		}
+		assertEquals("no account record is sent again", sent, Arrays.stream(of).mapToInt(Pc::recordsTaken).sum());
+	}
+
+	/** The account's names on the site. */
+	private List<String> names(String account) throws Exception
+	{
+		List<String> out = new ArrayList<>();
+		for (SyncWire.Remote r : site.transport(user).pull("osrs", 0, 10_000).getRecords())
+		{
+			if (r.getRecord() instanceof AccountRecord && ((AccountRecord) r.getRecord()).getId().equals(account))
+			{
+				((AccountRecord) r.getRecord()).getNames().forEach(n -> out.add(n.getName()));
+			}
+		}
+		return out;
+	}
+
+	/** Played on two PCs before either signed in: one account, one name, every trade; also when both send their record at once. */
+	@Test
+	public void anAccountThat1xNeverSavedOnTwoPcs() throws Exception
+	{
+		for (boolean atOnce : new boolean[]{false, true})
+		{
+			Pc a = pc("A");
+			Pc b = pc("B");
+			String x = h(atOnce ? "1005" : "1004");
+			for (Pc p : Arrays.asList(a, b))
+			{
+				p.signedIn = false;
+				p.start();
+				p.login(x, "Brand New");
+				awaitTrue("opened", () -> p.rt.upgraded(x));
+				p.flip(x, p == a ? 4151 : 561, 2, 1_500, 1_560);
+				p.logout(x);
+				site.advance(60_000);
+			}
+			settle();
+			assertEquals("signed out: nothing is there", Collections.emptyList(), names(x));
+			a.signedIn = true;
+			b.signedIn = true;
+			if (atOnce)
+			{
+				// B asked, and got nothing, just before A's record came
+				b.net.beforePush = a::tick;
+			}
+			b.tick();
+			settle();
+			a.login(x, "Brand New");
+			settle();
+			site.advance(LEASE_OVER_MS);
+			settle();
+			check("both signed in");
+			assertEquals(4, siteState().fills.size());
+			assertEquals(Collections.singletonList("Brand New"), names(x));
+			for (Pc p : Arrays.asList(a, b))
+			{
+				assertEquals(names(x), p.names(x));
+			}
+			assertTrue("at most once each", a.net.accountRecords.get() <= 1 && b.net.accountRecords.get() <= 1);
+			stops(a, b);
+			for (Pc p : pcs)
+			{
+				p.dispose();
+			}
+			pcs.clear();
+			user += "-2";
+		}
+	}
+
+	/** The site has the account already, renamed on the other PC: this PC's record, made later, takes nothing from it. */
+	@Test
+	public void anotherPcKnowsMoreOfTheAccount() throws Exception
+	{
+		for (int how = 0; how < 3; how++)
+		{
+			boolean from1x = how == 0;
+			boolean atOnce = how == 2;
+			Pc a = pc("A");
+			Pc b = pc("B");
+			String x = h("100" + (6 + how));
+			String first = from1x ? a.seedFuzz(63, 20, x) : "First Name";
+			b.signedIn = false;
+			a.start();
+			b.start();
+			if (from1x)
+			{
+				a.awaitUpgraded(first);
+			}
+			a.login(x, first);
+			awaitTrue("opened", () -> a.rt.upgraded(x));
+			a.flip(x, 4151, 2, 1_500, 1_560);
+			site.advance(60_000);
+			a.logout(x);
+			a.login(x, "Second Name");
+			a.flip(x, 4151, 2, 1_500, 1_560);
+			site.advance(60_000);
+			b.login(x, "Second Name");
+			awaitTrue("opened", () -> b.rt.upgraded(x));
+			b.flip(x, 561, 2, 1_500, 1_560);
+			site.advance(60_000);
+			if (!atOnce)
+			{
+				settle();
+				assertEquals(Arrays.asList(first, "Second Name"), names(x));
+			}
+			else
+			{
+				b.net.beforePush = a::tick;
+			}
+			b.signedIn = true;
+			b.tick();
+			settle();
+			site.advance(LEASE_OVER_MS);
+			settle();
+			check("B signed in");
+			for (int round = 0; round < 2; round++)
+			{
+				assertEquals("round " + round, Arrays.asList(first, "Second Name"), names(x));
+				for (Pc p : Arrays.asList(a, b))
+				{
+					assertEquals(p + ", round " + round, names(x), p.names(x));
+				}
+				stops(a, b);
+				b.logout(x);
+				b.stop();
+				b.restart();
+				b.login(x, "Second Name");
+				settle();
+			}
+			for (Pc p : pcs)
+			{
+				p.dispose();
+			}
+			pcs.clear();
+			user += "-2";
+		}
+	}
+
+	/**
+	 * What this PC recorded while another one had the lease, and closed before that ran out: its results go up after the next login,
+	 * also when the engine saved its state in between.
+	 */
+	@Test
+	public void closedBeforeTheLeaseWasFree() throws Exception
+	{
+		String x = h("1331");
+		Pc a = pc("A");
+		Pc b = pc("B");
+		String name = a.seedFuzz(2_351, 30, x);
+		a.start();
+		a.awaitUpgraded(name);
+		settle();
+		b.start();
+		settle();
+		b.login(x, name);
+		b.flip(x, 4151, 1, 1_500, 1_560);
+		settle();
+		site.advance(LEASE_OVER_MS);
+		settle();
+		check("B writes");
+		b.net.offline = true; // that computer was switched off: it gave nothing back
+		b.stop();
+		a.login(x, name);
+		for (int i = 0; i < 3; i++)
+		{
+			a.flip(x, 4151, 1, 1_500, 1_560);
+			settle(a);
+		}
+		a.logout(x);
+		a.rt.tickNow().join(); // the engine's state is saved every few minutes
+		assertEquals(Collections.singleton(x), a.rt.engine().waitingForWriter());
+		a.stop();
+		site.advance(LEASE_OVER_MS);
+		a.restart();
+		settle(a);
+		site.advance(LEASE_OVER_MS);
+		settle(a);
+		check("closed and opened, without a login");
+	}
+
+	/**
+	 * An account the player removed on osrs.cloud, and allowed again hours or days later: nothing but its record is sent meanwhile, now and
+	 * then, and everything it has goes up once the site takes that.
+	 */
+	@Test
+	public void aRemovedAccountIsAllowedAgain() throws Exception
+	{
+		String suffix = folderSuffix;
+		for (String what : new String[]{"never sent", "sent before", "only pulled before"})
+		{
+			for (int hours : new int[]{1, 12, 60})
+			{
+				for (boolean restart : new boolean[]{false, true})
+				{
+					folderSuffix = String.valueOf(folderRun++);
+					String when = what + ", removed for " + hours + " h" + (restart ? ", then restarted" : "");
+					String x = h(NEW_FOLDER);
+					String kept = "7" + x;
+					Pc a = pc("A");
+					String name = null;
+					if (what.equals("only pulled before"))
+					{
+						Pc b = pc("B");
+						b.start();
+						b.login(x, "Gone " + x);
+						awaitTrue("opened", () -> b.rt.upgraded(x));
+						b.flip(x, 4151, 2, 1_500, 1_560);
+						settle();
+						site.advance(LEASE_OVER_MS);
+						settle();
+						b.logout(x);
+						settle();
+						b.stop();
+						name = "Gone " + x;
+					}
+					else
+					{
+						name = a.seedFuzz(2_350 + folderRun, 30, x);
+					}
+					if (what.equals("never sent"))
+					{
+						a.net.removed.add(x);
+					}
+					a.start();
+					a.login(x, name);
+					awaitTrue("opened", () -> a.rt.upgraded(x));
+					settle();
+					a.net.removed.add(x);
+					for (int i = 0; i < hours; i++)
+					{
+						if (i < 20)
+						{
+							a.flip(x, 4151, 1, 1_500, 1_560);
+						}
+						settle();
+						site.advance(3_600_000);
+						settle();
+					}
+					assertEquals(when, com.flippingutilities.v2.sync.SyncV2Status.AccountState.REMOVED, a.engine.status().getAccounts().get(x));
+					assertEquals(when, 0, a.engine.status().getRefusedForGood());
+					int tries = a.net.refusedRecords.get();
+					assertTrue(when + ": " + tries + " tries", tries >= 1 && tries <= 2 + hours / 24);
+					assertTrue(when + ": pushes refused " + a.net.refusedPushes, a.net.refusedPushes.get() <= tries + 2);
+					if (hours == 12)
+					{
+						a.logout(x);
+						a.login(kept, "Kept " + kept); // another one syncs on
+						awaitTrue("opened", () -> a.rt.upgraded(kept));
+						a.flip(kept, 561, 3, 200, 210);
+						settle();
+						assertTrue(when, siteState().accounts.contains(kept));
+						a.logout(kept);
+						a.login(x, name);
+						settle();
+					}
+					if (hours == 60)
+					{
+						a.stop();
+						a.restart(); // while it is removed still
+						a.login(x, name);
+						settle();
+						assertEquals(when, com.flippingutilities.v2.sync.SyncV2Status.AccountState.REMOVED, a.engine.status().getAccounts().get(x));
+						assertEquals("asked again at the start", tries + 1, a.net.refusedRecords.get());
+					}
+
+					a.net.removed.remove(x);
+					if (restart)
+					{
+						a.stop();
+						a.restart();
+						a.login(x, name);
+						settle();
+						site.advance(LEASE_OVER_MS);
+						settle();
+					}
+					for (int i = 0; i < (restart ? 0 : 25); i++)
+					{
+						site.advance(3_600_000);
+						settle();
+					}
+					assertEquals(when, com.flippingutilities.v2.sync.SyncV2Status.AccountState.WRITER, a.engine.status().getAccounts().get(x));
+					check(when);
+					assertEquals(when, 0, a.engine.status().getRefusedForGood());
+					a.flip(x, 4151, 1, 1_500, 1_560);
+					settle();
+					check(when + ", played on");
+					sameOnANewPc(when + ", a new PC", a, x);
+					startOver();
+				}
+			}
+		}
+		folderSuffix = suffix;
+	}
+
+	/**
+	 * Played and synced here, then deleted from the site's database by hand: no PC puts it back by itself, whatever happens to it here,
+	 * and the other accounts sync on.
+	 */
+	@Test
+	public void anAccountDeletedOnTheSiteByHand() throws Exception
+	{
+		Assume.assumeTrue("the test server can't delete", isFake());
+		Pc a = pc("A");
+		String gone = h("3175"), kept = h("3176");
+		String name = a.seedFuzz(375, 30, gone), other = a.seedFuzz(376, 30, kept);
+		a.start();
+		a.awaitUpgraded(name);
+		a.awaitUpgraded(other);
+		a.login(gone, name);
+		a.flip(gone, 561, 100, 120, 130);
+		settle();
+		Pc b = pc("B");
+		b.start();
+		settle();
+		check("both are there");
+		fake().delete(user, gone);
+		assertEquals(Set.of(kept), siteState().accounts);
+		for (int i = 0; i < 4; i++)
+		{
+			a.flip(gone, 561, 100, 120, 130);
+			settle();
+			site.advance(24 * 3_600_000L);
+		}
+		assertEquals("played on", Set.of(kept), siteState().accounts);
+		a.logout(gone);
+		a.login(gone, name + "2");
+		settle();
+		assertEquals("renamed", Set.of(kept), siteState().accounts);
+		a.stop();
+		a.restart();
+		settle();
+		site.advance(24 * 3_600_000L);
+		a.login(gone, name + "2");
+		a.flip(gone, 561, 100, 120, 130);
+		settle();
+		assertEquals("restarted", Set.of(kept), siteState().accounts);
+		a.logout(gone);
+		a.login(kept, other);
+		a.flip(kept, 561, 100, 120, 130);
+		String last = a.lastTrade;
+		settle();
+		assertTrue("the other one syncs on", siteState().fills.containsKey(last));
+		assertEquals(Set.of(kept), siteState().accounts);
+		assertEquals(com.flippingutilities.v2.sync.SyncV2Status.AccountState.VANISHED, a.engine.status().getAccounts().get(gone));
+		a.engine.sendAgain(gone);
+		settle();
+		site.advance(LEASE_OVER_MS);
+		settle();
+		assertEquals(Set.of(gone, kept), siteState().accounts);
+		refusals.clear(); // the first push after it was deleted
+		check("sent again");
+		sameOnANewPc("a new PC", a, gone);
+		// a rebuild, with its pull from the start, doesn't put it back either
+		fake().delete(user, gone);
+		a.logout(kept);
+		a.login(gone, name + "2");
+		a.flip(gone, 561, 100, 120, 130);
+		settle();
+		assertTrue(a.rt.rebuild(gone, MigrationMode.RECALC, null, null).join());
+		settle();
+		site.advance(24 * 3_600_000L);
+		settle();
+		assertEquals("rebuilt", Set.of(kept), siteState().accounts);
+		// the first this PC does after it was deleted is to send a new record of the account
+		for (String first : new String[]{"renamed", "rebuilt"})
+		{
+			a.engine.sendAgain(gone);
+			settle();
+			site.advance(LEASE_OVER_MS);
+			settle();
+			assertEquals(Set.of(gone, kept), siteState().accounts);
+			a.logout(gone);
+			settle();
+			fake().delete(user, gone);
+			if (first.equals("rebuilt"))
+			{
+				assertTrue(a.rt.rebuild(gone, MigrationMode.RECALC, null, null).join());
+			}
+			a.login(gone, name + "3");
+			settle();
+			a.flip(gone, 561, 100, 120, 130);
+			settle();
+			assertEquals("first " + first, Set.of(kept), siteState().accounts);
+		}
+	}
+
+	/** Pressed offline, or right before the client closes: it goes up at the next start. Also by a PC that has the account from the site only. */
+	@Test
+	public void sendAgainIsKeptOverARestart() throws Exception
+	{
+		Assume.assumeTrue("the test server can't delete", isFake());
+		int id = 3_180;
+		for (boolean pulled : new boolean[]{false, true})
+		{
+			for (boolean offline : new boolean[]{true, false})
+			{
+				String what = (pulled ? "from the site, " : "its own, ") + (offline ? "offline" : "closed at once");
+				String x = h(String.valueOf(id++));
+				Pc a = pc("A"), b = pc("B");
+				String name = a.seedFuzz(id, 20, x);
+				a.start();
+				b.start();
+				a.awaitUpgraded(name);
+				a.login(x, name);
+				a.flip(x, 561, 100, 120, 130);
+				settle();
+				a.logout(x);
+				settle();
+				site.advance(LEASE_OVER_MS);
+				settle();
+				Pc p = pulled ? b : a;
+				(pulled ? a : b).stop();
+				fake().delete(user, x);
+				p.login(x, name);
+				p.flip(x, 561, 100, 120, 130);
+				settle();
+				assertEquals(what, com.flippingutilities.v2.sync.SyncV2Status.AccountState.VANISHED, p.engine.status().getAccounts().get(x));
+				p.net.offline = offline;
+				p.engine.sendAgain(x);
+				if (offline)
+				{
+					p.tick();
+				}
+				p.stop();
+				p.net.offline = false;
+				p.restart();
+				settle();
+				assertEquals(what, Set.of(x), siteState().accounts);
+				site.advance(LEASE_OVER_MS);
+				settle();
+				if (!pulled)
+				{
+					refusals.clear();
+					check(what);
+				}
+				p.stop();
+				p.restart();
+				long pushed = p.engine.counters()[1];
+				settle();
+				assertEquals(what + ": not once more", pushed, p.engine.counters()[1]);
+				startOver();
+			}
+		}
+	}
+
+	/** A result of Alt in Main's journal, made while signed out, and Alt is gone on the site: it waits for Alt, and Main syncs on. */
+	@Test
+	public void anotherAccountsResultWaitsForThatAccount() throws Exception
+	{
+		int id = 3_500;
+		for (boolean deleted : new boolean[]{false, true})
+		{
+			if (deleted && !isFake())
+			{
+				continue; // the test server can't delete
+			}
+			String what = deleted ? "deleted by hand" : "removed";
+			linkedPcs(id += 10, true);
+			other.stop();
+			one.stop();
+			one.signedIn = false;
+			one.restart();
+			awaitTrue("opened", () -> one.rt.upgraded(main) && one.rt.upgraded(alt));
+			one.login(main, "Name " + main);
+			one.offer(main, WHIP, true, 5, 900);
+			String buy = one.lastTrade;
+			site.advance(10_000);
+			long before = site.now() - 1;
+			one.logout(main);
+			one.login(alt, "Name " + alt);
+			one.offer(alt, WHIP, false, 2, 1_000);
+			one.rt.engine().apply(main, moved(main, "f:" + buy + ":0", 2, alt, before), WHIP).join();
+			one.logout(alt);
+			one.stop();
+			if (deleted)
+			{
+				fake().delete(user, alt);
+			}
+			else
+			{
+				one.net.removed.add(alt);
+			}
+			one.signedIn = true;
+			one.restart();
+			one.login(main, "Name " + main);
+			int pushes = one.net.routes.getOrDefault("push", 0);
+			rounds(60, 20_000);
+			assertTrue(what + ": comes to rest", one.net.routes.getOrDefault("push", 0) - pushes < 10);
+			one.flip(main, 561, 10, 100, 110);
+			String last = one.lastTrade;
+			rounds(4, 20_000);
+			assertTrue(what + ": Main syncs on", siteState().fills.containsKey(last));
+			assertEquals(what, com.flippingutilities.v2.sync.SyncV2Status.AccountState.WRITER, one.engine.status().getAccounts().get(main));
+			assertEquals(what, "", siteResults(alt));
+			one.net.removed.remove(alt);
+			one.engine.sendAgain(alt);
+			rounds(6, 20_000);
+			assertEquals(what, "FLIP 160", siteResults(alt));
+			refusals.clear();
+			if (!deleted) // (what the other PC recorded of Alt only that one can send again)
+			{
+				linkedAgree(what);
+			}
+			startOver();
+		}
+	}
+
+	/**
+	 * Units moved to Alt, which is then removed on the site and deleted on this PC: nothing here hears when the site takes Alt again. Main's
+	 * line about it is tried once a day and at a start, and goes up once the site has Alt.
+	 */
+	@Test
+	public void theOtherAccountIsRemovedAndNotOnThisPc() throws Exception
+	{
+		linkedPcs(3_600, true);
+		one.login(main, "Name " + main);
+		one.offer(main, WHIP, true, 5, 900);
+		String buy = one.lastTrade;
+		site.advance(10_000);
+		long before = site.now() - 1;
+		one.logout(main);
+		one.login(alt, "Name " + alt);
+		one.offer(alt, WHIP, false, 2, 1_000);
+		one.logout(alt);
+		rounds(4, 20_000);
+		other.stop();
+		one.stop();
+		one.signedIn = false;
+		one.restart();
+		awaitTrue("opened", () -> one.rt.upgraded(main) && one.rt.upgraded(alt));
+		one.rt.engine().apply(main, moved(main, "f:" + buy + ":0", 2, alt, before), WHIP).join();
+		one.rt.deleteAccount(alt, false).join();
+		one.stop();
+		one.net.removed.add(alt);
+		other.net.removed.add(alt);
+		one.signedIn = true;
+		for (int start = 0; start < 2; start++)
+		{
+			one.restart();
+			one.login(main, "Name " + main);
+			int pushes = one.net.routes.getOrDefault("push", 0);
+			for (int i = 0; i < 240; i++)
+			{
+				one.tick();
+				one.rt.read(() -> null).join();
+				site.advance(5_000);
+			}
+			assertTrue("start " + start + ": " + (one.net.routes.getOrDefault("push", 0) - pushes) + " pushes in 20 minutes",
+				one.net.routes.getOrDefault("push", 0) - pushes < 10);
+			one.flip(main, 561, 10, 100, 110);
+			String last = one.lastTrade;
+			rounds(4, 20_000);
+			assertTrue("Main syncs on", siteState().fills.containsKey(last));
+			one.logout(main);
+			settle();
+			if (start == 0)
+			{
+				one.stop();
+			}
+		}
+		int pushes = one.net.routes.getOrDefault("push", 0);
+		rounds(100, 30 * 60_000);
+		assertTrue("once a day", one.net.routes.getOrDefault("push", 0) - pushes <= 4);
+		assertEquals("", siteResults(alt));
+		one.net.removed.remove(alt);
+		other.net.removed.remove(alt);
+		rounds(60, 30 * 60_000);
+		// the moved units are there, so the PC that has Alt makes the result of them
+		other.restart();
+		other.login(alt, "Name " + alt);
+		rounds(6, 20_000);
+		assertEquals("FLIP 160", siteResults(alt));
+	}
+
+	/** The only sale is deleted offline, and the account rebuilt: it has no result left that says so, yet the site has to hear of it without a login. */
+	@Test
+	public void theLastSaleIsDeletedOfflineAndTheAccountRebuilt() throws Exception
+	{
+		String suffix = folderSuffix;
+		for (boolean second : new boolean[]{false, true})
+		{
+			folderSuffix = String.valueOf(folderRun++);
+			String x = h(NEW_FOLDER);
+			Pc a = pc("A");
+			a.seedEmpty("Last", x);
+			a.start();
+			a.awaitUpgraded("Last");
+			a.login(x, "Last");
+			a.flip(x, 1333, 10, 9_000, 9_700);
+			String sold = a.lastTrade;
+			a.logout(x);
+			settle();
+			if (second)
+			{
+				pc("B").start();
+				settle();
+			}
+			site.advance(LEASE_OVER_MS);
+			settle();
+			check("sold");
+			assertEquals(1, siteState().live.size());
+			a.net.offline = true;
+			site.advance(60_000);
+			a.rt.engine().apply(x, decision(x, DecisionOp.DELETE_TRADE).tradeId(sold).build(), 1333).join();
+			assertTrue(a.rt.rebuild(x, MigrationMode.RECALC, null, null).join());
+			settle();
+			site.advance(LEASE_OVER_MS);
+			a.net.offline = false;
+			settle();
+			site.advance(LEASE_OVER_MS);
+			settle();
+			assertEquals(Collections.emptyMap(), siteState().liveJson);
+			check("deleted");
+			sameOnANewPc("a new PC", a, x);
+			assertEquals(Collections.emptySet(), a.rt.engine().waitingForWriter());
+			anotherUser();
+		}
+		folderSuffix = suffix;
+	}
+
+	/**
+	 * The site lost its data, which isn't a delete: everything goes up again. Also when the session that heard of it sent nothing, and for
+	 * an account that wasn't open then.
+	 */
+	@Test
+	public void theSiteLostItsData() throws Exception
+	{
+		Assume.assumeTrue("the test server can't forget", isFake());
+		String suffix = folderSuffix;
+		for (String how : new String[]{"at once", "the first session sends nothing", "one account isn't open"})
+		{
+			folderSuffix = String.valueOf(folderRun++);
+			String x = h(NEW_FOLDER), y = h("8" + NEW_FOLDER + folderSuffix);
+			Pc a = pc("A");
+			String name = a.seedFuzz(2_400 + folderRun, 25, x), other = a.seedFuzz(2_450 + folderRun, 25, y);
+			a.start();
+			a.awaitUpgraded(name);
+			a.awaitUpgraded(other);
+			a.login(x, name);
+			a.flip(x, 4151, 1, 1_500, 1_560);
+			settle();
+			check(how);
+			a.stop();
+			fake().forget(user);
+			a.net.failPushes = how.contains("sends nothing");
+			a.restart();
+			settle();
+			if (how.contains("sends nothing"))
+			{
+				assertEquals(Set.of(), siteState().accounts);
+				a.stop();
+				a.net.failPushes = false;
+				a.restart();
+				settle();
+			}
+			if (how.contains("isn't open"))
+			{
+				// as if it had been away (a rebuild, a restore) while the others were put back: it still says that the site has it
+				fake().delete(user, y);
+				a.rt.read(() -> a.rt.accountRuntime(y).store.state().section(LedgerSync.SECTION)).join().addProperty(LedgerSync.REGISTERED, true);
+				a.logout(x);
+				a.login(y, other);
+				a.flip(y, 4151, 1, 1_500, 1_560);
+				settle();
+				a.logout(y);
+				refusals.clear(); // the first push heard of it
+			}
+			a.login(x, name);
+			a.flip(x, 4151, 1, 1_500, 1_560);
+			for (int i = 0; i < 3; i++)
+			{
+				settle();
+				site.advance(3_600_000);
+			}
+			assertEquals(how, Set.of(x, y), siteState().accounts);
+			check(how + ", all of it is back");
+			startOver();
+		}
+		folderSuffix = suffix;
+	}
+
+	/** "Send again": nothing waits for the daily try, and of an account the site has already nothing counts twice. */
+	@Test
+	public void everythingIsSentAgain() throws Exception
+	{
+		String x = h("1341");
+		Pc a = pc("A");
+		String name = a.seedFuzz(2_352, 30, x);
+		a.net.removed.add(x);
+		a.start();
+		a.login(x, name);
+		awaitTrue("opened", () -> a.rt.upgraded(x));
+		a.flip(x, 4151, 2, 1_500, 1_560);
+		settle();
+		site.advance(3 * 3_600_000);
+		settle();
+		a.engine.sendAgain(x);
+		settle();
+		assertEquals("still removed", com.flippingutilities.v2.sync.SyncV2Status.AccountState.REMOVED, a.engine.status().getAccounts().get(x));
+		assertEquals(2, a.net.refusedRecords.get());
+		a.net.removed.remove(x);
+		settle();
+		assertEquals("the site isn't asked again before a day is over", 0, siteState().fills.size());
+		a.engine.sendAgain(x);
+		settle();
+		check("allowed again");
+		assertTrue(siteState().fills.size() > 20);
+		for (int i = 0; i < 2; i++)
+		{
+			a.flip(x, 4151, 2, 1_500, 1_560);
+			a.engine.sendAgain(x);
+			settle();
+			site.advance(LEASE_OVER_MS);
+			settle();
+			check("sent once more " + i);
+		}
+		sameOnANewPc("a new PC", a, x);
+	}
+
+	/** Its record doesn't bring an account back: not one the site removed, and not on a PC where it was deleted. */
+	@Test
+	public void aDeletedAccountStaysDeleted() throws Exception
+	{
+		Pc a = pc("A");
+		Pc b = pc("B");
+		String x = h("1009");
+		String y = h("1010");
+		a.start();
+		b.start();
+		b.net.removed.add(y);
+		for (String hash : Arrays.asList(x, y))
+		{
+			b.login(hash, "Name " + hash);
+			awaitTrue("opened", () -> b.rt.upgraded(hash));
+			b.flip(hash, 4151, 2, 1_500, 1_560);
+			settle();
+			site.advance(LEASE_OVER_MS);
+			settle();
+			b.logout(hash);
+		}
+		for (int i = 0; i < 30; i++)
+		{
+			site.advance(3_600_000);
+			settle();
+		}
+		assertEquals("only the other one is there", Collections.singleton(x), siteState().accounts);
+		int sent = b.net.accountRecords.get();
+		assertTrue(sent + " tries in 30 hours, one of them of the other account", sent <= 3);
+		stops(b);
+		// deleted on A, and played on here
+		a.rt.deleteAccount(x, false).join();
+		b.login(x, "Name " + x);
+		b.flip(x, 561, 2, 1_500, 1_560);
+		settle();
+		a.rt.tickNow().join();
+		settle();
+		assertEquals(4, b.localState(Collections.singleton(x)).fills.size());
+		notHere(a, x);
+		stops(a, b);
+		a.stop();
+		a.restart();
+		settle();
+		notHere(a, x);
+	}
+
+	/** The same for one with a history from 1.x, whose file stays. */
+	@Test
+	public void aDeletedAccountFrom1xStaysDeleted() throws Exception
+	{
+		Pc a = pc("A");
+		Pc b = pc("B");
+		String x = h("1218");
+		String name = a.seedFuzz(75, 20, x);
+		b.seedEmpty(name, x);
+		a.start();
+		b.start();
+		a.awaitUpgraded(name);
+		b.awaitUpgraded(name);
+		a.login(x, name);
+		settle();
+		a.logout(x);
+		settle();
+		a.rt.deleteAccount(x, false).join();
+		b.login(x, name);
+		b.flip(x, 561, 2, 1_500, 1_560);
+		settle();
+		notHere(a, x);
+		a.stop();
+		a.restart();
+		settle();
+		notHere(a, x);
+		assertTrue(Files.exists(a.root.resolve(name + ".json")));
+	}
+
+	/** B plays the account that A has too: new trades in two months, and a sale both know is deleted. */
+	private String linesWaitFor(Pc a, Pc b, String id) throws Exception
+	{
+		String x = h(id);
+		a.start();
+		b.start();
+		a.login(x, "One");
+		awaitTrue("opened", () -> a.rt.upgraded(x));
+		a.flip(x, 4151, 2, 1_500, 1_560);
+		a.flip(x, 554, 100, 5, 6);
+		settle();
+		a.logout(x);
+		settle();
+		site.advance(LEASE_OVER_MS);
+		b.login(x, "One");
+		alone(b);
+		b.flip(x, 561, 2, 1_500, 1_560);
+		// a void names a result only: what A knows of that is all there is to find its account by
+		TradeRecord sale = b.rt.recentTrades(x, 0).join().stream().filter(t -> t.getItemId() == 554 && !t.isBuy()).findFirst().get();
+		b.rt.engine().append(x, Collections.singletonList(sale.toBuilder().deleted(true).modifiedAt(site.now()).build())).join();
+		alone(b);
+		site.advance(20L * 24 * 3_600_000L); // the next month
+		b.flip(x, 562, 2, 1_500, 1_560);
+		alone(b);
+		return x;
+	}
+
+	private void alone(Pc p)
+	{
+		for (int i = 0; i < 6; i++)
+		{
+			p.tick();
+		}
+	}
+
+	private void anotherUser() throws Exception
+	{
+		for (Pc p : pcs)
+		{
+			p.dispose();
+		}
+		pcs.clear();
+		user = "e2e-" + UUID.randomUUID().toString().substring(0, 8);
+		run = String.valueOf(100_000_000 + new Random().nextInt(800_000_000));
+	}
+
+	private void sameOnANewPc(String when, Pc a, String x) throws Exception
+	{
+		Pc c = pc("new");
+		c.start();
+		settle(c);
+		assertEquals(when, "", lineDiff(c.view(Collections.singleton(x)), a.view(Collections.singleton(x))));
+	}
+
+	/** Like RuneLite's exit: 2.0 closes while a page of the site's lines is on its way in. They come at the next start, all of them. */
+	@Test
+	public void closedWhileLinesArrive() throws Exception
+	{
+		int n = 0;
+		for (String when : new String[]{"before the look", "before the journal"})
+		{
+			for (String what : new String[]{"it was played elsewhere", "the first pull", "its folder is new"})
+			{
+				String msg = what + ", closed " + when;
+				Pc a = pc("A");
+				Pc b = pc("B");
+				String x;
+				int[] page = {0};
+				if (what.equals("the first pull"))
+				{
+					Pc other = pc("C");
+					x = linesWaitFor(other, b, String.valueOf(1260 + n++));
+					other.stop();
+					a.net.pageLimit = 8;
+					a.start();
+					page[0] = -1;
+				}
+				else
+				{
+					x = linesWaitFor(a, b, String.valueOf(1260 + n++));
+				}
+				if (what.equals("its folder is new"))
+				{
+					Path file = a.root.resolve("b.jsonl");
+					a.rt.backupTo(x, Filepath.Unchecked.getRooted(file)).join();
+					a.rt.restoreFrom(x, Filepath.Unchecked.getRooted(file)).join();
+					a.net.pageLimit = 8;
+					page[0] = -1;
+				}
+				Thread[] closer = {null};
+				Runnable close = () ->
+				{
+					if (closer[0] != null || ++page[0] < 1)
+					{
+						return;
+					}
+					// the ledger thread is busy for a moment: the close waits behind that, and the page behind the close
+					a.rt.read(() ->
+					{
+						Thread.sleep(600);
+						return null;
+					});
+					closer[0] = new Thread(() -> a.rt.close(20_000), "exit hook");
+					closer[0].start();
+					try
+					{
+						Thread.sleep(250);
+					}
+					catch (InterruptedException e)
+					{
+						throw new IllegalStateException(e);
+					}
+				};
+				if (when.equals("before the look"))
+				{
+					a.net.afterPull = close;
+				}
+				else
+				{
+					a.ledger.beforeJournalForTest = close;
+				}
+				try
+				{
+					a.tick();
+				}
+				catch (RuntimeException e)
+				{
+					// 2.0 is closed: the harness's own look at the end of a tick fails
+				}
+				assertTrue(msg, closer[0] != null);
+				closer[0].join();
+				a.down = true;
+				a.net.afterPull = null;
+				a.net.pageLimit = Integer.MAX_VALUE;
+				a.restart();
+				settle();
+				site.advance(LEASE_OVER_MS);
+				settle();
+				check(msg);
+				sameOnANewPc(msg, a, x);
+				anotherUser();
+			}
+		}
+	}
+
+	/** The disk fails once while lines are written, before any, after the first month's or after all: the next round has them all, once. */
+	@Test
+	public void aWriteFailsWhileLinesArrive() throws Exception
+	{
+		int n = 0;
+		for (String when : new String[]{"nothing is written", "one month is written", "all of it is written"})
+		{
+			Pc a = pc("A");
+			Pc b = pc("B");
+			String x = linesWaitFor(a, b, String.valueOf(1270 + n++));
+			int[] failed = {0};
+			Runnable write = () ->
+			{
+				if (++failed[0] == 1)
+				{
+					throw new IllegalStateException("disk full (test)");
+				}
+			};
+			if (when.equals("nothing is written"))
+			{
+				a.ledger.beforeJournalForTest = write;
+			}
+			else
+			{
+				a.rt.ledgerStore().onJournaled((hash, lines) ->
+				{
+					// one write per month they arrived in (the real site has its own clock: there all of them are one)
+					if (failed[0] == 0 && (!when.equals("all of it is written")
+						|| lines.stream().anyMatch(s -> s.getItems().length > 0 && s.getItems()[0] == 562)))
+					{
+						write.run();
+					}
+					a.rt.noteBuys(hash, lines);
+				});
+			}
+			a.tick();
+			assertEquals(when, 1, failed[0]);
+			settle();
+			check(when);
+			sameOnANewPc(when, a, x); // without a restart: also what it has in memory
+			a.login(x, "One");
+			a.flip(x, 562, 1, 1_500, 1_560);
+			settle();
+			check(when + ", played on");
+			anotherUser();
+		}
+	}
+
+	/** Nothing of the account is on this PC but what was put aside, and nothing shows it. */
+	private void notHere(Pc p, String account)
+	{
+		p.rt.read(() -> null).join();
+		assertFalse(p.rt.upgraded(account));
+		assertFalse("no folder is made for it", Files.exists(p.root.resolve("accounts").resolve(account)));
+		assertFalse(p.rt.read(p.rt::upgradedAccounts).join().contains(account));
+	}
+
+	/**
+	 * Deleted while its lines arrive from another PC: before they are looked at, or before they are journaled. It stays deleted, and
+	 * is whole again when it is brought back, or logs in here.
+	 */
+	@Test
+	public void deletedWhileItsLinesArrive() throws Exception
+	{
+		int n = 0;
+		for (String when : new String[]{"before the look", "before the journal", "while a push is answered"})
+		{
+			for (boolean login : new boolean[]{false, true})
+			{
+				String what = when + (login ? ", then a login" : ", then brought back");
+				Pc a = pc("A");
+				Pc b = pc("B");
+				String x = h(String.valueOf(1220 + n++));
+				a.start();
+				b.start();
+				a.login(x, "One");
+				awaitTrue("opened", () -> a.rt.upgraded(x));
+				a.flip(x, 4151, 2, 1_500, 1_560);
+				settle();
+				a.logout(x);
+				settle();
+				b.login(x, "One");
+				b.flip(x, 561, 2, 1_500, 1_560);
+				String[] key = {null};
+				Runnable delete = () ->
+				{
+					if (key[0] == null)
+					{
+						key[0] = a.rt.deleteAccount(x, false).join();
+					}
+				};
+				if (when.equals("before the look"))
+				{
+					a.net.afterPull = delete;
+				}
+				else if (when.equals("before the journal"))
+				{
+					a.ledger.beforeJournalForTest = delete;
+				}
+				else
+				{
+					a.login(x, "One");
+					a.offer(x, 554, true, 5, 100);
+					a.logout(x);
+					a.net.afterPush = delete;
+				}
+				settle();
+				assertTrue(what, key[0] != null);
+				a.net.afterPull = null;
+				a.net.afterPush = null;
+				a.ledger.beforeJournalForTest = null;
+				notHere(a, x);
+				b.flip(x, 561, 2, 1_500, 1_560);
+				settle();
+				stops(a, b);
+				notHere(a, x);
+				a.stop();
+				a.restart();
+				settle();
+				notHere(a, x);
+				if (login)
+				{
+					a.login(x, "One");
+					awaitTrue("opened", () -> a.rt.upgraded(x));
+				}
+				else
+				{
+					a.rt.bringBack(key[0]).join();
+				}
+				settle();
+				site.advance(LEASE_OVER_MS);
+				settle();
+				check(what);
+				assertTrue(what, a.rt.upgraded(x));
+				assertEquals(what, siteState().fills, a.localState(Collections.singleton(x)).fills);
+				assertEquals(what, Collections.singletonList("One"), names(x));
+				for (Pc p : pcs)
+				{
+					p.dispose();
+				}
+				pcs.clear();
+				user += "-2";
+			}
+		}
+	}
+
+	/** An earlier build of 2.0 made the account without a record: it gets one at the start, with the name it had then. */
+	@Test
+	public void anAccountAnEarlierBuildMade() throws Exception
+	{
+		Pc a = pc("A");
+		String x = h("1011");
+		a.signedIn = false;
+		a.start();
+		a.login(x, "Beta Name");
+		awaitTrue("opened", () -> a.rt.upgraded(x));
+		a.flip(x, 4151, 2, 1_500, 1_560);
+		a.logout(x);
+		a.stop();
+		int removed = 0;
+		try (java.util.stream.Stream<Path> files = Files.walk(a.root.resolve("accounts").resolve(x)))
+		{
+			for (Path f : files.filter(p -> p.toString().endsWith(".jsonl")).collect(java.util.stream.Collectors.toList()))
+			{
+				List<String> lines = Files.readAllLines(f);
+				List<String> kept = new ArrayList<>(lines);
+				kept.removeIf(l -> l.contains("\"k\":\"acct\""));
+				removed += lines.size() - kept.size();
+				Files.write(f, (String.join("\n", kept) + "\n").getBytes(StandardCharsets.UTF_8));
+			}
+		}
+		assertEquals(1, removed);
+		site.advance(24 * 3_600_000L);
+		a.signedIn = true;
+		a.restart();
+		settle();
+		assertEquals(Collections.singletonList("Beta Name"), names(x));
+		assertEquals("its trades are up, without a login", 2, siteState().fills.size());
+		stops(a);
+		a.stop();
+		a.restart();
+		settle();
+		assertEquals(1, a.net.accountRecords.get());
+		assertEquals(Collections.singletonList("Beta Name"), a.names(x));
+	}
+
+	/** A new PC has nothing of its own: the accounts sync brings are shown once they are there, not first after a restart. */
+	@Test
+	public void aNewPcShowsTheHistoryAtOnce() throws Exception
+	{
+		String account = h("9701");
+		Pc a = pc("A");
+		String x = a.seedFuzz(97, 20, account);
+		a.start();
+		a.awaitUpgraded(x);
+		a.login(account, x);
+		settle();
+		a.flip(account, 2434, 20, 8_300, 8_650);
+		settle();
+		site.advance(LEASE_OVER_MS);
+		settle();
+		Pc b = pc("B");
+		b.start();
+		settle();
+		check("pulled");
+		shows("pulled", b, account, x);
+		a.logout(account);
+		settle();
+		b.login(account, x);
+		settle();
+		b.flip(account, 2434, 10, 8_300, 8_650);
+		settle();
+		check("played there");
+		shows("played there", b, account, x);
+		b.stop();
+		b.restart();
+		settle();
+		shows("restarted", b, account, x);
+	}
+
+	private void shows(String when, Pc p, String account, String name) throws Exception
+	{
+		AccountDirectory names = new AccountDirectory(() -> p.rt);
+		com.flippingutilities.v2.ui.model.DataSource data = new LedgerDataSource(() -> p.rt, names, i -> null);
+		long end = System.currentTimeMillis() + 5_000; // the names are read when they are asked for
+		while (!name.equals(names.displayName(account)) && System.currentTimeMillis() < end)
+		{
+			Thread.sleep(20);
+		}
+		assertEquals(when, name, names.displayName(account));
+		assertTrue(when + ": its history is shown", p.rt.upgraded(account));
+		assertEquals(when, Collections.singletonList(name), data.data(com.flippingutilities.v2.ui.model.AccountScope.ALL).getRecorded().stream()
+			.map(com.flippingutilities.v2.ui.model.AccountRef::getDisplayName).collect(java.util.stream.Collectors.toList()));
+	}
+
+	// ------------------------------------------------------------------ names
+
+	/** Account lines in this PC's journal of the account that it wrote itself. */
+	private static int recordsWritten(Pc p, String account)
+	{
+		return p.rt.read(() ->
+		{
+			int[] n = {0};
+			p.rt.profile().account(account).loadAll(en ->
+			{
+				if (en.getRecord() instanceof AccountRecord && !en.isRemote())
+				{
+					n[0]++;
+				}
+			});
+			return n[0];
+		}).join();
+	}
+
+	/** The login records of other clients are looked at every 2 s: three times that. */
+	private void looksAtLogins(Pc... of) throws Exception
+	{
+		long until = System.currentTimeMillis() + 6_500;
+		while (System.currentTimeMillis() < until)
+		{
+			Thread.sleep(500);
+			settle(of);
+		}
+	}
+
+	private static String shown(Pc p, String account)
+	{
+		return p.rt.read(p.rt::names).join().get(account);
+	}
+
+	/** Its login record stays, with the old name: it doesn't come back in the client that starts next, whatever it does. */
+	@Test
+	public void aCrashedClientsLoginNamesNothing() throws Exception
+	{
+		for (boolean from1x : new boolean[]{false, true})
+		{
+			Pc a = pc("A");
+			String x = h(from1x ? "1202" : "1201");
+			String old = from1x ? a.seedFuzz(71, 10, x) : "Old Name";
+			a.start();
+			if (from1x)
+			{
+				a.awaitUpgraded(old);
+			}
+			a.login(x, old);
+			awaitTrue("opened", () -> a.rt.upgraded(x));
+			a.flip(x, 4151, 2, 1_500, 1_560);
+			settle();
+			a.crash();
+			site.advance(60_000);
+			a.restart();
+			a.login(x, "New Name");
+			settle();
+			int lines = recordsWritten(a, x);
+			int sent = a.net.accountRecords.get();
+			looksAtLogins(a);
+			assertEquals(Arrays.asList(old, "New Name"), a.names(x));
+			assertEquals(a.names(x), names(x));
+			assertEquals(lines, recordsWritten(a, x));
+			assertEquals(sent, a.net.accountRecords.get());
+			// and in one that only shows the login screen
+			a.logout(x);
+			a.stop();
+			a.restart();
+			looksAtLogins(a);
+			assertEquals(Arrays.asList(old, "New Name"), a.names(x));
+			assertEquals(sent, a.net.accountRecords.get());
+		}
+	}
+
+	/** Renamed on the other PC meanwhile: the crashed client's login doesn't take the new name back there. */
+	@Test
+	public void aCrashedClientsLoginAndARenameElsewhere() throws Exception
+	{
+		Pc a = pc("A");
+		Pc b = pc("B");
+		String x = h("1203");
+		a.start();
+		b.start();
+		a.login(x, "Old Name");
+		awaitTrue("opened", () -> a.rt.upgraded(x));
+		a.flip(x, 4151, 2, 1_500, 1_560);
+		settle();
+		a.crash();
+		site.advance(LEASE_OVER_MS);
+		b.login(x, "New Name");
+		b.flip(x, 561, 2, 1_500, 1_560);
+		settle(b);
+		assertEquals(Arrays.asList("Old Name", "New Name"), names(x));
+		a.restart(); // nobody logs in here
+		looksAtLogins(a, b);
+		assertEquals(Arrays.asList("Old Name", "New Name"), names(x));
+		assertEquals(names(x), a.names(x));
+		assertEquals("New Name", shown(a, x));
+	}
+
+	/** Two clients of one profile that run, one of them with a login from before the rename: each login counts once, at its time. */
+	@Test
+	public void twoClientsSeeDifferentNames() throws Exception
+	{
+		Pc a = pc("A");
+		String x = h("1204");
+		a.start();
+		Pc c = pcOn(a);
+		c.start();
+		assertFalse(c.rt.isWriter());
+		c.login(x, "Old Name");
+		awaitTrue("the writer saw the login", () -> a.names(x).size() == 1);
+		c.offer(x, 4151, true, 2, 1_500);
+		site.advance(60_000);
+		a.login(x, "New Name"); // c's connection is gone, and it doesn't know
+		looksAtLogins(a, c);
+		assertEquals(Arrays.asList("Old Name", "New Name"), a.names(x));
+		assertEquals(2, recordsWritten(a, x));
+		// renamed back, seen by the client that doesn't write
+		a.logout(x);
+		site.advance(60_000);
+		c.logout(x);
+		c.login(x, "Old Name");
+		looksAtLogins(a, c);
+		assertEquals(Arrays.asList("Old Name", "New Name", "Old Name"), a.names(x));
+		assertEquals(3, recordsWritten(a, x));
+		// and once more, seen by the writer, while c stands there
+		site.advance(60_000);
+		a.login(x, "New Name");
+		looksAtLogins(a, c);
+		site.advance(24 * 3_600_000L);
+		a.rt.tickNow().join();
+		assertEquals(Arrays.asList("Old Name", "New Name", "Old Name", "New Name"), a.names(x));
+		assertEquals(4, recordsWritten(a, x));
+		assertEquals(a.names(x), names(x));
+	}
+
+	/** The name comes later than the first look at the account's record: it goes up in the same session. Then a second client renames. */
+	@Test
+	public void theNameComesLater() throws Exception
+	{
+		Pc a = pc("A");
+		String x = h("1205");
+		a.start();
+		a.login(x, null);
+		awaitTrue("opened", () -> a.rt.upgraded(x));
+		a.flip(x, 4151, 2, 1_500, 1_560);
+		a.rt.tickNow().join();
+		settle();
+		assertEquals(0, recordsWritten(a, x));
+		assertEquals(Collections.emptyList(), names(x));
+		site.advance(60_000);
+		a.logout(x);
+		a.login(x, "One");
+		settle();
+		assertEquals(Collections.singletonList("One"), names(x));
+		assertEquals("its earlier trades are up", 2, siteState().fills.size());
+		a.logout(x);
+		site.advance(60_000);
+		Pc c = pcOn(a);
+		c.start();
+		c.login(x, "Two");
+		awaitTrue("the writer saw the login", () -> a.names(x).size() == 2);
+		c.flip(x, 561, 2, 1_500, 1_560);
+		looksAtLogins(a, c);
+		a.rt.tickNow().join();
+		assertEquals(2, recordsWritten(a, x));
+		assertEquals(Arrays.asList("One", "Two"), names(x));
+		assertEquals(2, a.net.accountRecords.get());
+		c.logout(x);
+	}
+
+	/** The writer stops before it knew the name; the client that takes over does, and sends the account at once. */
+	@Test
+	public void aTakeoverNamesTheAccount() throws Exception
+	{
+		Pc a = pc("A");
+		String x = h("1206");
+		a.start();
+		a.login(x, null);
+		awaitTrue("opened", () -> a.rt.upgraded(x));
+		a.flip(x, 4151, 2, 1_500, 1_560);
+		settle();
+		Pc c = pcOn(a);
+		c.start();
+		settle();
+		a.crash();
+		c.login(x, "One");
+		c.rt.tickNow().join();
+		awaitTrue("c writes", c.rt::isWriter);
+		site.advance(LEASE_OVER_MS);
+		settle();
+		assertEquals(Collections.singletonList("One"), names(x));
+		assertEquals("its earlier trades are up", 2, siteState().fills.size());
+		assertEquals(1, c.net.accountRecords.get());
+	}
+
+	/** What each PC calls the account: the name its record has now, wherever that came from. */
+	@Test
+	public void theNameShownFollowsTheRecord() throws Exception
+	{
+		Pc a = pc("A");
+		Pc b = pc("B");
+		Pc c = pc("C");
+		String x = h("1207");
+		a.start();
+		b.start();
+		c.start();
+		a.login(x, "One");
+		awaitTrue("opened", () -> a.rt.upgraded(x));
+		a.flip(x, 4151, 2, 1_500, 1_560);
+		b.login(x, "One"); // before anything was pulled there
+		awaitTrue("opened", () -> b.rt.upgraded(x));
+		b.logout(x);
+		settle();
+		assertEquals("One", shown(c, x));
+		a.logout(x);
+		site.advance(60_000);
+		a.login(x, "Two");
+		settle();
+		for (Pc p : pcs)
+		{
+			assertEquals(p + "", "Two", shown(p, x));
+			assertEquals(p + "", "Two", p.rt.statusOf(x).getDisplayName());
+		}
+		b.stop();
+		b.restart();
+		assertEquals("after a restart", "Two", shown(b, x));
+	}
+
+	/** Killed right after the name was journaled, before the account's state was: the state follows. */
+	@Test
+	public void aCrashAfterTheRecord() throws Exception
+	{
+		Pc a = pc("A");
+		String x = h("1208");
+		a.start();
+		a.login(x, "One");
+		awaitTrue("opened", () -> a.rt.upgraded(x));
+		a.flip(x, 4151, 2, 1_500, 1_560);
+		a.logout(x);
+		Path state = a.root.resolve("accounts").resolve(x).resolve("account.json");
+		JsonObject was = new JsonParser().parse(new String(Files.readAllBytes(state), StandardCharsets.UTF_8)).getAsJsonObject();
+		site.advance(60_000);
+		a.login(x, "Two");
+		a.logout(x);
+		a.crash();
+		JsonObject now = new JsonParser().parse(new String(Files.readAllBytes(state), StandardCharsets.UTF_8)).getAsJsonObject();
+		assertFalse(was.get("acct").equals(now.get("acct")));
+		now.add("acct", was.get("acct"));
+		Files.write(state, now.toString().getBytes(StandardCharsets.UTF_8));
+		a.restart();
+		assertEquals("Two", shown(a, x));
+		a.login(x, "Two");
+		settle();
+		assertEquals(2, recordsWritten(a, x));
+		assertEquals(Arrays.asList("One", "Two"), names(x));
+	}
+
+	/** The first PC to sign in has the old name only, and the other one renamed the account: both names stay, in their order. */
+	@Test
+	public void theOldNameArrivesLate() throws Exception
+	{
+		for (boolean atOnce : new boolean[]{false, true})
+		{
+			Pc a = pc("A");
+			Pc b = pc("B");
+			String x = h(atOnce ? "1210" : "1209");
+			b.signedIn = false;
+			a.start();
+			b.start();
+			for (Pc p : Arrays.asList(a, b))
+			{
+				p.login(x, "First Name");
+				awaitTrue("opened", () -> p.rt.upgraded(x));
+				p.flip(x, p == a ? 4151 : 561, 2, 1_500, 1_560);
+				p.logout(x);
+				site.advance(60_000);
+			}
+			a.login(x, "Second Name");
+			if (!atOnce)
+			{
+				settle();
+			}
+			else
+			{
+				b.net.beforePush = a::tick;
+			}
+			b.signedIn = true;
+			b.tick();
+			settle();
+			site.advance(LEASE_OVER_MS);
+			settle();
+			check("B signed in");
+			assertEquals(Arrays.asList("First Name", "Second Name"), names(x));
+			assertEquals(names(x), b.names(x));
+			for (Pc p : pcs)
+			{
+				p.dispose();
+			}
+			pcs.clear();
+			user += "-2";
+		}
+	}
+
+	/** Deleted here and brought back, then renamed before the next round: no name twice, none lost. */
+	@Test
+	public void broughtBackAndRenamed() throws Exception
+	{
+		Pc a = pc("A");
+		String x = h("1211");
+		a.start();
+		a.login(x, "One");
+		awaitTrue("opened", () -> a.rt.upgraded(x));
+		a.flip(x, 4151, 2, 1_500, 1_560);
+		settle();
+		a.logout(x);
+		String key = a.rt.deleteAccount(x, false).join();
+		a.rt.bringBack(key).join();
+		site.advance(60_000);
+		a.login(x, "Two");
+		settle();
+		stops(a);
+		check("back");
+		assertEquals(Arrays.asList("One", "Two"), names(x));
+		assertEquals(2, recordsWritten(a, x));
+	}
+
+	/**
+	 * Renamed twice, each time seen by one PC while neither synced: the later record counts, so the name in between isn't among the
+	 * earlier ones (a known limit). Every PC and the site agree, and nothing goes back and forth.
+	 */
+	@Test
+	public void renamedTwiceApart() throws Exception
+	{
+		Pc a = pc("A");
+		Pc b = pc("B");
+		String x = h("1212");
+		a.start();
+		b.start();
+		a.login(x, "One");
+		awaitTrue("opened", () -> a.rt.upgraded(x));
+		a.flip(x, 4151, 2, 1_500, 1_560);
+		settle();
+		a.logout(x);
+		b.signedIn = false;
+		site.advance(60_000);
+		a.login(x, "Two");
+		settle();
+		a.logout(x);
+		site.advance(60_000);
+		a.signedIn = false;
+		b.login(x, "Three");
+		b.flip(x, 561, 2, 1_500, 1_560);
+		b.logout(x);
+		a.signedIn = true;
+		b.signedIn = true;
+		settle();
+		site.advance(LEASE_OVER_MS);
+		settle();
+		stops(a, b);
+		assertEquals("Three", names(x).get(names(x).size() - 1));
+		assertEquals(names(x), a.names(x));
+		assertEquals(names(x), b.names(x));
+		assertEquals("Three", shown(a, x));
 	}
 
 	/** Two PCs, each playing its own account at the same time: each writes its account and follows the other's. */
@@ -457,6 +2066,161 @@ public class MultiPcSyncTest
 	}
 
 	/**
+	 * B's sale goes up while A holds the lease, so the site refuses its result and B leaves it to A. A gives the lease back before it
+	 * pulls the sale, and leaves the result to whoever made the sale. The site gets it once, whoever is still there: B asks for the
+	 * lease, and otherwise the next PC that plays the account writes it. It never got it before.
+	 */
+	@Test
+	public void aResultRefusedWhileTheLeaseIsGivenBack() throws Exception
+	{
+		int n = 45_100;
+		for (String then : new String[]{"both stay", "A goes on playing", "B closes, A plays", "B closes, a new PC plays", "B is back a week later",
+			"B is killed, back a week later", "A deletes the sale", "A deletes the sale, B closes, A plays", "A sells it again elsewhere"})
+		{
+			Pc a = pc("A" + n), b = pc("B" + n);
+			String x = h(String.valueOf(n)), name = "GivenBack" + n++;
+			a.seedEmpty(name, x);
+			b.seedEmpty(name, x);
+			a.start();
+			b.start();
+			a.awaitUpgraded(name);
+			b.awaitUpgraded(name);
+			for (Pc p : new Pc[]{a, b})
+			{
+				p.login(x, name);
+				p.flip(x, 561, 100, 118, 125);
+				settle();
+				p.logout(x);
+				settle();
+			}
+			check(then + ": both played it");
+
+			b.login(x, name);
+			b.tick();
+			b.tick();
+			assertTrue(then + ": B writes", b.engine.isWriter(x));
+			b.net.offline = true;
+			b.flip(x, 4151, 3, 1_500_000, 1_560_000);
+			String sale = b.lastTrade;
+			b.logout(x);
+			site.advance(FakeSyncServer.TTL_MS + 60_000); // (its lease runs out)
+			a.login(x, name);
+			a.tick();
+			a.flip(x, 561, 50, 119, 126); // (B only drops a result once it has seen what A wrote)
+			a.tick();
+			assertTrue(then + ": A writes", a.engine.isWriter(x));
+			long dropped = b.ledger.dropped();
+			b.net.offline = false;
+			for (int i = 0; i < 6 && b.ledger.dropped() == dropped; i++)
+			{
+				b.tick();
+			}
+			assertTrue(then + ": B left the result to A", b.ledger.dropped() > dropped);
+			assertEquals(then + ": the site has the sale", (Long) 3L, siteState().fills.get(sale));
+			assertEquals(then, 0, results(sale, false));
+			if (then.equals("A goes on playing"))
+			{
+				b.net.routes.clear();
+				for (int i = 0; i < 360; i++)
+				{
+					if (i == 120)
+					{
+						// at its own pace B asks until A saw the sale and B saw the result
+						assertTrue(then + ": " + b.net.routes, b.net.routes.getOrDefault("lease", 0) <= 5);
+						b.net.routes.clear();
+					}
+					a.engine.tick();
+					b.engine.tick();
+					site.advance(5_000);
+				}
+				assertEquals(then + ": B stops asking " + b.net.routes, 0, (int) b.net.routes.getOrDefault("lease", 0));
+				assertTrue(then + ": A keeps the lease", a.engine.isWriter(x));
+			}
+			else
+			{
+				a.logout(x);
+				a.tick();
+				a.tick();
+				assertFalse(then + ": A gave the lease back", a.engine.isWriter(x));
+				assertEquals(then + ": and leaves it to B", 0, results(sale, false));
+			}
+			if (then.contains("B closes"))
+			{
+				b.net.offline = then.contains("new PC"); // also without its last push
+				b.stop();
+			}
+			else if (then.contains("B is"))
+			{
+				b.net.offline = true;
+				if (then.contains("killed"))
+				{
+					b.crash();
+				}
+				else
+				{
+					b.stop();
+				}
+				rounds(4, 70_000);
+				site.advance(7L * 86_400_000L);
+				rounds(4, 70_000);
+				assertEquals(then + ": nobody plays it, so nobody writes it", 0, results(sale, false));
+				b.net.offline = false;
+				b.restart();
+			}
+			boolean gone = then.contains("deletes");
+			if (gone)
+			{
+				a.rt.engine().apply(x, decision(x, DecisionOp.DELETE_TRADE).tradeId(sale).build(), 4151).join();
+			}
+			if (then.contains("elsewhere"))
+			{
+				a.login(x, name);
+				a.flip(x, 4151, 3, 1_400_000, 1_570_000);
+				a.logout(x);
+			}
+			if (then.contains("A plays") || then.contains("new PC"))
+			{
+				Pc c = a;
+				if (then.contains("new PC"))
+				{
+					a.stop();
+					c = pc("C" + n);
+					c.start();
+					settle();
+				}
+				c.login(x, name);
+				settle();
+				c.logout(x);
+			}
+			rounds(4, 70_000);
+			check(then);
+			assertEquals(then + ": the sale's results on the site", gone ? 0 : 1, results(sale, false));
+			assertTrue(then + ": written once", results(sale, true) <= 1);
+			for (Pc p : new Pc[]{a, b})
+			{
+				assertTrue(then + ": nothing waits on " + p, p.down || p.ledger.needsWriter().isEmpty());
+			}
+			sameOnANewPc(then, pcs.stream().filter(p -> !p.down).findFirst().get(), x);
+			startOver();
+		}
+	}
+
+	/** The results the site has of a sale, also the voided ones if asked. */
+	private int results(String sale, boolean voided) throws Exception
+	{
+		Map<String, TransactionRecord> all = new TreeMap<>();
+		for (SyncWire.Remote r : site.transport(user).pull("osrs", 0, 10_000).getRecords())
+		{
+			if (r.getRecord() instanceof TransactionRecord)
+			{
+				all.put(((TransactionRecord) r.getRecord()).getId(), (TransactionRecord) r.getRecord());
+			}
+		}
+		return (int) (voided ? all : siteState().live).values().stream()
+			.filter(t -> t.getOutputs().stream().anyMatch(l -> l.getRef().equals("f:" + sale + ":0") || l.getRef().equals("f:" + sale + ":1"))).count();
+	}
+
+	/**
 	 * A fresh PC that never played an account only follows it, whatever happens: sync unreachable for long (local mode),
 	 * a pull of the history another PC left on the site without its results (the site matcher's, or a writer that never
 	 * got to push them), a restart, local mode again, a reconnect. It never asks for that account's lease and never pushes
@@ -575,9 +2339,17 @@ public class MultiPcSyncTest
 		System.out.printf("[e2e %s] %s: upload %d ms (%d requests, %d records pushed); new PC pull %d ms, %d requests,"
 				+ " %d records, heap peak %d MB (%d MB over the baseline, whole JVM)%n", kind, name, upload, up[0], up[1], pull,
 			down[0], down[2], peak >> 20, (peak - base) >> 20);
+		System.out.printf("[e2e %s] %s: the site takes %s for a push, %s for a pull%n", kind, name, times(a.net.pushMs), times(c.net.pullMs));
 		System.out.printf("[e2e %s] %s: what a trade waits for the ledger thread: upload %s; pull %s%n", kind, name, upHold, downHold);
 		settle();
 		check("the new PC has the history");
+	}
+
+	private static String times(List<Long> ms)
+	{
+		List<Long> x = new ArrayList<>(ms);
+		Collections.sort(x);
+		return x.isEmpty() ? "nothing" : x.get(x.size() / 2) + " ms (longest " + x.get(x.size() - 1) + " of " + x.size() + ")";
 	}
 
 	/** A large account restored, then deleted and opened again: each pulls the whole history once. Time, requests and memory. */
@@ -1103,6 +2875,112 @@ public class MultiPcSyncTest
 	}
 
 	/**
+	 * A 1.x history with recipes on two PCs. In 2.0 the player takes one of them back, says of another sale that it was made from nothing
+	 * the plugin knows, and answers a third with another recipe. Then the other PC upgrades its copy: what 1.x said is older than what the
+	 * player says since. Also when a PC's file names no account, so that the login claims it, and when a PC makes its folder again from it.
+	 */
+	@Test
+	public void aSecondUpgradeLeavesWhatThePlayerChoseSince() throws Exception
+	{
+		int account = 0;
+		for (String what : new String[]{"", "claimed on A", "claimed on B", "claimed on both", "made again on A", "made again on B"})
+		{
+			String ids = run + what.replace(" ", "");
+			String hash = h("7102" + account++);
+			Pc a = pc("A");
+			Pc b = pc("B");
+			String x = "Two Recipes";
+			long t = com.flippingutilities.v2.migration.V1Json.T0, day = com.flippingutilities.v2.migration.V1Json.DAY;
+			com.flippingutilities.v2.migration.V1Json f = new com.flippingutilities.v2.migration.V1Json()
+				.offer(ids + "-herbs", 257, true, 20, 1_000, t).offer(ids + "-vials", 227, true, 20, 10, t);
+			for (int i = 1; i <= 3; i++)
+			{
+				f.offer(ids + "-pots" + i, 99, false, 3 + i, 1_500 + i, t + i * day)
+					.recipeFlip("227:1,257:1|99:1", t + i * day, 0, com.flippingutilities.v2.migration.V1Json.parts(257, ids + "-herbs", 3 + i, 227, ids + "-vials", 3 + i),
+						com.flippingutilities.v2.migration.V1Json.parts(99, ids + "-pots" + i, 3 + i));
+			}
+			for (Pc p : Arrays.asList(a, b))
+			{
+				JsonObject file = new JsonParser().parse(f.json()).getAsJsonObject();
+				if (!what.equals("claimed on " + p) && !what.equals("claimed on both"))
+				{
+					file.addProperty("accountId", hash);
+				}
+				file.addProperty("lastModifiedAt", 1_700_000_000_000L);
+				Files.write(p.root.resolve(x + ".json"), file.toString().getBytes(StandardCharsets.UTF_8));
+			}
+			upgrades(a, hash, x, what);
+			settle();
+			List<DecisionRecord> from1x = new ArrayList<>();
+			a.rt.read(() ->
+			{
+				a.rt.ledgerStore().loadAll(hash, l ->
+				{
+					if (l.getRecord() instanceof DecisionRecord && ((DecisionRecord) l.getRecord()).getOp() == DecisionOp.RECIPE)
+					{
+						from1x.add((DecisionRecord) l.getRecord());
+					}
+				});
+				return null;
+			}).join();
+			assertEquals(what + ", recipes of 1.x", 3, from1x.size());
+			site.advance(60_000);
+			DecisionRecord undone = from1x.get(0), other = from1x.get(1), third = from1x.get(2);
+			a.rt.engine().apply(hash, undone.toBuilder().revertedAt(site.now()).modifiedAt(site.now()).build()).join();
+			a.rt.engine().apply(hash, decision(hash, DecisionOp.PRODUCED).producedMode(com.flippingutilities.v2.model.ProducedMode.ZERO).ref(other.getRef()).from(other.getFrom()).to(other.getTo()).build()).join();
+			a.rt.engine().apply(hash, com.flippingutilities.v2.ledger.RecipeCatalog.decision(UUID.randomUUID().toString(), hash,
+				new com.flippingutilities.v2.ledger.RecipeCatalog.Template("r", 99, 1,
+					Collections.singletonList(new com.flippingutilities.v2.ledger.RecipeCatalog.Component(257, 1)), 0),
+				third.getRef(), third.getFrom(), third.getTo(), site.now()).toBuilder().modifiedAt(site.now()).build()).join();
+			settle();
+			check(what + ", the player's choices");
+			String before = calculated(a, hash);
+			assertTrue(what + ", no vial is used: " + before, before.contains("227 holds 20 "));
+			site.advance(24 * 3_600_000);
+			if (what.equals("made again on A"))
+			{
+				assertTrue(a.rt.rebuild(hash, MigrationMode.RECALC, null, null).join());
+				settle();
+				check(what);
+				assertEquals(what, before, calculated(a, hash));
+			}
+			upgrades(b, hash, x, what);
+			settle();
+			check(what + ", the other PC upgraded too");
+			assertEquals(what, before, calculated(a, hash));
+			assertEquals(what, before, calculated(b, hash));
+			b.login(hash, x);
+			settle();
+			if (what.equals("made again on B"))
+			{
+				assertTrue(b.rt.rebuild(hash, MigrationMode.RECALC, null, null).join());
+				settle();
+				check(what);
+			}
+			b.rt.engine().reloadLater(hash, Collections.emptySet(), true).join();
+			b.rt.engine().settleRemote().join();
+			settle();
+			check(what + ", calculated again there");
+			assertEquals(what, before, calculated(b, hash));
+			assertEquals(what, before, calculated(a, hash));
+			startOver();
+		}
+	}
+
+	/** Starts with this 1.x file, which waits for the login when it names no account. */
+	private void upgrades(Pc p, String hash, String name, String what) throws Exception
+	{
+		p.start();
+		if (what.equals("claimed on " + p) || what.equals("claimed on both"))
+		{
+			p.awaitWaiting(name);
+			p.login(hash, name);
+		}
+		p.awaitUpgraded(name);
+		p.login(hash, name);
+	}
+
+	/**
 	 * M2 with frozen 1.x results on both PCs (hybrid upgrades of the same large history, then each PC's own sales of
 	 * the same stock): the second PC's 1.x results that collide with the site's are moved onto free units of the same
 	 * buys or dropped, never counted twice.
@@ -1322,6 +3200,9 @@ public class MultiPcSyncTest
 		System.out.println("PROBE M2-b after B:" + probeTxns());
 		a.net.pushBudget = Integer.MAX_VALUE;
 		settle();
+		// (A's closing of the rest of that stock is refused too, and goes again once the sale that holds some of it is here)
+		site.advance(60_000);
+		settle();
 		System.out.println("PROBE M2-b after A resumed:" + probeTxns());
 		synchronized (refusals)
 		{
@@ -1344,6 +3225,44 @@ public class MultiPcSyncTest
 		check("M2-b");
 	}
 
+	/** The same, and the disk fails right after the moved results were written: they are moved once, and none is lost. */
+	@Test
+	public void aWriteFailsWhileResultsMove() throws Exception
+	{
+		Assume.assumeTrue("corpus not found", Files.isRegularFile(RuntimeFixture.corpus().resolve("TakinaInoue.json")));
+		Pc a = pc("A");
+		Pc b = pc("B");
+		probeFiles(a, b);
+		carryProbe = true;
+		hybrid(a);
+		settle();
+		a.offer(h("9911"), PROBE_ITEM, false, 3, 1_300);
+		settle();
+		site.advance(60_000);
+		b.net.offline = true;
+		hybrid(b);
+		int[] failed = {0};
+		b.rt.ledgerStore().onJournaled((hash, lines) ->
+		{
+			if (lines.stream().anyMatch(s -> s.getRecord() instanceof TransactionRecord && ((TransactionRecord) s.getRecord()).getId().endsWith(".m"))
+				&& ++failed[0] == 1)
+			{
+				throw new IllegalStateException("disk full (test)");
+			}
+			b.rt.noteBuys(hash, lines);
+		});
+		b.net.offline = false;
+		settle();
+		site.advance(24 * 3_600_000L);
+		settle();
+		assertEquals("failed once, then moved", 2, failed[0]);
+		assertTrue("B's 1.x sale still counts", siteState().live.values().stream().anyMatch(t -> t.getClosedAt() == 1_796_992_000_000L));
+		Pc c = pc("C");
+		c.start();
+		settle(c);
+		check("moved after a failed write");
+	}
+
 	/** Shared base stock on both PCs' 1.x files, then a sale of it on each (different offers). */
 	private void divergedOffers(Pc a, Pc b, String name) throws IOException
 	{
@@ -1362,6 +3281,760 @@ public class MultiPcSyncTest
 		RuntimeFixture.addV1Offer(bFile, run + "-m2-b-sale", 0, false, 4, 1_200, 1_796_992_000_000L);
 	}
 
+	// ------------------------------------------------------------------ a 1.x file under an old name
+
+	private String wrong;
+	private String right;
+	private Map<String, Long> wrongHad;
+	private Map<String, Long> rightHad;
+	private Map<String, Long> fromFile;
+	private String wrongView;
+
+	/** The account it is given to has a 1.x file of its own. */
+	private boolean ownFileToo;
+	/** So has the other one. */
+	private boolean otherFileToo;
+
+	/** A PC with the 1.x file of a name nobody logs in under any more, and two accounts, one of which it is. */
+	private Pc withAnOldName(long seed, boolean signedIn) throws Exception
+	{
+		wrong = h("9811");
+		right = h("9812");
+		Pc a = pc("A");
+		a.waitsForOthers = true;
+		a.signedIn = signedIn;
+		oldName(a, seed);
+		if (ownFileToo)
+		{
+			a.seedEmpty("Wrong", wrong);
+		}
+		if (otherFileToo)
+		{
+			a.seedEmpty("Right", right);
+		}
+		a.start();
+		readsTheFile(a);
+		plays(a, wrong);
+		a.flip(wrong, LOGS, 10, 100, 130);
+		a.offer(wrong, LOGS, true, 5, 100);
+		leaves(a, wrong);
+		plays(a, right);
+		a.flip(right, LOGS, 20, 100, 130);
+		leaves(a, right);
+		if (signedIn)
+		{
+			check("both played");
+			assertEquals("their results are on the site", 2, siteState().live.size());
+		}
+		wrongHad = counted(a.rt, wrong);
+		rightHad = counted(a.rt, right);
+		wrongView = a.view(Collections.singleton(wrong));
+		assertEquals(3, wrongHad.size());
+		return a;
+	}
+
+	/** Units of the trades that count, by trade. */
+	private static Map<String, Long> counted(V2Runtime rt, String hash)
+	{
+		return rt.read(() ->
+		{
+			Map<String, Long> units = new TreeMap<>();
+			Map<String, TradeRecord> trades = new TreeMap<>();
+			Set<String> refs = new HashSet<>();
+			if (rt.ledgerStore().accounts().contains(hash))
+			{
+				rt.ledgerStore().loadAll(hash, (StoredRecord r) ->
+				{
+					if (r.getRecord() instanceof TradeRecord)
+					{
+						trades.put(((TradeRecord) r.getRecord()).getId(), (TradeRecord) r.getRecord());
+					}
+					else if (r.getRecord() instanceof FillRecord && refs.add(((FillRecord) r.getRecord()).ref()))
+					{
+						units.merge(((FillRecord) r.getRecord()).getTradeId(), ((FillRecord) r.getRecord()).getQty(), Long::sum);
+					}
+				});
+			}
+			trades.values().stream().filter(TradeRecord::isDeleted).forEach(t -> units.remove(t.getId()));
+			return units;
+		}).join();
+	}
+
+	private String oldFile;
+	/** The id of a last purchase in the file, nothing of it sold; null: none. */
+	private String heldInTheFile;
+
+	private void oldName(Pc p, long seed) throws Exception
+	{
+		oldFile = p.seedFuzz(seed, 25, right) + ".json";
+		Path f = p.root.resolve(oldFile);
+		if (heldInTheFile != null)
+		{
+			RuntimeFixture.addV1Offer(f, heldInTheFile, 0, true, 10, 1_000, 1_796_990_000_000L);
+		}
+		JsonObject o = new JsonParser().parse(new String(Files.readAllBytes(f), StandardCharsets.UTF_8)).getAsJsonObject();
+		o.remove("accountId");
+		oldBytes = o.toString().getBytes(StandardCharsets.UTF_8);
+		Files.write(f, oldBytes);
+	}
+
+	/** The file as 1.x left it. */
+	private byte[] oldBytes;
+
+	private void plays(Pc p, String hash) throws Exception
+	{
+		p.login(hash, hash.equals(wrong) ? "Wrong" : "Right");
+		awaitTrue("opened", () -> p.rt.upgraded(hash));
+		settle();
+	}
+
+	/** Not before the account's results are up: this PC writes them once the site knows it. */
+	private void leaves(Pc p, String hash) throws Exception
+	{
+		settle();
+		site.advance(LEASE_OVER_MS);
+		settle();
+		assertTrue(p + " writes " + hash + " " + p.engine.status() + p.net.routes + p.dumpItem(hash, LOGS)
+			+ p.dump(Collections.singleton(hash), Collections.emptySet()), !p.signedIn || p.engine.isWriter(hash));
+		p.logout(hash);
+		settle();
+	}
+
+	private void readsTheFile(Pc p) throws Exception
+	{
+		awaitTrue("read", () -> p.rt.claimable().stream().anyMatch(c -> c.getOrders() != null));
+	}
+
+	private void claimsWrongly(Pc a) throws Exception
+	{
+		a.rt.claim(oldFile, wrong, "Wrong").join();
+		settle();
+		if (a.signedIn && pcs.stream().noneMatch(p -> p.net.offline))
+		{
+			check("claimed");
+		}
+		fromFile = counted(a.rt, wrong);
+		fromFile.keySet().removeAll(wrongHad.keySet());
+		assertTrue(fromFile.size() > 20);
+		assertEquals(fromFile.size() + 3, counted(a.rt, wrong).size());
+	}
+
+	/** Every PC and the site have the file's trades once, under {@code owner} (null: under neither), and nothing else changed. */
+	private void hasTheFile(String when, String owner) throws Exception
+	{
+		synchronized (refusals)
+		{
+			assertEquals(when, Collections.emptyList(), refusals);
+		}
+		Set<String> both = new TreeSet<>(Arrays.asList(wrong, right));
+		State s = siteState();
+		String view = null;
+		for (Pc p : pcs)
+		{
+			if (p.down || p.net.offline)
+			{
+				continue;
+			}
+			String who = when + ": " + p;
+			assertEquals(who, plus(wrongHad, wrong.equals(owner)), counted(p.rt, wrong));
+			assertEquals(who, plus(rightHad, right.equals(owner)), counted(p.rt, right));
+			State l = p.localState(both);
+			assertEquals(who + " transactions" + NL + diff(s.liveJson, l.liveJson), s.liveJson, l.liveJson);
+			assertEquals(who + NL + p.dumpItem(wrong, LOGS) + p.dumpItem(right, LOGS), s.profit,
+				p.rt.engine().totals(0, Long.MAX_VALUE, both).join().getTotal().getProfit());
+			view = view == null ? p.view(both) : view;
+			assertEquals(who, "", lineDiff(view, p.view(both)));
+			assertEquals(who, 0, p.ledger.rejectedWaiting() + p.ledger.refusedForGood());
+			assertEquals(who, 0, repairs(p));
+		}
+	}
+
+	private Map<String, Long> plus(Map<String, Long> had, boolean file)
+	{
+		Map<String, Long> out = new TreeMap<>(had);
+		if (file)
+		{
+			out.putAll(fromFile);
+		}
+		return out;
+	}
+
+	/** It is this account's on that PC, and offered to nobody. */
+	private void staysClaimed(String when, Pc p) throws Exception
+	{
+		assertEquals(when, oldFile, p.rt.claimedFile(wrong).join());
+		assertTrue(when, p.rt.claimable().isEmpty());
+		assertEquals(when, plus(wrongHad, true), counted(p.rt, wrong));
+		keepsAllForLater(when, p);
+	}
+
+	/** What a later version needs to move it: whose it was made and when, the file itself, and the account's folder from before. */
+	private void keepsAllForLater(String when, Pc p) throws Exception
+	{
+		JsonObject c = p.rt.read(() -> p.rt.accountRuntime(wrong).store.state().claim().deepCopy()).join();
+		assertEquals(when, oldFile, c.get("file").getAsString());
+		assertTrue(when, c.get("at").getAsLong() > 0);
+		// none where the account wasn't known before
+		assertTrue(when, c.has("was") || p != pcs.get(0));
+		Path before = c.has("was") ? p.root.resolve("accounts").resolve(c.get("was").getAsString()) : null;
+		assertTrue(when + ": " + before, before == null || Files.isDirectory(before) && before.getFileName().toString().contains(".before-claim-"));
+		com.flippingutilities.v2.storage.v1.V1Source now = com.flippingutilities.v2.storage.v1.V1Archive.source(
+			Filepath.Unchecked.getRooted(p.root), wrong, p.rt.accountRuntime(wrong).v1.fileName());
+		// the trades that came from the file are the ones it has: nothing else has to say so
+		com.flippingutilities.v2.storage.v1.V1BackupFile.Content file = new com.flippingutilities.v2.storage.v1.V1BackupFile.Content(now);
+		assertTrue(when, fromFile.keySet().stream().allMatch(file::has));
+		assertTrue(when, wrongHad.keySet().stream().noneMatch(file::has));
+		assertEquals(when, com.google.common.hash.Hashing.sha256().hashBytes(oldBytes).toString(), now.sha256());
+	}
+
+	/** No trade was ever deleted on the site. */
+	private void nothingDeleted(String when) throws Exception
+	{
+		SyncWire.PullPage page = site.transport(user).pull("osrs", 0, 10_000);
+		assertFalse(page.isHasMore());
+		assertTrue(when, page.getRecords().stream().noneMatch(x -> x.getRecord() instanceof TradeRecord && ((TradeRecord) x.getRecord()).isDeleted()));
+	}
+
+	/** How often this PC pulled one of them again from the start because the site refused its results. */
+	private int repairs(Pc p)
+	{
+		return p.rt.read(() ->
+		{
+			int n = 0;
+			for (String hash : new String[]{wrong, right})
+			{
+				AccountRuntime a = p.rt.accountRuntime(hash);
+				JsonObject m = a == null ? null : a.store.state().section(LedgerSync.SECTION).getAsJsonObject(LedgerSync.MERGE);
+				n += m == null || !m.has("repairs") ? 0 : m.get("repairs").getAsInt();
+			}
+			return n;
+		}).join();
+	}
+
+	private void playsBoth(Pc p) throws Exception
+	{
+		for (String hash : new String[]{wrong, right})
+		{
+			plays(p, hash);
+			Map<String, Long> had = hash.equals(wrong) ? wrongHad : rightHad;
+			p.offer(hash, LOGS, true, 4, 100);
+			had.put(p.lastTrade, 4L);
+			p.offer(hash, LOGS, false, 4, 120);
+			had.put(p.lastTrade, 4L);
+			leaves(p, hash);
+		}
+	}
+
+	private Pc brandNew() throws Exception
+	{
+		Pc c = pc("new");
+		c.waitsForOthers = true;
+		c.start();
+		settle();
+		return c;
+	}
+
+	/** Claimed before the first sync, without sync or with the line down: then the site and every PC have it once. */
+	@Test
+	public void aFileIsClaimedBeforeTheFirstSync() throws Exception
+	{
+		for (boolean signedOut : new boolean[]{true, false})
+		{
+			for (boolean own : new boolean[]{false, true})
+			{
+				ownFileToo = own;
+				String what = (signedOut ? "signed out" : "offline") + (own ? ", with a file of its own" : "");
+				Pc a = withAnOldName(181, !signedOut);
+				a.net.offline = true;
+				claimsWrongly(a);
+				a.stop();
+				a.restart();
+				settle();
+				staysClaimed(what, a);
+				a.signedIn = true;
+				a.net.offline = false;
+				settle();
+				site.advance(LEASE_OVER_MS);
+				settle();
+				hasTheFile(what, wrong);
+				nothingDeleted(what);
+				Pc b = brandNew();
+				hasTheFile(what + ", a new PC", wrong);
+				playsBoth(b);
+				hasTheFile(what + ", played on", wrong);
+				playsBoth(a);
+				hasTheFile(what + ", played on", wrong);
+				anotherUser();
+			}
+		}
+	}
+
+	/** Once the site has it, it stays: after a restart, a rebuild, a restore and days later, on every PC. */
+	@Test
+	public void aClaimedFileStays() throws Exception
+	{
+		Pc a = withAnOldName(191, true);
+		claimsWrongly(a);
+		staysClaimed("sent", a);
+		hasTheFile("sent", wrong);
+		a.stop();
+		a.restart();
+		settle();
+		staysClaimed("after a restart", a);
+		assertTrue(a.rt.rebuild(wrong, com.flippingutilities.v2.migration.MigrationMode.RECALC, null, null).join());
+		settle();
+		staysClaimed("rebuilt", a);
+		hasTheFile("rebuilt", wrong);
+		Path backup = a.root.resolve("since.jsonl");
+		a.rt.backupTo(wrong, Filepath.Unchecked.getRooted(backup)).join();
+		playsBoth(a);
+		a.rt.restoreFrom(wrong, Filepath.Unchecked.getRooted(backup)).join();
+		settle();
+		site.advance(LEASE_OVER_MS);
+		settle();
+		staysClaimed("restored", a); // (what was played since came back from the site)
+		hasTheFile("restored", wrong);
+		a.signedIn = false;
+		staysClaimed("signed out since", a);
+		a.signedIn = true;
+		days(2);
+		staysClaimed("days later", a);
+		hasTheFile("days later", wrong);
+		nothingDeleted("days later");
+		brandNew();
+		hasTheFile("a new PC", wrong);
+	}
+
+	/**
+	 * A step of the claim fails, or the client dies at it, while the accounts sync: every PC and the site have the old history or the whole
+	 * new one, and the claim can be made afterwards. (Without sync: {@link ClaimStepsTest}.)
+	 */
+	@Test
+	public void whateverFailsInAClaim() throws Exception
+	{
+		for (boolean own : new boolean[]{false, true})
+		{
+			ownFileToo = own;
+			for (int n = 0; ; n++)
+			{
+				boolean dies = n % 2 == 1;
+				Pc a = withAnOldName(211, true);
+				Path[] left = {null};
+				Steps s = dies ? Steps.copyAt(n, () -> left[0] = copy(a.root)) : Steps.fail(n, n % 4 == 0);
+				a.net.offline = dies; // nothing of what the dead client didn't do gets there
+				try (com.flippingutilities.v2.storage.DirFaults d = s.on())
+				{
+					a.rt.claim(oldFile, wrong, "Wrong").handle((v, x) -> null).join();
+				}
+				if (s.failed == null)
+				{
+					assertTrue("steps: " + n, n > 10);
+					a.net.offline = false;
+					anotherUser();
+					break;
+				}
+				String what = (own ? "own file, " : "") + "step " + n + ", " + (dies ? "died before " : "failed: ") + s.failed;
+				if (dies)
+				{
+					a.stop();
+					com.google.common.io.MoreFiles.deleteDirectoryContents(a.root, com.google.common.io.RecursiveDeleteOption.ALLOW_INSECURE);
+					copy(left[0], a.root);
+					a.net.offline = false;
+					a.restart();
+				}
+				a.rt.tickNow().join();
+				settle();
+				site.advance(LEASE_OVER_MS);
+				settle();
+				boolean claimed = a.rt.claimedFile(wrong).join() != null;
+				fromFile = new TreeMap<>();
+				if (claimed)
+				{
+					fromFile = counted(a.rt, wrong);
+					fromFile.keySet().removeAll(wrongHad.keySet());
+					assertTrue(what, fromFile.size() > 20);
+				}
+				hasTheFile(what, claimed ? wrong : null);
+				playsBoth(a);
+				a.stop();
+				a.restart();
+				settle();
+				hasTheFile(what + ", started again", claimed ? wrong : null);
+				if (!claimed)
+				{
+					readsTheFile(a);
+					Map<String, Long> had = wrongHad;
+					a.rt.claim(oldFile, wrong, "Wrong").join();
+					fromFile = counted(a.rt, wrong);
+					fromFile.keySet().removeAll(had.keySet());
+				}
+				assertTrue(a.rt.rebuild(wrong, com.flippingutilities.v2.migration.MigrationMode.RECALC, null, null).join());
+				settle();
+				site.advance(LEASE_OVER_MS);
+				settle();
+				staysClaimed(what, a);
+				hasTheFile(what + ", claimed", wrong);
+				brandNew();
+				hasTheFile(what + ", a new PC", wrong);
+				nothingDeleted(what);
+				anotherUser();
+			}
+		}
+	}
+
+	/**
+	 * The account was removed on the site (by the player, or its rows by hand) when it takes the file: the claim works here, the site gets
+	 * nothing of it meanwhile, and all of it, with the file, once the account is allowed or sent again.
+	 */
+	@Test
+	public void aFileIsClaimedByAnAccountRemovedOnTheSite() throws Exception
+	{
+		int seed = 231;
+		for (boolean byHand : isFake() ? new boolean[]{false, true} : new boolean[]{false})
+		{
+			for (boolean own : new boolean[]{false, true})
+			{
+				// removed before the claim, or after it went up. (Not by hand then: what the claim's rebuild pulled counts as another PC's,
+				// and "Send again" doesn't send that, as docs/v2/sync.md says)
+				for (boolean before : byHand ? new boolean[]{true} : new boolean[]{true, false})
+				{
+					ownFileToo = own;
+					String what = (byHand ? "deleted by hand" : "removed") + (before ? " before" : " after") + (own ? ", with a file of its own" : "");
+					Pc a = withAnOldName(seed++, true);
+					if (!before)
+					{
+						claimsWrongly(a);
+					}
+					if (byHand)
+					{
+						fake().delete(user, wrong);
+					}
+					else
+					{
+						a.net.removed.add(wrong);
+					}
+					if (before)
+					{
+						a.rt.claim(oldFile, wrong, "Wrong").join();
+						fromFile = counted(a.rt, wrong);
+						fromFile.keySet().removeAll(wrongHad.keySet());
+						assertTrue(what, fromFile.size() > 20);
+					}
+					plays(a, wrong);
+					a.flip(wrong, WHIP, 2, 900, 950);
+					a.logout(wrong);
+					for (Map.Entry<String, Long> e : counted(a.rt, wrong).entrySet())
+					{
+						if (!fromFile.containsKey(e.getKey()))
+						{
+							wrongHad.put(e.getKey(), e.getValue());
+						}
+					}
+					a.stop();
+					a.restart();
+					days(1);
+					if (byHand)
+					{
+						assertEquals(what, Collections.singleton(right), siteState().accounts);
+					}
+					else if (before)
+					{
+						assertTrue(what, siteState().fills.keySet().stream().noneMatch(fromFile::containsKey));
+					}
+					staysClaimed(what, a);
+
+					a.net.removed.remove(wrong);
+					a.engine.sendAgain(wrong);
+					settle();
+					refusals.clear(); // the first push after the account was deleted by hand
+					rounds(3, LEASE_OVER_MS);
+					staysClaimed(what + ", sent again", a);
+					hasTheFile(what + ", sent again", wrong);
+					brandNew();
+					playsBoth(a);
+					hasTheFile(what + ", a new PC", wrong);
+					nothingDeleted(what);
+					anotherUser();
+				}
+			}
+		}
+	}
+
+	private static Path copy(Path from)
+	{
+		try
+		{
+			Path to = Files.createTempDirectory("e2e-died-");
+			copy(from, to);
+			return to;
+		}
+		catch (IOException e)
+		{
+			throw new java.io.UncheckedIOException(e);
+		}
+	}
+
+	/** Without the lock files: a dead client holds none. */
+	private static void copy(Path from, Path to) throws IOException
+	{
+		try (java.util.stream.Stream<Path> all = Files.walk(from))
+		{
+			for (Path f : (Iterable<Path>) all::iterator)
+			{
+				Path t = to.resolve(from.relativize(f).toString());
+				if (Files.isDirectory(f))
+				{
+					Files.createDirectories(t);
+				}
+				else if (!f.getFileName().toString().contains("lock"))
+				{
+					try
+					{
+						Files.copy(f, t, java.nio.file.StandardCopyOption.COPY_ATTRIBUTES);
+					}
+					catch (java.nio.file.NoSuchFileException e)
+					{
+						// a temporary file that went meanwhile
+					}
+				}
+			}
+		}
+	}
+
+	/**
+	 * The claimed file has an open offer only, and 1.x saves it once more, further along. Another account then logs in under its name, here
+	 * and on another PC: it gets nothing of it, and the order is on the site once.
+	 */
+	@Test
+	public void aClaimedFileWithoutAFinishedOffer() throws Exception
+	{
+		for (boolean own : new boolean[]{false, true})
+		{
+			String what = own ? "with a file of its own" : "no file of its own";
+			String other = h("9813");
+			wrong = h("9811");
+			Pc a = pc("A"), b = pc("B");
+			a.waitsForOthers = b.waitsForOthers = true;
+			V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, a.root, GSON);
+			x.startEmpty("Old Name");
+			V1ClientSim.Order o = x.place(1333, true, 100, 9_000, 40, site.now() - 600_000);
+			x.logout();
+			if (own)
+			{
+				a.seedEmpty("Wrong", wrong);
+			}
+			a.start();
+			b.start();
+			a.slot = 1; // the order is in the first one
+			awaitTrue("read", () -> !a.rt.claimable().isEmpty());
+			plays(a, wrong);
+			a.flip(wrong, LOGS, 10, 100, 130);
+			leaves(a, wrong);
+			a.rt.claim("Old Name.json", wrong, "Wrong").join();
+			rounds(2, LEASE_OVER_MS);
+			check(what + ", claimed");
+			assertEquals(what, 20 + 40, units(a, wrong));
+
+			x.login("Old Name");
+			x.snapshot(o, 30, site.now());
+			x.logout();
+			a.rt.tickNow().join();
+			a.rt.tickNow().join();
+			for (Pc p : new Pc[]{a, b})
+			{
+				p.login(other, "Old Name");
+				p.rt.tickNow().join();
+				rounds(2, LEASE_OVER_MS);
+				p.logout(other);
+				rounds(2, LEASE_OVER_MS);
+			}
+			a.stop();
+			a.restart();
+			rounds(2, LEASE_OVER_MS);
+			brandNew();
+			check(what);
+			assertTrue(what, a.rt.claimable().isEmpty());
+			for (Pc p : pcs)
+			{
+				assertEquals(what + ": " + p, 20 + 70, units(p, wrong));
+				assertEquals(what + ": " + p, 0, units(p, other));
+			}
+			nothingDeleted(what);
+			anotherUser();
+		}
+	}
+
+	/** Another account logs in under the file's name in the middle of the claim: it gets nothing of the file, on no PC and on the site. */
+	@Test
+	public void anotherAccountLogsInWhileAFileIsClaimed() throws Exception
+	{
+		int seed = 221;
+		for (boolean own : new boolean[]{false, true})
+		{
+			ownFileToo = own;
+			otherFileToo = true;
+			String what = own ? "with a file of its own" : "no file of its own";
+			Pc a = withAnOldName(seed++, true);
+			Pc b = pc("B");
+			b.waitsForOthers = true;
+			b.start();
+			String name = oldFile.substring(0, oldFile.length() - ".json".length());
+			boolean[] in = {false};
+			try (com.flippingutilities.v2.storage.DirFaults d = com.flippingutilities.v2.storage.DirFaults.refuse((from, to) ->
+			{
+				if (!in[0] && from.contains(".building") && to.equals(wrong))
+				{
+					in[0] = true;
+					a.rt.onLogin(right, name, site.now());
+					a.rt.tickNow().join();
+				}
+				return false;
+			}))
+			{
+				claimsWrongly(a);
+			}
+			assertTrue(what, in[0]);
+			a.rt.tickNow().join();
+			a.offer(right, LOGS, true, 3, 100);
+			rightHad.put(a.lastTrade, 3L);
+			rounds(2, LEASE_OVER_MS);
+			staysClaimed(what, a);
+			hasTheFile(what, wrong);
+			a.logout(right);
+			b.login(right, name);
+			b.offer(right, LOGS, false, 3, 120);
+			rightHad.put(b.lastTrade, 3L);
+			rounds(2, LEASE_OVER_MS);
+			b.logout(right);
+			a.stop();
+			a.restart();
+			rounds(2, LEASE_OVER_MS);
+			brandNew();
+			staysClaimed(what, a);
+			hasTheFile(what + ", played on", wrong);
+			nothingDeleted(what);
+			anotherUser();
+		}
+	}
+
+	/** Another PC gave the same file to the same account, and the site has it from there: before or after this one did. */
+	@Test
+	public void anotherPcSentTheFile() throws Exception
+	{
+		for (boolean before : new boolean[]{true, false})
+		{
+			String what = before ? "pulled before" : "pulled after";
+			Pc a = withAnOldName(before ? 197 : 198, true);
+			Pc b = pc("B");
+			b.waitsForOthers = true;
+			Files.copy(a.root.resolve(oldFile), b.root.resolve(oldFile));
+			b.start();
+			settle();
+			readsTheFile(b);
+			b.net.offline = !before;
+			claimsWrongly(a);
+			b.net.failPushes = true;
+			if (!before)
+			{
+				b.rt.claim(oldFile, wrong, "Wrong").join();
+				b.net.offline = false;
+				b.tick();
+			}
+			else
+			{
+				settle();
+				assertEquals(what, plus(wrongHad, true), counted(b.rt, wrong));
+				b.net.offline = true;
+				b.rt.claim(oldFile, wrong, "Wrong").join();
+			}
+			staysClaimed(what, b);
+			b.net.offline = false;
+			b.net.failPushes = false;
+			settle();
+			site.advance(LEASE_OVER_MS);
+			settle();
+			staysClaimed(what, a);
+			staysClaimed(what, b);
+			hasTheFile(what, wrong);
+			nothingDeleted(what);
+			anotherUser();
+		}
+	}
+
+	/**
+	 * The claiming account is linked with one another PC plays: units it had before, and units of the file, were moved there. Claiming
+	 * writes nothing of the other account's results that its own PC writes, and those stay right on the site.
+	 */
+	@Test
+	public void aLinkedAccountTakesAFile() throws Exception
+	{
+		int seed = 211;
+		for (String there : new String[]{"plays", "is off", "is offline"})
+		{
+			for (boolean own : new boolean[]{false, true})
+			{
+				ownFileToo = own;
+				String what = "the other PC " + there + (own ? ", a file of its own" : "");
+				String held = heldInTheFile = run + "-held" + seed;
+				Pc a = withAnOldName(seed++, true);
+				heldInTheFile = null;
+				Pc b = pc("B");
+				b.waitsForOthers = true;
+				b.start();
+				site.advance(LEASE_OVER_MS);
+				plays(b, right);
+				plays(a, wrong);
+				a.offer(wrong, WHIP, true, 5, 900);
+				String buy = a.lastTrade;
+				wrongHad.put(buy, 5L);
+				settle();
+				site.advance(10_000);
+				a.rt.engine().apply(wrong, moved(wrong, "f:" + buy + ":0", 2, right, site.now()), WHIP).join();
+				settle();
+				site.advance(10_000);
+				b.offer(right, WHIP, false, 2, 1_010);
+				rightHad.put(b.lastTrade, 2L);
+				rounds(6, 20_000);
+				String was = siteResults(right);
+				assertTrue(what + ": " + was, was.contains("FLIP 180"));
+				check(what + ", before");
+
+				b.net.offline = there.equals("is offline");
+				if (there.equals("is off"))
+				{
+					b.stop();
+				}
+				Map<String, Long> before = counted(a.rt, wrong);
+				a.rt.claim(oldFile, wrong, "Wrong").join();
+				rounds(6, 20_000);
+				fromFile = counted(a.rt, wrong);
+				fromFile.keySet().removeAll(before.keySet());
+				assertTrue(what, fromFile.size() > 20);
+				assertEquals(what + ", claimed", was, siteResults(right));
+
+				// units of the file go to the other account, too
+				a.rt.engine().apply(wrong, moved(wrong, "f:" + held + ":0", 2, right, site.now()),
+					a.trades(wrong).stream().filter(t -> t.getId().equals(held)).findFirst().get().getItemId()).join();
+				rounds(4, 20_000);
+				if (there.equals("is off"))
+				{
+					b.start();
+				}
+				b.net.offline = false;
+				rounds(4, LEASE_OVER_MS);
+				b.offer(right, WHIP, true, 1, 900);
+				rightHad.put(b.lastTrade, 1L);
+				rounds(6, 20_000);
+				staysClaimed(what, a);
+				hasTheFile(what, wrong);
+				linkedAgree(what);
+				assertEquals(what, was, siteResults(right));
+				nothingDeleted(what);
+				anotherUser();
+			}
+		}
+	}
+
 	// ================================================================== the check
 
 	private static final class State
@@ -1376,6 +4049,13 @@ public class MultiPcSyncTest
 		long profit;
 	}
 
+	/**
+	 * A sale that found its purchases in two steps is two results where that happened, and one or two where the account was calculated in
+	 * one go: until the PC that writes calculates it again, another can count one result more or fewer. The units and profit are the same.
+	 */
+	private boolean countsMayDiffer;
+
+	/** Every PC has what the site has, but for the accounts that were deleted there ({@link Pc#deletedHere}). */
 	private void check(String when) throws Exception
 	{
 		synchronized (refusals)
@@ -1383,12 +4063,14 @@ public class MultiPcSyncTest
 			assertTrue(when + ": refusals " + refusals.subList(0, Math.min(20, refusals.size())) + " (" + refusals.size() + ")",
 				refusals.isEmpty());
 		}
-		State s = siteState();
+		State all = siteState();
 		Long summary = site.summaryProfit(user);
 		if (summary != null)
 		{
-			assertEquals(when + ": site summary = sum of the site's transactions", s.profit, (long) summary);
+			assertEquals(when + ": site summary = sum of the site's transactions", all.profit, (long) summary);
 		}
+		Set<String> everywhere = new TreeSet<>(all.accounts);
+		pcs.forEach(p -> everywhere.removeAll(p.deletedHere));
 		String first = null;
 		Pc firstPc = null;
 		for (Pc p : pcs)
@@ -1397,6 +4079,7 @@ public class MultiPcSyncTest
 			{
 				continue;
 			}
+			State s = p.deletedHere.isEmpty() ? all : siteState(p.deletedHere);
 			State l = p.localState(s.accounts);
 			assertTrue(when + ": " + p + " duplicate fills " + l.duplicates, l.duplicates.isEmpty());
 			if (!s.fills.equals(l.fills))
@@ -1425,7 +4108,11 @@ public class MultiPcSyncTest
 					+ p.dump(s.accounts, odd) + NL + "lease refusals " + leaseRefusals);
 			}
 			assertEquals(when + ": " + p + " voids", s.voided, l.voided);
-			String v = p.view(s.accounts);
+			String v = p.view(everywhere);
+			if (countsMayDiffer)
+			{
+				v = v.replaceAll("(count|notFlips)=[0-9]+", "");
+			}
 			if (first == null)
 			{
 				first = v;
@@ -1505,8 +4192,14 @@ public class MultiPcSyncTest
 	/** Everything the site holds for the user, pulled by a fresh client. */
 	private State siteState() throws IOException
 	{
+		return siteState(Collections.emptySet());
+	}
+
+	private State siteState(Set<String> without) throws IOException
+	{
 		SyncTransport t = site.transport(user);
 		State s = new State();
+		Set<String> othersTxns = new HashSet<>();
 		Map<String, TransactionRecord> txns = new TreeMap<>();
 		Map<String, FillRecord> fills = new TreeMap<>();
 		long cursor = 0;
@@ -1518,6 +4211,14 @@ public class MultiPcSyncTest
 				for (SyncWire.Remote r : page.getRecords())
 				{
 					LedgerRecord rec = r.getRecord();
+					if (!(rec instanceof VoidRecord) && without.contains(LedgerSync.accountOf(rec)))
+					{
+						if (rec instanceof TransactionRecord)
+						{
+							othersTxns.add(((TransactionRecord) rec).getId());
+						}
+						continue;
+					}
 					if (rec instanceof TransactionRecord)
 					{
 						txns.put(((TransactionRecord) rec).getId(), (TransactionRecord) rec);
@@ -1546,6 +4247,7 @@ public class MultiPcSyncTest
 		{
 			throw new IOException(e);
 		}
+		s.voided.removeAll(othersTxns); // a void doesn't name its account
 		fills.values().forEach(f -> s.fills.merge(f.getTradeId(), f.getQty(), Long::sum));
 		txns.forEach((id, x) ->
 		{
@@ -2176,7 +4878,7 @@ public class MultiPcSyncTest
 		stays("deleted, then played again");
 	}
 
-	/** Deleted here while the other PC goes on: its lines bring the account back, whole. */
+	/** Deleted here while the other PC goes on: it stays deleted, and the next login here brings it back, whole. */
 	@Test
 	public void deletedWhileTheOtherPcPlays() throws Exception
 	{
@@ -2189,10 +4891,12 @@ public class MultiPcSyncTest
 		other.login(h(NEW_FOLDER), player);
 		other.offer(h(NEW_FOLDER), LOGS, false, 100, 170);
 		settle();
-		check("deleted, and back with the other PC's lines");
+		notHere(one, h(NEW_FOLDER));
 		other.logout(h(NEW_FOLDER));
 		settle();
 		one.login(h(NEW_FOLDER), player);
+		settle();
+		check("back with the other PC's lines");
 		one.flip(h(NEW_FOLDER), LOGS, 10, 150, 160);
 		settle();
 		stays("then played here");
@@ -2364,7 +5068,7 @@ public class MultiPcSyncTest
 		check("both play, two days later");
 	}
 
-	/** Two accounts restored and two deleted before the next round. One of those is played, the other comes back with new lines. */
+	/** Two accounts restored and two deleted before the next round. One of those logs in at once, the other after the other PC played it. */
 	@Test
 	public void severalAccountsAtOnce() throws Exception
 	{
@@ -2417,13 +5121,23 @@ public class MultiPcSyncTest
 		one.login(h(ids[3]), names[3]);
 		one.offer(h(ids[3]), LOGS, false, 70, 170);
 		settle();
-		// the deleted one stays deleted until something of it comes
+		// the deleted one stays deleted while the other PC plays it, until it logs in here
 		other.login(h(ids[2]), names[2]);
 		other.offer(h(ids[2]), LOGS, false, 70, 175);
 		settle();
+		notHere(one, h(ids[2]));
+		one.deletedHere.add(h(ids[2]));
 		check("several at once");
 		days(2);
+		notHere(one, h(ids[2]));
 		check("several at once, later");
+		one.logout(h(ids[3]));
+		one.login(h(ids[2]), names[2]);
+		one.deletedHere.clear();
+		settle();
+		check("all four again");
+		days(2);
+		check("all four again, later");
 	}
 
 	/** Killed before, during and after the pull, and after a sale. */
@@ -2635,6 +5349,1193 @@ public class MultiPcSyncTest
 		}
 	}
 
+	// ------------------------------------------------------------------ an account the site knows from 1.x
+
+	private static final int SET = 12960, PIECE_1 = 1155, PIECE_2 = 1117, PIECE_3 = 1075;
+	private static final String KNOWN = "9901";
+
+	private boolean isFake()
+	{
+		return site instanceof Fake;
+	}
+
+	private FakeSyncServer fake()
+	{
+		return ((Fake) site).server;
+	}
+
+	/**
+	 * An upgraded 1.x history of about 300 trades, with what the 1.x plugin had sent of it on the site: duplicates 1.x had saved
+	 * twice (excluded here, not there), a hidden offer, a set taken apart and its pieces sold. Signed out so far.
+	 */
+	private Pc knownFrom1x() throws Exception
+	{
+		Pc a = pc("A");
+		a.waitsForOthers = true;
+		a.signedIn = false;
+		player = a.seedFuzz(120, 150, h(KNOWN));
+		a.start();
+		a.awaitUpgraded(player);
+		a.login(h(KNOWN), player);
+		a.offer(h(KNOWN), SET, true, 1, 1_000_000);
+		a.offer(h(KNOWN), PIECE_1, false, 1, 700_000);
+		String sale = a.lastTrade;
+		String id = UUID.randomUUID().toString();
+		RecipeNode tree = RecipeNode.builder().itemId(PIECE_1).qty(1).child(RecipeNode.builder().itemId(SET).qty(1).build()).weight(700_000)
+			.coProduct(new RecipeNode.CoProduct(PIECE_2, 1, "m:" + id + ".co0", 300_000))
+			.coProduct(new RecipeNode.CoProduct(PIECE_3, 1, "m:" + id + ".co1", 100_000)).build();
+		a.rt.engine().apply(h(KNOWN), decision(h(KNOWN), DecisionOp.RECIPE).id(id).ref("f:" + sale + ":0").from(0L).to(1L).tree(tree).build()).join();
+		a.offer(h(KNOWN), PIECE_2, false, 1, 320_000);
+		// a sale of the item with the most of them: the results of that item are made again before they ever went up
+		Map<Integer, List<TradeRecord>> sales = new TreeMap<>();
+		a.trades(h(KNOWN)).stream().filter(t -> !t.isExcluded() && !t.isBuy()).forEach(t -> sales.computeIfAbsent(t.getItemId(), k -> new ArrayList<>()).add(t));
+		TradeRecord hidden = sales.values().stream().max(java.util.Comparator.comparingInt(List::size)).get().stream()
+			.min(java.util.Comparator.comparingLong(TradeRecord::getCreatedAt)).get();
+		a.rt.engine().append(h(KNOWN), Collections.singletonList(hidden.toBuilder().account(h(KNOWN)).excluded(true).build())).join();
+		assertTrue("a duplicate 1.x saved", a.trades(h(KNOWN)).stream().filter(TradeRecord::isExcluded).count() > 1);
+		Assume.assumeTrue("this site has no sync v1", site.v1Account(user, h(KNOWN), player, a.trades(h(KNOWN))));
+		return a;
+	}
+
+	/** Every result by what it is made of, and everything the account shows. */
+	private String numbers(Pc p)
+	{
+		return numbers(p, h(KNOWN));
+	}
+
+	private static String numbers(Pc p, String hash)
+	{
+		List<String> out = new ArrayList<>();
+		for (TransactionRecord x : p.localState(Collections.singleton(hash)).live.values())
+		{
+			out.add(x.getType() + " " + x.getInputs() + " " + x.getOutputs() + " " + x.getMakes() + " " + x.getProfit());
+		}
+		Collections.sort(out);
+		return String.join(NL, out) + NL + p.view(Collections.singleton(hash));
+	}
+
+	/** This PC's own results that were voided. */
+	private long voided(Pc p)
+	{
+		long[] n = {0};
+		p.rt.read(() ->
+		{
+			Set<String> own = new HashSet<>();
+			p.rt.profile().account(h(KNOWN)).loadAll(e ->
+			{
+				if (e.getRecord() instanceof TransactionRecord && !e.isRemote())
+				{
+					own.add(((TransactionRecord) e.getRecord()).getId());
+				}
+			});
+			p.rt.profile().account(h(KNOWN)).loadAll(e -> n[0] += e.getRecord() instanceof VoidRecord
+				&& own.contains(((VoidRecord) e.getRecord()).getTransactionId()) ? 1 : 0);
+			return null;
+		}).join();
+		return n[0];
+	}
+
+	private int schema() throws Exception
+	{
+		return site.transport(user).hello(null).getSchema();
+	}
+
+	/**
+	 * The first sign-in changes nothing the player sees: profit, flips and held items are what they were, on this PC, and then on
+	 * the site and on a new PC. No result is voided and made again, none is refused.
+	 */
+	@Test
+	public void firstSignInOfAnAccountTheSiteKnowsFrom1x() throws Exception
+	{
+		Pc a = knownFrom1x();
+		String before = numbers(a);
+		long voided = voided(a);
+		a.signedIn = true;
+		settle();
+		assertEquals("after the first sign-in", before, numbers(a));
+		assertEquals("no result was made again", voided, voided(a));
+		if (schema() < 2)
+		{
+			refusals.removeIf(q -> q.contains(" UNKNOWN_REF ") && q.contains(".co0")); // (the sale of a piece, sent once)
+			assertTrue(refusals.toString(), refusals.isEmpty());
+			return; // the site can't hold the set taken apart yet
+		}
+		check("signed in");
+		site.advance(24 * 3_600_000L);
+		settle();
+		a.stop();
+		a.restart();
+		a.login(h(KNOWN), player);
+		settle();
+		Pc b = pc("B");
+		b.start();
+		settle();
+		assertEquals("a day and a restart later", before, numbers(a));
+		assertEquals("a new PC", before, numbers(b));
+		check("a new PC");
+	}
+
+	/**
+	 * A site that reads the older format doesn't get what it would cut or refuse: it counts here, without retries or repairs. Once the
+	 * hello says the newer one it goes up, once. During a deploy a push can still reach the old version: then again.
+	 */
+	@Test
+	public void recipesWithSeveralProductsWaitForTheSite() throws Exception
+	{
+		Assume.assumeTrue("sets the site's format", isFake());
+		fake().schema = 1;
+		Pc a = knownFrom1x();
+		String before = numbers(a);
+		a.signedIn = true;
+		settle();
+		for (int i = 0; i < 5; i++)
+		{
+			site.advance(3_600_000);
+			settle();
+		}
+		assertEquals("counted here", before, numbers(a));
+		assertEquals("asked about once: " + refusals, 1, refusals.size());
+		assertTrue(refusals.toString(), refusals.get(0).contains(" UNKNOWN_REF ") && refusals.get(0).contains(".co0"));
+		assertNull("no repair", a.rt.read(() -> a.rt.profile().account(h(KNOWN)).state().section("sync").get("repairs")).join());
+		assertTrue("not on the site yet", siteState().live.values().stream().allMatch(x -> x.getMakes().isEmpty()));
+
+		// the deploy: the hello comes from the new version, the pushes still reach the old one
+		fake().saysSchema = 2;
+		a.stop();
+		a.restart();
+		a.login(h(KNOWN), player);
+		settle();
+		assertEquals("still counted here", before, numbers(a));
+		fake().schema = 2;
+		fake().saysSchema = 0;
+		refusals.clear();
+		site.advance(3_600_000);
+		settle();
+		a.stop();
+		a.restart();
+		a.login(h(KNOWN), player);
+		settle();
+		check("the site reads them now");
+		assertEquals(before, numbers(a));
+		int pushed = a.pushed;
+		site.advance(3_600_000);
+		settle();
+		a.stop();
+		a.restart();
+		settle();
+		assertEquals("once", pushed, a.pushed);
+		Pc b = pc("B");
+		b.start();
+		settle();
+		assertEquals("a new PC", before, numbers(b));
+	}
+
+	/**
+	 * An account a plugin before this one had synced: the site's bare trades are the last lines of its journal. What was hidden here
+	 * stays so, on this PC, on the site after the next sync and on a new PC. (Results the site voided: {@link #damaged}.)
+	 */
+	@Test
+	public void anAccountDamagedByAnOlderPluginHeals() throws Exception
+	{
+		Assume.assumeTrue("changes the site's data", isFake());
+		Pc a = knownFrom1x();
+		String before = numbers(a);
+		a.signedIn = true;
+		settle();
+		check("in step");
+		// what the older plugin took over: the pulled trades without their marks, as the site had them
+		List<StoredRecord> bare = new ArrayList<>();
+		for (TradeRecord t : a.trades(h(KNOWN)))
+		{
+			if (t.isExcluded())
+			{
+				fake().unmark(user, t.getId());
+				bare.add(StoredRecord.of(site.now(), new int[]{t.getItemId()}, t.toBuilder().excluded(false).modifiedAt(null).build()));
+			}
+		}
+		assertTrue(bare.size() > 1);
+		a.signedIn = false;
+		a.stop();
+		a.restart();
+		a.rt.engine().appendRemote(h(KNOWN), bare).join();
+		a.rt.engine().settleRemote().join();
+		a.stop();
+		a.cursor = site.transport(user).hello(null).getCursor();
+		a.signedIn = true;
+		a.restart();
+		a.login(h(KNOWN), player);
+		settle();
+		// (a trade's marks are those set last, whichever of its lines came last: nothing to see here, and the site gets them again)
+		assertTrue("the marks set here stay", numbers(a).startsWith(before.substring(0, before.indexOf("== "))));
+		check("in step again");
+		a.stop();
+		// the folder of an older plugin: never looked over
+		Path state = a.root.resolve("accounts").resolve(h(KNOWN)).resolve("account.json");
+		for (Path f : new Path[]{state, state.resolveSibling("account.json.bak")})
+		{
+			if (Files.exists(f))
+			{
+				JsonObject o = new JsonParser().parse(new String(Files.readAllBytes(f), StandardCharsets.UTF_8)).getAsJsonObject();
+				o.getAsJsonObject("sync").remove("edits");
+				o.getAsJsonObject("sync").remove("verified");
+				Files.write(f, o.toString().getBytes(StandardCharsets.UTF_8));
+			}
+		}
+		a.restart();
+		a.login(h(KNOWN), player);
+		settle();
+		check("healed");
+		assertTrue("as before the damage", numbers(a).startsWith(before.substring(0, before.indexOf("== "))));
+		Pc b = pc("B");
+		b.start();
+		settle();
+		check("healed, on a new PC");
+	}
+
+	/** Voids the site makes name no item. The results they end stay ended when the account is calculated again. */
+	@Test
+	public void aVoidOfTheSiteHoldsInARecalculation() throws Exception
+	{
+		onePlaysTwoHaveIt(130);
+		one.flip(h(NEW_FOLDER), LOGS, 100, 140, 150);
+		one.logout(h(NEW_FOLDER));
+		settle();
+		// a trade deleted on the site: it voids what used it
+		TradeRecord buy = one.trades(h(NEW_FOLDER)).stream().filter(t -> t.getItemId() == LOGS && t.isBuy()).findFirst().get();
+		Pc third = pc("C");
+		third.start();
+		settle();
+		third.login(h(NEW_FOLDER), player);
+		third.rt.engine().append(h(NEW_FOLDER), Collections.singletonList(buy.toBuilder().account(h(NEW_FOLDER)).deleted(true)
+			.modifiedAt(site.now()).build())).join();
+		settle();
+		check("deleted");
+		for (Pc p : Arrays.asList(one, other, third))
+		{
+			String shown = p.view(Collections.singleton(h(NEW_FOLDER)));
+			p.rt.engine().reloadLater(h(NEW_FOLDER), Collections.emptySet(), true).join();
+			p.rt.engine().settleRemote().join();
+			assertEquals(p + " calculated again", shown, p.view(Collections.singleton(h(NEW_FOLDER))));
+		}
+		settle();
+		check("calculated again everywhere");
+	}
+
+	/** A site that wants a newer plugin (426): this one goes on alone, says so, and a newer one later sends all of it. */
+	@Test
+	public void aSiteThatWantsANewerPlugin() throws Exception
+	{
+		Assume.assumeTrue("sets what the site wants", isFake());
+		onePlaysTwoHaveIt(131);
+		one.waitsForOthers = false;
+		one.flip(h(NEW_FOLDER), LOGS, 100, 140, 150);
+		settle();
+		fake().needsProtocol = 9;
+		one.flip(h(NEW_FOLDER), LOGS, 50, 141, 151);
+		one.engine.requestSync();
+		one.engine.tick();
+		assertEquals(SyncV2Status.State.INCOMPATIBLE, one.engine.status().getState());
+		assertEquals(SyncV2Status.Reason.PLUGIN_TOO_OLD, one.engine.status().getReason());
+		one.offer(h(NEW_FOLDER), LOGS, true, 30, 142);
+		one.stop();
+		one.restart();
+		one.login(h(NEW_FOLDER), player);
+		one.offer(h(NEW_FOLDER), LOGS, false, 20, 152);
+		one.engine.tick();
+		assertEquals("recorded and counted here", 10, holds(one, LOGS));
+		assertEquals("three flips", 3, one.localState(Collections.singleton(h(NEW_FOLDER))).live.values().stream()
+			.filter(x -> x.getOutputs().stream().anyMatch(l -> l.getRef().startsWith("f:")) && x.getProfit() != null
+				&& (x.outputQty() == 100 || x.outputQty() == 50 || x.outputQty() == 20) && x.getClosedAt() > 1_790_000_000_000L).count());
+		String here = one.view(Collections.singleton(h(NEW_FOLDER)));
+		// the newer plugin
+		fake().needsProtocol = 0;
+		one.stop();
+		one.restart();
+		one.login(h(NEW_FOLDER), player);
+		site.advance(3_700_000);
+		settle();
+		check("nothing is lost");
+		assertEquals(here, one.view(Collections.singleton(h(NEW_FOLDER))));
+	}
+
+	/** One fill of {@code qty} at {@code at}, seen late when that is in the past. */
+	private String trades(Pc p, String hash, int item, boolean buy, long qty, long each, long at)
+	{
+		String id = UUID.randomUUID().toString();
+		p.rt.engine().append(hash, Arrays.asList(TradeRecord.builder().id(id).account(hash).itemId(item).buy(buy).slot(1).totalQty(qty).filledQty(qty)
+				.spent(qty * each).state(TradeState.COMPLETE).createdAt(at - 500).updatedAt(at).source("plugin").build(),
+			FillRecord.builder().tradeId(id).seq(0).account(hash).itemId(item).buy(buy).qty(qty).spent(qty * each).atMin(at).atMax(at)
+				.quality(Quality.LIVE).build())).join();
+		site.advanceQuietly(1_000);
+		return id;
+	}
+
+	/** Takes {@code qty} sets apart for the sale {@code sale} of piece 1. */
+	private DecisionRecord takeApart(Pc p, String hash, String sale, long qty)
+	{
+		String id = UUID.randomUUID().toString();
+		DecisionRecord d = decision(hash, DecisionOp.RECIPE).id(id).ref("f:" + sale + ":0").from(0L).to(qty)
+			.tree(RecipeNode.builder().itemId(PIECE_1).qty(qty).child(RecipeNode.builder().itemId(SET).qty(qty).build()).weight(700_000)
+				.coProduct(new RecipeNode.CoProduct(PIECE_2, qty, "m:" + id + ".co0", 300_000))
+				.coProduct(new RecipeNode.CoProduct(PIECE_3, qty, "m:" + id + ".co1", 100_000)).build()).build();
+		p.rt.engine().apply(hash, d).join();
+		site.advanceQuietly(1_000);
+		return d;
+	}
+
+	/** Profit, flips and held items of an account, calculated from nothing but its trades, fills and choices as this PC has them. */
+	private String calculatedFresh(Pc p, String hash) throws Exception
+	{
+		com.flippingutilities.v2.ledger.InMemoryLedgerStore store = new com.flippingutilities.v2.ledger.InMemoryLedgerStore();
+		p.rt.read(() ->
+		{
+			p.rt.ledgerStore().loadAll(hash, l ->
+			{
+				LedgerRecord q = l.getRecord();
+				if (!LedgerSync.derived(q))
+				{
+					store.append(hash, Collections.singletonList(StoredRecord.of(l.getArrivedAt(), l.getItems(), q)));
+				}
+			});
+			return null;
+		}).join();
+		com.flippingutilities.v2.ledger.LedgerEngine e = new com.flippingutilities.v2.ledger.LedgerEngine(store,
+			com.flippingutilities.v2.ledger.LedgerEngine.Options.builder().inline(true).clock(site::now).build());
+		e.open().join();
+		StringBuilder b = new StringBuilder();
+		new TreeMap<>(e.snapshot().getPositions().getOrDefault(hash, Collections.emptyMap())).values().forEach(q -> b.append(q.getItemId()).append(" holds ")
+			.append(q.getHeldQty()).append(" for ").append(q.getCostTotal()).append(NL));
+		b.append(shown(e.totals(0, Long.MAX_VALUE, Collections.singleton(hash)).join().getTotal()));
+		e.close();
+		return b.toString();
+	}
+
+	private String calculated(Pc p, String hash)
+	{
+		StringBuilder b = new StringBuilder();
+		new TreeMap<>(p.rt.snapshot().getPositions().getOrDefault(hash, Collections.emptyMap())).values().forEach(q -> b.append(q.getItemId()).append(" holds ")
+			.append(q.getHeldQty()).append(" for ").append(q.getCostTotal()).append(NL));
+		return b.append(shown(p.rt.engine().totals(0, Long.MAX_VALUE, Collections.singleton(hash)).join().getTotal())).toString();
+	}
+
+	/** A sale that found its purchases in two steps is two results and one flip. */
+	private static String shown(PeriodTotals.Row t)
+	{
+		return t.flips() + " flips, " + t.getQty() + " units, profit " + t.getProfit() + ", cost " + t.getCost() + ", tax " + t.getTax() + ", missing "
+			+ t.getMissingQty() + " for " + t.getMissingProceeds();
+	}
+
+	/** A set is taken apart and a piece sold. Then an earlier, cheaper purchase of the set turns up: the recipe is made again on the same lots. */
+	@Test
+	public void aSetBoughtEarlierTurnsUpAfterAPieceWasSold() throws Exception
+	{
+		onePlaysTwoHaveIt(132);
+		String hash = h(NEW_FOLDER);
+		long early = site.now() - 60_000;
+		trades(one, hash, SET, true, 2, 1_000_000, site.now());
+		takeApart(one, hash, trades(one, hash, PIECE_1, false, 1, 700_000, site.now()), 1);
+		trades(one, hash, PIECE_2, false, 1, 320_000, site.now());
+		settle();
+		if (schema() < 2)
+		{
+			return; // stays on this PC until the site reads it (recipesWithSeveralProductsWaitForTheSite)
+		}
+		check("sold");
+		trades(one, hash, SET, true, 1, 600_000, early);
+		settle();
+		check("cheaper than thought");
+		for (Pc p : Arrays.asList(one, other))
+		{
+			assertEquals(p + " as calculated fresh", calculatedFresh(p, hash), calculated(p, hash));
+		}
+		long sales = siteState().live.values().stream().filter(x -> x.getInputs().stream().anyMatch(l -> l.getRef().startsWith("m:"))).count();
+		assertEquals("the piece is still sold", 1, sales);
+		stays("cheaper");
+	}
+
+	/** Histories whose PCs differed as long as the order of the lines decided: choices undone and made again, purchases that turn up late. */
+	private static final List<Long> DIFFERED = Arrays.asList(53L, 74L, 94L, 118L, 138L, 146L, 163L, 182L);
+
+	/**
+	 * Sets taken apart, pieces sold, purchases that turn up late, choices undone and made again, on two PCs in turn, with rounds and
+	 * lost connections in between. At the end both PCs, a new one and the site have what a fresh calculation gives.
+	 * {@code -Dv2.recipes.seeds=1,2} replays seeds, {@code -Dv2.recipes.runs=} runs that many. From 1,000 on orders also sell in parts, from
+	 * 2,000 on pieces are written off, purchases deleted, and one PC makes its history again.
+	 */
+	@Test
+	public void randomRecipesOnTwoPcs() throws Exception
+	{
+		if (schema() < 2)
+		{
+			return;
+		}
+		List<Long> seeds = new ArrayList<>();
+		String given = System.getProperty("v2.recipes.seeds");
+		for (int i = 1; given == null && i <= Integer.getInteger("v2.recipes.runs", 12); i++)
+		{
+			seeds.add((long) i);
+		}
+		if (given == null)
+		{
+			seeds.addAll(DIFFERED);
+			seeds.addAll(Arrays.asList(1_001L, 1_002L, 1_003L, 2_001L, 2_002L, 2_003L, 2_004L, 2_005L));
+		}
+		for (String x : given == null ? new String[0] : given.split(","))
+		{
+			seeds.add(Long.parseLong(x.trim()));
+		}
+		String suffix = folderSuffix;
+		for (long seed : seeds)
+		{
+			folderSuffix = String.valueOf(folderRun++);
+			onePlaysTwoHaveIt(140 + folderRun);
+			one.waitsForOthers = false;
+			other.waitsForOthers = false;
+			RecipePlay play = new RecipePlay();
+			Random rnd = new Random(seed);
+			try
+			{
+				for (int i = 0; i < 40; i++)
+				{
+					play.play(play.draw(seed, rnd));
+				}
+				play.end();
+			}
+			catch (Exception | AssertionError e)
+			{
+				throw new AssertionError("seed " + seed + ", " + String.join("; ", play.steps) + ": " + e.getMessage(), e);
+			}
+			startOver();
+		}
+		folderSuffix = suffix;
+	}
+
+	/** Another user with new PCs. */
+	private void startOver() throws Exception
+	{
+		for (Pc p : pcs)
+		{
+			p.dispose();
+		}
+		pcs.clear();
+		refusals.clear();
+		user = "e2e-" + UUID.randomUUID().toString().substring(0, 8);
+	}
+
+	/** The lots recipes made that are there now, as this PC has them. */
+	private static Map<String, String> lots(Pc p, String hash)
+	{
+		Map<String, String> out = new TreeMap<>();
+		Map<String, StoredRecord> newest = new java.util.HashMap<>();
+		p.rt.read(() ->
+		{
+			p.rt.ledgerStore().loadAll(hash, l ->
+			{
+				if (l.getRecord() instanceof MovementRecord && ((MovementRecord) l.getRecord()).getOrigin() == Origin.ENGINE)
+				{
+					MovementRecord m = (MovementRecord) l.getRecord();
+					StoredRecord was = newest.putIfAbsent(m.getId(), l);
+					if (was != null && !com.flippingutilities.v2.ledger.LedgerEngine.newerLot(was.getArrivedAt(), was.getPosition(), l.getArrivedAt(), l.getPosition()))
+					{
+						return;
+					}
+					newest.put(m.getId(), l);
+					out.put(m.getId(), m.isDeleted() ? "" : HttpSyncTransport.encode(new SyncLedger.Outgoing(hash,
+						m.toBuilder().account(hash).modifiedAt(null).build(), 0, 0, new int[0])).toString());
+				}
+			});
+			return null;
+		}).join();
+		out.values().removeIf(String::isEmpty);
+		return out;
+	}
+
+	/**
+	 * A set is taken apart, and that recipe changes before any of it is on the site. The push arrives there, its answer gets lost, and
+	 * the pull brings the last version of each lot only. The versions before it never go up alone: the site keeps what came last.
+	 */
+	@Test
+	public void theLastVersionOfALotStandsAfterALostAnswer() throws Exception
+	{
+		if (schema() < 2)
+		{
+			return; // these recipes don't go up
+		}
+		String suffix = folderSuffix;
+		for (String what : new String[]{"cheaper", "undone", "cheaper, then a restart", "undone, then a restart", "undone on the other PC"})
+		{
+			folderSuffix = String.valueOf(folderRun++);
+			onePlaysTwoHaveIt(1_330 + folderRun);
+			one.waitsForOthers = false;
+			other.waitsForOthers = false;
+			String hash = h(NEW_FOLDER);
+			long early = site.now() - 60_000;
+			one.net.offline = true;
+			trades(one, hash, SET, true, 1, 1_000_000, site.now());
+			DecisionRecord d = takeApart(one, hash, trades(one, hash, PIECE_1, false, 1, 700_000, site.now()), 1);
+			assertEquals(what, 2, lots(one, hash).size());
+			if (what.startsWith("cheaper"))
+			{
+				String was = lots(one, hash).toString();
+				trades(one, hash, SET, true, 1, 600_000, early);
+				org.junit.Assert.assertNotEquals(was, lots(one, hash).toString());
+			}
+			else if (!what.contains("other"))
+			{
+				one.rt.engine().apply(hash, d.toBuilder().revertedAt(site.now()).modifiedAt(site.now()).build()).join();
+				assertEquals(what, Collections.emptyMap(), lots(one, hash));
+			}
+			site.advanceQuietly(60_000);
+			one.net.offline = false;
+			one.net.loseDerivedAnswer = true;
+			for (int i = 0; i < 5 && !one.net.offline; i++)
+			{
+				one.tick();
+				site.advanceQuietly(20_000);
+			}
+			assertTrue(what + ": the answer was lost", one.net.offline);
+			one.net.loseDerivedAnswer = false;
+			if (what.contains("restart"))
+			{
+				one.stop();
+				one.restart();
+				one.login(hash, player);
+			}
+			if (what.contains("other"))
+			{
+				one.logout(hash);
+				site.advance(3_600_000);
+				other.login(hash, player);
+				settle(other);
+				assertEquals(what, 2, lots(other, hash).size());
+				other.rt.engine().apply(hash, d.toBuilder().revertedAt(site.now()).modifiedAt(site.now()).build()).join();
+				settle(other);
+				other.logout(hash);
+				settle(other);
+				one.login(hash, player);
+			}
+			one.net.offline = false;
+			settle();
+			site.advance(3_700_000);
+			settle();
+			check(what);
+			Pc third = pc("C");
+			third.start();
+			settle();
+			assertEquals(what, what.startsWith("cheaper") ? 2 : 0, lots(one, hash).size());
+			for (Pc p : Arrays.asList(other, third))
+			{
+				assertEquals(what + ", the lots of " + p, lots(one, hash), lots(p, hash));
+				assertEquals(what + ", " + p, calculated(one, hash), calculated(p, hash));
+			}
+			startOver();
+		}
+		folderSuffix = suffix;
+	}
+
+	/**
+	 * A recipe whose ingredient is made too, in a batch that leaves some over, is chosen on the PC that doesn't write the account. The
+	 * one that does makes the result from the pulled choice, and sends what was left over before the result that names it.
+	 */
+	@Test
+	public void aRecipeWithALeftoverChosenOnTheOtherPc() throws Exception
+	{
+		final int part = 1539, ore = 440;
+		String suffix = folderSuffix;
+		for (boolean away : new boolean[]{false, true})
+		{
+			String what = away ? "the writer was away" : "both there";
+			folderSuffix = String.valueOf(folderRun++);
+			onePlaysTwoHaveIt(1_340 + folderRun);
+			String hash = h(NEW_FOLDER);
+			trades(one, hash, SET, true, 1, 1_000, site.now());
+			trades(one, hash, ore, true, 2, 30, site.now());
+			String sale = trades(one, hash, PIECE_1, false, 1, 2_000, site.now());
+			settle();
+			assertTrue(what, one.engine.isWriter(hash) && !other.engine.isWriter(hash));
+			one.net.offline = away;
+			String id = UUID.randomUUID().toString();
+			RecipeNode tree = RecipeNode.builder().itemId(PIECE_1).qty(1).child(RecipeNode.builder().itemId(SET).qty(1).build())
+				.child(RecipeNode.builder().itemId(part).qty(1).produced(3).leftover("m:" + id + ".l")
+					.child(RecipeNode.builder().itemId(ore).qty(2).build()).build()).build();
+			other.rt.engine().apply(hash, decision(hash, DecisionOp.RECIPE).id(id).ref("f:" + sale + ":0").from(0L).to(1L).tree(tree).build()).join();
+			settle(other);
+			one.net.offline = false;
+			settle();
+			check(what);
+			assertEquals(what, 1, lots(one, hash).size());
+			assertEquals(what, lots(one, hash), lots(other, hash));
+			trades(one, hash, part, false, 2, 50, site.now());
+			settle();
+			check(what + ", the rest sold");
+			assertEquals(what, 1, siteState().live.values().stream().filter(x -> x.getInputs().stream().anyMatch(l -> l.getRef().equals("m:" + id + ".l"))).count());
+			assertEquals(what, calculated(one, hash), calculated(other, hash));
+			assertNull(what + ": no repair", one.rt.read(() -> one.rt.profile().account(hash).state().section("sync").get("repairs")).join());
+			startOver();
+		}
+		folderSuffix = suffix;
+	}
+
+	/** An order for 4-dose potions made from 3-dose ones; every third one's recipe gives something else back too. */
+	private final class RunningSale
+	{
+		final String id = UUID.randomUUID().toString();
+		final long placed = site.now();
+		final com.flippingutilities.v2.ledger.RecipeCatalog.Template recipe;
+		/** Units of each part. */
+		final List<Long> parts = new ArrayList<>();
+		/** The choices made about each part. */
+		final Map<Integer, List<String>> answers = new TreeMap<>();
+
+		RunningSale(int number)
+		{
+			List<com.flippingutilities.v2.ledger.RecipeCatalog.Component> from = Collections.singletonList(
+				new com.flippingutilities.v2.ledger.RecipeCatalog.Component(THREE, 4));
+			recipe = number % 3 != 0 ? new com.flippingutilities.v2.ledger.RecipeCatalog.Template("r", FOUR, 3, from, 0)
+				: new com.flippingutilities.v2.ledger.RecipeCatalog.Template("r", FOUR, 3, from, 7, Collections.singletonList(
+					new com.flippingutilities.v2.ledger.RecipeCatalog.CoProduct(229, 1, 5)), 1_000);
+		}
+	}
+
+	/**
+	 * The recipe histories, step by step. A step is text ("apart#3 2 650123", "piece2 1 120500 40%": 40% of the time so far ago), so a
+	 * failed history can be played again, and shorter ones kept ({@link #recipeHistoriesThatFailed}).
+	 */
+	private final class RecipePlay
+	{
+		final String hash = h(NEW_FOLDER);
+		final long start = site.now();
+		/** The recipes chosen, by the number of their step. */
+		final Map<Integer, DecisionRecord> made = new java.util.LinkedHashMap<>();
+		final List<String> steps = new ArrayList<>();
+		/** The PC being played on. */
+		Pc p = one;
+		private int recipes;
+		/** Orders for 4-dose potions that sell in parts, by the number of their step. */
+		final Map<Integer, RunningSale> running = new java.util.LinkedHashMap<>();
+		private int sales;
+		/** The purchases of sets. */
+		final List<String> sets = new ArrayList<>();
+		/** Pieces written off, by the number of their step. */
+		final Map<Integer, String> writtenOff = new java.util.HashMap<>();
+		private int offs;
+
+		String draw(long seed, Random rnd)
+		{
+			return seed < 1_000 ? draw(rnd) : seed < 2_000 ? drawWithParts(rnd) : drawWithWriteOffs(rnd);
+		}
+
+		/** The same with pieces written off, purchases deleted, and one PC that makes its history again. */
+		String drawWithWriteOffs(Random rnd)
+		{
+			int op = rnd.nextInt(100);
+			if (op < 12 && recipes > 0)
+			{
+				return "off#" + ++offs + " " + (1 + rnd.nextInt(recipes)) + " " + rnd.nextInt(2);
+			}
+			if (op < 18 && offs > 0)
+			{
+				return "unoff#" + (1 + rnd.nextInt(offs));
+			}
+			if (op < 24)
+			{
+				return "delete#" + rnd.nextInt(8);
+			}
+			return op == 24 ? "rebuild" : rnd.nextInt(4) == 0 ? drawWithParts(rnd) : draw(rnd);
+		}
+
+		/** The same with orders that sell in parts, answers about them, and undoing such an answer for all parts or for one. */
+		String drawWithParts(Random rnd)
+		{
+			int op = rnd.nextInt(100);
+			String at = rnd.nextInt(3) == 0 ? " " + rnd.nextInt(100) + "%" : " now";
+			int of = sales == 0 ? 0 : 1 + rnd.nextInt(sales);
+			if (op < 12)
+			{
+				return "threes " + (5 + rnd.nextInt(60)) + " " + (6_000 + rnd.nextInt(99)) + at;
+			}
+			if (op < 17 || (op < 45 && sales == 0))
+			{
+				return "sold#" + ++sales + " " + (1 + rnd.nextInt(20));
+			}
+			if (op < 33)
+			{
+				return "sold#" + of + " " + (1 + rnd.nextInt(20));
+			}
+			if (op < 41)
+			{
+				return "answer#" + of;
+			}
+			if (op < 45)
+			{
+				return "unanswer#" + of + (rnd.nextBoolean() ? " all" : " " + rnd.nextInt(3));
+			}
+			if (op < 48)
+			{
+				return "fours " + (1 + rnd.nextInt(4)) + " " + (8_000 + rnd.nextInt(99)) + at;
+			}
+			return draw(rnd);
+		}
+
+		/** Draws a step that makes sense now. */
+		String draw(Random rnd)
+		{
+			int op = rnd.nextInt(100);
+			String at = rnd.nextInt(3) == 0 ? " " + rnd.nextInt(100) + "%" : " now";
+			if (op < 25)
+			{
+				return "set " + (1 + rnd.nextInt(3)) + " " + (900_000 + rnd.nextInt(200_000)) + at;
+			}
+			if (op < 45)
+			{
+				return "apart#" + ++recipes + " " + (1 + rnd.nextInt(2)) + " " + (650_000 + rnd.nextInt(100_000));
+			}
+			if (op < 65)
+			{
+				return "piece" + (rnd.nextBoolean() ? 2 : 3) + " " + (1 + rnd.nextInt(2)) + " " + (100_000 + rnd.nextInt(300_000)) + at;
+			}
+			if (op < 75 && !made.isEmpty())
+			{
+				return "undo#" + new ArrayList<>(made.keySet()).get(rnd.nextInt(made.size()));
+			}
+			if (op < 88)
+			{
+				return "sync";
+			}
+			if (op < 91)
+			{
+				return "network";
+			}
+			if (op < 94)
+			{
+				return "lost " + (rnd.nextBoolean() ? "any" : "result") + (rnd.nextInt(3) == 0 ? " restart" : "");
+			}
+			return op < 97 ? "away" : "switch";
+		}
+
+		private DecisionRecord choice(Pc q, String id)
+		{
+			DecisionRecord[] out = {null};
+			q.rt.read(() ->
+			{
+				q.rt.ledgerStore().loadAll(hash, l ->
+				{
+					if (l.getRecord() instanceof DecisionRecord && id.equals(((DecisionRecord) l.getRecord()).getId()))
+					{
+						DecisionRecord d = (DecisionRecord) l.getRecord();
+						out[0] = out[0] == null || edited(d) >= edited(out[0]) ? d : out[0];
+					}
+				});
+				return null;
+			}).join();
+			return out[0];
+		}
+
+		private long edited(DecisionRecord d)
+		{
+			return d.getModifiedAt() == null ? 0 : d.getModifiedAt();
+		}
+
+		/** The last version of a trade this PC has, or null. */
+		private TradeRecord trade(String id)
+		{
+			TradeRecord[] out = {null};
+			p.rt.read(() ->
+			{
+				p.rt.ledgerStore().loadItem(hash, SET, l ->
+				{
+					if (l.getRecord() instanceof TradeRecord && id.equals(((TradeRecord) l.getRecord()).getId()))
+					{
+						TradeRecord t = (TradeRecord) l.getRecord();
+						out[0] = out[0] == null || (t.getModifiedAt() != null && (out[0].getModifiedAt() == null || t.getModifiedAt() >= out[0].getModifiedAt())) ? t : out[0];
+					}
+				});
+				return null;
+			}).join();
+			return out[0];
+		}
+
+		/** How many parts of an order this PC has. */
+		private int partsHere(RunningSale x)
+		{
+			Set<Integer> out = new HashSet<>();
+			p.rt.read(() ->
+			{
+				p.rt.ledgerStore().loadItem(hash, FOUR, l ->
+				{
+					if (l.getRecord() instanceof FillRecord && ((FillRecord) l.getRecord()).getTradeId().equals(x.id))
+					{
+						out.add(((FillRecord) l.getRecord()).getSeq());
+					}
+				});
+				return null;
+			}).join();
+			return out.size();
+		}
+
+		/** Another part of an order, unless this PC lacks the ones before it: it would record the order as its own there. */
+		private void sold(RunningSale x, long qty)
+		{
+			int seq = x.parts.size();
+			if (partsHere(x) != seq)
+			{
+				return;
+			}
+			long at = site.now();
+			x.parts.add(qty);
+			long filled = x.parts.stream().mapToLong(Long::longValue).sum();
+			p.rt.engine().append(hash, Arrays.asList(TradeRecord.builder().id(x.id).account(hash).itemId(FOUR).buy(false).slot(1).totalQty(9_999)
+					.filledQty(filled).spent(filled * 9_000).state(TradeState.ACTIVE).createdAt(x.placed).updatedAt(at).source("plugin").build(),
+				FillRecord.builder().tradeId(x.id).seq(seq).account(hash).itemId(FOUR).buy(false).qty(qty).spent(qty * 9_000).atMin(at).atMax(at)
+					.quality(Quality.LIVE).build())).join();
+			site.advanceQuietly(1_000);
+		}
+
+		/** "Made from 3-dose ones" for the parts so far that no answer in force covers, one choice for each as the item page does. */
+		private void answer(RunningSale x)
+		{
+			List<DecisionRecord> ds = new ArrayList<>();
+			long at = site.now();
+			for (int i = 0; i < partsHere(x); i++)
+			{
+				boolean has = false;
+				for (String id : x.answers.getOrDefault(i, Collections.emptyList()))
+				{
+					DecisionRecord d = choice(p, id);
+					has |= d != null && d.isActive();
+				}
+				if (!has)
+				{
+					ds.add(com.flippingutilities.v2.ledger.RecipeCatalog.decision(UUID.randomUUID().toString(), hash, x.recipe, "f:" + x.id + ":" + i, 0,
+						x.parts.get(i), at));
+				}
+			}
+			if (apply(ds))
+			{
+				ds.forEach(d -> x.answers.computeIfAbsent(com.flippingutilities.v2.model.Refs.seq(d.getRef()), k -> new ArrayList<>()).add(d.getId()));
+			}
+		}
+
+		/** Undoes the last answers of an order (or of one part), or makes them again. */
+		private void unanswer(RunningSale x, String part)
+		{
+			List<DecisionRecord> ds = new ArrayList<>();
+			long at = site.now();
+			Boolean undo = null;
+			for (Map.Entry<Integer, List<String>> e : x.answers.entrySet())
+			{
+				DecisionRecord d = choice(p, e.getValue().get(e.getValue().size() - 1));
+				if (d != null && (part.equals("all") || part.equals(String.valueOf(e.getKey()))) && (undo == null || undo == d.isActive()))
+				{
+					undo = d.isActive();
+					ds.add(d.toBuilder().revertedAt(undo ? at : null).modifiedAt(at).build());
+				}
+			}
+			apply(ds);
+		}
+
+		/** False: refused, all of it (nothing to make it from). */
+		private boolean apply(List<DecisionRecord> ds)
+		{
+			if (ds.isEmpty())
+			{
+				return false;
+			}
+			boolean done = true;
+			try
+			{
+				p.rt.engine().applyAll(hash, ds, FOUR).join();
+			}
+			catch (java.util.concurrent.CompletionException e)
+			{
+				done = false;
+			}
+			site.advanceQuietly(1_000);
+			return done;
+		}
+
+		void play(String step) throws Exception
+		{
+			steps.add(step);
+			String[] s = step.split(" ");
+			String what = s[0].replaceAll("#.*", "");
+			int recipe = s[0].contains("#") ? Integer.parseInt(s[0].substring(s[0].indexOf('#') + 1)) : 0;
+			String last = s[s.length - 1];
+			long at = last.endsWith("%") ? start + (site.now() - start) * Integer.parseInt(last.substring(0, last.length() - 1)) / 100 : site.now();
+			switch (what)
+			{
+				case "set":
+					sets.add(trades(p, hash, SET, true, Long.parseLong(s[1]), Long.parseLong(s[2]), at));
+					break;
+				case "off":
+				{
+					DecisionRecord d = made.get(Integer.parseInt(s[1]));
+					String id = UUID.randomUUID().toString();
+					if (d != null && apply(Collections.singletonList(decision(hash, DecisionOp.WRITEOFF).id(id).ref("m:" + d.getId() + ".co" + s[2])
+						.from(0L).to(1L).writeoffMode(com.flippingutilities.v2.model.WriteoffMode.LOSS).build())))
+					{
+						writtenOff.put(recipe, id);
+					}
+					break;
+				}
+				case "unoff":
+				{
+					DecisionRecord d = writtenOff.containsKey(recipe) ? choice(p, writtenOff.get(recipe)) : null;
+					if (d != null)
+					{
+						apply(Collections.singletonList(d.toBuilder().revertedAt(d.isActive() ? (Long) site.now() : null).modifiedAt(site.now()).build()));
+					}
+					break;
+				}
+				case "delete": // (or brought back)
+				{
+					TradeRecord t = recipe < sets.size() ? trade(sets.get(recipe)) : null;
+					if (t != null)
+					{
+						p.rt.engine().append(hash, Collections.singletonList(t.toBuilder().deleted(!t.isDeleted()).modifiedAt(site.now()).build())).join();
+						site.advanceQuietly(1_000);
+					}
+					break;
+				}
+				case "rebuild":
+					assertTrue(p.rt.rebuild(hash, MigrationMode.RECALC, null, null).join());
+					break;
+				case "piece2":
+				case "piece3":
+					trades(p, hash, what.endsWith("2") ? PIECE_2 : PIECE_3, false, Long.parseLong(s[1]), Long.parseLong(s[2]), at);
+					break;
+				case "apart":
+				{
+					long qty = Long.parseLong(s[1]);
+					String sale = trades(p, hash, PIECE_1, false, qty, Long.parseLong(s[2]), site.now());
+					try
+					{
+						made.put(recipe, takeApart(p, hash, sale, qty));
+					}
+					catch (java.util.concurrent.CompletionException e)
+					{
+						// nothing to take apart yet
+					}
+					break;
+				}
+				case "undo": // (or made again)
+				{
+					// as this PC has it: a choice made on the other one while that was away can't be undone here
+					DecisionRecord d = made.containsKey(recipe) ? choice(p, made.get(recipe).getId()) : null;
+					if (d == null)
+					{
+						break;
+					}
+					long now = site.now();
+					d = d.isActive() ? d.toBuilder().revertedAt(now).modifiedAt(now).build() : d.toBuilder().revertedAt(null).modifiedAt(now).build();
+					made.put(recipe, d);
+					try
+					{
+						p.rt.engine().apply(hash, d).join();
+					}
+					catch (java.util.concurrent.CompletionException e)
+					{
+						made.remove(recipe); // it can't be made again
+					}
+					site.advanceQuietly(1_000);
+					break;
+				}
+				case "threes":
+				case "fours":
+					trades(p, hash, what.equals("threes") ? THREE : FOUR, what.equals("threes"), Long.parseLong(s[1]), Long.parseLong(s[2]), at);
+					break;
+				case "sold":
+					sold(running.computeIfAbsent(recipe, RunningSale::new), Long.parseLong(s[1]));
+					break;
+				case "answer":
+				case "unanswer":
+					if (running.containsKey(recipe) && what.equals("answer"))
+					{
+						answer(running.get(recipe));
+					}
+					else if (running.containsKey(recipe))
+					{
+						unanswer(running.get(recipe), last);
+					}
+					break;
+				case "sync":
+					p.tick();
+					other(p).tick();
+					break;
+				case "network":
+					p.net.offline = !p.net.offline;
+					break;
+				case "lost":
+					p.net.loseNextPushAnswer |= s[1].equals("any");
+					p.net.loseDerivedAnswer |= s[1].equals("result");
+					p.tick();
+					if (last.equals("restart"))
+					{
+						p.stop();
+						p.restart();
+						p.login(hash, player);
+					}
+					break;
+				case "away":
+				{
+					// its lease runs out while it is away, with what it hasn't sent
+					p.net.offline = true;
+					p.logout(hash);
+					site.advance(3_600_000);
+					Pc away = p;
+					p = other(p);
+					p.net.offline = false;
+					p.login(hash, player);
+					settle(p);
+					away.net.offline = false;
+					break;
+				}
+				case "switch":
+					p.net.offline = false;
+					p.logout(hash);
+					settle();
+					site.advance(1_000);
+					p = other(p);
+					p.login(hash, player);
+					settle();
+					break;
+				default:
+					throw new IllegalArgumentException(step);
+			}
+		}
+
+		/** Every PC, and the site, have what a calculation from the trades, fills and choices alone gives. */
+		void end() throws Exception
+		{
+			for (Pc q : Arrays.asList(one, other))
+			{
+				q.net.offline = false;
+				q.net.loseNextPushAnswer = false;
+				q.net.loseDerivedAnswer = false;
+			}
+			settle();
+			site.advance(3_700_000);
+			settle();
+			refusals.clear();
+			countsMayDiffer = true;
+			check("in the end");
+			countsMayDiffer = false;
+			// each PC writes the account in turn and calculates all of it again: they agree at once, and nobody undoes the other's results
+			Map<String, String> settled = null;
+			for (int i = 0; i < 4; i++)
+			{
+				p.logout(hash);
+				settle();
+				site.advance(1_000);
+				p = other(p);
+				p.login(hash, player);
+				settle();
+				assertTrue(p + " writes", p.engine.isWriter(hash));
+				p.rt.engine().reloadLater(hash, Collections.emptySet(), true).join();
+				p.rt.engine().settleRemote().join();
+				p.engine.requestSync();
+				settle();
+				if (settled == null)
+				{
+					settled = siteState().liveJson;
+				}
+				assertEquals("calculated again on " + p + ", turn " + i, settled, siteState().liveJson);
+			}
+			check("calculated again in turn");
+			Pc third = pc("C");
+			third.start();
+			settle();
+			// it gets the last version of a choice only
+			assertEquals("a new PC", calculated(one, hash), calculated(third, hash));
+			assertEquals("a new PC's lots", lots(one, hash), lots(third, hash));
+			assertEquals("a new PC has the site's results", siteState().liveJson, third.localState(Collections.singleton(hash)).liveJson);
+			for (Pc q : pcs)
+			{
+				assertEquals(q + " as calculated fresh", calculatedFresh(q, hash), calculated(q, hash));
+				assertNull(q + " needed no repair", q.rt.read(() -> q.rt.profile().account(hash).state().section("sync").get("repairs")).join());
+			}
+		}
+	}
+
+	/** Whatever the sync does, an offer is in the account's record at once: during the first sign-in, a long pull, a repair. */
+	@Test
+	public void anOfferIsRecordedWhileItSyncs() throws Exception
+	{
+		Pc a = knownFrom1x();
+		int[] offers = {0};
+		a.waitsForOthers = false; // (a login's own offers may wait for the site: not what this is about)
+		for (String what : new String[]{"the first sign-in", "a repair", "a pull of everything"})
+		{
+			java.util.concurrent.atomic.AtomicBoolean over = new java.util.concurrent.atomic.AtomicBoolean();
+			long[] slowest = {0, 0};
+			Throwable[] failed = {null};
+			Thread plays = new Thread(() ->
+			{
+				// (not without end: a round goes on while there is something new to send)
+				while (!over.get() && slowest[1] < 60)
+				{
+					try
+					{
+						long now = site.now(), t = System.nanoTime();
+						long price = 100 + offers[0]++; // (each its own order: of equal ones it looks up every earlier one, which isn't what this is about)
+						Object as = a.rt.observe(h(KNOWN), TradeRecord.builder().id(UUID.randomUUID().toString()).account(h(KNOWN)).itemId(LOGS).buy(true)
+							.slot(6).offerPrice(price).totalQty(1).filledQty(1).spent(price).state(TradeState.COMPLETE).createdAt(now).updatedAt(now)
+							.source("plugin").build(), now, now, Quality.LIVE).get(60, java.util.concurrent.TimeUnit.SECONDS);
+						slowest[0] = Math.max(slowest[0], (System.nanoTime() - t) / 1_000_000);
+						slowest[1]++;
+						assertTrue("recorded, not set aside", as != null);
+						Thread.sleep(50);
+					}
+					catch (Exception | AssertionError e)
+					{
+						failed[0] = e;
+						return;
+					}
+				}
+			});
+			if (what.equals("a repair"))
+			{
+				a.held.put(h(KNOWN), 0L);
+				a.stop();
+				a.restart();
+				a.login(h(KNOWN), player);
+			}
+			else if (what.equals("a pull of everything"))
+			{
+				a.cursor = 0;
+				a.stop();
+				a.restart();
+				a.login(h(KNOWN), player);
+			}
+			plays.start();
+			a.net.pullDelayMs = 100;
+			a.net.pageLimit = 200;
+			a.signedIn = true;
+			for (int i = 0; i < 6; i++)
+			{
+				a.tick();
+				site.advance(150_000);
+			}
+			over.set(true);
+			plays.join();
+			a.net.pullDelayMs = 0;
+			a.net.pageLimit = Integer.MAX_VALUE;
+			System.out.println("[e2e " + kind + "] " + what + ": " + slowest[1] + " offers, recorded after " + slowest[0] + " ms at most");
+			if (failed[0] != null)
+			{
+				throw new AssertionError(what, failed[0]);
+			}
+			// (what this guards against took 4 to 40 s; other work on the same computer can take a second)
+			assertTrue(what + ": " + slowest[0] + " ms", slowest[0] < 3_000);
+			assertTrue(slowest[1] > 3);
+		}
+		settle();
+		if (schema() >= 2)
+		{
+			check("played while it synced");
+		}
+	}
+
 	/** Rebuilt from its 1.x file with sync on, the other PC having traded: what the site has comes back. */
 	@Test
 	public void rebuiltWithSyncOn() throws Exception
@@ -2656,6 +6557,378 @@ public class MultiPcSyncTest
 		one.offer(h(NEW_FOLDER), LOGS, false, 40, 171);
 		settle();
 		stays("rebuilt, then played");
+	}
+
+	/** Old trades deleted, one of them brought back, one kept: a rebuild changes nothing of that, here or on the site. */
+	@Test
+	public void choicesStayAfterARebuild() throws Exception
+	{
+		Pc a = pc("A");
+		Pc b = pc("B");
+		String x = h("8002");
+		String name = a.seedFuzz(82, 60, x);
+		b.seedEmpty(name, x);
+		a.start();
+		b.start();
+		a.awaitUpgraded(name);
+		b.awaitUpgraded(name);
+		a.login(x, name);
+		settle();
+		List<TradeRecord> old = new ArrayList<>();
+		a.rt.read(() ->
+		{
+			a.rt.ledgerStore().loadAll(x, r ->
+			{
+				if (r.getRecord() instanceof TradeRecord && ((TradeRecord) r.getRecord()).getFilledQty() > 0 && !((TradeRecord) r.getRecord()).isDeleted())
+				{
+					old.add((TradeRecord) r.getRecord());
+				}
+			});
+			return null;
+		}).join();
+		old.sort((u, v) -> Long.compare(u.getUpdatedAt(), v.getUpdatedAt()));
+		for (int i = 0; i < 5; i++)
+		{
+			TradeRecord t = old.get(i);
+			site.advance(1_000);
+			a.rt.engine().apply(x, (i == 4 ? decision(x, DecisionOp.POOL_TRADE).pool(Pool.MERCH) : decision(x, DecisionOp.DELETE_TRADE)).tradeId(t.getId())
+				.build(), t.getItemId()).join();
+			if (i == 3)
+			{
+				site.advance(1_000);
+				a.rt.engine().apply(x, decision(x, DecisionOp.INCLUDE_TRADE).tradeId(t.getId()).build(), t.getItemId()).join();
+			}
+		}
+		settle();
+		check("chosen");
+		long profit = siteState().profit;
+		site.advance(70L * 24 * 3_600_000L);
+		a.stop();
+		a.restart();
+		settle();
+		for (String how : new String[]{"rebuilt", "rebuilt again", "pulled in full"})
+		{
+			if (how.startsWith("rebuilt"))
+			{
+				assertTrue(a.rt.rebuild(x, a.rt.statusOf(x).getMode(), null, null).join());
+			}
+			else
+			{
+				Path file = a.root.resolve("b.jsonl");
+				a.rt.backupTo(x, Filepath.Unchecked.getRooted(file)).join();
+				a.rt.restoreFrom(x, Filepath.Unchecked.getRooted(file)).join();
+			}
+			assertEquals(how + ", before the site is asked", profit,
+				a.rt.engine().totals(0, Long.MAX_VALUE, Collections.singleton(x)).join().getTotal().getProfit());
+			settle();
+			check(how);
+			assertEquals(how, profit, siteState().profit);
+			for (int i = 0; i < 3; i++)
+			{
+				String gone = old.get(i).getId();
+				assertTrue(how, siteState().live.values().stream().noneMatch(t -> java.util.stream.Stream.concat(t.getInputs().stream(), t.getOutputs().stream())
+					.anyMatch(l -> l.getRef().startsWith("f:" + gone + ":"))));
+			}
+		}
+		a.logout(x);
+		settle();
+		b.login(x, name);
+		b.flip(x, 561, 100, 119, 127);
+		settle();
+		check("played on the other PC");
+		sameOnANewPc("a new PC", a, x);
+	}
+
+	/**
+	 * An order the 1.x file has a part of, and a dearer buy and the sale after it, all in 2.0.
+	 *
+	 * @param by1x units bought next in 1.x, after the upgrade, not in 2.0: the file has them too
+	 */
+	private Pc orderInParts(String hash, int by1x) throws Exception
+	{
+		Pc a = pc("A");
+		player = "Parts " + hash;
+		a.seedEmpty(player, hash);
+		V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.CLASSIC, a.root, GSON);
+		x.login(player);
+		V1ClientSim.Order buy = x.place(1333, true, 40, 9_000, 4, site.now() - 60_000);
+		x.logout();
+		partOf = buy.uuids.iterator().next();
+		a.start();
+		a.login(hash, player);
+		a.awaitUpgraded(player);
+		settle();
+		for (int filled : new int[]{14, 40})
+		{
+			site.advance(2 * 3_600_000L);
+			long at = site.now();
+			if (by1x == 36 && filled == 40)
+			{
+				break;
+			}
+			if (by1x > 0 && filled == 14)
+			{
+				a.logout(hash);
+				settle();
+				x.login(player);
+				x.snapshot(buy, by1x, at);
+				x.logout();
+				a.rt.checkV1Soon();
+				a.rt.tickNow().join();
+				settle();
+				a.login(hash, player);
+				settle();
+				continue;
+			}
+			a.rt.observe(hash, TradeRecord.builder().id(partOf).account(hash).itemId(1333).buy(true).slot(buy.slot).offerPrice(9_000L).totalQty(40).filledQty(filled)
+				.spent(filled * 9_000L).state(filled == 40 ? TradeState.COMPLETE : TradeState.ACTIVE).createdAt(buy.started.toEpochMilli()).updatedAt(at)
+				.source("plugin").build(), at, at, Quality.LIVE).join();
+			site.advance(60_000);
+			a.rt.tickNow().join(); // recorded: a part of its own
+			settle();
+		}
+		site.advance(60_000);
+		a.offer(hash, 1333, true, 40, 20_000);
+		site.advance(60_000);
+		a.offer(hash, 1333, false, by1x > 0 ? 5 : 35, 9_500);
+		a.logout(hash);
+		settle();
+		site.advance(3L * 24 * 3_600_000L);
+		return a;
+	}
+
+	/** The order {@link #orderInParts} made. */
+	private String partOf;
+
+	/** A rebuild leaves the parts of such an order where they were: the same result here and on the site, whatever was chosen since. */
+	@Test
+	public void anOrderInPartsStaysAfterARebuild() throws Exception
+	{
+		String suffix = folderSuffix;
+		for (String what : new String[]{"nothing", "match again", "pool", "deleted", "units of a part", "units of a part 1.x has too"})
+		{
+			folderSuffix = String.valueOf(folderRun++);
+			String x = h(NEW_FOLDER);
+			Pc a = orderInParts(x, what.endsWith("too") ? 10 : 0);
+			if (!what.equals("nothing"))
+			{
+				a.rt.engine().apply(x, what.equals("match again") ? decision(x, DecisionOp.REMATCH).itemId(1333).since(0L).build()
+					: what.equals("pool") ? decision(x, DecisionOp.POOL_TRADE).tradeId(partOf).pool(Pool.MERCH).build()
+					: what.equals("deleted") ? decision(x, DecisionOp.DELETE_TRADE).tradeId(partOf).build()
+					: what.endsWith("part") ? decision(x, DecisionOp.MOVE).ref("f:" + partOf + ":2").from(23L).to(26L).pool(Pool.PERSONAL).build()
+					: decision(x, DecisionOp.MOVE).ref("f:" + partOf + ":1").from(2L).to(5L).pool(Pool.PERSONAL).build(), 1333).join();
+				settle();
+			}
+			String view = a.view(Collections.singleton(x));
+			long profit = siteState().profit;
+			for (int i = 0; i < 2; i++)
+			{
+				site.advance(3L * 24 * 3_600_000L);
+				a.net.offline = i == 1;
+				assertTrue(a.rt.rebuild(x, MigrationMode.RECALC, null, null).join());
+				assertEquals(what + ", before the site is asked", profit, a.rt.engine().totals(0, Long.MAX_VALUE, Collections.singleton(x)).join().getTotal().getProfit());
+				a.net.offline = false;
+				settle();
+				check(what);
+				assertEquals(what, profit, siteState().profit);
+				assertEquals(what, "", lineDiff(view, a.view(Collections.singleton(x))));
+			}
+			sameOnANewPc(what + ", a new PC", a, x);
+			startOver();
+		}
+		folderSuffix = suffix;
+	}
+
+	/**
+	 * An order the upgrade read a part of was filled further in 1.x, and ended there or in 2.0: the file has the first units as one fill,
+	 * the site has them apart. Nothing of it counts twice after a rebuild.
+	 */
+	@Test
+	public void anOrder1xFilledFurtherCountsOnce() throws Exception
+	{
+		String suffix = folderSuffix;
+		for (MigrationMode mode : new MigrationMode[]{MigrationMode.RECALC, MigrationMode.HYBRID})
+		{
+			for (int add : new int[]{10, 36})
+			{
+				folderSuffix = String.valueOf(folderRun++);
+				String x = h(NEW_FOLDER);
+				String what = mode + ", " + add + " more in 1.x";
+				Pc a = orderInParts(x, add);
+				check(what);
+				for (int i = 0; i < 3; i++)
+				{
+					site.advance(3L * 24 * 3_600_000L);
+					a.net.offline = i > 0;
+					assertTrue(a.rt.rebuild(x, mode, null, null).join());
+					if (i == 2)
+					{
+						assertTrue(a.rt.rebuild(x, mode, null, null).join()); // once more before the site is asked
+						a.stop();
+						a.restart();
+					}
+					a.net.offline = false;
+					settle();
+					site.advance(LEASE_OVER_MS);
+					settle();
+					check(what + ", rebuilt " + i);
+					assertEquals(what, Long.valueOf(40), siteState().fills.get(partOf));
+				}
+				sameOnANewPc(what + ", a new PC", a, x);
+				startOver();
+			}
+		}
+		folderSuffix = suffix;
+	}
+
+	/** Two PCs delete trades and bring them back, one of them offline, and that one rebuilds; also trades of an order in parts. */
+	@Test
+	@Category(SlowTests.class)
+	public void deletedOnTwoPcsAndRebuilt() throws Exception
+	{
+		String suffix = folderSuffix;
+		for (int c = 0; c < 8; c++)
+		{
+			folderSuffix = String.valueOf(folderRun++);
+			Random rnd = new Random(c);
+			String x = h(NEW_FOLDER);
+			String what = "case " + c;
+			Pc a = orderInParts(x, 0);
+			Pc b = pc("B");
+			b.seedEmpty(player, x);
+			b.start();
+			b.awaitUpgraded(player);
+			a.login(x, player);
+			for (int i = 0; i < 12; i++)
+			{
+				site.advance(60_000);
+				a.offer(x, 1333 + rnd.nextInt(3), rnd.nextBoolean(), 1 + rnd.nextInt(30), 9_000 + rnd.nextInt(1_000));
+			}
+			settle();
+			Map<String, Integer> items = new LinkedHashMap<>();
+			a.rt.read(() ->
+			{
+				a.rt.ledgerStore().loadAll(x, r ->
+				{
+					if (r.getRecord() instanceof TradeRecord && ((TradeRecord) r.getRecord()).getFilledQty() > 0)
+					{
+						items.put(((TradeRecord) r.getRecord()).getId(), ((TradeRecord) r.getRecord()).getItemId());
+					}
+				});
+				return null;
+			}).join();
+			List<String> trades = new ArrayList<>(items.keySet()); // as they came in
+			Map<String, Boolean> gone = new TreeMap<>();
+			for (int i = 0; i < 30; i++)
+			{
+				if (i == 12)
+				{
+					site.advance(70L * 24 * 3_600_000L);
+					b.stop();
+					b.restart();
+					settle();
+					a.net.offline = c % 2 == 0;
+				}
+				site.advance(60_000 + rnd.nextInt(60_000));
+				Pc p = rnd.nextBoolean() ? a : b;
+				String t = rnd.nextInt(4) == 0 ? partOf : trades.get(rnd.nextInt(trades.size()));
+				boolean delete = !gone.getOrDefault(t, false);
+				p.rt.engine().apply(x, decision(x, delete ? DecisionOp.DELETE_TRADE : DecisionOp.INCLUDE_TRADE).tradeId(t).build(), items.get(t)).join();
+				gone.put(t, delete);
+				if (!a.net.offline)
+				{
+					settle();
+				}
+				else
+				{
+					b.tick();
+				}
+			}
+			if (c % 4 >= 2)
+			{
+				boolean offline = a.net.offline;
+				a.stop();
+				a.restart();
+				a.net.offline = offline;
+			}
+			for (int i = 0; i < 2; i++)
+			{
+				assertTrue(a.rt.rebuild(x, MigrationMode.RECALC, null, null).join());
+				a.net.offline = false;
+				settle();
+				site.advance(LEASE_OVER_MS); // the one of them that writes for the site
+				settle();
+				check(what + ", rebuilt " + i);
+				for (Map.Entry<String, Boolean> g : gone.entrySet())
+				{
+					assertTrue(what + ": " + g.getKey(), !g.getValue() || siteState().live.values().stream().noneMatch(t -> java.util.stream.Stream
+						.concat(t.getInputs().stream(), t.getOutputs().stream()).anyMatch(l -> l.getRef().startsWith("f:" + g.getKey() + ":"))));
+				}
+			}
+			a.logout(x);
+			settle();
+			b.login(x, player);
+			b.flip(x, 561, 100, 119, 127);
+			settle();
+			check(what + ", played on the other PC");
+			sameOnANewPc(what + ", a new PC", a, x);
+			startOver();
+		}
+		folderSuffix = suffix;
+	}
+
+	/** A recipe of the 1.x file, on two PCs that upgraded the same file: taken apart on one, it is apart on both, also after a rebuild. */
+	@Test
+	public void aRecipeOf1xTakenApartStaysApart() throws Exception
+	{
+		String x = h("8009");
+		Pc a = pc("A");
+		Pc b = pc("B");
+		long t = site.now() - 100L * 24 * 3_600_000L;
+		for (Pc p : new Pc[]{a, b})
+		{
+			ChoicesStayTest.makerFile(p.root, "Maker", x, true, t);
+			p.start();
+			p.awaitUpgraded("Maker");
+			settle();
+		}
+		a.rt.rebuild(x, MigrationMode.RECALC, null, null).join();
+		settle();
+		b.rt.rebuild(x, MigrationMode.RECALC, null, null).join();
+		settle();
+		check("upgraded");
+		long made = siteState().profit;
+		site.advance(24 * 3_600_000L);
+		TradeEdits edits = new TradeEdits(() -> a.rt, () -> java.time.ZoneOffset.UTC);
+		com.flippingutilities.v2.ui.model.ActionResult apart = edits.apply(4163, x + ":r:" + ChoicesStayTest.recipeOf(a.rt, x, "made1"));
+		assertTrue(apart.getMessage(), apart.isOk());
+		settle();
+		check("apart");
+		long profit = siteState().profit;
+		assertTrue(profit != made);
+		for (Pc p : new Pc[]{a, b, a})
+		{
+			for (boolean offline : new boolean[]{false, true})
+			{
+				site.advance(24 * 3_600_000L);
+				p.net.offline = offline;
+				assertTrue(p.rt.rebuild(x, MigrationMode.RECALC, null, null).join());
+				assertEquals("before the site is asked", profit, p.rt.engine().totals(0, Long.MAX_VALUE, Collections.singleton(x)).join().getTotal().getProfit());
+				p.net.offline = false;
+				settle();
+				check("rebuilt");
+				assertEquals(profit, siteState().profit);
+			}
+		}
+		sameOnANewPc("a new PC", a, x);
+		apart.getUndo().run();
+		settle();
+		check("a recipe again");
+		assertEquals(made, siteState().profit);
+		assertTrue(b.rt.rebuild(x, MigrationMode.RECALC, null, null).join());
+		settle();
+		check("rebuilt as one");
+		assertEquals(made, siteState().profit);
 	}
 
 	/** Deleted with its 1.x file kept, which 1.x then saved again: the upgrade runs again, and the site's history joins it. */
@@ -2960,6 +7233,23 @@ public class MultiPcSyncTest
 	/** The plugin install id the next PCs share (a copied plugin folder), or null for their own. */
 	static String sharedInstall;
 
+	/** The profile folder the next PC shares, or null for its own. */
+	private Path sharedRoot;
+
+	/** A second client on that PC. */
+	private Pc pcOn(Pc other) throws IOException
+	{
+		sharedRoot = other.root;
+		try
+		{
+			return pc(other.name + "2");
+		}
+		finally
+		{
+			sharedRoot = null;
+		}
+	}
+
 	private Pc pc(String name) throws IOException
 	{
 		return pc(name, user);
@@ -2974,6 +7264,12 @@ public class MultiPcSyncTest
 
 	final class Pc
 	{
+		/** Account records it sent, without those of an account the site refuses for being removed: that one is asked about daily. */
+		int recordsTaken()
+		{
+			return net.accountRecords.get() - net.refusedRecords.get();
+		}
+
 		final String name;
 		final Path root;
 		/** The plugin install id (osrscloud.special) and this PC's machine fingerprint. */
@@ -2988,18 +7284,22 @@ public class MultiPcSyncTest
 		long cursor;
 		Map<String, Long> held = new TreeMap<>();
 		boolean down = true;
+		/** How far this PC's clock is ahead. */
+		volatile long skew;
 		/** A login's offers wait for the pull, as SyncV2Wiring has it (off: the other tests sync by hand). */
 		boolean waitsForOthers;
 		int pushed;
 		/** Signed in to osrs.cloud with "Sync trades" on (SyncV2Wiring.enabled). Off at the start: no follow mode. */
 		boolean signedIn = true;
+		/** Accounts the user deleted on this PC: it has nothing of them, whatever the others play. */
+		final Set<String> deletedHere = new TreeSet<>();
 		String lastTrade;
 		private int slot;
 
 		Pc(String name, String siteUser) throws IOException
 		{
 			this.name = name;
-			this.root = Files.createTempDirectory("e2e-pc-" + name + "-");
+			this.root = sharedRoot != null ? sharedRoot : Files.createTempDirectory("e2e-pc-" + name + "-");
 			this.install = sharedInstall != null ? sharedInstall : UUID.randomUUID().toString();
 			this.machine = "machine-" + name + "-" + UUID.randomUUID().toString().substring(0, 8);
 			this.device = DeviceIdentity.of(install, machine);
@@ -3010,6 +7310,11 @@ public class MultiPcSyncTest
 		public String toString()
 		{
 			return "PC " + name;
+		}
+
+		long now()
+		{
+			return site.now() + skew;
 		}
 
 		String seedFuzz(long seed, int trades, String hash) throws IOException
@@ -3081,7 +7386,7 @@ public class MultiPcSyncTest
 					return metrics;
 				}
 			};
-			rt = new V2Runtime(host, scheduler, StoreOptions.builder().fsync(false).clock(site::now).build());
+			rt = new V2Runtime(host, scheduler, StoreOptions.builder().fsync(false).clock(this::now).build());
 			if (signedIn)
 			{
 				// as V2Integration: follow mode from the start only when sync is on then
@@ -3144,7 +7449,7 @@ public class MultiPcSyncTest
 				{
 					held = new TreeMap<>(h);
 				}
-			}, site::now);
+			}, this::now);
 			if (waitsForOthers)
 			{
 				rt.setOtherPcs(new V2Runtime.OtherPcs()
@@ -3334,6 +7639,34 @@ public class MultiPcSyncTest
 			}).join();
 		}
 
+		List<TradeRecord> trades(String account)
+		{
+			return rt.read(() ->
+			{
+				Map<String, TradeRecord> out = new java.util.LinkedHashMap<>();
+				rt.ledgerStore().loadAll(account, (StoredRecord r) ->
+				{
+					if (r.getRecord() instanceof TradeRecord && ((TradeRecord) r.getRecord()).getState() != TradeState.ACTIVE)
+					{
+						out.put(((TradeRecord) r.getRecord()).getId(), (TradeRecord) r.getRecord());
+					}
+				});
+				return (List<TradeRecord>) new ArrayList<>(out.values());
+			}).join();
+		}
+
+		/** The account's names as its record says. */
+		List<String> names(String account)
+		{
+			AccountRecord r = rt.engine().account(account).join();
+			List<String> out = new ArrayList<>();
+			if (r != null)
+			{
+				r.getNames().forEach(n -> out.add(n.getName()));
+			}
+			return out;
+		}
+
 		/** The journal's trade record {@code id} of {@code account}, or null. */
 		TradeRecord trade(String account, String id)
 		{
@@ -3495,11 +7828,19 @@ public class MultiPcSyncTest
 
 	// ================================================================== network
 
+	private interface PushHook
+	{
+		void push(List<SyncLedger.Outgoing> records) throws IOException;
+	}
+
 	/** A PC's network: can be cut, can lose a push's answer, records every refusal other than a lease one. */
 	final class Net implements SyncTransport
 	{
 		private final SyncTransport inner;
 		private final Pc pc;
+		/** How long the site took for each push and pull. */
+		final List<Long> pushMs = Collections.synchronizedList(new ArrayList<>());
+		final List<Long> pullMs = Collections.synchronizedList(new ArrayList<>());
 		volatile boolean offline;
 		volatile boolean loseNextPushAnswer;
 		volatile boolean failPushes;
@@ -3507,9 +7848,24 @@ public class MultiPcSyncTest
 		volatile int pushBudget = Integer.MAX_VALUE;
 		/** Lines a pull asks for at most, and pulls before the line goes down. */
 		volatile int pageLimit = Integer.MAX_VALUE;
+		volatile long pullDelayMs;
 		volatile int pullBudget = Integer.MAX_VALUE;
 		/** Pushes holding a derived line fail like the network (facts and choices go through). */
 		volatile boolean failDerivedPushes;
+		/** Runs once, before the next push. */
+		volatile Runnable beforePush;
+		/** Runs before every push; what it throws, the push does. */
+		volatile PushHook onPush;
+		/** Run whenever the site's answer is here, and before anything of it is used. */
+		volatile Runnable afterPull;
+		volatile Runnable afterPush;
+		/** Accounts the user removed on the site: it refuses everything of them (its {@code removed} feature). */
+		final Set<String> removed = ConcurrentHashMap.newKeySet();
+		/** Account records the site refused because of that, and pushes with a line it refused. */
+		final java.util.concurrent.atomic.AtomicInteger refusedRecords = new java.util.concurrent.atomic.AtomicInteger();
+		final java.util.concurrent.atomic.AtomicInteger refusedPushes = new java.util.concurrent.atomic.AtomicInteger();
+		/** How many account records this PC sent. */
+		final java.util.concurrent.atomic.AtomicInteger accountRecords = new java.util.concurrent.atomic.AtomicInteger();
 		/** Accounts whose lease this PC asked for (not releases). */
 		final Set<String> leaseAsks = ConcurrentHashMap.newKeySet();
 		/** Accounts some derived line of which this PC pushed (transactions, voids, engine movements). */
@@ -3554,7 +7910,18 @@ public class MultiPcSyncTest
 			{
 				leaseAsks.add(accountId);
 			}
+			if (removed.contains(accountId))
+			{
+				throw new SyncException(404, "ACCOUNT_NOT_REGISTERED", "This account isn't on osrs.cloud", 0, true);
+			}
 			return inner.lease(game, accountId, deviceId, release, playing, idle);
+		}
+
+		/** The account the site judges a line by: the one it names, not that of the journal it is in. */
+		private String judged(SyncLedger.Outgoing o)
+		{
+			String of = LedgerSync.accountOf(o.getRecord());
+			return of == null ? o.getAccount() : of;
 		}
 
 		@Override
@@ -3581,20 +7948,65 @@ public class MultiPcSyncTest
 					derivedCounts.merge(o.getAccount(), 1, Integer::sum);
 				}
 			}
+			Runnable first = beforePush;
+			beforePush = null;
+			if (first != null)
+			{
+				first.run();
+			}
+			PushHook each = onPush;
+			if (each != null)
+			{
+				each.push(records);
+			}
+			accountRecords.addAndGet((int) records.stream().filter(o -> o.getRecord() instanceof AccountRecord).count());
+			if (records.stream().anyMatch(o -> removed.contains(judged(o))))
+			{
+				refusedPushes.incrementAndGet();
+				List<SyncLedger.Outgoing> others = records.stream().filter(o -> !removed.contains(judged(o))).collect(java.util.stream.Collectors.toList());
+				SyncWire.PushResponse taken = others.isEmpty() ? SyncWire.PushResponse.builder().build() : inner.push(game, deviceId, since, seen, others);
+				List<SyncResult> results = new ArrayList<>();
+				for (SyncLedger.Outgoing o : records)
+				{
+					boolean gone = removed.contains(judged(o));
+					refusedRecords.addAndGet(gone && o.getRecord() instanceof AccountRecord ? 1 : 0);
+					results.add(gone ? SyncResult.rejected(o.getRecord().kind(), SyncWire.idOf(o.getRecord()), "ACCOUNT_REMOVED", null)
+						: taken.getResults().get(others.indexOf(o)));
+				}
+				return SyncWire.PushResponse.builder().results(results).sideVoids(taken.getSideVoids()).base(taken.getBase()).cursor(taken.getCursor()).build();
+			}
+			for (SyncLedger.Outgoing o : records)
+			{
+				if (o.getRecord() instanceof TransactionRecord)
+				{
+					resultsSent.add(((TransactionRecord) o.getRecord()).getId());
+				}
+			}
+			long t0 = System.nanoTime();
 			SyncWire.PushResponse r = inner.push(game, deviceId, since, seen, records);
+			pushMs.add((System.nanoTime() - t0) / 1_000_000);
 			for (int i = 0; i < r.getResults().size(); i++)
 			{
 				SyncResult x = r.getResults().get(i);
 				if (!x.isAccepted() && LEASE_CODES.contains(x.code()))
 				{
 					leaseRefusals.add(pc + " " + x.code() + " " + HttpSyncTransport.encode(records.get(i)));
+					if (records.get(i).getRecord() instanceof TransactionRecord)
+					{
+						resultsSent.remove(((TransactionRecord) records.get(i).getRecord()).getId()); // not there: its void can be unknown
+					}
+				}
+				if (records.get(i).getRecord() instanceof VoidRecord && "UNKNOWN_TRANSACTION".equals(x.code())
+					&& !resultsSent.contains(((VoidRecord) records.get(i).getRecord()).getTransactionId()))
+				{
+					continue; // of a result made and voided before it went up: asked in case an answer was lost
 				}
 				if (!x.isAccepted() && !LEASE_CODES.contains(x.code()))
 				{
 					refusals.add(pc + " " + x.code() + " " + HttpSyncTransport.encode(records.get(i)));
 				}
 			}
-			if (loseDerivedAnswer && records.stream().anyMatch(o -> o.getRecord() instanceof TransactionRecord))
+			if (loseDerivedAnswer && records.stream().anyMatch(o -> LedgerSync.derived(o.getRecord())))
 			{
 				loseDerivedAnswer = false;
 				offline = true;
@@ -3604,6 +8016,10 @@ public class MultiPcSyncTest
 			{
 				loseNextPushAnswer = false;
 				throw new IOException("answer lost (test)");
+			}
+			if (afterPush != null && !records.isEmpty())
+			{
+				afterPush.run();
 			}
 			return r;
 		}
@@ -3617,7 +8033,25 @@ public class MultiPcSyncTest
 			{
 				throw new IOException("the line went down (test)");
 			}
-			return inner.pull(game, since, Math.min(limit, pageLimit));
+			if (pullDelayMs > 0)
+			{
+				try
+				{
+					Thread.sleep(pullDelayMs);
+				}
+				catch (InterruptedException e)
+				{
+					throw new IOException(e);
+				}
+			}
+			long t0 = System.nanoTime();
+			SyncWire.PullPage page = inner.pull(game, since, Math.min(limit, pageLimit));
+			pullMs.add((System.nanoTime() - t0) / 1_000_000);
+			if (afterPull != null && !page.getRecords().isEmpty())
+			{
+				afterPull.run();
+			}
+			return page;
 		}
 	}
 
@@ -3637,6 +8071,12 @@ public class MultiPcSyncTest
 
 		/** The site's all-time profit summary, or null when it has none (fake). */
 		Long summaryProfit(String user) throws IOException;
+
+		/** The account and its trades as the 1.x plugin sent them (sync v1), and the results the site makes of them. */
+		default boolean v1Account(String user, String account, String name, List<TradeRecord> trades) throws IOException
+		{
+			return false;
+		}
 
 		/** Stores {@code t} as a sync v1 push would; false when this site can't. */
 		default boolean v1Push(String user, TradeRecord t) throws IOException
@@ -3678,6 +8118,13 @@ public class MultiPcSyncTest
 		public Long summaryProfit(String user)
 		{
 			return server.activeTransactions(user).values().stream().mapToLong(x -> x.getProfit() == null ? 0 : x.getProfit()).sum();
+		}
+
+		@Override
+		public boolean v1Account(String user, String account, String name, List<TradeRecord> trades)
+		{
+			server.v1Account(user, account, trades);
+			return true;
 		}
 
 		@Override
@@ -3739,6 +8186,58 @@ public class MultiPcSyncTest
 		}
 
 		@Override
+		public boolean v1Account(String user, String account, String name, List<TradeRecord> trades) throws IOException
+		{
+			JsonObject a = new JsonObject();
+			a.addProperty("accountId", account);
+			a.addProperty("game", "osrs");
+			a.addProperty("rsn", name);
+			v1(user, "accounts", "PUT", a);
+			for (int i = 0; i < trades.size(); i += 1_000)
+			{
+				com.google.gson.JsonArray list = new com.google.gson.JsonArray();
+				for (TradeRecord t : trades.subList(i, Math.min(trades.size(), i + 1_000)))
+				{
+					JsonObject o = new JsonObject();
+					o.addProperty("id", t.getId());
+					o.addProperty("accountId", account);
+					o.addProperty("game", "osrs");
+					o.addProperty("itemId", t.getItemId());
+					o.addProperty("isBuy", t.isBuy());
+					o.addProperty("totalQty", t.getTotalQty());
+					o.addProperty("filledQty", t.getFilledQty());
+					o.addProperty("spent", t.getSpent());
+					o.addProperty("state", t.getState().name());
+					o.addProperty("createdAt", t.getCreatedAt());
+					o.addProperty("updatedAt", t.getUpdatedAt());
+					list.add(o);
+				}
+				JsonObject push = new JsonObject();
+				push.addProperty("deviceId", "one-x");
+				push.add("trades", list);
+				v1(user, "push", "POST", push); // (ids that aren't uuids are refused: 1.x has some, and they stay off the site)
+			}
+			summaryProfit(user); // the site makes its results before a read
+			return true;
+		}
+
+		private String v1(String user, String what, String method, JsonObject body) throws IOException
+		{
+			Request request = new Request.Builder().url(url + "/api/sync/v1/" + what).header("Authorization", "Bearer user:" + user)
+				.method(method, RequestBody.create(MediaType.parse("application/json"), body.toString())).build();
+			try (Response response = http.newCall(request).execute())
+			{
+				String text = response.body() == null ? "" : response.body().string();
+				Assume.assumeTrue("this test server has no sync v1", response.code() != 404);
+				if (!response.isSuccessful())
+				{
+					throw new IOException("v1 " + what + ": " + response.code() + " " + text);
+				}
+				return text;
+			}
+		}
+
+		@Override
 		public Long summaryProfit(String user) throws IOException
 		{
 			Request request = new Request.Builder().url(url + "/api/sync/v2/summary?game=osrs")
@@ -3767,6 +8266,2253 @@ public class MultiPcSyncTest
 				}
 				return Long.parseLong(new JsonParser().parse(body).getAsJsonObject().get("profit").getAsString());
 			}
+		}
+	}
+
+	private static final int THREE = 6687, FOUR = 6685;
+
+	/** One more part of the running sale {@code id}. */
+	private void soldPart(Pc p, String hash, String id, int seq, long qty, long filled, long placed, boolean last)
+	{
+		long at = site.now();
+		p.rt.engine().append(hash, Arrays.asList(TradeRecord.builder().id(id).account(hash).itemId(FOUR).buy(false).slot(1).totalQty(last ? filled : 9_999)
+				.filledQty(filled).spent(filled * 9_000).state(last ? TradeState.COMPLETE : TradeState.ACTIVE).createdAt(placed).updatedAt(at).source("plugin").build(),
+			FillRecord.builder().tradeId(id).seq(seq).account(hash).itemId(FOUR).buy(false).qty(qty).spent(qty * 9_000).atMin(at).atMax(at)
+				.quality(Quality.LIVE).build())).join();
+		site.advanceQuietly(1_000);
+	}
+
+	/** A decant sold in parts, answered on either PC while it sells, the player changing PCs, with rounds and losses in between. */
+	@Test
+	public void recipesOfASaleInParts() throws Exception
+	{
+		String suffix = folderSuffix;
+		for (int seed = 1; seed <= Integer.getInteger("v2.recipes.runs", 25); seed++)
+		{
+			Random rnd = new Random(seed);
+			folderSuffix = String.valueOf(folderRun++);
+			onePlaysTwoHaveIt(2_000 + folderRun);
+			String hash = h(NEW_FOLDER);
+			StringBuilder story = new StringBuilder("seed " + seed);
+			try
+			{
+				boolean co = rnd.nextInt(3) == 0;
+				com.flippingutilities.v2.ledger.RecipeCatalog.Template t = co
+					? new com.flippingutilities.v2.ledger.RecipeCatalog.Template("r", FOUR, 3, Collections.singletonList(
+						new com.flippingutilities.v2.ledger.RecipeCatalog.Component(THREE, 4)), 7, Collections.singletonList(
+						new com.flippingutilities.v2.ledger.RecipeCatalog.CoProduct(229, 1, 5)), 1_000)
+					: new com.flippingutilities.v2.ledger.RecipeCatalog.Template("r", FOUR, 3, Collections.singletonList(
+						new com.flippingutilities.v2.ledger.RecipeCatalog.Component(THREE, 4)), 0);
+				trades(one, hash, THREE, true, 30 + rnd.nextInt(80), 6_000 + rnd.nextInt(99), site.now());
+				trades(one, hash, THREE, true, 30 + rnd.nextInt(80), 6_000 + rnd.nextInt(99), site.now());
+				String sale = UUID.randomUUID().toString();
+				long placed = site.now();
+				int parts = 3 + rnd.nextInt(4), answered = rnd.nextInt(parts);
+				List<Long> sold = new ArrayList<>();
+				List<DecisionRecord> ds = new ArrayList<>();
+				long filled = 0;
+				Pc p = one;
+				for (int i = 0; i < parts; i++)
+				{
+					long q = 1 + rnd.nextInt(30);
+					sold.add(q);
+					filled += q;
+					soldPart(p, hash, sale, i, q, filled, placed, i == parts - 1);
+					story.append(" part").append(q);
+					if (i == answered)
+					{
+						if (rnd.nextBoolean())
+						{
+							settle();
+							story.append(" settled");
+						}
+						Pc by = rnd.nextBoolean() || co ? p : other(p);
+						for (int k = 0; k <= i; k++)
+						{
+							if (by.rt.snapshot() != null && (by == p || units(by, hash) > 0))
+							{
+								ds.add(com.flippingutilities.v2.ledger.RecipeCatalog.decision(UUID.randomUUID().toString(), hash, t, "f:" + sale + ":" + k, 0,
+									sold.get(k), site.now()).toBuilder().modifiedAt(site.now()).build());
+							}
+						}
+						try
+						{
+							by.rt.engine().applyAll(hash, ds, FOUR).join();
+							story.append(" answered-").append(by.name);
+						}
+						catch (java.util.concurrent.CompletionException e)
+						{
+							ds.clear();
+							story.append(" not-answered");
+						}
+						site.advanceQuietly(1_000);
+					}
+					int op = rnd.nextInt(6);
+					if (op == 0)
+					{
+						p.tick();
+						other(p).tick();
+						story.append(" tick");
+					}
+					else if (op == 1)
+					{
+						settle();
+						story.append(" settle");
+					}
+					else if (op == 2)
+					{
+						p.net.loseDerivedAnswer = true;
+						p.tick();
+						story.append(" lost");
+					}
+					else if (op == 3)
+					{
+						p.net.offline = false;
+						p.logout(hash);
+						settle();
+						site.advance(1_000);
+						p = other(p);
+						p.login(hash, player);
+						settle();
+						story.append(" pc-").append(p.name);
+					}
+					site.advanceQuietly(60_000 * rnd.nextInt(20));
+				}
+				for (Pc q : Arrays.asList(one, other))
+				{
+					q.net.offline = false;
+					q.net.loseDerivedAnswer = false;
+				}
+				settle();
+				site.advance(3_700_000);
+				settle();
+				check("in the end");
+				if (!ds.isEmpty() && rnd.nextInt(3) == 0)
+				{
+					List<DecisionRecord> back = new ArrayList<>();
+					ds.forEach(d -> back.add(d.toBuilder().revertedAt(site.now()).modifiedAt(site.now()).build()));
+					p.rt.engine().applyAll(hash, back, FOUR).join();
+					settle();
+					check("undone");
+					story.append(" undone");
+				}
+				// the leftover units sell
+				trades(p, hash, FOUR, false, 2, 8_000, site.now());
+				settle();
+				check("the rest sold");
+				for (Pc q : Arrays.asList(one, other))
+				{
+					assertEquals(q + " as calculated fresh", calculatedFresh(q, hash), calculated(q, hash));
+				}
+				assertEquals(lots(one, hash), lots(other, hash));
+				assertNull("no repair", one.rt.read(() -> one.rt.profile().account(hash).state().section("sync").get("repairs")).join());
+			}
+			catch (Exception | AssertionError e)
+			{
+				throw new AssertionError(story + ": " + e.getMessage(), e);
+			}
+			startOver();
+		}
+		folderSuffix = suffix;
+	}
+
+	/** Four 3-dose potions make three 4-dose ones, and with {@code vials} an empty vial comes with it. */
+	private DecisionRecord decanted(String hash, String sale, long qty, boolean vials)
+	{
+		List<com.flippingutilities.v2.ledger.RecipeCatalog.Component> from = Collections.singletonList(
+			new com.flippingutilities.v2.ledger.RecipeCatalog.Component(THREE, 4));
+		com.flippingutilities.v2.ledger.RecipeCatalog.Template t = vials ? new com.flippingutilities.v2.ledger.RecipeCatalog.Template("r", FOUR, 3, from, 0,
+			Collections.singletonList(new com.flippingutilities.v2.ledger.RecipeCatalog.CoProduct(229, 1, 5)), 1_000)
+			: new com.flippingutilities.v2.ledger.RecipeCatalog.Template("r", FOUR, 3, from, 0);
+		return com.flippingutilities.v2.ledger.RecipeCatalog.decision(UUID.randomUUID().toString(), hash, t, "f:" + sale + ":0", 0, qty, site.now())
+			.toBuilder().modifiedAt(site.now()).build();
+	}
+
+	/**
+	 * Every PC, a new one and the site have what the account's trades and choices give, nothing was refused for good, and calculating the
+	 * account again on any of them changes nothing.
+	 */
+	private void allTheSame(String what, String hash) throws Exception
+	{
+		settle();
+		site.advance(3_700_000);
+		settle();
+		check(what);
+		Pc third = pc("C");
+		third.start();
+		settle();
+		String fresh = calculatedFresh(one, hash);
+		for (Pc p : Arrays.asList(one, other, third))
+		{
+			assertEquals(what + ", " + p, fresh, calculated(p, hash));
+			assertEquals(what + ", the lots of " + p, lots(one, hash), lots(p, hash));
+			assertNull(what + ", no repair on " + p, p.rt.read(() -> p.rt.profile().account(hash).state().section("sync").get("repairs")).join());
+		}
+		for (Pc p : Arrays.asList(one, other, third))
+		{
+			p.rt.engine().reloadLater(hash, Collections.emptySet(), true).join();
+			p.rt.engine().settleRemote().join();
+			assertEquals(what + ", calculated again on " + p, fresh, calculated(p, hash));
+		}
+		settle();
+		check(what + ", calculated again");
+	}
+
+	/**
+	 * A recipe chosen on one PC, whose lots go up later than the choice. The other PC, offline by then, has a purchase that makes them
+	 * cheaper and calculates them itself. The first one's older version comes with the pull after that, and doesn't hold back the newer.
+	 */
+	@Test
+	public void aLotCalculatedAgainBeforeTheOlderVersionComes() throws Exception
+	{
+		if (schema() < 2)
+		{
+			return; // the site can't hold these recipes yet
+		}
+		onePlaysTwoHaveIt(151);
+		String hash = h(NEW_FOLDER);
+		long early = site.now() - 60_000;
+		trades(one, hash, THREE, true, 40, 6_000, site.now());
+		String sale = trades(one, hash, FOUR, false, 30, 9_000, site.now());
+		settle();
+		one.net.failDerivedPushes = true;
+		one.rt.engine().apply(hash, decanted(hash, sale, 30, true)).join();
+		site.advanceQuietly(1_000);
+		one.tick();
+		one.tick(); // (the choices go alone after a push that failed)
+		other.tick();
+		assertEquals("the choice came", 1, choices(other, hash).size());
+		other.net.offline = true;
+		one.net.failDerivedPushes = false;
+		settle(one);
+		String older = lots(one, hash).toString();
+		// the other PC, on its own now
+		other.login(hash, player);
+		trades(other, hash, THREE, true, 20, 3_000, early);
+		site.advance(LEASE_OVER_MS);
+		other.tick();
+		site.advance(LEASE_OVER_MS);
+		other.tick();
+		assertEquals("this PC writes", 1, lots(other, hash).size());
+		String newer = lots(other, hash).toString();
+		org.junit.Assert.assertNotEquals(older, newer);
+		one.logout(hash);
+		settle(one);
+		other.net.offline = false;
+		allTheSame("the newer version stands", hash);
+		assertEquals(newer, lots(one, hash).toString());
+	}
+
+	/** The recipes chosen on an account, as this PC has them. */
+	private static Set<String> choices(Pc p, String hash)
+	{
+		Set<String> out = new HashSet<>();
+		p.rt.read(() ->
+		{
+			p.rt.ledgerStore().loadAll(hash, l ->
+			{
+				if (l.getRecord() instanceof DecisionRecord && ((DecisionRecord) l.getRecord()).getOp() == DecisionOp.RECIPE
+					&& ((DecisionRecord) l.getRecord()).isActive() && ((DecisionRecord) l.getRecord()).getOrigin() != Origin.MIGRATION)
+				{
+					out.add(((DecisionRecord) l.getRecord()).getId());
+				}
+			});
+			return null;
+		}).join();
+		return out;
+	}
+
+	/**
+	 * A sale is answered right after a start, before the site was asked anything, and the client closes again: its last push doesn't
+	 * know yet what the site can read, and the results never had a writer. Both go up at the next start.
+	 */
+	@Test
+	public void answeredBetweenAStartAndTheFirstRound() throws Exception
+	{
+		if (schema() < 2)
+		{
+			return;
+		}
+		String suffix = folderSuffix;
+		for (boolean several : new boolean[]{true, false})
+		{
+			for (boolean crash : new boolean[]{false, true})
+			{
+				String what = (several ? "several products" : "one product") + (crash ? ", crashed" : ", closed");
+				folderSuffix = String.valueOf(folderRun++);
+				onePlaysTwoHaveIt(1_520 + folderRun);
+				String hash = h(NEW_FOLDER);
+				trades(one, hash, THREE, true, 40, 6_000, site.now());
+				String sale = trades(one, hash, FOUR, false, 30, 9_000, site.now());
+				settle();
+				one.stop();
+				one.restart();
+				one.login(hash, player);
+				one.rt.engine().apply(hash, decanted(hash, sale, 30, several)).join();
+				site.advanceQuietly(1_000);
+				if (crash)
+				{
+					one.crash();
+				}
+				else
+				{
+					one.stop();
+				}
+				one.restart();
+				one.login(hash, player);
+				allTheSame(what, hash);
+				assertEquals(what, choices(one, hash), choices(other, hash));
+				startOver();
+			}
+		}
+		folderSuffix = suffix;
+	}
+
+	// ================================================================== the last version of each record counts, and nothing else
+
+	private static DecisionRecord delete(Pc p, String hash, String trade)
+	{
+		return DecisionRecord.builder().id(UUID.randomUUID().toString()).account(hash).type(DecisionType.EDIT).op(DecisionOp.DELETE_TRADE)
+			.tradeId(trade).madeAt(p.now()).origin(Origin.USER).build();
+	}
+
+	/** Takes a choice back on this PC, or makes it again, as the sidebar does with the version it shows. */
+	private void set(Pc p, String hash, String id, boolean active, int... item)
+	{
+		DecisionRecord[] last = {null};
+		p.rt.read(() ->
+		{
+			p.rt.ledgerStore().loadAll(hash, l ->
+			{
+				if (l.getRecord() instanceof DecisionRecord && id.equals(((DecisionRecord) l.getRecord()).getId())
+					&& (last[0] == null || Edits.changedAt(l.getRecord()) >= Edits.changedAt(last[0])))
+				{
+					last[0] = (DecisionRecord) l.getRecord();
+				}
+			});
+			return null;
+		}).join();
+		p.rt.engine().apply(hash, last[0].toBuilder().revertedAt(active ? null : p.now()).modifiedAt(p.now()).build(), item).join();
+		site.advanceQuietly(1_000);
+	}
+
+	private void newAccount(int seed) throws Exception
+	{
+		folderSuffix = String.valueOf(folderRun++);
+		onePlaysTwoHaveIt(seed + folderRun);
+		one.waitsForOthers = false;
+		other.waitsForOthers = false;
+	}
+
+	/**
+	 * A purchase is deleted on one PC and brought back on the other, then the same again. What was said last counts on both, also from a PC
+	 * whose clock is behind: an edit is always later than the version it replaces.
+	 */
+	@Test
+	public void whatWasSaidLastCountsWhateverTheClocks() throws Exception
+	{
+		String suffix = folderSuffix;
+		long min = 60_000, hour = 60 * min;
+		for (long[] c : new long[][]{
+			// one's clock, the other's clock, time between the edits
+			{0, 0, min}, {10 * min, 0, min}, {10 * min, 0, 20 * min}, {24 * hour, 0, 3 * hour}, {0, -10 * min, min}, {0, 24 * hour, min}})
+		{
+			String what = "clocks " + c[0] / min + " and " + c[1] / min + ", " + c[2] / min + " min apart";
+			newAccount(2_220);
+			String hash = h(NEW_FOLDER);
+			one.skew = c[0];
+			other.skew = c[1];
+			one.offer(hash, LOGS, true, 100, 140);
+			settle();
+			DecisionRecord d = delete(one, hash, one.lastTrade);
+			one.rt.engine().apply(hash, d).join();
+			settle();
+			assertEquals(what + ": deleted", 0, holds(other, LOGS));
+			boolean there = true;
+			for (Pc p : Arrays.asList(other, one, other))
+			{
+				site.advance(c[2]);
+				settle();
+				set(p, hash, d.getId(), !there);
+				assertEquals(what + ", there " + there + " on " + p, there ? 100 : 0, holds(p, LOGS));
+				settle();
+				assertEquals(what + ", there " + there + " on " + other(p), there ? 100 : 0, holds(other(p), LOGS));
+				there = !there;
+			}
+			for (Pc p : Arrays.asList(one, other))
+			{
+				p.stop();
+				p.restart();
+				assertEquals(what + ", after a restart of " + p, 100, holds(p, LOGS));
+			}
+			site.advance(4 * hour);
+			trades(one, hash, LOGS, false, 40, 150, site.now());
+			allTheSame(what, hash);
+			assertEquals(what, 60, holds(other, LOGS));
+			startOver();
+		}
+		folderSuffix = suffix;
+	}
+
+	/**
+	 * A PC whose clock is ahead deletes a purchase, the other one brings it back, and then the first one sends its whole history again: the
+	 * version it replaced goes up once more, and stays replaced on the site as on both PCs.
+	 */
+	@Test
+	public void aReplacedEditThatIsSentAgainStaysReplaced() throws Exception
+	{
+		String suffix = folderSuffix;
+		long min = 60_000, hour = 60 * min;
+		for (long ahead : new long[]{2 * hour, 24 * hour})
+		{
+			for (long later : new long[]{min, 90 * min, 3 * hour})
+			{
+				String what = "the clock " + ahead / hour + " h ahead, sent again " + later / min + " min later";
+				newAccount(2_260);
+				String hash = h(NEW_FOLDER);
+				one.skew = ahead;
+				one.offer(hash, LOGS, true, 100, 140);
+				settle();
+				DecisionRecord d = delete(one, hash, one.lastTrade);
+				one.rt.engine().apply(hash, d).join();
+				settle();
+				assertEquals(what + ": deleted", 0, holds(other, LOGS));
+				site.advance(min);
+				settle();
+				set(other, hash, d.getId(), false);
+				settle();
+				assertEquals(what + ": back", 100, holds(one, LOGS));
+				site.advance(later);
+				settle();
+				one.stop();
+				one.cursor = 1L << 50; // past the site's: it answers resync
+				one.restart();
+				settle();
+				site.advance(4 * hour);
+				allTheSame(what, hash);
+				assertEquals(what, 100, holds(one, LOGS));
+				assertEquals(what, 100, holds(other, LOGS));
+				Pc third = pc("third");
+				third.start();
+				settle();
+				assertEquals(what + ", on a PC that only knows the site", 100, holds(third, LOGS));
+				startOver();
+			}
+		}
+		folderSuffix = suffix;
+	}
+
+	/**
+	 * The same choice edited on two PCs that don't hear of each other: the later edit counts on both, whichever of them is back first. With
+	 * a clock that is behind the later edit is the one that says so, and both PCs still agree.
+	 */
+	@Test
+	public void theSameChoiceEditedOnTwoPcsApart() throws Exception
+	{
+		String suffix = folderSuffix;
+		for (long behind : new long[]{0, 600_000})
+		{
+			for (boolean oneIsBackFirst : new boolean[]{true, false})
+			{
+				String what = "the other's clock is " + behind / 60_000 + " min behind, " + (oneIsBackFirst ? "one" : "the other") + " is back first";
+				newAccount(2_240);
+				String hash = h(NEW_FOLDER);
+				other.skew = -behind;
+				one.offer(hash, LOGS, true, 100, 140);
+				settle();
+				DecisionRecord d = delete(one, hash, one.lastTrade);
+				one.rt.engine().apply(hash, d).join();
+				settle();
+				site.advance(3_600_000);
+				settle();
+				one.net.offline = true;
+				other.net.offline = true;
+				set(one, hash, d.getId(), false);
+				assertEquals(what, 100, holds(one, LOGS));
+				site.advance(60_000);
+				set(other, hash, d.getId(), false);
+				set(other, hash, d.getId(), true);
+				assertEquals(what, 0, holds(other, LOGS));
+				Pc first = oneIsBackFirst ? one : other;
+				first.net.offline = false;
+				settle(first);
+				other(first).net.offline = false;
+				allTheSame(what, hash);
+				assertEquals(what, behind == 0 ? 0 : 100, holds(one, LOGS));
+				startOver();
+			}
+		}
+		folderSuffix = suffix;
+	}
+
+	/**
+	 * A PC whose clock is a day ahead edits something, and two others that saw it change it again, apart from each other: both date theirs
+	 * right after it, at the same moment. The site keeps the one it gets first, and so does every PC, also the one that made the other. What
+	 * that PC does after it, before or after it hears of the first one, counts as usual.
+	 */
+	@Test
+	public void twoEditsOfTheSameMomentTheSitesCounts() throws Exception
+	{
+		String suffix = folderSuffix;
+		for (String of : new String[]{"a deleted purchase", "an excluded purchase", "a purchase entered by hand"})
+		{
+			for (String then : new String[]{"nothing more", "edited again before it is back", "a sale before it is back", "edited again once it is back"})
+			{
+				for (boolean otherIsBackFirst : new boolean[]{true, false})
+				{
+					if (!of.startsWith("a deleted") && (otherIsBackFirst ? !then.startsWith("a sale") : !then.startsWith("nothing")))
+					{
+						continue; // (a few seconds each)
+					}
+					String what = of + ", " + then + ", " + (otherIsBackFirst ? "the other" : "the third") + " is back first";
+					newAccount(2_320);
+					String hash = h(NEW_FOLDER);
+					Pc third = pc("D");
+					third.start();
+					third.waitsForOthers = false;
+					one.skew = 24 * 3_600_000L;
+					one.offer(hash, LOGS, true, 100, 140);
+					settle();
+					String id = one.lastTrade;
+					if (of.startsWith("a deleted"))
+					{
+						DecisionRecord d = delete(one, hash, id);
+						one.rt.engine().apply(hash, d).join();
+						id = d.getId();
+					}
+					else if (of.startsWith("an excluded"))
+					{
+						mark(one, hash, id, true, null);
+					}
+					else
+					{
+						MovementRecord m = MovementRecord.builder().id(UUID.randomUUID().toString()).account(hash).itemId(LOGS).qty(10).value(1_000L)
+							.type(com.flippingutilities.v2.model.MovementKind.OPENING).at(site.now() - 86_400_000L).origin(Origin.USER)
+							.modifiedAt(one.now()).build();
+						one.rt.engine().append(hash, Collections.singletonList(m)).join();
+						id = m.getId();
+					}
+					settle();
+					site.advance(60_000);
+					settle();
+					other.net.offline = true;
+					third.net.offline = true;
+					edit(other, hash, of, id, 1);
+					edit(third, hash, of, id, 2);
+					long byOther = holds(other, LOGS), byThird = holds(third, LOGS);
+					org.junit.Assert.assertNotEquals(what, byOther, byThird);
+					assertEquals(what + ": of the same moment", timeOf(other, hash, id), timeOf(third, hash, id));
+					Pc first = otherIsBackFirst ? other : third, second = otherIsBackFirst ? third : other;
+					long counts = otherIsBackFirst ? byOther : byThird;
+					int sold = 0;
+					if (then.startsWith("edited again before"))
+					{
+						edit(second, hash, of, id, 3);
+						counts = holds(second, LOGS);
+					}
+					else if (then.startsWith("a sale") && holds(second, LOGS) > 5)
+					{
+						sold = 5;
+						second.offer(hash, LOGS, false, sold, 200);
+					}
+					first.net.offline = false;
+					settle(first);
+					second.net.offline = false;
+					settle();
+					if (then.startsWith("edited again once"))
+					{
+						assertEquals(what + ": the first one counts", counts, holds(second, LOGS));
+						edit(second, hash, of, id, 3);
+						counts = holds(second, LOGS);
+						settle();
+					}
+					counts = Math.max(0, counts - sold);
+					for (Pc p : Arrays.asList(one, other, third))
+					{
+						assertEquals(what + ", " + p, counts, holds(p, LOGS));
+					}
+					allTheSame(what, hash);
+					for (Pc p : pcs)
+					{
+						assertEquals(what + ", " + p, counts, holds(p, LOGS));
+						assertEquals(what + ", " + p, timeOf(one, hash, id), timeOf(p, hash, id));
+					}
+					assertEquals(what + ", the third", calculated(one, hash), calculated(third, hash));
+					int[] lines = {lines(other, hash), lines(third, hash)};
+					site.advance(3_600_000);
+					one.offer(hash, FOUR, true, 3, 100);
+					settle();
+					assertEquals(what + ": nothing is written again and again", lines[0] + 3, lines(other, hash), 1);
+					assertEquals(what + ": nothing is written again and again", lines[1] + 3, lines(third, hash), 1);
+					startOver();
+				}
+			}
+		}
+		folderSuffix = suffix;
+	}
+
+	/** The {@code n}th change of a record, as the sidebar makes it now. */
+	private void edit(Pc p, String hash, String of, String id, int n) throws Exception
+	{
+		if (of.startsWith("a deleted"))
+		{
+			set(p, hash, id, n == 2);
+		}
+		else if (of.startsWith("an excluded"))
+		{
+			mark(p, hash, id, n == 2, "change " + n);
+		}
+		else
+		{
+			MovementRecord m = (MovementRecord) version(p, hash, id);
+			p.rt.engine().append(hash, Collections.singletonList(m.toBuilder().qty(10 * (n + 1)).modifiedAt(p.now()).build())).join();
+		}
+		site.advanceQuietly(1_000);
+	}
+
+	private void mark(Pc p, String hash, String trade, boolean excluded, String note) throws Exception
+	{
+		p.rt.engine().append(hash, Collections.singletonList(p.trade(hash, trade).toBuilder().account(hash).excluded(excluded).note(note)
+			.modifiedAt(p.now()).build())).join();
+	}
+
+	private static long timeOf(Pc p, String hash, String id)
+	{
+		LedgerRecord r = version(p, hash, id);
+		return r instanceof TradeRecord ? Edits.markedAt((TradeRecord) r) : Edits.changedAt(r);
+	}
+
+	/** The last version of a trade, a choice or a purchase entered by hand that this PC has. */
+	private static LedgerRecord version(Pc p, String hash, String id)
+	{
+		LedgerRecord[] last = {null};
+		p.rt.read(() ->
+		{
+			p.rt.ledgerStore().loadAll(hash, l ->
+			{
+				LedgerRecord r = l.getRecord();
+				if (r instanceof TradeRecord && id.equals(((TradeRecord) r).getId())
+					&& (last[0] == null || Edits.markedAt((TradeRecord) r) >= Edits.markedAt((TradeRecord) last[0]))
+					|| (r instanceof DecisionRecord && id.equals(((DecisionRecord) r).getId())
+						|| r instanceof MovementRecord && id.equals(((MovementRecord) r).getId()))
+						&& (last[0] == null || Edits.changedAt(r) >= Edits.changedAt(last[0])))
+				{
+					last[0] = r;
+				}
+			});
+			return null;
+		}).join();
+		return last[0];
+	}
+
+	private static int lines(Pc p, String hash)
+	{
+		int[] n = {0};
+		p.rt.read(() ->
+		{
+			p.rt.ledgerStore().loadAll(hash, l -> n[0]++);
+			return null;
+		}).join();
+		return n[0];
+	}
+
+	/** Every choice made in 2.0, with its last edit and the arrival its line carries: their order goes by those, and by nothing else. */
+	private static Map<String, String> orderOfChoices(Pc p, String hash)
+	{
+		Map<String, StoredRecord> last = new TreeMap<>();
+		p.rt.read(() ->
+		{
+			p.rt.ledgerStore().loadAll(hash, l ->
+			{
+				if (l.getRecord() instanceof DecisionRecord && ((DecisionRecord) l.getRecord()).getOrigin() == Origin.USER)
+				{
+					last.merge(((DecisionRecord) l.getRecord()).getId(), l, (x, y) -> Edits.changedAt(y.getRecord()) > Edits.changedAt(x.getRecord()) ? y : x);
+				}
+			});
+			return null;
+		}).join();
+		Map<String, String> out = new TreeMap<>();
+		last.forEach((id, l) -> out.put(id, Edits.changedAt(l.getRecord()) + " " + ((DecisionRecord) l.getRecord()).getModifiedAt() + " @" + l.getArrivedAt()));
+		return out;
+	}
+
+	/**
+	 * Choices about the same units, whose order decides: edited later, never edited, and as an older version wrote them, without a time of
+	 * edit. A restore and a folder made again from 1.x's file keep their times, so their order, also when nothing can be pulled.
+	 */
+	@Test
+	public void theOrderOfChoicesStaysAfterARestoreAndARebuild() throws Exception
+	{
+		if (schema() < 2)
+		{
+			return;
+		}
+		String suffix = folderSuffix;
+		for (String how : new String[]{"restored", "made again"})
+		{
+			for (boolean offline : new boolean[]{true, false})
+			{
+				String what = how + (offline ? ", offline" : "");
+				newAccount(2_300);
+				String hash = h(NEW_FOLDER);
+				trades(one, hash, SET, true, 9, 1_000_000, site.now());
+				String[] sales = new String[4];
+				String[] zero = new String[4], recipe = new String[4];
+				for (int i = 0; i < 4; i++)
+				{
+					sales[i] = trades(one, hash, PIECE_1, false, 2, 700_000 + i, site.now());
+				}
+				for (int i = 0; i < 4; i++)
+				{
+					// (the last two sales: no time of edit)
+					Long edited = i < 2 ? (Long) site.now() : null;
+					DecisionRecord z = decision(hash, DecisionOp.PRODUCED).producedMode(com.flippingutilities.v2.model.ProducedMode.ZERO).ref("f:" + sales[i] + ":0")
+						.from(0L).to(2L).modifiedAt(edited).build();
+					zero[i] = z.getId();
+					if (i == 3)
+					{
+						recipe[i] = takeApart(one, hash, sales[i], 1).getId();
+						z = z.toBuilder().madeAt(site.now()).build();
+					}
+					one.rt.engine().apply(hash, z, PIECE_1).join();
+					site.advanceQuietly(1_000);
+					if (i < 3)
+					{
+						recipe[i] = takeApart(one, hash, sales[i], 1).getId();
+					}
+				}
+				// the first sale: what was said first is said again
+				set(one, hash, zero[0], true, PIECE_1);
+				settle();
+				check(what + ", chosen");
+				Map<String, String> order = orderOfChoices(one, hash);
+				assertEquals(what, 8, order.size());
+				assertEquals(what + ", on the other PC", order, orderOfChoices(other, hash));
+				String before = calculated(one, hash), numbers = numbers(one, hash);
+				assertEquals(what, numbers, numbers(other, hash));
+				site.advance(3 * 24 * 3_600_000L);
+				settle();
+				Path file = one.root.resolve("order.jsonl");
+				one.rt.backupTo(hash, Filepath.Unchecked.getRooted(file)).join();
+				one.net.offline = offline;
+				if (how.equals("restored"))
+				{
+					one.rt.restoreFrom(hash, Filepath.Unchecked.getRooted(file)).join();
+				}
+				else
+				{
+					assertTrue(one.rt.rebuild(hash, one.rt.statusOf(hash).getMode(), null, null).join());
+				}
+				if (offline)
+				{
+					assertEquals(what + ", on its own", order, orderOfChoices(one, hash));
+					// (it may not write the results now, and two results of one sale are one flip only once they are written)
+					assertEquals(what + ", on its own", before.replaceAll("[0-9]+ flips", ""), calculated(one, hash).replaceAll("[0-9]+ flips", ""));
+				}
+				one.net.offline = false;
+				settle();
+				check(what);
+				for (Pc p : Arrays.asList(one, other))
+				{
+					assertEquals(what + ", " + p, order, orderOfChoices(p, hash));
+					assertEquals(what + ", " + p, before, calculated(p, hash));
+					assertEquals(what + ", " + p, numbers, numbers(p, hash));
+				}
+				allTheSame(what, hash);
+				assertEquals(what, before, calculated(one, hash));
+				startOver();
+			}
+		}
+		folderSuffix = suffix;
+	}
+
+	/** A recipe is taken back, another chosen for the same sale, and the first made again: that one counts, as if it had been the only one. */
+	@Test
+	public void aRecipeMadeAgainAfterAnother() throws Exception
+	{
+		if (schema() < 2)
+		{
+			return;
+		}
+		String suffix = folderSuffix;
+		newAccount(2_260);
+		String hash = h(NEW_FOLDER);
+		trades(one, hash, SET, true, 2, 1_000_000, site.now());
+		String sale = trades(one, hash, PIECE_1, false, 1, 700_000, site.now());
+		DecisionRecord first = takeApart(one, hash, sale, 1);
+		String only = calculated(one, hash);
+		set(one, hash, first.getId(), false);
+		String id = UUID.randomUUID().toString();
+		one.rt.engine().apply(hash, decision(hash, DecisionOp.RECIPE).id(id).ref("f:" + sale + ":0").from(0L).to(1L)
+			.tree(RecipeNode.builder().itemId(PIECE_1).qty(1).child(RecipeNode.builder().itemId(SET).qty(1).build()).weight(100_000)
+				.coProduct(new RecipeNode.CoProduct(PIECE_2, 1, "m:" + id + ".co0", 300_000))
+				.coProduct(new RecipeNode.CoProduct(PIECE_3, 1, "m:" + id + ".co1", 600_000)).build()).build()).join();
+		site.advanceQuietly(1_000);
+		org.junit.Assert.assertNotEquals("the other one counts", only, calculated(one, hash));
+		set(one, hash, first.getId(), true);
+		assertEquals("the first one again", only, calculated(one, hash));
+		allTheSame("the first one again", hash);
+		assertEquals(only, calculated(other, hash));
+		folderSuffix = suffix;
+	}
+
+	/**
+	 * A purchase that turns up days late is set aside: the older sale keeps the one it has. What is edited or taken back after that goes
+	 * through several versions here, and another PC only ever sees the last one: they still agree.
+	 */
+	@Test
+	public void editsAfterALatePurchase() throws Exception
+	{
+		String suffix = folderSuffix;
+		for (String what : new String[]{"nothing", "the sale deleted and brought back", "a purchase entered by hand, then its cost changed",
+			"the late purchase excluded and counted again"})
+		{
+			newAccount(2_280);
+			String hash = h(NEW_FOLDER);
+			long day = 86_400_000L, now = site.now();
+			trades(one, hash, LOGS, true, 100, 150, now - 5 * day);
+			String sale = trades(one, hash, LOGS, false, 100, 200, now - 4 * day);
+			String late = what.startsWith("a purchase") ? null : trades(one, hash, LOGS, true, 100, 100, now - 6 * day);
+			String before = calculated(one, hash);
+			if (what.startsWith("the sale"))
+			{
+				DecisionRecord d = delete(one, hash, sale);
+				one.rt.engine().apply(hash, d).join();
+				site.advanceQuietly(1_000);
+				set(one, hash, d.getId(), false);
+			}
+			else if (what.startsWith("the late"))
+			{
+				TradeRecord t = one.trade(hash, late).toBuilder().account(hash).build();
+				for (boolean out : new boolean[]{true, false})
+				{
+					one.rt.engine().append(hash, Collections.singletonList(t.toBuilder().excluded(out).modifiedAt(site.now()).build())).join();
+					site.advanceQuietly(1_000);
+				}
+			}
+			else if (what.startsWith("a purchase"))
+			{
+				MovementRecord m = MovementRecord.builder().id(UUID.randomUUID().toString()).account(hash).itemId(LOGS).qty(100).value(12_000L)
+					.type(com.flippingutilities.v2.model.MovementKind.OPENING).at(now - 6 * day).origin(Origin.USER).build();
+				one.rt.engine().append(hash, Collections.singletonList(m)).join();
+				site.advanceQuietly(1_000);
+				one.rt.engine().append(hash, Collections.singletonList(m.toBuilder().value(10_000L).modifiedAt(site.now()).build())).join();
+			}
+			site.advanceQuietly(1_000);
+			String here = calculated(one, hash);
+			if (what.equals("nothing") || what.startsWith("the late"))
+			{
+				assertEquals(what, before, here);
+			}
+			allTheSame(what, hash);
+			assertEquals(what + ": the sync changes nothing here", here, calculated(one, hash));
+			startOver();
+		}
+		folderSuffix = suffix;
+	}
+
+	/** As a plugin from before the edits were looked over left the folder. */
+	private static void withoutFlags(Pc p, String hash) throws IOException
+	{
+		Path state = p.root.resolve("accounts").resolve(hash).resolve("account.json");
+		for (Path f : new Path[]{state, state.resolveSibling("account.json.bak")})
+		{
+			if (Files.exists(f))
+			{
+				JsonObject o = new JsonParser().parse(new String(Files.readAllBytes(f), StandardCharsets.UTF_8)).getAsJsonObject();
+				o.getAsJsonObject("sync").remove("edits");
+				o.getAsJsonObject("sync").remove("verified");
+				Files.write(f, o.toString().getBytes(StandardCharsets.UTF_8));
+			}
+		}
+	}
+
+	/**
+	 * An item with a late purchase that is set aside, and a sale 1.x saved twice, one of them hidden. The site has it without that mark:
+	 * neither the first sign-in nor the healing of a folder an older plugin damaged changes what the player saw.
+	 */
+	@Test
+	public void aHiddenDuplicateAndALatePurchase() throws Exception
+	{
+		Assume.assumeTrue("damages the site's trades", isFake());
+		String suffix = folderSuffix;
+		for (String what : new String[]{"first sign-in", "damaged", "damaged by lines with the trade's own time"})
+		{
+			folderSuffix = String.valueOf(folderRun++);
+			String hash = h(NEW_FOLDER);
+			Pc a = pc("A");
+			a.signedIn = false;
+			player = a.seedFuzz(2_860 + folderRun, 40, hash);
+			a.start();
+			a.awaitUpgraded(player);
+			a.login(hash, player);
+			long day = 86_400_000L, now = site.now();
+			trades(a, hash, LOGS, true, 100, 150, now - 5 * day);
+			String twice = UUID.randomUUID().toString();
+			TradeRecord dup = TradeRecord.builder().id(twice).account(hash).itemId(LOGS).buy(false).slot(1).totalQty(100).filledQty(100).spent(20_000)
+				.state(TradeState.COMPLETE).createdAt(now - 4 * day - 2_000).updatedAt(now - 4 * day - 1_000).source("plugin").excluded(true).build();
+			a.rt.engine().append(hash, Arrays.asList(dup, FillRecord.builder().tradeId(twice).seq(0).account(hash).itemId(LOGS).buy(false).qty(100).spent(20_000)
+				.atMin(now - 4 * day - 1_000).atMax(now - 4 * day - 1_000).quality(Quality.LIVE).build())).join();
+			site.advanceQuietly(1_000);
+			trades(a, hash, LOGS, false, 100, 200, now - 4 * day);
+			trades(a, hash, LOGS, true, 100, 100, now - 6 * day);
+			String before = numbers(a, hash);
+			if (what.startsWith("first"))
+			{
+				List<TradeRecord> sent = new ArrayList<>();
+				a.trades(hash).forEach(t -> sent.add(t.getId().equals(twice) ? t.toBuilder().excluded(false).build() : t));
+				site.v1Account(user, hash, player, sent);
+				a.signedIn = true;
+				settle();
+			}
+			else
+			{
+				a.signedIn = true;
+				settle();
+				assertEquals(what + ": in step", before, numbers(a, hash));
+				a.signedIn = false;
+				a.stop();
+				a.restart();
+				fake().unmark(user, twice);
+				a.rt.engine().appendRemote(hash, Collections.singletonList(StoredRecord.of(what.contains("own time") ? dup.getUpdatedAt() : site.now(),
+					new int[]{LOGS}, dup.toBuilder().excluded(false).build()))).join();
+				a.rt.engine().settleRemote().join();
+				a.stop();
+				a.cursor = site.transport(user).hello(null).getCursor();
+				withoutFlags(a, hash);
+				a.signedIn = true;
+				a.restart();
+				a.login(hash, player);
+				settle();
+			}
+			assertEquals(what, before, numbers(a, hash));
+			a.stop();
+			a.restart();
+			a.login(hash, player);
+			settle();
+			assertEquals(what + ", after a restart", before, numbers(a, hash));
+			a.rt.engine().reloadLater(hash, Collections.emptySet(), true).join();
+			a.rt.engine().settleRemote().join();
+			settle();
+			assertEquals(what + ", calculated again", before, numbers(a, hash));
+			check(what);
+			startOver();
+		}
+		folderSuffix = suffix;
+	}
+
+	/** (what a killed client was doing can still end with its closed files) */
+	private static void startAfterAKill(Pc p) throws Exception
+	{
+		for (int i = 0; ; i++)
+		{
+			try
+			{
+				p.restart();
+				return;
+			}
+			catch (RuntimeException e)
+			{
+				if (i == 40)
+				{
+					throw e;
+				}
+				p.crash();
+				Thread.sleep(500);
+			}
+		}
+	}
+
+	/** An upgraded account in step with the site, which then voided some of its results: this PC has those voids without their items. */
+	private Pc damaged(String hash, long seed, int trades, String[] before) throws Exception
+	{
+		Pc a = pc("A");
+		player = a.seedFuzz(seed, trades, hash);
+		a.start();
+		a.awaitUpgraded(player);
+		a.login(hash, player);
+		for (int i = 0; i < 20; i++)
+		{
+			a.flip(hash, LOGS, 10 + i, 140 + i, 150 + i);
+		}
+		settle();
+		check("in step");
+		before[0] = numbers(a, hash);
+		a.stop();
+		List<StoredRecord> voids = new ArrayList<>();
+		fake().voidSome(user, hash, new Random(seed), 3).forEach(v -> voids.add(StoredRecord.of(site.now(), new int[0], v)));
+		assertTrue("voided " + voids.size(), voids.size() > 10);
+		a.signedIn = false;
+		a.restart();
+		a.rt.engine().appendRemote(hash, voids).join();
+		a.rt.engine().settleRemote().join();
+		a.stop();
+		a.cursor = site.transport(user).hello(null).getCursor();
+		withoutFlags(a, hash);
+		a.signedIn = true;
+		return a;
+	}
+
+	/** The client is killed again and again while it puts right what an older plugin left. In the end everything is as before. */
+	@Test
+	public void killedWhileItHeals() throws Exception
+	{
+		Assume.assumeTrue("the site voids results", isFake());
+		String suffix = folderSuffix;
+		for (int c = 0; c < 3; c++)
+		{
+			folderSuffix = String.valueOf(folderRun++);
+			String hash = h(KNOWN) + folderSuffix;
+			Random rnd = new Random(c);
+			String[] before = {null};
+			Pc a = damaged(hash, 2_330 + c, 600, before);
+			for (int k = 0; k < 2 * c; k++)
+			{
+				startAfterAKill(a);
+				a.login(hash, player);
+				Thread t = new Thread(() ->
+				{
+					try
+					{
+						a.tick();
+						a.tick();
+					}
+					catch (Exception | Error e)
+					{
+						// killed
+					}
+				});
+				t.start();
+				Thread.sleep(rnd.nextInt(300));
+				a.crash();
+				t.join(20_000);
+				site.advance(600_000);
+			}
+			startAfterAKill(a);
+			a.login(hash, player);
+			settle();
+			site.advance(3_600_000);
+			settle();
+			assertEquals("killed " + 2 * c + " times", before[0], numbers(a, hash));
+			Pc b = pc("B");
+			b.start();
+			settle();
+			assertEquals("killed " + 2 * c + " times, a new PC", before[0], numbers(b, hash));
+			refusals.clear(); // (pushed twice around a kill)
+			check("killed " + 2 * c + " times");
+			startOver();
+		}
+		folderSuffix = suffix;
+	}
+
+	/** Nothing can be written the first time the client puts such a folder right (a full disk): it does so the next time. */
+	@Test
+	public void nothingCanBeWrittenWhileItHeals() throws Exception
+	{
+		Assume.assumeTrue("the site voids results", isFake());
+		String suffix = folderSuffix;
+		folderSuffix = String.valueOf(folderRun++);
+		String hash = h(KNOWN) + folderSuffix;
+		String[] before = {null};
+		Pc a = damaged(hash, 2_620, 200, before);
+		a.restart();
+		java.lang.reflect.Field f = com.flippingutilities.v2.ledger.LedgerEngine.class.getDeclaredField("state");
+		f.setAccessible(true);
+		Object engine = f.get(a.rt.engine());
+		java.lang.reflect.Field readOnly = engine.getClass().getDeclaredField("readOnly");
+		java.lang.reflect.Field gate = engine.getClass().getDeclaredField("gate");
+		readOnly.setAccessible(true);
+		gate.setAccessible(true);
+		Object was = gate.get(engine);
+		gate.set(engine, null);
+		readOnly.set(engine, true);
+		try
+		{
+			a.tick();
+		}
+		catch (Exception | AssertionError e)
+		{
+			// the round failed
+		}
+		readOnly.set(engine, false);
+		gate.set(engine, was);
+		assertFalse("not done yet", a.rt.read(() -> a.rt.profile().account(hash).state().section("sync").has("edits")).join());
+		site.advance(3_600_000);
+		a.login(hash, player);
+		settle();
+		assertEquals("healed", before[0], numbers(a, hash));
+		a.rt.engine().reloadLater(hash, Collections.singleton(LOGS), false).join();
+		a.rt.engine().settleRemote().join();
+		assertEquals("its item calculated again", before[0], numbers(a, hash));
+		a.stop();
+		a.restart();
+		a.login(hash, player);
+		settle();
+		assertEquals("after a restart", before[0], numbers(a, hash));
+		folderSuffix = suffix;
+	}
+
+	/**
+	 * The site refuses a result, this PC drops it and is killed before it calculated the account again. The folder says what is left to do,
+	 * so the next start does it.
+	 */
+	@Test
+	public void killedAfterADroppedResult() throws Exception
+	{
+		Assume.assumeTrue("the site refuses a result", isFake());
+		String suffix = folderSuffix;
+		newAccount(2_600);
+		String hash = h(NEW_FOLDER);
+		one.flip(hash, LOGS, 100, 140, 150);
+		settle();
+		one.flip(hash, LOGS, 50, 141, 151);
+		String before = numbers(one, hash);
+		fake().refuseResults = 1;
+		one.ledger.beforeReloadForTest = () ->
+		{
+			throw new IllegalStateException("killed");
+		};
+		for (int i = 0; i < 3 && fake().refuseResults > 0; i++)
+		{
+			try
+			{
+				one.tick();
+			}
+			catch (Exception | AssertionError e)
+			{
+				// killed
+			}
+		}
+		assertEquals("refused", 0, fake().refuseResults);
+		one.crash();
+		one.restart();
+		org.junit.Assert.assertNotEquals("the result is gone", before, numbers(one, hash));
+		one.login(hash, player);
+		settle();
+		site.advance(3_600_000);
+		settle();
+		assertEquals(before, numbers(one, hash));
+		refusals.clear();
+		check("after the kill");
+		folderSuffix = suffix;
+	}
+
+	/**
+	 * The site refuses a result while this PC can't write: the account's state, which says that the result is dropped, or the line that is
+	 * calculated instead. Once it can write again the account is whole, here and on the site.
+	 */
+	@Test
+	public void refusedWhileNothingCanBeWritten() throws Exception
+	{
+		Assume.assumeTrue("the site refuses a result", isFake());
+		String suffix = folderSuffix;
+		for (String what : new String[]{"the state", "the journal"})
+		{
+			newAccount(2_620);
+			String hash = h(NEW_FOLDER);
+			one.flip(hash, LOGS, 100, 140, 150);
+			settle();
+			one.flip(hash, LOGS, 50, 141, 151);
+			String before = numbers(one, hash);
+			Path dir = one.root.resolve("accounts").resolve(hash), backup = dir.resolve("account.json.bak"), kept = dir.resolve("kept");
+			List<Path> journals;
+			try (java.util.stream.Stream<Path> files = Files.list(dir))
+			{
+				journals = files.filter(f -> f.toString().endsWith(".jsonl")).collect(java.util.stream.Collectors.toList());
+			}
+			fake().refuseResults = 1;
+			java.util.concurrent.atomic.AtomicBoolean full = new java.util.concurrent.atomic.AtomicBoolean();
+			one.net.afterPush = () ->
+			{
+				// from the moment the refusal is here
+				if (fake().refuseResults > 0 || !full.compareAndSet(false, true))
+				{
+					return;
+				}
+				try
+				{
+					if (what.equals("the state"))
+					{
+						// (the backup is written first: a folder in its place stops the save)
+						Files.move(backup, kept);
+						Files.createDirectory(backup);
+						Files.createFile(backup.resolve("x"));
+					}
+					else
+					{
+						journals.forEach(f -> assertTrue(f.toFile().setWritable(false)));
+					}
+				}
+				catch (IOException e)
+				{
+					throw new java.io.UncheckedIOException(e);
+				}
+			};
+			for (int i = 0, after = 0; i < 9 && after < 3; i++, after += full.get() ? 1 : 0)
+			{
+				try
+				{
+					one.tick();
+				}
+				catch (Exception | AssertionError e)
+				{
+					// the round failed
+				}
+				site.advance(120_000);
+			}
+			one.net.afterPush = null;
+			assertTrue(what + ": refused", full.get());
+			if (what.equals("the state"))
+			{
+				Files.delete(backup.resolve("x"));
+				Files.delete(backup);
+				Files.move(kept, backup);
+			}
+			else
+			{
+				journals.forEach(f -> assertTrue(f.toFile().setWritable(true)));
+			}
+			site.advance(3_600_000);
+			settle();
+			refusals.clear();
+			assertEquals(what, before, numbers(one, hash));
+			check(what);
+			one.stop();
+			one.restart();
+			one.login(hash, player);
+			settle();
+			assertEquals(what + ", after a restart", before, numbers(one, hash));
+			check(what + ", after a restart");
+			startOver();
+		}
+		folderSuffix = suffix;
+	}
+
+	/** The history is made again, and once more before it was back from the site: refused, and it says what to wait for. */
+	@Test
+	public void madeAgainBeforeItIsBack() throws Exception
+	{
+		String suffix = folderSuffix;
+		newAccount(2_640);
+		String hash = h(NEW_FOLDER);
+		settle();
+		// (the other PC's own 1.x file has nothing: all of it came from the site)
+		String before = numbers(other, hash);
+		other.net.offline = true;
+		assertTrue(other.rt.rebuild(hash, MigrationMode.RECALC, null, null).join());
+		try
+		{
+			other.rt.rebuild(hash, MigrationMode.RECALC, null, null).join();
+			fail("the history isn't here");
+		}
+		catch (java.util.concurrent.CompletionException e)
+		{
+			assertEquals(V2Runtime.STILL_COMING, e.getCause().getMessage());
+		}
+		other.net.offline = false;
+		settle();
+		assertEquals(before, numbers(other, hash));
+		assertTrue("now it can", other.rt.rebuild(hash, MigrationMode.RECALC, null, null).join());
+		settle();
+		assertEquals(before, numbers(other, hash));
+		check("made again twice");
+		folderSuffix = suffix;
+	}
+
+	/** Deleted sales, and sales that were hidden and shown again, are no reason to calculate a healthy account again. */
+	@Test
+	public void aHealthyAccountIsNotCalculatedAgain() throws Exception
+	{
+		String suffix = folderSuffix;
+		for (String what : new String[]{"a sale deleted", "a sale deleted and brought back", "a sale deleted, then counted again", "a sale hidden", "a sale hidden and shown again"})
+		{
+			newAccount(2_400);
+			String hash = h(NEW_FOLDER);
+			one.flip(hash, LOGS, 100, 140, 150);
+			TradeRecord sale = one.trade(hash, one.lastTrade).toBuilder().account(hash).build();
+			one.flip(hash, LOGS, 50, 141, 151);
+			if (what.contains("deleted"))
+			{
+				DecisionRecord d = delete(one, hash, sale.getId());
+				one.rt.engine().apply(hash, d).join();
+				site.advanceQuietly(1_000);
+				if (what.contains("back"))
+				{
+					set(one, hash, d.getId(), false);
+				}
+				else if (what.contains("counted"))
+				{
+					// ("The trade counts again" is a choice of its own)
+					one.rt.engine().apply(hash, delete(one, hash, sale.getId()).toBuilder().op(DecisionOp.INCLUDE_TRADE).build()).join();
+				}
+			}
+			else
+			{
+				one.rt.engine().append(hash, Collections.singletonList(sale.toBuilder().excluded(true).modifiedAt(site.now()).build())).join();
+				site.advanceQuietly(1_000);
+				if (what.contains("again"))
+				{
+					one.rt.engine().append(hash, Collections.singletonList(sale.toBuilder().excluded(false).modifiedAt(site.now()).build())).join();
+				}
+			}
+			settle();
+			one.stop();
+			withoutFlags(one, hash);
+			one.restart();
+			one.login(hash, player);
+			settle();
+			assertEquals(what + ": the results add up", 1,
+				one.rt.read(() -> one.rt.profile().account(hash).state().section("sync").get("verified").getAsInt()).join().intValue());
+			check(what);
+			startOver();
+		}
+		folderSuffix = suffix;
+	}
+
+	/**
+	 * A sale was answered on a PC whose clock is ahead. Then another PC, or the same one with its clock put right, records something that
+	 * changes the recipe's lot. The lot goes up with its result: the site has the sale at once and refuses nothing.
+	 */
+	@Test
+	public void theLotGoesUpWithItsResultWhateverTheClocks() throws Exception
+	{
+		if (schema() < 2)
+		{
+			return;
+		}
+		String suffix = folderSuffix;
+		for (String then : new String[]{"a late purchase", "a purchase deleted", "a purchase left out", "a late purchase, one PC"})
+		{
+			for (long ahead : new long[]{600_000, 20_000})
+			{
+				String what = then + ", the clock " + ahead / 1_000 + " s ahead";
+				folderSuffix = String.valueOf(folderRun++);
+				onePlaysTwoHaveIt(2_700 + folderRun);
+				String hash = h(NEW_FOLDER);
+				long early = site.now() - 60_000;
+				trades(one, hash, THREE, true, 40, 6_000, site.now());
+				String cheap = trades(one, hash, THREE, true, 40, 4_000, early);
+				String sale = trades(one, hash, FOUR, false, 30, 9_000, site.now());
+				settle();
+				Pc answers = then.endsWith("one PC") ? one : other;
+				if (answers == other)
+				{
+					one.logout(hash);
+					settle();
+				}
+				answers.skew = ahead;
+				if (answers == other)
+				{
+					other.login(hash, player);
+					settle();
+				}
+				answers.rt.engine().apply(hash, decanted(hash, sale, 30, true)).join();
+				settle();
+				if (answers == other)
+				{
+					other.logout(hash);
+					settle();
+					one.login(hash, player);
+					settle();
+				}
+				one.skew = 0;
+				if (then.startsWith("a late purchase"))
+				{
+					trades(one, hash, THREE, true, 20, 3_000, early - 60_000);
+				}
+				else
+				{
+					TradeRecord t = one.trade(hash, cheap).toBuilder().modifiedAt(site.now()).build();
+					one.rt.engine().append(hash, Collections.singletonList(then.endsWith("deleted") ? t.toBuilder().deleted(true).build()
+						: t.toBuilder().excluded(true).build())).join();
+				}
+				settle();
+				assertEquals(what + ": " + refusals, 0, refusals.size());
+				assertEquals(what + ": the site has the sale", 1, siteState().live.values().stream()
+					.filter(x -> x.getOutputs().stream().anyMatch(l -> l.getRef().startsWith("f:" + sale))).count());
+				allTheSame(what, hash);
+				assertEquals(what + ": " + refusals, 0, refusals.size());
+				startOver();
+			}
+		}
+		folderSuffix = suffix;
+	}
+
+	/**
+	 * A recipe of several products was chosen on a PC whose clock is ahead, and taken back or changed on another. The first one has its own
+	 * line with a later arrival then, which doesn't mean that the site cut the recipe: nothing is put off, and nothing stays waiting.
+	 */
+	@Test
+	public void aRecipeEditedWhereTheClockIsBehind() throws Exception
+	{
+		if (schema() < 2)
+		{
+			return;
+		}
+		String suffix = folderSuffix;
+		for (boolean takenBack : new boolean[]{true, false})
+		{
+			String what = takenBack ? "taken back" : "changed";
+			newAccount(2_360);
+			String hash = h(NEW_FOLDER);
+			trades(one, hash, THREE, true, 80, 6_000, site.now());
+			String sale = trades(one, hash, FOUR, false, 30, 9_000, site.now());
+			settle();
+			one.logout(hash);
+			settle();
+			other.skew = 600_000;
+			other.login(hash, player);
+			settle();
+			DecisionRecord d = decanted(hash, sale, takenBack ? 30 : 15, true);
+			other.rt.engine().apply(hash, d).join();
+			settle();
+			other.logout(hash);
+			settle();
+			one.login(hash, player);
+			settle();
+			DecisionRecord whole = decanted(hash, sale, 30, true);
+			RecipeNode.CoProduct vials = whole.getTree().getCoProducts().get(0);
+			one.rt.engine().apply(hash, takenBack ? d.toBuilder().revertedAt(site.now()).modifiedAt(site.now()).build()
+				: whole.toBuilder().id(d.getId()).madeAt(d.getMadeAt()).tree(whole.getTree().toBuilder().clearCoProducts().coProduct(new RecipeNode.CoProduct(
+					vials.getItemId(), vials.getQty(), d.getTree().getCoProducts().get(0).getLot(), vials.getWeight())).build()).build()).join();
+			allTheSame(what, hash);
+			assertEquals(what, takenBack ? 0 : 1, siteState().live.values().stream()
+				.filter(x -> x.getOutputs().stream().anyMatch(l -> l.getRef().startsWith("f:" + sale))).count());
+			startOver();
+		}
+		folderSuffix = suffix;
+	}
+
+	/**
+	 * Two PCs that play two accounts moved some of the same units to the other account while both were offline, or one of them took its move
+	 * back: every PC, a new one and a calculation from the start show the same for both accounts.
+	 */
+	@Test
+	public void theSameUnitsMovedToAnotherAccountOnTwoPcs() throws Exception
+	{
+		for (int how = 0; how < 6; how++)
+		{
+			one = pc("A");
+			other = pc("B");
+			String main = h("" + (2_370 + 2 * how)), alt = h("" + (2_371 + 2 * how));
+			one.start();
+			other.start();
+			for (String n : new String[]{main, alt})
+			{
+				for (Pc p : new Pc[]{one, other})
+				{
+					p.login(n, "Name " + n);
+					awaitTrue("opened", () -> p.rt.upgraded(n));
+					settle();
+					p.logout(n);
+					settle();
+					site.advance(LEASE_OVER_MS);
+					settle();
+				}
+			}
+			String lot = trades(one, main, 4151, true, 6, 1_000, site.now()), late = trades(one, main, 4151, true, 6, 1_100, site.now());
+			settle();
+			for (Pc p : new Pc[]{one, other})
+			{
+				p.net.offline = true;
+			}
+			DecisionRecord.DecisionRecordBuilder move = DecisionRecord.builder().account(main).type(DecisionType.EDIT).op(DecisionOp.TRANSFER).ref("f:" + lot + ":0")
+				.toAccount(alt).origin(Origin.USER);
+			DecisionRecord first = move.id("z-first").from(0L).to(4L).madeAt(site.now()).build();
+			one.rt.engine().apply(main, first, 4151).join();
+			site.advance(1_000);
+			DecisionRecord second = move.id("a-second").from(how % 2 == 0 ? 2L : 0L).to(6L).madeAt(site.now()).build();
+			other.rt.engine().apply(main, second, 4151).join();
+			site.advance(1_000);
+			if (how / 2 == 1)
+			{
+				one.rt.engine().apply(main, first.toBuilder().revertedAt(site.now()).modifiedAt(site.now()).build(), 4151).join();
+			}
+			if (how / 2 == 2)
+			{
+				// more of the first one's units go another way
+				other.rt.engine().apply(main, move.id("m-third").ref("f:" + late + ":0").from(1L).to(3L).madeAt(site.now()).build(), 4151).join();
+			}
+			for (Pc p : new Pc[]{one, other})
+			{
+				p.net.offline = false;
+				site.advance(60_000);
+				settle();
+			}
+			sameOnBoth("way " + how, main, alt);
+			other.login(alt, "Name " + alt);
+			settle();
+			trades(other, alt, 4151, false, 5, 1_300, site.now());
+			sameOnBoth("way " + how + ", sold there", main, alt);
+			startOver();
+		}
+	}
+
+	private void sameOnBoth(String what, String... accounts) throws Exception
+	{
+		settle();
+		site.advance(3_700_000);
+		settle();
+		Pc third = pc("C");
+		third.start();
+		settle();
+		for (int i = 0; i < 2; i++)
+		{
+			for (String a : accounts)
+			{
+				for (Pc p : Arrays.asList(other, third))
+				{
+					assertEquals(what + ", " + a + " on " + p + (i == 0 ? "" : ", calculated again"), calculated(one, a), calculated(p, a));
+				}
+			}
+			for (Pc p : Arrays.asList(one, other, third))
+			{
+				p.rt.engine().rebuild(accounts[0]).join();
+			}
+			settle();
+			check(what + (i == 0 ? "" : ", calculated again"));
+		}
+		third.stop();
+		pcs.remove(third);
+	}
+
+	/**
+	 * One PC makes the history again from its 1.x file, the other one doesn't, and changes a choice meanwhile. 1.x has a part of an order and 2.0
+	 * the rest, or 1.x saved more of it after the upgrade: the parts, the choices about them and what follows are the same on both, on a
+	 * new PC and in a calculation from the start. The choices of older versions have no time of edit.
+	 */
+	@Test
+	public void onlyOnePcMakesTheHistoryAgain() throws Exception
+	{
+		String suffix = folderSuffix;
+		for (int add : new int[]{0, 10, 36})
+		{
+			for (int how = 0; how < 4; how++)
+			{
+				folderSuffix = String.valueOf(folderRun++);
+				String x = h(NEW_FOLDER), what = add + " more in 1.x, way " + how;
+				one = orderInParts(x, add);
+				other = pc("B");
+				other.start();
+				settle();
+				other.login(x, player);
+				settle();
+				other.logout(x);
+				settle();
+				Long edited = how % 2 == 0 ? null : (Long) site.now();
+				DecisionRecord first = decision(x, DecisionOp.MOVE).ref("f:" + partOf + (add == 0 ? ":2" : ":1")).from(add == 0 ? 22L : add == 10 ? 2L : 10L)
+					.to(add == 0 ? 24L : add == 10 ? 4L : 13L).pool(Pool.PERSONAL).modifiedAt(edited).build();
+				one.rt.engine().apply(x, first, 1333).join();
+				site.advance(1_000);
+				if (add != 36)
+				{
+					one.rt.engine().apply(x, decision(x, DecisionOp.MOVE).ref("f:" + partOf + ":2").from(24L).to(26L).pool(Pool.PERSONAL).modifiedAt(edited)
+						.build(), 1333).join();
+					site.advance(1_000);
+				}
+				String sold = trades(one, x, 1333, false, 6, 9_700, site.now());
+				DecisionRecord made = decision(x, DecisionOp.PRODUCED).producedMode(com.flippingutilities.v2.model.ProducedMode.ZERO).ref("f:" + sold + ":0")
+					.from(2L).to(5L).modifiedAt(edited).build();
+				one.rt.engine().apply(x, made, 1333).join();
+				site.advance(1_000);
+				one.rt.engine().apply(x, decision(x, DecisionOp.POOL_TRADE).tradeId(partOf).pool(Pool.MERCH).build(), 1333).join();
+				settle();
+				check(what + ", chosen");
+				site.advance(3L * 24 * 3_600_000L);
+				if (how >= 2)
+				{
+					// (before the first PC makes it again: that one has this choice from the site later)
+					other.net.offline = true;
+					set(other, x, first.getId(), false, 1333);
+					other.net.offline = false;
+				}
+				one.net.offline = how >= 2;
+				assertTrue(one.rt.rebuild(x, MigrationMode.RECALC, null, null).join());
+				if (how == 3)
+				{
+					set(one, x, made.getId(), false, 1333);
+				}
+				one.net.offline = false;
+				settle();
+				check(what);
+				allTheSame(what, x);
+				assertEquals(what, how == 3 ? 0 : 1, activeOf(made.getId(), x));
+				assertEquals(what, how >= 2 ? 0 : 1, activeOf(first.getId(), x));
+				startOver();
+			}
+		}
+		folderSuffix = suffix;
+	}
+
+	/** Whether a choice counts in the last version the second PC has. */
+	private int activeOf(String id, String hash)
+	{
+		LedgerRecord[] last = {null};
+		other.rt.read(() ->
+		{
+			other.rt.ledgerStore().loadAll(hash, l ->
+			{
+				if (l.getRecord() instanceof DecisionRecord && id.equals(((DecisionRecord) l.getRecord()).getId()) && (last[0] == null || Edits.changedAt(l.getRecord()) >= Edits.changedAt(last[0])))
+				{
+					last[0] = l.getRecord();
+				}
+			});
+			return null;
+		}).join();
+		return ((DecisionRecord) last[0]).isActive() ? 1 : 0;
+	}
+
+	/**
+	 * After a rebuild the site doesn't know the results of the old folder, and refuses each of their voids: over a thousand in one answer.
+	 * They are all dead at once, and the account's state is written once, not once each.
+	 */
+	@Test
+	public void refusedVoidsAreSavedOnce() throws Exception
+	{
+		onePlaysTwoHaveIt(2_500);
+		String hash = h(NEW_FOLDER);
+		settle();
+		List<StoredRecord> voids = new ArrayList<>();
+		for (int i = 0; i < 1_200; i++)
+		{
+			voids.add(StoredRecord.of(site.now(), new int[]{LOGS}, VoidRecord.builder().transactionId("gone-" + i).at(site.now()).reason("test").build()));
+		}
+		List<SyncLedger.Outgoing> sent = new ArrayList<>();
+		List<SyncResult> answers = new ArrayList<>();
+		Set<Long> positions = new TreeSet<>();
+		for (StoredRecord v : one.rt.read(() -> one.rt.ledgerStore().append(hash, voids)).join())
+		{
+			positions.add(v.getPosition());
+			sent.add(new SyncLedger.Outgoing(hash, v.getRecord(), v.getPosition(), v.getArrivedAt(), v.getItems()));
+			answers.add(SyncResult.rejected("v", "x", "UNKNOWN_TRANSACTION", null));
+		}
+		one.ledger.acknowledged(sent, answers);
+		assertTrue(one.rt.read(() -> one.rt.ledgerStore().dead(hash)).join().containsAll(positions));
+		assertTrue("saved", deadIn(one, hash, "account.json").containsAll(positions));
+		assertTrue("the save before had none of them", Collections.disjoint(deadIn(one, hash, "account.json.bak"), positions));
+		settle();
+		check("after it");
+		one.stop();
+		one.restart();
+		settle();
+		check("after a restart");
+	}
+
+	private static Set<Long> deadIn(Pc p, String hash, String file) throws IOException
+	{
+		Set<Long> out = new TreeSet<>();
+		try (java.util.stream.Stream<Path> all = Files.walk(p.root))
+		{
+			for (Path f : all.filter(x -> x.getFileName().toString().equals(file) && x.getParent().getFileName().toString().equals(hash))
+				.collect(java.util.stream.Collectors.toList()))
+			{
+				com.google.gson.JsonObject o = new com.google.gson.Gson().fromJson(new String(Files.readAllBytes(f), java.nio.charset.StandardCharsets.UTF_8),
+					com.google.gson.JsonObject.class);
+				com.google.gson.JsonArray dead = o.getAsJsonObject("sync").getAsJsonArray("dead");
+				if (dead != null)
+				{
+					dead.forEach(x -> out.add(x.getAsLong()));
+				}
+			}
+		}
+		return out;
+	}
+
+	// ================================================================== accounts linked by a transfer
+
+	/** Main ({@link #main}) and Alt: units bought on one and sold on the other. */
+	private static final int WHIP = 4151, RUNE = 561;
+
+	private String main;
+	private String alt;
+
+	/** Two PCs. A played Main and B Alt, or each of them both, and nobody is logged in. */
+	private void linkedPcs(int id, boolean eachBoth) throws Exception
+	{
+		one = pc("A");
+		other = pc("B");
+		main = h("" + id);
+		alt = h("" + (id + 1));
+		one.start();
+		other.start();
+		for (String n : new String[]{main, alt})
+		{
+			for (Pc p : new Pc[]{one, other})
+			{
+				if (eachBoth || (p == one) == n.equals(main))
+				{
+					played(p, n);
+				}
+			}
+		}
+	}
+
+	/** Plays the account there for a moment: from then on that PC may write it. */
+	private void played(Pc p, String n) throws Exception
+	{
+		p.login(n, "Name " + n);
+		awaitTrue("opened", () -> p.rt.upgraded(n));
+		p.offer(n, 560, true, 1, 100);
+		settle();
+		p.logout(n);
+		settle();
+		site.advance(LEASE_OVER_MS);
+		settle();
+	}
+
+	private DecisionRecord moved(String from, String lot, long units, String to, long at)
+	{
+		return decision(from, DecisionOp.TRANSFER).ref(lot).from(0L).to(units).toAccount(to).madeAt(at).build();
+	}
+
+	/** The site's live results of an account: kind and profit. */
+	private String siteResults(String account) throws Exception
+	{
+		List<String> out = new ArrayList<>();
+		siteState().live.values().stream().filter(x -> account.equals(x.getAccount()) && x.getType() != TxKind.TRANSFER)
+			.forEach(x -> out.add(x.getType() + " " + x.getProfit()));
+		Collections.sort(out);
+		return String.join(", ", out);
+	}
+
+	/** Rounds with the leases renewed in between, or running out. */
+	private void rounds(int n, long ms) throws Exception
+	{
+		for (int i = 0; i < n; i++)
+		{
+			settle();
+			site.advance(ms);
+		}
+		settle();
+	}
+
+	/** Every PC, a new one and the site agree, and nothing is sent again and again. */
+	private void linkedAgree(String when) throws Exception
+	{
+		check(when);
+		int refused = leaseRefusals.size();
+		rounds(4, 20_000);
+		assertEquals(when + ": sent again though another PC writes it", refused, leaseRefusals.size());
+		Pc third = pc("C");
+		third.start();
+		rounds(1, 20_000);
+		check(when + ", a new PC");
+		third.stop();
+		pcs.remove(third);
+	}
+
+	/**
+	 * Main is played on one PC while Alt is played on the other, and units bought on Main are sold on Alt. Neither PC ever gets both
+	 * leases, whether they renew theirs or log out and let them run out: each writes its account's results, and the site has both.
+	 */
+	@Test
+	public void eachPcPlaysOneOfTwoLinkedAccounts() throws Exception
+	{
+		int id = 2_800;
+		for (boolean eachBoth : new boolean[]{false, true})
+		{
+			for (boolean renewed : new boolean[]{true, false})
+			{
+				String what = (eachBoth ? "each PC played both" : "each PC played one") + (renewed ? ", leases renewed" : ", leases run out");
+				linkedPcs(id += 10, eachBoth);
+				one.login(main, "Name " + main);
+				other.login(alt, "Name " + alt);
+				one.offer(main, WHIP, true, 5, 900);
+				String buy = one.lastTrade;
+				settle();
+				site.advance(10_000);
+				one.rt.engine().apply(main, moved(main, "f:" + buy + ":0", 2, alt, site.now()), WHIP).join();
+				settle();
+				site.advance(10_000);
+				one.offer(main, WHIP, false, 1, 1_000);
+				other.offer(alt, WHIP, false, 2, 1_010);
+				settle();
+				if (!renewed)
+				{
+					one.logout(main);
+					other.logout(alt);
+				}
+				rounds(6, renewed ? 20_000 : LEASE_OVER_MS);
+				assertEquals(what, "FLIP 80", siteResults(main));
+				assertEquals(what, "FLIP 180", siteResults(alt));
+				linkedAgree(what);
+				startOver();
+			}
+		}
+	}
+
+	/** "Bought on another account" chosen on Main's PC while Alt's is off: the site has Main's flip before Alt's PC is on again. */
+	@Test
+	public void theOtherAccountsPcIsOff() throws Exception
+	{
+		int id = 2_900;
+		for (int m = 0; m < 16; m++)
+		{
+			boolean eachBoth = (m & 1) != 0, altSold = (m & 2) != 0, restart = (m & 4) != 0, local = (m & 8) != 0;
+			String what = (eachBoth ? "each PC played both" : "each PC played one") + (altSold ? ", Alt sold the others" : "")
+				+ (restart ? ", a restart" : "") + (local ? ", chosen offline" : "");
+			linkedPcs(id += 10, eachBoth);
+			one.login(main, "Name " + main);
+			other.login(alt, "Name " + alt);
+			other.offer(alt, WHIP, true, 5, 900);
+			String buy = other.lastTrade;
+			settle();
+			site.advance(10_000);
+			long before = site.now() - 1;
+			if (altSold)
+			{
+				other.offer(alt, WHIP, false, 3, 950);
+			}
+			one.offer(main, WHIP, false, 2, 1_000);
+			settle();
+			other.logout(alt);
+			settle();
+			other.stop();
+			site.advance(LEASE_OVER_MS);
+			if (local)
+			{
+				one.net.offline = true;
+				for (int i = 0; i < 40; i++)
+				{
+					one.tick();
+					site.advance(600_000);
+				}
+			}
+			DecisionRecord d = moved(alt, "f:" + buy + ":0", 2, main, before);
+			one.rt.engine().apply(alt, altSold ? d.toBuilder().from(3L).to(5L).build() : d, WHIP).join();
+			if (restart)
+			{
+				one.stop();
+				one.restart();
+				one.login(main, "Name " + main);
+			}
+			if (local)
+			{
+				one.tick();
+				one.net.offline = false;
+				site.advance(600_000);
+			}
+			rounds(6, 20_000);
+			assertEquals(what + ", Alt's PC is off", "FLIP 160", siteResults(main));
+			other.start();
+			rounds(6, 20_000);
+			other.login(alt, "Name " + alt);
+			rounds(4, 20_000);
+			assertEquals(what, "FLIP 160", siteResults(main));
+			assertEquals(what, altSold ? "FLIP 93" : "", siteResults(alt));
+			linkedAgree(what);
+			startOver();
+		}
+	}
+
+	/** Alt's PC never played Main. It takes a move to Main back while nobody plays Main: Main's PC sees to it that the site follows. */
+	@Test
+	public void aMoveTakenBackByThePcThatNeverPlayedMain() throws Exception
+	{
+		int id = 3_700;
+		for (boolean restart : new boolean[]{false, true})
+		{
+			linkedPcs(id += 10, false);
+			one.login(main, "Name " + main);
+			other.login(alt, "Name " + alt);
+			other.offer(alt, WHIP, true, 5, 900);
+			String buy = other.lastTrade;
+			settle();
+			site.advance(10_000);
+			long before = site.now() - 1;
+			one.offer(main, WHIP, false, 2, 1_000);
+			settle();
+			DecisionRecord d = moved(alt, "f:" + buy + ":0", 2, main, before);
+			one.rt.engine().apply(alt, d, WHIP).join();
+			rounds(4, 20_000);
+			assertEquals("FLIP 160", siteResults(main));
+			one.logout(main);
+			if (restart)
+			{
+				one.stop();
+				one.restart();
+			}
+			rounds(2, LEASE_OVER_MS);
+			other.rt.engine().apply(alt, d.toBuilder().revertedAt(site.now()).modifiedAt(site.now()).build(), WHIP).join();
+			rounds(4, 20_000);
+			assertEquals(restart ? "after a restart" : "logged out", "", siteResults(main));
+			linkedAgree("taken back");
+			assertFalse("and lets go of it", one.engine.isWriter(main));
+			startOver();
+		}
+	}
+
+	/** Both PCs use the same units of Alt before either knows what the other did: the site and both PCs end with the same results. */
+	@Test
+	public void bothPcsUseTheSameUnits() throws Exception
+	{
+		int id = 3_100;
+		for (int m = 0; m < 12; m++)
+		{
+			boolean eachBoth = (m & 1) != 0, altFirst = (m & 2) != 0;
+			String what = new String[]{"Alt sells them too", "moved to Main twice", "Alt sells them too, then taken back"}[m / 4]
+				+ (eachBoth ? ", each PC played both" : ", each PC played one") + (altFirst ? ", Alt's PC first" : ", Main's PC first");
+			linkedPcs(id += 10, eachBoth);
+			one.login(main, "Name " + main);
+			other.login(alt, "Name " + alt);
+			settle();
+			other.offer(alt, WHIP, true, 5, 900);
+			String lot = "f:" + other.lastTrade + ":0";
+			settle();
+			site.advance(10_000);
+			long before = site.now() - 1;
+			one.offer(main, WHIP, false, 4, 1_000);
+			settle();
+			DecisionRecord mine = moved(alt, lot, 2, main, before);
+			one.rt.engine().apply(alt, mine, WHIP).join();
+			site.advance(500);
+			if (m / 4 == 1)
+			{
+				other.rt.engine().apply(alt, moved(alt, lot, 1, main, before), WHIP).join();
+			}
+			else
+			{
+				other.offer(alt, WHIP, false, 4, 950);
+			}
+			(altFirst ? other : one).tick();
+			(altFirst ? one : other).tick();
+			rounds(8, 20_000);
+			check(what);
+			if (m / 4 == 2)
+			{
+				one.rt.engine().apply(alt, mine.toBuilder().revertedAt(site.now()).modifiedAt(site.now()).build(), WHIP).join();
+				rounds(8, 20_000);
+			}
+			linkedAgree(what);
+			startOver();
+		}
+	}
+
+	/**
+	 * Alt takes a set apart and Main sells a piece of it, moved over. Then the recipe changes, on the PC of either account: the flip that
+	 * the site had of Main goes or changes with it, though Main's PC writes that one and Alt's PC the lot it was made of.
+	 */
+	@Test
+	public void aRecipeChangesAfterItsPieceWasMoved() throws Exception
+	{
+		if (schema() < 2)
+		{
+			return; // these recipes don't go up
+		}
+		int id = 3_300;
+		for (String then : new String[]{"a cheaper set", "the cheaper set deleted", "taken back", "taken back and chosen again"})
+		{
+			for (boolean onMains : new boolean[]{false, true})
+			{
+				String what = then + (onMains ? ", on Main's PC" : ", on Alt's PC");
+				linkedPcs(id += 10, false);
+				one.login(main, "Name " + main);
+				other.login(alt, "Name " + alt);
+				settle();
+				long early = site.now();
+				site.advance(60_000);
+				String cheap = then.contains("deleted") ? trades(other, alt, SET, true, 1, 600_000, early) : null;
+				trades(other, alt, SET, true, 1, 1_000_000, site.now());
+				DecisionRecord recipe = takeApart(other, alt, trades(other, alt, PIECE_1, false, 1, 700_000, site.now()), 1);
+				String lot = "m:" + recipe.getId() + ".co0";
+				settle();
+				site.advance(10_000);
+				one.rt.engine().apply(alt, moved(alt, lot, 1, main, site.now()), PIECE_2).join();
+				settle();
+				site.advance(10_000);
+				trades(one, main, PIECE_2, false, 1, 400_000, site.now());
+				rounds(4, 20_000);
+				String was = siteResults(main);
+				assertTrue(what + ": Main has a flip: " + was, was.startsWith("FLIP "));
+				check(what + ", before");
+
+				Pc p = onMains ? one : other;
+				DecisionRecord undone = recipe.toBuilder().revertedAt(site.now()).modifiedAt(site.now()).build();
+				if (then.equals("a cheaper set"))
+				{
+					trades(p, alt, SET, true, 1, 600_000, early);
+				}
+				else if (cheap != null)
+				{
+					p.rt.engine().append(alt, Collections.singletonList(
+						p.trade(alt, cheap).toBuilder().deleted(true).modifiedAt(site.now()).build())).join();
+				}
+				else
+				{
+					p.rt.engine().apply(alt, undone).join();
+				}
+				rounds(4, 20_000);
+				org.junit.Assert.assertNotEquals(what + ": Main's flip follows", was, siteResults(main));
+				check(what);
+				if (then.endsWith("again"))
+				{
+					site.advance(1_000);
+					(onMains ? other : one).rt.engine().apply(alt, recipe.toBuilder().modifiedAt(site.now()).build()).join();
+					rounds(4, 20_000);
+				}
+				linkedAgree(what);
+				startOver();
+			}
+		}
+	}
+
+	/**
+	 * Main's PC had sync off, so its journal of Alt has Main's flip, too. It turns sync on while the other PC plays Main or Alt: it sends
+	 * nothing the site would refuse every round, and what it made goes up once it writes that account.
+	 */
+	@Test
+	public void linkedWithSyncOffThenOn() throws Exception
+	{
+		int id = 3_400;
+		for (String plays : new String[]{"nothing", "Main", "Alt"})
+		{
+			for (int m = 0; m < 4; m++)
+			{
+				boolean restart = (m & 1) != 0, changed = (m & 2) != 0;
+				String what = "the other PC plays " + plays + (restart ? ", a restart" : "") + (changed ? ", chosen twice" : "");
+				linkedPcs(id += 10, true);
+				one.stop();
+				one.signedIn = false;
+				one.restart();
+				one.login(alt, "Name " + alt);
+				one.offer(alt, WHIP, true, 5, 900);
+				String buy = one.lastTrade;
+				site.advance(10_000);
+				long before = site.now() - 1;
+				one.logout(alt);
+				one.login(main, "Name " + main);
+				one.offer(main, WHIP, false, 2, 1_000);
+				DecisionRecord d = moved(alt, "f:" + buy + ":0", 2, main, before);
+				one.rt.engine().apply(alt, d, WHIP).join();
+				if (changed)
+				{
+					site.advance(1_000);
+					one.rt.engine().apply(alt, d.toBuilder().revertedAt(site.now()).modifiedAt(site.now()).build(), WHIP).join();
+					site.advance(1_000);
+					one.rt.engine().apply(alt, moved(alt, "f:" + buy + ":0", 2, main, before), WHIP).join();
+				}
+				String there = plays.equals("Main") ? main : alt;
+				if (!plays.equals("nothing"))
+				{
+					one.logout(main);
+					other.login(there, "Name " + there);
+					settle();
+				}
+				one.signedIn = true;
+				if (restart)
+				{
+					one.stop();
+					one.restart();
+				}
+				rounds(6, 20_000);
+				assertEquals(what, "FLIP 160", siteResults(main));
+				check(what);
+				int refused = leaseRefusals.size();
+				rounds(4, 20_000);
+				assertEquals(what + ": sent again though another PC writes it", refused, leaseRefusals.size());
+				if (!plays.equals("nothing"))
+				{
+					other.logout(there);
+					settle();
+					other.stop();
+					site.advance(LEASE_OVER_MS);
+				}
+				one.login(main, "Name " + main);
+				one.offer(main, WHIP, true, 1, 910);
+				one.offer(main, WHIP, false, 1, 1_000);
+				rounds(4, 20_000);
+				assertEquals(what, "FLIP 160, FLIP 70", siteResults(main));
+				linkedAgree(what);
+				startOver();
+			}
+		}
+	}
+
+	/** What Main's PC made offline stays there while the other PC writes Main, and goes up once this PC writes it. */
+	@Test
+	public void madeOfflineForAnAccountWrittenElsewhere() throws Exception
+	{
+		linkedPcs(3_500, true);
+		one.login(alt, "Name " + alt);
+		one.offer(alt, WHIP, true, 5, 900);
+		String buy = one.lastTrade;
+		settle();
+		other.login(main, "Name " + main);
+		site.advance(10_000);
+		long before = site.now() - 1;
+		other.offer(main, WHIP, false, 2, 1_000);
+		settle();
+		one.net.offline = true;
+		other.net.offline = true;
+		one.rt.engine().apply(alt, moved(alt, "f:" + buy + ":0", 2, main, before), WHIP).join();
+		for (int i = 0; i < 40; i++)
+		{
+			one.tick(); // long enough to write its accounts alone
+			site.advance(600_000);
+		}
+		other.stop();
+		one.net.offline = false;
+		site.advance(600_000);
+		rounds(6, 20_000);
+		assertEquals("the other PC is off, and its lease ran out", "FLIP 160", siteResults(main));
+		other.net.offline = false;
+		other.start();
+		rounds(4, 20_000);
+		linkedAgree("made offline");
+	}
+
+	/** Random play of two linked accounts on two PCs; -Dv2.linked.runs and -Dv2.linked.seed for more, or one of them again. */
+	@Test
+	public void randomPlayOfLinkedAccounts() throws Exception
+	{
+		Long given = Long.getLong("v2.linked.seed");
+		long from = given != null ? given : Long.getLong("v2.linked.from", 1);
+		int runs = given != null ? 1 : Integer.getInteger("v2.linked.runs", 6);
+		for (long seed = from; seed < from + runs; seed++)
+		{
+			StringBuilder story = new StringBuilder("-Dv2.linked.seed=" + seed);
+			try
+			{
+				randomLinked(new Random(seed), story, 5_000 + (int) (seed % 1_000) * 2, seed % 3 == 0);
+			}
+			catch (Exception | AssertionError e)
+			{
+				throw new AssertionError(story + NL + e.getMessage(), e);
+			}
+			startOver();
+		}
+	}
+
+	/** @param apart Main stays on one PC and Alt on the other, and both play at once */
+	private void randomLinked(Random rnd, StringBuilder story, int id, boolean apart) throws Exception
+	{
+		linkedPcs(id, !apart);
+		Pc[] on = {one, other};
+		String[] acc = {main, alt};
+		String[] playing = {null, null};
+		List<Object[]> buys = new ArrayList<>();
+		List<DecisionRecord> moves = new ArrayList<>();
+		Map<String, Integer> itemOf = new java.util.HashMap<>();
+		story.append(apart ? ", each PC plays its own" : ", both PCs play both");
+		for (int step = 0; step < 30; step++)
+		{
+			int k = rnd.nextInt(2);
+			Pc p = on[k];
+			int item = rnd.nextBoolean() ? WHIP : RUNE;
+			int what = step < 4 ? 0 : rnd.nextInt(19);
+			story.append(NL).append(step).append(' ').append(p).append(": ");
+			if (what < 9)
+			{
+				int who = apart ? k : rnd.nextInt(2);
+				if (acc[who].equals(playing[1 - k]))
+				{
+					on[1 - k].logout(acc[who]);
+					playing[1 - k] = null;
+				}
+				if (!acc[who].equals(playing[k]))
+				{
+					if (playing[k] != null)
+					{
+						p.logout(playing[k]);
+					}
+					settle();
+					site.advance(LEASE_OVER_MS);
+					p.login(acc[who], "Name " + acc[who]);
+					playing[k] = acc[who];
+					settle();
+				}
+				boolean buy = rnd.nextInt(5) < 3;
+				int n = 1 + rnd.nextInt(9);
+				p.offer(acc[who], item, buy, n, buy ? 900 + rnd.nextInt(50) : 1_000 + rnd.nextInt(50));
+				story.append(who == 0 ? "Main" : "Alt").append(buy ? " buys " : " sells ").append(n).append(" of ").append(item);
+				if (buy)
+				{
+					buys.add(new Object[]{who, item, p.lastTrade, Math.max(1, n / 2), site.now()});
+				}
+			}
+			else if (what < 13 && !buys.isEmpty())
+			{
+				Object[] b = buys.get(rnd.nextInt(buys.size()));
+				int who = (Integer) b[0];
+				int n = 1 + rnd.nextInt((Integer) b[3]);
+				DecisionRecord m = moved(acc[who], "f:" + b[2] + ":0", n, acc[1 - who], Math.max((Long) b[4] + 1, site.now() - rnd.nextInt(20) * 60_000));
+				story.append("moves ").append(n).append(" of ").append(b[1]).append(" from ").append(who == 0 ? "Main" : "Alt");
+				if (chosen(p, m, (Integer) b[1], story))
+				{
+					moves.add(m);
+					itemOf.put(m.getId(), (Integer) b[1]);
+				}
+			}
+			else if (what < 15 && !moves.isEmpty())
+			{
+				DecisionRecord m = moves.remove(rnd.nextInt(moves.size()));
+				story.append("takes a move back");
+				site.advance(1_000);
+				settle();
+				chosen(p, m.toBuilder().revertedAt(site.now()).modifiedAt(site.now()).build(), itemOf.get(m.getId()), story);
+			}
+			else if (what == 15 || what == 16)
+			{
+				story.append(what == 15 ? "restarts" : "crashes");
+				if (what == 16)
+				{
+					p.crash();
+				}
+				else
+				{
+					p.stop();
+				}
+				playing[k] = null;
+				p.restart();
+			}
+			else if (what == 17)
+			{
+				story.append("is offline for a day");
+				p.net.offline = true;
+				for (int i = 0; i < 10; i++)
+				{
+					p.tick();
+					on[1 - k].tick();
+					site.advance(8_640_000);
+				}
+				p.net.offline = false;
+			}
+			else
+			{
+				int who = rnd.nextInt(2);
+				story.append("calculates ").append(who == 0 ? "Main" : "Alt");
+				p.rt.engine().rebuild(acc[who]).join();
+			}
+			site.advance(30_000);
+			if (rnd.nextInt(3) == 0)
+			{
+				rounds(4, LEASE_OVER_MS);
+				check("step " + step);
+			}
+		}
+		rounds(4, LEASE_OVER_MS);
+		linkedAgree("at the end");
+		for (Pc p : on)
+		{
+			p.rt.engine().rebuild(main).join();
+			p.rt.engine().rebuild(alt).join();
+		}
+		rounds(4, LEASE_OVER_MS);
+		linkedAgree("calculated again");
+	}
+
+	/** Whether the ledger took it: it refuses units that aren't there any more. */
+	private static boolean chosen(Pc p, DecisionRecord d, int item, StringBuilder story)
+	{
+		try
+		{
+			p.rt.engine().apply(d.getAccount(), d, item).join();
+			return true;
+		}
+		catch (java.util.concurrent.CompletionException e)
+		{
+			story.append(" (refused)");
+			return false;
 		}
 	}
 }

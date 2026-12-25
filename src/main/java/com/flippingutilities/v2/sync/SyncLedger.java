@@ -82,6 +82,28 @@ public interface SyncLedger
 		return java.util.Collections.emptySet();
 	}
 
+	/** Accounts the player removed on the site: not synced here until they are allowed there again (status). */
+	default Set<String> removedAccounts()
+	{
+		return java.util.Collections.emptySet();
+	}
+
+	/** The site says the player removed this account there. */
+	default void removedThere(String account)
+	{
+	}
+
+	/** Those of {@link #removedAccounts} that the site just doesn't know any more (status). */
+	default Set<String> vanishedAccounts()
+	{
+		return java.util.Collections.emptySet();
+	}
+
+	/** The site doesn't know this account. It never did, as long as its record hasn't gone up; or it was deleted there. */
+	default void notRegistered(String account)
+	{
+	}
+
 	/** Lines the site refused for good (never sent again): they don't reach the site (status). */
 	default int refusedForGood()
 	{
@@ -125,6 +147,17 @@ public interface SyncLedger
 	/** Every page of these held accounts is applied. */
 	default void pulledAgain(Set<String> accounts)
 	{
+	}
+
+	/** The record format the site reads ({@code schema} of its hello): what an older one would cut or refuse waits for a newer. */
+	default void siteSchema(int schema)
+	{
+	}
+
+	/** An answer didn't fit the format the last hello said (the site is being replaced by a newer one): ask again. */
+	default boolean schemaInDoubt()
+	{
+		return false;
 	}
 
 	/** Accounts whose repairs stopped: the site kept refusing what this PC derives (status). */
@@ -192,6 +225,31 @@ public interface SyncLedger
 
 	/** The server's data was reset ({@code hello.resync}): put every local record back in the outbox. */
 	void resendAll();
+
+	/** The player wants everything of the account sent again: kept with its state until the site has it. Any thread, never waits. */
+	default void sendAgain(String account)
+	{
+	}
+
+	/** Accounts to {@link #resend}, also those asked for before a restart. Sync thread. */
+	default Set<String> toSendAgain()
+	{
+		return java.util.Collections.emptySet();
+	}
+
+	/** Accounts whose new acct record waits until the site says that it still has the account ({@link #confirmed}). */
+	default Set<String> unconfirmed()
+	{
+		return java.util.Collections.emptySet();
+	}
+
+	/** The site has this account, by its answer just now. */
+	default void confirmed(String account)
+	{
+	}
+
+	/** The same for one account ({@link SyncV2Engine#sendAgain}), and it is asked about anew if the site didn't take it. Sync thread, between pushes. */
+	void resend(String account);
 
 	/** One outbox line: the record, the account whose journal holds it, its arrival there and items, and a token. */
 	@Value

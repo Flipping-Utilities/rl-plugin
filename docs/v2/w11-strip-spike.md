@@ -85,6 +85,8 @@ than covering a button. The chatbox placement doesn't depend on the panel at all
 - **Buttons and price rows** are slabs of the interface's stone (`Stone`): raised, lighter under the mouse, pressed in once chosen.
 - **Nothing made up.** An old wiki price shows its age and no exact distance; a sale of more than is held says "1 missing buy" instead of a
   part of the profit; a buy at an unknown price makes the profit unknown, not higher; "est" for a buy, "if sold" for a sell.
+- **"buy on its way"** stands where "missing buy" would as long as the buy can still be recorded (`BuysOnTheWay`, below), and nothing has
+  to be pressed for it to be right again.
 - **The tooltip** (`SlotTooltip`) stands under the slot (above it when there is no room), inside the canvas; the last line says what a
   re-price makes. Nothing is shown and nothing can be pressed under an open menu, and only the left button presses (`ClickOverlay`).
 - **The session box** isn't drawn while the GE window lies over its place (fixed mode).
@@ -141,6 +143,13 @@ GrandExchangeOfferChanged ─► GeRecorder.offerChanged ─────► GeOf
   ledger's transactions closed since the session start. The snapshot is keyed by **account hash**. [Flip] lines: the
   live loop reports each finished sell; once the ledger has that trade, its transactions make the `SaleResult` (units
   no transaction covers are the missing buy), reported once; one the ledger never records is dropped after 60 s.
+  A line can't be taken back, so one with a missing buy waits while that can still come.
+- **`BuysOnTheWay`** (`V2Runtime.buysOnTheWay`, made by `BuyWaits`) says which buys the ledger can still get. All of the
+  account's: it is being upgraded or rebuilt, its offers wait for another PC's lines, or a login's pull goes on after
+  those 15 s. One item's: the buy is in the ledger thread's queue, waits for the player lease or a write, or is in the
+  inbox. For an offer being set up, also an item's running buys, if they have the units that are missing. Read it **before** the ledger's snapshot: a buy that
+  lands in between shows as both, never as neither. It always ends: a pull and a line in the inbox count for 2 minutes.
+  The item page ("buy on its way" row) and the review (`Options.buyMayCome`) ask the same for sales since the login.
 - **Options** come through `v2.ingame.LiveOptions` (`LiveLoop.setOptions`); the default is
   `v2.settings.ProfileOptions` (accountwide.json as a JSON tree, set with `LiveLoop.setOptions`).
 - A login during a hardcore/regular history switch waits for the new runtime (`GeRecorder.resume`): the

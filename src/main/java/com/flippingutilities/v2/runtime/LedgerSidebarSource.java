@@ -43,6 +43,7 @@ import java.time.LocalDate;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.EnumMap;
@@ -225,6 +226,13 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 		return runtime;
 	}
 
+	/** 2.0 starts: which histories there are isn't known yet. */
+	private boolean opening()
+	{
+		V2Runtime runtime = runtimes.get();
+		return runtime != null && !runtime.ready().isDone();
+	}
+
 	private boolean onLedger(AccountScope scope)
 	{
 		return ready() != null;
@@ -347,7 +355,7 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 			? new SessionStrip(snap.getSession().getProfit(), snap.getSession().gpPerHour(), today, snap.getSession().getStartMs(),
 				snap.getSession().getFlips(), notCounted(r, snap), snap.getSession().getLoggedInMs())
 			: new SessionStrip(0, null, today, sessionStartMs(scope));
-		return new TradeSnapshot(strip, slots, watchlist(r, accts, snap, nowMs), isLive);
+		return new TradeSnapshot(strip, slots, watchlist(r, accts, snap, nowMs), isLive, opening());
 	}
 
 	/** The session's sales its profit leaves out: those without a buy, and those with one at an unknown price. */
@@ -358,7 +366,7 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 		{
 			return unknown;
 		}
-		int missing = join(r.engine().salesMissingBuys(snap.getAccountId(), snap.getSession().getStartMs()));
+		int missing = join(r.salesMissingBuys(snap.getAccountId(), snap.getSession().getStartMs(), Long.MAX_VALUE));
 		return missing < 0 ? missing : missing + unknown;
 	}
 
@@ -774,10 +782,11 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 		{
 			return FirstRunState.NONE;
 		}
-		MigrationStatus scoped = scope.isAll() ? null : statusFor(scope.getAccountId());
+		Collection<MigrationStatus> all = runtime().statuses().values(); // once: progress moves between two looks
+		MigrationStatus scoped = scope.isAll() ? null : statusFor(scope.getAccountId(), all);
 		List<FirstRunState.Upgrade> mine = new ArrayList<>();
 		List<FirstRunState.Upgrade> waiting = new ArrayList<>();
-		for (MigrationStatus m : runtime().statuses().values())
+		for (MigrationStatus m : all)
 		{
 			// without a file there is nothing of 1.x to tell about
 			FirstRunState.Upgrade u = m.getV1File() == null ? null : upgrade(m);
@@ -795,7 +804,7 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 			.thenComparing(FirstRunState.Upgrade::getDisplayName, String.CASE_INSENSITIVE_ORDER);
 		mine.sort(biggest);
 		waiting.sort(biggest);
-		return new FirstRunState(true, !host.whatsNewSeen(), mine, waiting, host.sends(), notices(scope));
+		return new FirstRunState(!opening() || !all.isEmpty(), !host.whatsNewSeen(), mine, waiting, host.sends(), notices(scope));
 	}
 
 	/** One file's upgrade as the player sees it; null while its account's figures are compared or rebuilt. */
@@ -829,6 +838,7 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 		return FirstRunState.Upgrade.builder().state(state).accountId(m.getAccountHash() == null ? m.getDisplayName() : m.getAccountHash())
 			.displayName(m.getDisplayName() == null ? m.getV1File() : m.getDisplayName()).oldName(m.getTakenFrom()).offers(f == null ? 0 : f.getOffers())
 			.sinceYear(f == null || f.getSince() == 0 ? 0 : Instant.ofEpochMilli(f.getSince()).atZone(host.zone()).getYear())
+			.backupOf(m.getBackupAt() == 0 ? null : UiFormat.date(m.getBackupAt(), host.zone()))
 			.v1AllTime(m.getV1AllTime()).v2AllTime(m.getV2AllTime()).kept(m.getMode() == MigrationMode.HYBRID)
 			.confirmed(m.getState() == MigrationStatus.State.CONFIRMED).progress(progress(m))
 			.addingUp(m.getState() == MigrationStatus.State.RUNNING && m.getProgress() > 0 && m.getTotal() > 0 && m.getDone() >= m.getTotal()).error(m.getError()).details(m.getDetails()).build();
@@ -875,6 +885,9 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 					break;
 				case ONE_X_FILE_SHRANK:
 					kind = FirstRunState.Notice.Kind.ONE_X_FILE_SHRANK;
+					break;
+				case CHOICES_LOST:
+					kind = FirstRunState.Notice.Kind.CHOICES_LOST;
 					break;
 				default:
 					kind = FirstRunState.Notice.Kind.DELETIONS_PENDING;
@@ -997,9 +1010,9 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 	 * The upgrade status of an account in view: by hash, else by its display name (a v1 file whose account id 2.0
 	 * couldn't read waits under its name while 1.x already knows the hash).
 	 */
-	private MigrationStatus statusFor(String accountId)
+	private MigrationStatus statusFor(String accountId, Collection<MigrationStatus> all)
 	{
-		MigrationStatus s = runtime().statusOf(accountId);
+		MigrationStatus s = V2Runtime.statusOf(accountId, all);
 		if (s != null)
 		{
 			return s;
@@ -1008,7 +1021,7 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 		{
 			if (a.getId().equals(accountId))
 			{
-				return runtime().statusOf(a.getDisplayName());
+				return V2Runtime.statusOf(a.getDisplayName(), all);
 			}
 		}
 		return null;
@@ -1017,7 +1030,7 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 	@Override
 	public ActionResult retry(String accountId)
 	{
-		MigrationStatus s = accountId == null || runtimes.get() == null ? null : statusFor(accountId);
+		MigrationStatus s = accountId == null || runtimes.get() == null ? null : statusFor(accountId, runtime().statuses().values());
 		if (s == null || s.getState() != MigrationStatus.State.FAILED)
 		{
 			return ActionResult.failed("Nothing to retry");

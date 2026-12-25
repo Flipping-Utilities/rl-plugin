@@ -310,6 +310,17 @@ public class SyncV2Engine
 	}
 
 	/**
+	 * Everything this PC has of the account goes up once more, its account record first, at the next tick: for an account the player
+	 * allowed on the site again ("Send again"). The site says of each line that it has it, or takes it, so nothing counts twice, and it
+	 * may be asked at any time. Kept over a restart. Takes no lock and never waits.
+	 */
+	public void sendAgain(String account)
+	{
+		ledger.sendAgain(account);
+		syncNow();
+	}
+
+	/**
 	 * Spreads the first sync of an install: when the plugin starts signed in with sync on and this game was never synced
 	 * here (cursor 0), the first round waits a random delay up to {@code maxMs}, in local mode meanwhile (every account
 	 * played here writes its own results, as offline). Signed out at the start, a later sign-in syncs at once (the user's
@@ -511,7 +522,7 @@ public class SyncV2Engine
 			helloAgain = false;
 			long before = requests;
 			syncRound(now, news, counts);
-			if (helloAgain || siteWentBack)
+			if (helloAgain || siteWentBack || ledger.schemaInDoubt())
 			{
 				hello = null;
 				again = true;
@@ -583,7 +594,7 @@ public class SyncV2Engine
 			lastFailureOffline = true;
 			lastFailureAt = now;
 		}
-		catch (RuntimeException e)
+		catch (RuntimeException | Error e)
 		{
 			// a bug or a damaged line: back off like a failure instead of trying the same page every tick (m2)
 			log.warn("sync v2 round failed", e);
@@ -638,13 +649,17 @@ public class SyncV2Engine
 		all.addAll(leases.keySet());
 		Set<String> foreign = foreign();
 		all.addAll(foreign);
+		Set<String> removed = ledger.removedAccounts();
+		Set<String> vanished = ledger.vanishedAccounts();
 		Set<String> merging = ledger.unreconciled();
 		Set<String> stopped = ledger.repairsStopped();
 		all.addAll(stopped);
 		for (String a : all)
 		{
 			LeaseState s = leases.get(a);
-			out.put(a, foreign.contains(a) ? SyncV2Status.AccountState.OTHER_USER
+			out.put(a, vanished.contains(a) ? SyncV2Status.AccountState.VANISHED
+				: removed.contains(a) ? SyncV2Status.AccountState.REMOVED
+				: foreign.contains(a) ? SyncV2Status.AccountState.OTHER_USER
 				: stopped.contains(a) ? SyncV2Status.AccountState.REPAIRS_STOPPED
 				: held != null && held.containsKey(a) ? SyncV2Status.AccountState.CATCHING_UP
 				: merging.contains(a) ? SyncV2Status.AccountState.MERGING
@@ -655,10 +670,11 @@ public class SyncV2Engine
 		return out;
 	}
 
-	/** Accounts another osrs.cloud user has on the site (lease or account record refused): never leased here. */
+	/** Accounts another osrs.cloud user has on the site (lease or account record refused), or that were removed there: never leased here. */
 	private Set<String> foreign()
 	{
 		Set<String> out = new TreeSet<>(ledger.foreignAccounts());
+		out.addAll(ledger.removedAccounts());
 		long now = clock.getAsLong();
 		foreignUntil.entrySet().removeIf(e -> e.getValue() <= now);
 		out.addAll(foreignUntil.keySet());
@@ -721,7 +737,7 @@ public class SyncV2Engine
 			offline = true;
 			log.debug("sync v2: last push failed: {}", e.getMessage());
 		}
-		catch (SyncException | RuntimeException e)
+		catch (SyncException | RuntimeException | Error e)
 		{
 			log.debug("sync v2: last push failed: {}", e.getMessage());
 		}
@@ -795,6 +811,7 @@ public class SyncV2Engine
 				log.info("sync v2: the site had less than this client saw (rev {}, now {}), sending everything again",
 					known, h.getCursor());
 				siteWentBack = false;
+				ledger.resendAll(); // before the cursor: cut off in between, the next start is told again
 				saveCursor(0);
 				known = 0;
 				held.clear();
@@ -805,9 +822,9 @@ public class SyncV2Engine
 					unreadable = null;
 					host.saveUnreadable(game, null);
 				}
-				ledger.resendAll();
 			}
 			hello = h;
+			ledger.siteSchema(h.getSchema());
 			if (h.isSeen() && h.getCursor() != null)
 			{
 				learned(h.getCursor());
@@ -821,6 +838,11 @@ public class SyncV2Engine
 				// offline for one lease TTL: another PC may have taken over by then
 				localAfterMs = clamp(h.getLeaseTtlMs(), MIN_TTL_MS, MAX_TTL_MS);
 			}
+		}
+		for (String a : ledger.toSendAgain())
+		{
+			ledger.resend(a);
+			foreignUntil.remove(a);
 		}
 		// back online: the accounts follow until their leases say who writes
 		goLocal(false);
@@ -866,6 +888,13 @@ public class SyncV2Engine
 		// synced, so this PC writes its results itself, as without sync.
 		Set<String> foreign = foreign();
 		wanted.removeAll(foreign);
+		for (String a : new ArrayList<>(leases.keySet()))
+		{
+			if (!wanted.contains(a))
+			{
+				release(a);
+			}
+		}
 		for (String a : foreign)
 		{
 			if (foreignWriters.add(a) && !local)
@@ -886,23 +915,26 @@ public class SyncV2Engine
 				}
 			}
 		}
-		for (String a : new ArrayList<>(leases.keySet()))
-		{
-			if (!wanted.contains(a))
-			{
-				release(a);
-			}
-		}
+		Set<String> unconfirmed = new TreeSet<>(ledger.unconfirmed());
+		unconfirmed.removeAll(foreign);
 		for (String a : wanted)
 		{
 			LeaseState s = leases.get(a);
 			// (one the site didn't know may be registered by the push above; one another PC held may be free by now, and a round
 			// that asks for news has a call to make anyway)
 			if (s == null || leaseDue(s, now, players.contains(a)) || (s.lease == null && counts.pushed > 0)
-				|| (news && s.lease != null && !s.lease.isHeld()))
+				|| (news && s.lease != null && !s.lease.isHeld()) || unconfirmed.contains(a))
 			{
 				refreshLease(a, now);
 			}
+		}
+		for (String a : unconfirmed)
+		{
+			if (!wanted.contains(a))
+			{
+				askWhetherItIsThere(a, now);
+			}
+			again = true; // its account record goes now, or it is gone there
 		}
 
 		Set<String> unreconciled = ledger.unreconciled();
@@ -1182,6 +1214,43 @@ public class SyncV2Engine
 		return Math.max(min, Math.min(max, v));
 	}
 
+	/** Giving back a lease this PC doesn't have changes nothing, and the answer says whether the site knows the account. */
+	private void askWhetherItIsThere(String account, long now) throws IOException, SyncException
+	{
+		try
+		{
+			transport.lease(game, account, host.deviceId(), true, false, false);
+			ledger.confirmed(account);
+		}
+		catch (SyncException e)
+		{
+			if ("ACCOUNT_OWNED_BY_OTHER_USER".equals(e.getCode()))
+			{
+				foreignUntil.put(account, now + FOREIGN_RECHECK_MS);
+			}
+			else if ("ACCOUNT_NOT_REGISTERED".equals(e.getCode()))
+			{
+				isNotThere(account, e);
+			}
+			else
+			{
+				throw e;
+			}
+		}
+	}
+
+	private void isNotThere(String account, SyncException e)
+	{
+		if (e.isRemoved())
+		{
+			ledger.removedThere(account);
+		}
+		else
+		{
+			ledger.notRegistered(account); // (records go up in this thread too: the answer is no older than the mark)
+		}
+	}
+
 	private void refreshLease(String account, long now) throws IOException, SyncException
 	{
 		LeaseState s = leases.computeIfAbsent(account, k -> new LeaseState());
@@ -1207,6 +1276,7 @@ public class SyncV2Engine
 			{
 				throw e;
 			}
+			isNotThere(account, e);
 			// the ledger has not pushed the account record yet: follower until it has
 			log.debug("sync v2: {} is not registered on the site yet", account);
 			setWriter(account, s, false);
@@ -1216,6 +1286,7 @@ public class SyncV2Engine
 			s.nextAt = now + refusedMs(s);
 			return;
 		}
+		ledger.confirmed(account);
 		s.dirty = false;
 		schedule(s, l, now);
 		if (l.getRev() != null)
@@ -1662,7 +1733,18 @@ public class SyncV2Engine
 				markUnreadable(p, at);
 				if (!p.getRecords().isEmpty())
 				{
-					ledger.applyRemote(p.getRecords(), ready);
+					Set<String> skipped = ledger.applyRemote(p.getRecords(), ready);
+					for (String a : skipped)
+					{
+						// closed here since: it stays held, from this page on
+						ready.remove(a);
+						held.merge(a, at, Math::max);
+						host.saveHeld(game, held);
+					}
+					if (ready.isEmpty())
+					{
+						return true;
+					}
 					counts.pulled += p.getRecords().size();
 					pulledTotal += p.getRecords().size();
 				}

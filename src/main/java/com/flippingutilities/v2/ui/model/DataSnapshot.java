@@ -56,6 +56,8 @@ public class DataSnapshot
 		String name;
 		/** What it holds is known: the player can tell whose it is. */
 		boolean read;
+		/** Only the other RuneLite client knows. */
+		boolean elsewhere;
 		int offers;
 		/** Of its first and its last offer; 0: it has none. */
 		int firstYear;

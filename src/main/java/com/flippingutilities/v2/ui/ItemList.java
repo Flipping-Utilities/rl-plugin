@@ -245,6 +245,11 @@ final class ItemList extends Stack
 				detail.add(Ui.spacer(4));
 				detail.add(WrapText.small("Not in your profit: its buy isn't known.", Theme.DIM));
 			}
+			else if (e.getKind() == HistoryKind.BUY_COMING)
+			{
+				detail.add(Ui.spacer(4));
+				detail.add(WrapText.small("Its buy isn't recorded yet. The profit shows once it is.", Theme.DIM));
+			}
 			for (FlatButton b : buttons(e))
 			{
 				detail.add(Ui.spacer(4));
@@ -290,6 +295,9 @@ final class ItemList extends Stack
 		{
 			case MISSING_BUY:
 				return Collections.singletonList(Seg.of("no buy", Theme.WARN, Theme.small()));
+			case BUY_COMING:
+				side = e.getKind().tag;
+				break;
 			case DELETED:
 				side = "deleted";
 				break;

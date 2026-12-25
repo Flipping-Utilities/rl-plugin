@@ -13,6 +13,8 @@ public final class SnapshotBuilder
 {
 	/** Why a profit isn't known, as every surface words it. */
 	public static final String MISSING_BUY = "missing buy";
+	/** No buy yet, but one can still come ({@link BuysOnTheWay}): said instead of {@link #MISSING_BUY}, and right again by itself. */
+	public static final String ON_ITS_WAY = "buy on its way";
 	public static final String COST_UNKNOWN = "cost unknown";
 	public static final String NO_PRICE = "no wiki price";
 
@@ -58,8 +60,9 @@ public final class SnapshotBuilder
 	/**
 	 * @param soFar what the slot's sell trade made so far (its matched part), or null when nothing of it is recorded
 	 * @param lots  the account's held lots of the item, oldest first, or null when it holds none it knows of
+	 * @param waits the buy of what it sells can still come
 	 */
-	static SlotView slot(SlotInput si, MarketPrices m, SaleResult soFar, List<OpenLot> lots, Settings settings,
+	static SlotView slot(SlotInput si, MarketPrices m, SaleResult soFar, List<OpenLot> lots, boolean waits, Settings settings,
 		long nowMs)
 	{
 		SlotView.SlotViewBuilder b = SlotView.builder()
@@ -124,8 +127,8 @@ public final class SnapshotBuilder
 			}
 			return b.build();
 		}
-		// a sale the history doesn't have (yet): its filled part is valued like the remaining part
-		long open = soFar == null ? total : remaining;
+		// a sale the history doesn't have (yet), or its latest units (recorded some seconds to an hour after they sell): valued like the remaining part
+		long open = soFar == null ? total : Math.max(0, total - soFar.totalQty());
 		String unknown = soFar == null ? null : soFar.unknownReason();
 		Long openCost = open == 0 ? Long.valueOf(0) : lots == null ? null : costOfFirst(lots, open);
 		if (unknown == null && openCost == null)
@@ -134,7 +137,7 @@ public final class SnapshotBuilder
 		}
 		if (unknown != null)
 		{
-			b.profitUnknownReason(unknown);
+			b.profitUnknownReason(waits && MISSING_BUY.equals(unknown) ? ON_ITS_WAY : unknown);
 		}
 		else
 		{

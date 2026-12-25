@@ -118,7 +118,7 @@ final class Policies
 		return new Object[]{p.getProducedMode() == null ? ProducedMode.NONE : p.getProducedMode(), "policy:" + p.getId()};
 	}
 
-	/** Item policy beats account policy; the last written wins among equals. */
+	/** Item policy beats account policy; the one edited last wins among equals. */
 	private PolicyRecord policy(Src s, PolicyType type)
 	{
 		PolicyRecord item = null;

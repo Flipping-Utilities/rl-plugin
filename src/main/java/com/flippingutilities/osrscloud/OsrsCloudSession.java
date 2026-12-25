@@ -1,5 +1,6 @@
 package com.flippingutilities.osrscloud;
 
+import com.flippingutilities.utilities.Safely;
 import com.flippingutilities.utilities.SlotState;
 import com.flippingutilities.v2.sync.SyncV2Status;
 import com.google.gson.Gson;
@@ -103,10 +104,12 @@ public class OsrsCloudSession
 	}
 
 	/**
-	 * Runs a task on the osrs.cloud thread: every {@code periodMs}, or once when 0. Null when the thread is shut down.
+	 * Runs a task on the osrs.cloud thread: every {@code periodMs}, or once when 0. Null when the thread is shut down. A run
+	 * that fails is logged and the next one still comes.
 	 */
-	public ScheduledFuture<?> scheduleOnSyncThread(Runnable task, long periodMs)
+	public ScheduledFuture<?> scheduleOnSyncThread(Runnable work, long periodMs)
 	{
+		Runnable task = Safely.safely("syncing with osrs.cloud", work);
 		try
 		{
 			return periodMs <= 0 ? executor.schedule(task, 0, TimeUnit.MILLISECONDS)
@@ -249,7 +252,7 @@ public class OsrsCloudSession
 					{
 						s.signingOut();
 					}
-					catch (RuntimeException e)
+					catch (Throwable e)
 					{
 						log.debug("sync v2: the last push before signing out failed", e);
 					}

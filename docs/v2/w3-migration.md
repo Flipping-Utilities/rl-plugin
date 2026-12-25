@@ -112,9 +112,19 @@ stale and refused their choices.
   frozen file (`V2Runtime.review`, status `REVIEW`); Apply calls `rebuild(hash, mode, carry, oldStock)`, which replaces
   1.x-era Redo: a backup, the folder moved aside (`<hash>.rebuild-<ms>`, gone once the rebuild finished and that backup
   read back in full: storage.md, "Copies 2.0 removes"), the file converted again
-  with the original cutover, then 2.0's facts since the cutover carried (trades, fills, movements; an order the file
-  has part of gets only what it lacks) and its choices applied again (decisions, policies; groups once they ship). The
-  sync section is kept, to be reconciled again. A rebuild interrupted by a crash is put back at the next start
+  with the original cutover, then 2.0's facts since the cutover carried (trades, fills, movements; of an order the file
+  has part of, the parts it lacks, each with its own time, arrival and number, `V2Runtime.missingParts`) and its choices put into the new journal as they were (`CarriedChoices`: decisions,
+  policies; groups once they ship), with their own times, as the last of two choices counts, and the items of what they name.
+  `LedgerEngine.carryChoices` recalculates those items once. A choice that doesn't fit the history (one about units 1.x's own
+  results used, once those are kept; or about a part of an order that 1.x saved since, as the file has the first units of an
+  order as one fill) stays in the journal without effect, and counts again after a rebuild it does fit. The log
+  has a warning for each, and the player gets their number as a notice until it is dismissed; the same ones aren't told again
+  (`choicesLostAre`). An error other than that, such as a full disk, stops the rebuild and puts the old history back.
+  What the upgrade decided by itself (1.x's recipes, ticked units) is made again from the file, unless the player changed it
+  since: a recipe taken apart stays apart, found by its sale, as ids follow the file's order. The answer about old stock given in
+  the wizard stays too, unless this rebuild has another one. The
+  sync section is kept, to be reconciled again, and the PC asks for the account's lease (`LedgerEngine.askForWriter`): what it
+  carried over may not be on the site yet. A rebuild interrupted by a crash is put back at the next start
   (`recoverAside`), like a restore. Applying a review also confirms ("Looks right").
   Before the folder moves, fills a crashed client still buffered are journaled. The live tracker's `session.json` (slots, GE
   limits, session) comes along, as it does when a backup is restored. The 1.x file counts as holding what was converted from it,
@@ -293,18 +303,56 @@ read). Files that belong to another account, `accountwide.json`, backups and "(e
   took one over refuses a second one.
 - **Its file.** An account without a 1.x file gets this one, renamed to the account's name when no other file has it. An account
   with a file of its own keeps it: a compressed copy of the claimed one stands in (`.1x/`), as if 1.x had started its file since,
-  and the claimed file stays where it is.
-- **`unclaim(hash)`** takes it back, whoever gave it: the user or the automatic match. The account gets the folder it had before
-  (`<hash>.before-claim-<ms>`, never cleaned up), with everything recorded since the claim. The file gets its old name back and
-  waits again; it is written from its copy when it was compressed meanwhile. A trade the file has is the file's: 1.x's trades
-  since the claim are in it. With sync on, the trades that came from the file are deleted on the site.
-  `Claimable.getNotOf()` names the accounts a file was taken from, so a match doesn't choose them again.
+  and the claimed file stays where it is. While the claim stands, an offer the user removes in 1.x isn't asked about then: what the
+  account's file lacks isn't taken for removed when a copy stands in.
+- **One step decides.** Before it, everything is prepared beside the account: the compressed copy is made and compared with the
+  file, a backup is written and read back (`before-claim`; without one the claim is refused), the account's folder is moved aside
+  (`<hash>.before-claim-<ms>`) and the new one is built. The step is saving the new folder's state without `Migrator.PENDING`. Any
+  failure or crash before it leaves the account, the file and the offer as they were. After it nothing brings the old history back: what
+  is left (the file's name, the clean-up) is done again at the next start when it fails. `ClaimStepsTest` makes every step fail,
+  and stops at every step.
+- **Nobody else is offered the file** while the account has it: not after 1.x saved it again without changes, nor while the claim runs
+  (`V1Files.Candidate.takenBy`; the claim has the file's size and time), nor when it has open offers only. An account that logs in
+  under its name meanwhile gets nothing of it. A file somebody else starts under that name later is theirs.
+- **An order open in 1.x's last look** is one order (`V1OpenOrders`): when 2.0 went on with it, when the player copied the file to the new
+  name and 1.x went on in the copy, and when a 1.x client still open under the old name saves the file once more. An order that started
+  exactly when 1.x says is the same one, also when 1.x has fewer units of it, unless the file has that one as well: 1.x gives an offer it
+  first sees at a login the start of the one before it in the slot. Else it is the first in that slot after the last look. An order that
+  was running when 1.x first saw it has no start: a file with only such orders is the account's when all of them are in it, as far or
+  further, and none of them got a start.
 - **On the screen.** The player adds a history in one place, for good: Backup and data > "1.x history of an old name"
   (`Nav.openOldName(accountId)`). 2.0 never claims by itself. The first-start card of an account names the old name, also when the
   player had pressed "Got it" before the claim: that was about another history. `takenOver(hash)` gives the file and the old name.
-- **A stop in between** leaves the account as before the claim, or claimed. `unclaim` keeps `being-unclaimed.json` in the
-  folder it takes away until it is done; a start that finds it puts the claim back whole.
-- **A restore** changes the history, not whose file it is: the claim stays, and can be undone.
+- **Taking a claim back** comes in a change of its own. Everything it needs is kept from the first claim on, and goes along when the
+  account is deleted: the claim in `account.json` (`claim`: `file`, `at`, `original`, `was`, `copy`), the folder from before (`was`), the
+  backup `before-claim`, and the file byte for byte as it was (`original`: `.1x/claimed-<hash>-<ms>.json.gz`). That copy gets its name
+  right before the claim is saved. A crash in between leaves one nothing names, which does no harm.
+- **By hand**, for support, with RuneLite closed on every PC (`ClaimTest.putBackByHand`): move `accounts/<hash>` out of the way, rename
+  `accounts/<hash>.before-claim-<ms>` to `<hash>`, delete `accounts/.1x/<hash>.json.gz`, and give the 1.x file its old name back if it
+  got the account's, or unpack `original` under it when 1.x saved over the file. Every other folder of the account (`<hash>.rebuild-<ms>`,
+  `<hash>.before-restore-<ms>` and so on) goes out of the way too: without a `before-claim` folder, for an account that had nothing here,
+  the newest of them would be taken for its history. The file waits again then, also when the account was deleted and brought back
+  since. Trades recorded since the claim are in the folder that was moved away. What osrs.cloud has of the file stays there under the
+  account, and comes back with the next pull: with sync on this helps only before the first upload.
+
+  Known limits, each about an order that was open then, whose first units count twice after the claim: the PC's clock was set back between
+  1.x's last save and 2.0's first login; or 1.x noted no start for it, and went on with it under the old name after the player had copied
+  the file to the new one. Nothing says that it is the same order.
+- **A restore** changes the history, not whose file it is: a backup made since the claim can be restored, and the claim stays. One
+  from before it is refused with a sentence, and nothing changes: the file would only be imported into it again.
+
+### A damaged 1.x file
+
+A power cut can leave the 1.x file cut off or full of zeros. 1.x starts from its own `<name>.backup.json` then, and 2.0 does the
+same (`V1BackupFile.insteadOf`): when the file can be read byte by byte but isn't a 1.x file any more, and its backup is one.
+
+- The backup becomes the copy that stands in (`.1x/<hash>.json.gz`, storage.md "The 1.x file, compressed"), as if 1.x had
+  started the damaged file since. So nothing the file lacks counts as deleted, a rebuild reads the backup, and what 1.x saves into the
+  file later is imported. Both files stay where they are.
+- The review says "Its backup from <date> was loaded instead" (`migration.fromBackup`): what 1.x recorded after that date was only in the
+  damaged file.
+- No backup, or a damaged one: the upgrade fails and says so, as before. A file another program holds open isn't damaged: it is tried again.
+- A damaged file under an old name can't be claimed as it is. The message says which file to rename.
 
 ## 4. Keeping the sidebar fast on a converted account
 
@@ -340,7 +388,7 @@ the checkout, which is the case in CI.
 | Live offers reach the journal; the v1 file only through the escape hatch; round trip to 1.x and back | `V2RuntimeTest.liveOffersReachTheJournalAndTheEscapeHatchAndSurviveARoundTrip`, `EscapeHatchRoundTripTest` | pass |
 | WP1 first start: every file, the logged-in one first; no-id files wait for login; failed → empty history, Retry rebuilds; earlier betas' accounts frozen; hardcore untouched; review rebuilds | `FirstStartUpgradeTest` | pass |
 | WP1 offers while an account isn't open (upgrade, follower, rebuild), folded once even twice over | `OffersDuringUpgradeTest` | pass |
-| WP1 rebuild carries 2.0's facts and choices, idempotent across rebuilds | `RebuildCarriesFactsTest` | pass |
+| WP1 rebuild carries 2.0's facts and choices, idempotent across rebuilds | `RebuildCarriesFactsTest`, `ChoicesStayTest` | pass |
 | Orders open in 1.x at the upgrade or after a visit there, with nothing filled or part-filled, that end before 2.0 looks or after; the same item again in the slot; 1.x opened once more; a rebuild | `OpenIn1xTest`, `SwitchingClientsTest`, `RandomPlayTest` | pass |
 | WP1 a 2.0 client next to the Plugin Hub release; renames 1.x made while 2.0 was away | `OneClientIsOneXTest`, `RenamedWhileAwayTest` | pass |
 | No v1 file write outside the escape hatch (every multi-client test) | `MultiClientFixture.assertV1FilesUntouched` | pass |
@@ -441,8 +489,11 @@ Each change is minimal and has a test:
 - **Recommended mode** (WP1): upgrades pick hybrid for a large history with a gap of 10% or more, but the setup
   window's own recommendation (`MigrationWizard.recommendRecalc`) still suggests recalculating for a large gap. Align
   the two (WP2).
-- **Hybrid cutover** is the upgrade time (`acct.fz`). Recipe decisions the engine refuses are counted (`skippedChoices`) but not
-  shown.
+- **Hybrid cutover** is the upgrade time (`acct.fz`). Recipe decisions the engine refuses are counted (`skippedChoices`), and
+  listed as not in effect under "Your answers".
+- **What the upgrade writes is older than what the player says in 2.0**, also when another PC upgrades its copy of the file weeks later: a
+  recipe is dated by its trades (the last of them), and an answer about old stock doesn't count on units with a choice of the
+  player's own (`Edits.yields`).
 - **Novitas recalc gap** (resolved, [recalc-gap.md](recalc-gap.md)): recalc gave 4.08B all time against v1's 25.5B
   because 1.x recipe flips were imported as decisions whose ingredients came from the oldest FIFO lots (the recipe part
   went from v1's +5.01B to −20.17B). Each flip is now imported on the buys v1 recorded: recalc gives 29.29B (recipes

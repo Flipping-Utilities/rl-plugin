@@ -84,7 +84,20 @@ public final class DeletedAccounts
 	/** Whether an account that has no folder any more was deleted (and isn't being rebuilt). */
 	static boolean isDeleted(ProfileStore profile, String hash) throws IOException
 	{
-		return list(profile).stream().anyMatch(d -> hash.equals(d.getHash()));
+		if (!dir(profile).exists())
+		{
+			return false;
+		}
+		// by the names alone: a pull asks this for every page
+		for (Filepath f : listing(dir(profile)))
+		{
+			Matcher m = FOLDER.matcher(f.getFileName());
+			if (m.matches() && m.group(1).equals(hash) && f.isDirectory())
+			{
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/** In a deleted account's folder: the folders that stood beside it then, one per line. */

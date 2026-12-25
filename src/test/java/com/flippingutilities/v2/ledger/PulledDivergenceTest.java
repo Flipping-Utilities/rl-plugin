@@ -81,4 +81,86 @@ public class PulledDivergenceTest
 		assertEquals("both flips journaled by the writer", 2, transactions(out));
 		assertEquals(Collections.emptySet(), e.waitingForWriter());
 	}
+
+	/** Whoever hears of a settle's end can fail: the sync that waits for it, and the account's offers, go on. */
+	@Test
+	public void anErrorAfterASettleDoesntLeaveItOpen()
+	{
+		LedgerEngine e = follower(new InMemoryLedgerStore());
+		e.onSettled(() ->
+		{
+			throw new AssertionError("settled boom");
+		});
+		e.addListener(s ->
+		{
+			throw new AssertionError("snapshot boom");
+		});
+		int[] told = {0};
+		e.onSettled(() -> told[0]++);
+		e.appendRemote(A, pulledFlip("p")).join();
+		e.settleRemote().join();
+		org.junit.Assert.assertFalse(e.isSettling(A));
+		assertEquals(1, told[0]);
+		e.append(A, trade("lb", WHIP, true, 5, 5_000_000, T + 3 * H)).join();
+		assertEquals(5, e.snapshot().position(A, WHIP).getHeldQty());
+	}
+
+	/** The saved state has the results, the journal hasn't: after a restart that is still known, and the writer journals them. */
+	@Test
+	public void whatWaitsForAWriterIsKnownAfterARestart() throws Exception
+	{
+		for (boolean follows : new boolean[]{true, false})
+		{
+			InMemoryLedgerStore store = new InMemoryLedgerStore();
+			LedgerEngine e = follower(store);
+			List<LedgerRecord> mine = new ArrayList<>(trade("lb", WHIP, true, 5, 5_000_000, T + 3 * H));
+			mine.addAll(trade("ls", WHIP, false, 5, 6_000_000, T + 4 * H));
+			e.append(A, mine).join();
+			e.flush().join();
+			e.close();
+			assertEquals(0, EngineKit.journaled(store).size());
+
+			LedgerEngine again = EngineKit.engine(store, new AtomicLong(T + 31 * H), Ledger.DAY_MS);
+			again.setSyncFollow(follows);
+			again.open().join();
+			if (follows)
+			{
+				assertEquals("asks for the lease", Collections.singleton(A), again.waitingForWriter());
+				assertEquals(1, transactions(again.setSyncWriter(A, true).join()));
+			}
+			assertEquals("follows " + follows, 1, EngineKit.journaled(store).size());
+			again.flush().join();
+			again.close();
+
+			LedgerEngine third = follower(store);
+			assertEquals("nothing waits any more", Collections.emptySet(), third.waitingForWriter());
+			third.close();
+		}
+	}
+
+	/** What waits is saved damaged: the account is calculated anew, which finds it again. */
+	@Test
+	public void whatWaitsIsDamaged() throws Exception
+	{
+		for (String w : new String[]{"{}", "[]", "{\"items\":[1],\"wide\":false}", "{\"items\":[\"x\"],\"wide\":false,\"ask\":true}"})
+		{
+			InMemoryLedgerStore store = new InMemoryLedgerStore();
+			LedgerEngine e = follower(store);
+			List<LedgerRecord> mine = new ArrayList<>(trade("lb", WHIP, true, 5, 5_000_000, T + 3 * H));
+			mine.addAll(trade("ls", WHIP, false, 5, 6_000_000, T + 4 * H));
+			e.append(A, mine).join();
+			e.flush().join();
+			e.close();
+			DerivedState d = store.loadDerived(A).get();
+			com.google.gson.JsonObject o = new com.google.gson.JsonParser().parse(d.getEngineState()).getAsJsonObject();
+			assertTrue(o.has("waits"));
+			o.add("waits", new com.google.gson.JsonParser().parse(w));
+			store.saveDerived(A, DerivedState.builder().engineVersion(d.getEngineVersion()).position(d.getPosition()).savedAt(d.getSavedAt())
+				.lots(d.getLots()).index(d.getIndex()).engineState(o.toString()).build());
+			LedgerEngine again = follower(store);
+			assertEquals(w, Collections.singleton(A), again.waitingForWriter());
+			assertEquals(w, 1, transactions(again.setSyncWriter(A, true).join()));
+			again.close();
+		}
+	}
 }

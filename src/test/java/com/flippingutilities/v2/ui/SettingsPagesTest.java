@@ -114,6 +114,7 @@ public class SettingsPagesTest
 			String words = text(s);
 			assertTrue(words, words.contains("GE trades, offers and IP address"));
 			assertTrue(words, words.contains("a 3rd party not controlled or verified by the RuneLite developers"));
+			assertTrue("every PC first: " + words, words.contains(CloudScreen.EVERY_PC));
 			assertNull("no switches to think about before signing in", button(s, "Sync now"));
 			button(s, "Sign in with Discord").doClick();
 			assertEquals(Collections.singletonList("signIn"), r.cloud.calls);

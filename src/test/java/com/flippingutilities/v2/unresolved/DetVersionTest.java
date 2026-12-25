@@ -4,6 +4,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import org.junit.Test;
@@ -29,7 +30,16 @@ import static org.junit.Assert.assertTrue;
 public class DetVersionTest
 {
 	/** Det.VERSION → hash of the fixture's phase-1 rows. */
-	private static final Map<Integer, String> GOLDEN = Collections.singletonMap(4, "4c5d93ab16ad22d0");
+	private static final Map<Integer, String> GOLDEN = new HashMap<>();
+
+	static
+	{
+		GOLDEN.put(4, "4c5d93ab16ad22d0");
+		// (a sale of which only some has its ingredients: not in the fixture)
+		GOLDEN.put(5, "4c5d93ab16ad22d0");
+		// (the same, with ingredients bought between its parts)
+		GOLDEN.put(6, "4c5d93ab16ad22d0");
+	}
 
 	/** One of each phase-1 row: recipe, decant, cross-account, missing buy (kept and rebought), broken order, a dismantle split by value. */
 	static UnresolvedKit fixture()

@@ -4,6 +4,7 @@ import com.flippingutilities.v2.model.DecisionOp;
 import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.DecisionType;
 import com.flippingutilities.v2.model.LedgerRecord;
+import com.flippingutilities.v2.model.Refs;
 import com.flippingutilities.v2.model.TransactionRecord;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -30,6 +31,9 @@ import java.util.Set;
  *   line's check would have passed one by one. Otherwise (or when a transaction that makes lots, a transfer or a
  *   craft, was re-made: its lots are new) the ledger is put back from a snapshot and the run applied line by
  *   line.</li>
+ *   <li><b>Recipe</b>: the recipes of one sale recorded in parts (an answer makes one decision for each part). The parts
+ *   share batches, and until a later part's own decision is there it follows the earlier ones
+ *   ({@link DecisionIndex#followed}): one by one, each line would make the later parts again.</li>
  *   <li><b>Neutral</b>: dismissals and lines in force neither before nor after; stored, they join any run.</li>
  *   <li>Everything else (facts, recipes, swaps, produced, trade pool / delete / include, rematch decisions, edits of a
  *   decision in force, lines naming engine-made lots or units another decision targets, a line the run's state
@@ -65,13 +69,16 @@ final class LedgerBatch
 		/** Stored only (a dismissal, an answer marker): joins any run. */
 		NEUTRAL,
 		/** A new write-off, transfer or move, or the undo of one: one recalculation for the run, verified. */
-		EVENT
+		EVENT,
+		/** A recipe of a part of a sale: one recalculation for the parts of the same order. */
+		RECIPE
 	}
 
 	/** {@link Ledger#applyAll}. */
 	List<LedgerRecord> applyAll(String journalAccount, List<? extends LedgerRecord> rs, long arrivedAt,
-		java.util.function.Consumer<LedgerException> refused)
+		java.util.function.BiConsumer<LedgerRecord, LedgerException> refused)
 	{
+		state.now = arrivedAt; // the arrival of every choice stored here, also before its recalculation begins
 		Batch b = new Batch(journalAccount, arrivedAt, refused);
 		for (LedgerRecord r : rs)
 		{
@@ -88,7 +95,7 @@ final class LedgerBatch
 				continue; // unchanged: nothing to do, as apply
 			}
 			Mode m = mode(d, prev);
-			if (b.run != null && (m == Mode.ALONE || (m == Mode.EVENT && !b.run.fits(d, prev))))
+			if (b.run != null && (m == Mode.ALONE || !b.run.takes(m, d) || (m == Mode.EVENT && !b.run.fits(d, prev))))
 			{
 				b.flush();
 				prev = state.decisions.get(d.getId());
@@ -104,6 +111,7 @@ final class LedgerBatch
 				continue;
 			}
 			Choices.Change c;
+			long prevArrived = state.arrivalOf(d.getId());
 			try
 			{
 				c = choices.prepare(d);
@@ -115,7 +123,7 @@ final class LedgerBatch
 				b.alone(d);
 				continue;
 			}
-			b.add(m, prev, d, c);
+			b.add(m, prev, prevArrived, d, c);
 		}
 		b.flush();
 		state.lastAdded.clear();
@@ -143,7 +151,8 @@ final class LedgerBatch
 		}
 		if (!DecisionIndex.isEventOp(d.getOp()))
 		{
-			return Mode.ALONE;
+			return d.getRef() != null && Refs.isFill(d.getRef()) && RecipeBatch.of(d) != null
+				&& (prev == null || prev.getRef().equals(d.getRef())) ? Mode.RECIPE : Mode.ALONE;
 		}
 		// a new (or re-applied) event decision, or the undo of one; an edit of one in force is applied alone
 		return (!d.isActive() || !wasActive) && !shared(d) ? Mode.EVENT : Mode.ALONE;
@@ -192,6 +201,8 @@ final class LedgerBatch
 		Mode mode = Mode.NEUTRAL;
 		/** {previous version, line} in batch order. */
 		final List<DecisionRecord[]> lines = new ArrayList<>();
+		/** The arrival each previous version's line carries. */
+		final List<Long> arrived = new ArrayList<>();
 		/** Ids of {@link #lines}' decisions. */
 		final Set<String> ids = new HashSet<>();
 		final List<Choices.Change> changes = new ArrayList<>();
@@ -199,8 +210,17 @@ final class LedgerBatch
 		final Map<String, List<long[]>> units = new HashMap<>();
 		/** Where the run's one recalculation starts: the earliest key of its lines. */
 		OKey from;
+		/** Recipe runs: the sale whose parts they are. */
+		String trade;
 		/** Each book the run recalculates → the earliest key a line of the run touches it at. */
 		final Map<Book, OKey> books = new LinkedHashMap<>();
+
+		/** Whether a line of this kind belongs with the ones the run has. */
+		boolean takes(Mode m, DecisionRecord d)
+		{
+			return m == Mode.NEUTRAL || mode == Mode.NEUTRAL
+				|| m == mode && (m != Mode.RECIPE || trade.equals(Refs.id(d.getRef())) && !ids.contains(d.getId()));
+		}
 
 		/**
 		 * Whether an event decision can join. It must not share units (or its id) with a line of the run. And the run's
@@ -275,20 +295,20 @@ final class LedgerBatch
 	{
 		final String account;
 		final long at;
-		final java.util.function.Consumer<LedgerException> refused;
+		final java.util.function.BiConsumer<LedgerRecord, LedgerException> refused;
 		final List<LedgerRecord> out = new ArrayList<>();
 		final List<Tx> added = new ArrayList<>();
 		final List<Tx> removed = new ArrayList<>();
 		Run run;
 
-		Batch(String account, long at, java.util.function.Consumer<LedgerException> refused)
+		Batch(String account, long at, java.util.function.BiConsumer<LedgerRecord, LedgerException> refused)
 		{
 			this.account = account;
 			this.at = at;
 			this.refused = refused;
 		}
 
-		void add(Mode m, DecisionRecord prev, DecisionRecord d, Choices.Change c)
+		void add(Mode m, DecisionRecord prev, long prevArrived, DecisionRecord d, Choices.Change c)
 		{
 			if (run == null)
 			{
@@ -297,8 +317,10 @@ final class LedgerBatch
 			if (m != Mode.NEUTRAL)
 			{
 				run.mode = m;
+				run.trade = m == Mode.RECIPE ? Refs.id(d.getRef()) : null;
 			}
 			run.lines.add(new DecisionRecord[]{prev, d});
+			run.arrived.add(prevArrived);
 			run.ids.add(d.getId());
 			if (c != null)
 			{
@@ -327,7 +349,14 @@ final class LedgerBatch
 				{
 					throw e;
 				}
-				refused.accept(e);
+				refused.accept(r, e);
+			}
+			finally
+			{
+				if (r instanceof DecisionRecord)
+				{
+					state.arrivalOf.remove(((DecisionRecord) r).getId()); // (refused before it was stored)
+				}
 			}
 		}
 
@@ -365,6 +394,7 @@ final class LedgerBatch
 				bs.addAll(c.bs);
 				from = from == null ? c.from : OKey.min(from, c.from);
 				allReverts &= c.revert;
+				choices.strict(c);
 			}
 			state.begin(at);
 			state.cmdWhy = allReverts ? "revert" : "decision";
@@ -375,7 +405,7 @@ final class LedgerBatch
 			try
 			{
 				rematcher.rematch(bs, from);
-				ok = onlyOwnEffects(x) && samePoolEvents(x, before);
+				ok = x.mode == Mode.RECIPE || onlyOwnEffects(x) && samePoolEvents(x, before);
 			}
 			catch (LedgerException e)
 			{
@@ -384,6 +414,7 @@ final class LedgerBatch
 			finally
 			{
 				state.undo = null;
+				state.strictRecipes.clear();
 			}
 			if (ok)
 			{
@@ -409,7 +440,9 @@ final class LedgerBatch
 		{
 			DecisionRecord prev = x.lines.get(i)[0];
 			DecisionRecord d = x.lines.get(i)[1];
-			decisionIndex.decisionChanged(prev == null ? state.decisions.remove(d.getId()) : state.putDecision(prev), prev);
+			long arrived = state.arrivalOf(d.getId());
+			choices.putBack(prev, x.arrived.get(i), d);
+			state.arrivalOf.put(d.getId(), arrived); // applied again right after this: the arrival its line carries is still that one
 		}
 	}
 

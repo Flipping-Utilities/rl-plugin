@@ -44,6 +44,44 @@ public final class JournalLedgerStore implements LedgerStore
 		this.journaled = listener;
 	}
 
+	private java.util.function.Predicate<String> away = account -> false;
+
+	/**
+	 * Accounts whose folder is out of the way, for another one to take its place: they read as empty. Opening one would create the
+	 * folder again and hold its files, and the new one couldn't be put there.
+	 */
+	public void setAway(java.util.function.Predicate<String> away)
+	{
+		this.away = away;
+	}
+
+	@Override
+	public boolean isAway(String account)
+	{
+		return away.test(account);
+	}
+
+	/** (Reading an account that has no folder would make an empty one: a deleted account couldn't come back.) */
+	@Override
+	public boolean isHere(String account)
+	{
+		return !away.test(account) && profile.has(account);
+	}
+
+	private volatile boolean foldersMade;
+
+	/** Whoever owns the profile makes each account's folder before anything of the account is written: a choice never does. */
+	public void setFoldersMade()
+	{
+		foldersMade = true;
+	}
+
+	@Override
+	public boolean takesChoices(String account)
+	{
+		return !foldersMade || isHere(account);
+	}
+
 	public JournalLedgerStore(ProfileStore profile)
 	{
 		this.profile = profile;
@@ -95,18 +133,30 @@ public final class JournalLedgerStore implements LedgerStore
 	@Override
 	public void loadHot(String account, YearMonth fromMonth, RecordSink sink) throws IOException
 	{
+		if (!isHere(account))
+		{
+			return;
+		}
 		profile.account(account).loadHot(fromMonth, live(account, sink));
 	}
 
 	@Override
 	public void loadItem(String account, int itemId, RecordSink sink) throws IOException
 	{
+		if (!isHere(account))
+		{
+			return;
+		}
 		profile.account(account).loadItem(itemId, live(account, sink));
 	}
 
 	@Override
 	public void loadItems(String account, java.util.Set<Integer> itemIds, RecordSink sink) throws IOException
 	{
+		if (!isHere(account))
+		{
+			return;
+		}
 		profile.account(account).loadItems(itemIds, live(account, sink));
 	}
 
@@ -114,18 +164,26 @@ public final class JournalLedgerStore implements LedgerStore
 	public void loadItemsMonth(String account, YearMonth month, java.util.Set<Integer> itemIds, RecordSink sink)
 		throws IOException
 	{
+		if (!isHere(account))
+		{
+			return;
+		}
 		profile.account(account).loadItemsMonth(month, itemIds, live(account, sink));
 	}
 
 	@Override
 	public long countLines(String account, int itemId) throws IOException
 	{
-		return profile.account(account).countLines(itemId);
+		return !isHere(account) ? 0 : profile.account(account).countLines(itemId);
 	}
 
 	@Override
 	public void loadMonths(String account, YearMonth from, YearMonth to, RecordSink sink) throws IOException
 	{
+		if (!isHere(account))
+		{
+			return;
+		}
 		profile.account(account).loadMonths(from, to, live(account, sink));
 	}
 
@@ -133,24 +191,36 @@ public final class JournalLedgerStore implements LedgerStore
 	public void loadSettling(String account, YearMonth from, YearMonth to, List<TimeSpan> closedIn, RecordSink sink)
 		throws IOException
 	{
+		if (!isHere(account))
+		{
+			return;
+		}
 		profile.account(account).loadSettling(from, to, closedIn, live(account, sink));
 	}
 
 	@Override
 	public void loadAll(String account, RecordSink sink) throws IOException
 	{
+		if (!isHere(account))
+		{
+			return;
+		}
 		profile.account(account).loadAll(live(account, sink));
 	}
 
 	@Override
 	public java.util.List<YearMonth> months(String account) throws IOException
 	{
-		return new java.util.ArrayList<>(profile.account(account).months());
+		return !isHere(account) ? java.util.Collections.<YearMonth>emptyList() : new java.util.ArrayList<>(profile.account(account).months());
 	}
 
 	@Override
 	public void indexMonth(String account, YearMonth month) throws IOException
 	{
+		if (!isHere(account))
+		{
+			return;
+		}
 		profile.account(account).indexMonth(month);
 	}
 
@@ -218,16 +288,21 @@ public final class JournalLedgerStore implements LedgerStore
 	/** Marks lines dead (saved in the account state at once). Ledger thread; the engine reloads their items. */
 	public void markDead(String account, java.util.Collection<Long> positions) throws IOException
 	{
+		noteDead(account, positions);
+		profile.account(account).saveState();
+	}
+
+	/** {@link #markDead} for a caller that saves the account state itself, right after. */
+	public void noteDead(String account, java.util.Collection<Long> positions) throws IOException
+	{
 		java.util.Set<Long> d = dead(account);
 		d.addAll(positions);
-		AccountStore store = profile.account(account);
 		JsonArray a = new JsonArray();
 		for (long p : new java.util.TreeSet<>(d))
 		{
 			a.add(p);
 		}
-		store.state().section(SYNC_SECTION).add(DEAD, a);
-		store.saveState();
+		profile.account(account).state().section(SYNC_SECTION).add(DEAD, a);
 	}
 
 	private AccountStore.Sink live(String account, RecordSink sink) throws IOException
@@ -257,6 +332,10 @@ public final class JournalLedgerStore implements LedgerStore
 	@SuppressWarnings("deprecation")
 	public Optional<DerivedState> loadDerived(String account) throws IOException
 	{
+		if (!isHere(account))
+		{
+			return Optional.empty();
+		}
 		AccountStore store = profile.account(account);
 		byte[] lots = store.readFile(LOTS_FILE);
 		byte[] rows = store.readFile(TOTALS_FILE);
@@ -310,7 +389,8 @@ public final class JournalLedgerStore implements LedgerStore
 	/**
 	 * Whether the lines behind {@code position} are still those the state was made from. Another PC's lines go to the months they
 	 * were recorded in, so a pull adds some to months before the position, where the engine doesn't look for new ones; and a line
-	 * can die. A crash (or a client that only reads) then finds a state that never heard of them.
+	 * can die. A crash (or a client that only reads) then finds a state that never heard of them. New lines after the position are
+	 * read in the hot months only: when its own month is over, the state is only good if that month ends where it did, too.
 	 */
 	private boolean sameLines(String account, AccountStore store, long position, JsonObject o) throws IOException
 	{
@@ -320,9 +400,10 @@ public final class JournalLedgerStore implements LedgerStore
 		}
 		JsonObject ends = o.getAsJsonObject(ENDS);
 		YearMonth last = JournalLines.monthOf(position);
+		boolean over = last.isBefore(Months.of(store.options().now()));
 		for (YearMonth m : store.months())
 		{
-			if (m.isBefore(last) && (!ends.has(m.toString()) || ends.get(m.toString()).getAsLong() != store.monthEnd(m)))
+			if ((m.isBefore(last) || (over && m.equals(last))) && (!ends.has(m.toString()) || ends.get(m.toString()).getAsLong() != store.monthEnd(m)))
 			{
 				return false;
 			}
@@ -361,6 +442,10 @@ public final class JournalLedgerStore implements LedgerStore
 	@Override
 	public void saveDerived(String account, DerivedState state) throws IOException
 	{
+		if (!isHere(account))
+		{
+			return;
+		}
 		AccountStore store = profile.account(account);
 		if (!store.holdsLease() && (store.isFollowing() || !store.tryAcquireLease()))
 		{
@@ -459,11 +544,26 @@ public final class JournalLedgerStore implements LedgerStore
 		j.addProperty("un", t.getUnknownCount());
 		j.addProperty("mq", t.getMissingQty());
 		j.addProperty("mp", t.getMissingProceeds());
+		if (t.getParts() != 0)
+		{
+			j.addProperty("sp", t.getParts());
+		}
+		if (!t.getAcross().isEmpty())
+		{
+			JsonArray across = new JsonArray();
+			t.getAcross().forEach(across::add);
+			j.add("sm", across);
+		}
 		return j;
 	}
 
 	private static DerivedState.MonthItemTotals totalsFromJson(JsonObject j)
 	{
+		List<String> across = new ArrayList<>(0);
+		if (j.has("sm"))
+		{
+			j.getAsJsonArray("sm").forEach(e -> across.add(e.getAsString()));
+		}
 		return DerivedState.MonthItemTotals.builder()
 			.month(j.get("mo").getAsString())
 			.account(str(j, "ac"))
@@ -479,6 +579,8 @@ public final class JournalLedgerStore implements LedgerStore
 			.unknownCount(j.get("un").getAsInt())
 			.missingQty(j.get("mq").getAsLong())
 			.missingProceeds(j.get("mp").getAsLong())
+			.parts(j.has("sp") ? j.get("sp").getAsInt() : 0)
+			.across(across)
 			.build();
 	}
 

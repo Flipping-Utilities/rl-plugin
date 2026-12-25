@@ -34,6 +34,7 @@ import java.util.List;
 import javax.swing.SwingUtilities;
 import org.junit.After;
 import org.junit.Before;
+import org.junit.Ignore;
 import org.junit.Test;
 
 /**
@@ -343,6 +344,65 @@ public class FirstStartTest
 		hasNot(shown(), "Old name");
 	}
 
+	/** The client that doesn't write knows no figures: nobody decides without them there. */
+	@Test
+	public void aSecondClientSendsThePlayerToTheFirst() throws Exception
+	{
+		renamed();
+		scenes.second();
+		open();
+		openOldName(HASH);
+		press("Old name");
+		has(shown(), "Your other RuneLite client reads the 1.x files. Add it there.");
+		hasNot(shown(), "being read");
+		SwingUtilities.invokeAndWait(() -> assertFalse(find(panel.visible(), FlatButton.class, x -> x.getText().equals("Yes, add it")).isEnabled()));
+	}
+
+	/** 1.x saw no finished offer: it is offered, added, and then to nobody any more. */
+	@Test
+	public void aHistoryWithOnlyAnOpenOffer() throws Exception
+	{
+		long t = scenes.at - 86_400_000L;
+		String offer = "{\"uuid\":\"5a0c0000-0000-4000-8000-000000000001\",\"b\":true,\"id\":4151,\"cQIT\":3,\"p\":1700000,\"t\":" + t
+			+ ",\"s\":2,\"st\":\"BUYING\",\"tAA\":100,\"tSFO\":50,\"tQIT\":10,\"tradeStartedAt\":" + (t - 60_000) + ",\"beforeLogin\":false}";
+		scenes.raw("Old name", "{\"lastOffers\":{\"2\":" + offer + "},\"trades\":[{\"id\":4151,\"name\":\"Abyssal whip\",\"tGL\":70,\"fB\":\"Old name\","
+			+ "\"vFPI\":true,\"h\":{\"sO\":[" + offer + "]}}],\"recipeFlipGroups\":[],\"accumulatedSessionTimeMillis\":0,\"sessionStartTime\":" + t
+			+ ",\"lastModifiedAt\":" + t + "}").start();
+		scenes.until("Old name", State.WAITING);
+		scenes.login(HASH, ME);
+		scenes.await(() -> scenes.runtime().upgraded(HASH));
+		live = TradeScenes.fresh(scenes.at);
+		open();
+		openOldName(HASH);
+		press("Old name");
+		has(shown(), "1, 2026");
+		press("Yes, add it");
+		assertEquals("Old name", taken().getOldName());
+		assertEquals(1, scenes.trades(HASH));
+		scenes.login("7709", "Alt");
+		scenes.await(() -> scenes.runtime().upgraded("7709"));
+		state.setAccountId("7709");
+		open();
+		openOldName("7709");
+		hasNot(shown(), "old name");
+	}
+
+	/** The account has a 1.x file of its own, and the old name's keeps 1.x's figures: the total has both. */
+	@Ignore("waits for the fix of claims in the conversion: the account's own 1.x profit is missing")
+	@Test
+	public void bothHistoriesCount() throws Exception
+	{
+		scenes.file(ME, 400, 1, 0).file("Old name", 12_000, 4, 10).start();
+		scenes.until("Old name", State.WAITING);
+		load(ME, HASH);
+		AccountScope me = AccountScope.of(HASH);
+		long own = scenes.source().profit(me, Period.ALL, scenes.at).getProfit();
+		long old = scenes.runtime().claimable().get(0).getAllTimeProfit();
+		assertTrue(own + " and " + old, own > 0 && old > 0);
+		scenes.claim("Old name", HASH, ME);
+		assertEquals(own + old, scenes.source().profit(me, Period.ALL, scenes.at).getProfit());
+	}
+
 	/** An alt that isn't logged in. */
 	@Test
 	public void anAltsOldNameOverAllAccounts() throws Exception
@@ -350,7 +410,7 @@ public class FirstStartTest
 		renamed();
 		scenes.claim("Pak hem", "7709", "Alt");
 		state.setAllAccounts(true);
-		has(open(), "Alt", "Old name: Pak hem");
+		has(open(), "Alt, old name: Pak hem", "Its profit");
 	}
 
 	/** A link from a history nobody has an idea about: the account being played, whose page asks. */
@@ -428,6 +488,17 @@ public class FirstStartTest
 		assertTrue("the progress was seen", seen > 0);
 		scenes.until(ME, State.MIGRATED);
 		has(shown(), "Your 1.x history is here");
+	}
+
+	/** The progress moves between two looks at it: the account's card is there each time. */
+	@Test
+	public void theCardStaysWhileTheProgressMoves() throws Exception
+	{
+		scenes.start();
+		for (int i = 0; i < 20; i++)
+		{
+			assertEquals(1, scenes.sourceWhileItMoves(HASH, ME).firstRun(AccountScope.of(HASH)).getMine().size());
+		}
 	}
 
 	// ---- two clients -------------------------------------------------------------------------------------------
@@ -567,6 +638,29 @@ public class FirstStartTest
 		has(open(), "osrs.cloud is on: it gets your trades and GE offers");
 		scenes.sends = new FirstRunState.Sends(false, true);
 		has(open(), "osrs.cloud is on: it gets your GE offers");
+	}
+
+	/** A large history takes seconds to open: its player isn't somebody new meanwhile, nor logged out. */
+	@Test
+	public void whileTheHistoryOpensItSaysSo() throws Exception
+	{
+		String[] opening = new String[1];
+		scenes.start(() ->
+		{
+			try
+			{
+				opening[0] = open();
+			}
+			catch (Exception e)
+			{
+				throw new AssertionError(e);
+			}
+		});
+		has(opening[0], "Your history is loading.");
+		hasNot(opening[0], "Your first flip", "Log in", "Watchlist");
+		String t = open();
+		has(t, "Your first flip");
+		hasNot(t, "loading");
 	}
 
 	@Test

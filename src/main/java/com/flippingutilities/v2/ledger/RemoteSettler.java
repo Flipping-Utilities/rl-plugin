@@ -46,6 +46,9 @@ final class RemoteSettler
 	static final long SETTLE_SLICE_NS = 40_000_000L;
 	/** Lines a sliced rebuild reads per batch (sealed months: only these items' lines are read). */
 	static final long SLICE_BATCH_LINES = 25_000;
+	/** Components of single items from here on are read in batches: one by one, each would read every month again. */
+	private static final int TAIL_BATCH_FROM = 8;
+	private static final int TAIL_BATCH = 32;
 	private static final int P_NEXT_WIDE = 0, P_SCAN = 1, P_INDEX = 2, P_BATCH = 3, P_NEXT_TAIL = 4, P_TAIL = 5, P_DONE = 6,
 		P_LOAD = 7, P_GATHER = 8, P_WAIT = 9, P_TAKE = 10;
 	/** {@link #settleStep}: the job is done, has more to do now, or waits for its replays (they queue the next slice). */
@@ -94,6 +97,8 @@ final class RemoteSettler
 		final java.util.ArrayDeque<String> wide;
 		final Map<String, Set<Integer>> tail;
 		final Set<String> done_ = new HashSet<>();
+		/** Items with pulled trades or choices ({@link SyncRoles#changedElsewhere}). */
+		final Set<Integer> facts;
 		int phase;
 		// a whole-cluster rebuild
 		Set<String> accts;
@@ -125,9 +130,12 @@ final class RemoteSettler
 		Set<String> tailAccts;
 		List<Set<Integer>> tailComps;
 		int compIdx;
+		/** The batches are {@link #tailComps}, not a whole cluster. */
+		boolean batchedTail;
 
-		SettleJob(Collection<String> wide, Map<String, Set<Integer>> tail)
+		SettleJob(Collection<String> wide, Map<String, Set<Integer>> tail, Set<Integer> facts)
 		{
+			this.facts = facts;
 			this.wide = new java.util.ArrayDeque<>(wide);
 			this.tail = tail;
 		}
@@ -147,7 +155,8 @@ final class RemoteSettler
 		{
 			return null;
 		}
-		SettleJob j = new SettleJob(sync.remoteWide, new LinkedHashMap<>(sync.remoteTail));
+		SettleJob j = new SettleJob(sync.remoteWide, new LinkedHashMap<>(sync.remoteTail), new HashSet<>(sync.pulledFacts));
+		sync.pulledFacts.clear();
 		sync.remoteTail.clear();
 		sync.remoteWide.clear();
 		for (String a : j.wide)
@@ -255,7 +264,7 @@ final class RemoteSettler
 		{
 			runSettle(j, Long.MAX_VALUE);
 		}
-		catch (IOException | RuntimeException e)
+		catch (IOException | RuntimeException | Error e)
 		{
 			endSettle(j, e);
 			throw e;
@@ -309,12 +318,18 @@ final class RemoteSettler
 		{
 			state.settle = null;
 		}
+		if (notWritten(e))
+		{
+			// the disk was full, say, while its accounts were half calculated: the next settle calculates them whole
+			sync.remoteWide.addAll(state.settling);
+			sync.pulledFacts.addAll(j.facts);
+		}
 		state.settling.clear();
 		try
 		{
 			publisher.publish();
 		}
-		catch (RuntimeException pe)
+		catch (Throwable pe)
 		{
 			log.warn("publish after a settle failed", pe);
 		}
@@ -324,7 +339,7 @@ final class RemoteSettler
 			{
 				r.run();
 			}
-			catch (RuntimeException he)
+			catch (Throwable he)
 			{
 				log.warn("after a settle", he);
 			}
@@ -337,6 +352,18 @@ final class RemoteSettler
 		{
 			j.done.complete(j.journaled);
 		}
+	}
+
+	private static boolean notWritten(Throwable e)
+	{
+		for (Throwable c = e; c != null; c = c.getCause())
+		{
+			if (c instanceof IOException)
+			{
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/** Advances the job until the deadline; false when it is done. Ledger thread. */
@@ -391,7 +418,7 @@ final class RemoteSettler
 					if (j.batchIdx >= j.batches.size())
 					{
 						j.counts.clear();
-						j.phase = P_NEXT_WIDE;
+						j.phase = j.batchedTail ? P_NEXT_TAIL : P_NEXT_WIDE;
 						break;
 					}
 					startBatch(j, j.batches.get(j.batchIdx++));
@@ -454,7 +481,14 @@ final class RemoteSettler
 					Comp b = j.built.get(j.takeIdx);
 					j.built.set(j.takeIdx++, null);
 					builder.repair(b);
-					answers.takeInRebuilt(b);
+					if (j.batchedTail)
+					{
+						builder.reseed(b);
+					}
+					else
+					{
+						answers.takeInRebuilt(b);
+					}
 					break;
 				}
 				case P_NEXT_TAIL:
@@ -472,7 +506,17 @@ final class RemoteSettler
 					j.tailAccts = graph.cluster(Collections.singleton(en.getKey()));
 					j.tailComps = graph.components(j.tailAccts, en.getValue());
 					j.compIdx = 0;
-					j.phase = P_TAIL;
+					if (j.tailComps.size() < TAIL_BATCH_FROM)
+					{
+						j.phase = P_TAIL;
+						break;
+					}
+					j.batchedTail = true;
+					j.accts = j.tailAccts;
+					j.batches = com.google.common.collect.Lists.partition(j.tailComps, TAIL_BATCH);
+					j.batchIdx = 0;
+					indexMonths(j);
+					j.phase = P_INDEX;
 					break;
 				}
 				case P_TAIL:
@@ -605,15 +649,7 @@ final class RemoteSettler
 			j.done_.addAll(j.accts);
 			j.batches = batches(graph.components(j.accts, j.items), j.counts, SLICE_BATCH_LINES);
 			j.batchIdx = 0;
-			j.index = new ArrayList<>();
-			for (String a : j.accts)
-			{
-				List<YearMonth> months = state.store.months(a);
-				for (YearMonth m : months == null ? Collections.<YearMonth>emptyList() : months)
-				{
-					j.index.add(new AccountMonth(a, -1, m));
-				}
-			}
+			indexMonths(j);
 			j.phase = P_INDEX;
 			return;
 		}
@@ -639,6 +675,20 @@ final class RemoteSettler
 		}
 		YearMonth m = j.months.get(j.monthIdx++);
 		state.store.loadMonths(a, m, m, s -> rebuilds.scanLine(j.scan, s, j.items, j.foreign));
+	}
+
+	/** Every month of the job's accounts, to be indexed by item before the batches read them. */
+	private void indexMonths(SettleJob j) throws IOException
+	{
+		j.index = new ArrayList<>();
+		for (String a : j.accts)
+		{
+			List<YearMonth> months = state.store.months(a);
+			for (YearMonth m : months == null ? Collections.<YearMonth>emptyList() : months)
+			{
+				j.index.add(new AccountMonth(a, -1, m));
+			}
+		}
 	}
 
 	/** Components in batches of about {@code budget} journal lines (from the scan's counts per item). */

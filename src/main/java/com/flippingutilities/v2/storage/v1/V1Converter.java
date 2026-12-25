@@ -21,7 +21,14 @@ import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.Predicate;
+import java.util.stream.Collectors;
 import lombok.extern.slf4j.Slf4j;
 import net.runelite.client.util.Filepath;
 
@@ -279,6 +286,64 @@ public final class V1Converter
 			report.firstAt = Math.min(report.firstAt, t.getCreatedAt());
 			report.lastAt = Math.max(report.lastAt, t.getUpdatedAt());
 		}
+	}
+
+	/**
+	 * The same for an import: which of the {@code wanted} trades of a file (its offers by id) repeat another one of it, and which one.
+	 * An import that judged them otherwise than an upgrade would count them twice until the next rebuild.
+	 */
+	static Map<String, String> duplicatesOf(Map<String, V1Offer> offers, Predicate<String> wanted)
+	{
+		Set<Integer> items = new HashSet<>();
+		offers.forEach((id, o) ->
+		{
+			if (o.isGeHistoryImport() && o.isComplete() && wanted.test(id))
+			{
+				items.add(o.itemId);
+			}
+		});
+		if (items.isEmpty())
+		{
+			return Collections.emptyMap();
+		}
+		Map<Integer, List<String>> ofItem = new HashMap<>();
+		offers.forEach((id, o) ->
+		{
+			if (items.contains(o.itemId))
+			{
+				ofItem.computeIfAbsent(o.itemId, k -> new ArrayList<>()).add(id);
+			}
+		});
+		Map<String, String> out = new HashMap<>();
+		for (List<String> ids : ofItem.values())
+		{
+			String[] dup = findGeImportDuplicates(ids.stream().map(offers::get).collect(Collectors.toList()), ids);
+			for (int i = 0; i < dup.length; i++)
+			{
+				if (dup[i] != null)
+				{
+					out.put(ids.get(i), dup[i]);
+				}
+			}
+		}
+		return out;
+	}
+
+	/** Active orders whose slot held a later one ({@link Scan#findStuck}), by trade id. */
+	static Set<String> stuck(Map<String, V1Offer> offers)
+	{
+		long[] placed = new long[8];
+		Arrays.fill(placed, Long.MIN_VALUE);
+		offers.values().stream().filter(o -> o.slot >= 0 && o.slot < 8).forEach(o -> placed[o.slot] = Math.max(placed[o.slot], o.createdAt()));
+		Set<String> out = new HashSet<>();
+		offers.forEach((id, o) ->
+		{
+			if (o.isActive() && o.slot >= 0 && o.slot < 8 && placed[o.slot] > o.time)
+			{
+				out.add(id);
+			}
+		});
+		return out;
 	}
 
 	/** Why an offer can't be converted, or null. */

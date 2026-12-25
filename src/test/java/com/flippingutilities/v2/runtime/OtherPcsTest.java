@@ -7,6 +7,7 @@ import com.flippingutilities.v2.model.TradeState;
 import com.flippingutilities.v2.runtime.GameSim.Order;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import org.junit.Test;
@@ -207,21 +208,55 @@ public class OtherPcsTest extends RecordingFixture
 
 	/**
 	 * The end of an order nobody saw, the same offer placed again right after a login, a client that closes during the wait, then 1.x:
-	 * what it saved is imported after what the closed client left, which says that a second order started (seeds 3216 and 527).
+	 * what it saved is imported after what the closed client left, which says that a second order started (seeds 3216 and 527). So it is
+	 * when 1.x saved a file under another name that says whose it is, and nobody logs in first.
 	 */
 	@Test
 	public void whatWasLeftDuringTheWaitGoesBeforeA1xSave() throws Exception
 	{
-		for (boolean loginFirst : new boolean[]{true, false})
+		leftBeforeA1xSave(false);
+		leftBeforeA1xSave(true);
+	}
+
+	/** 1.x saves, and 2.0 looks at its files. */
+	private void saved(V1ClientSim x, String file) throws Exception
+	{
+		x.logout();
+		if (!file.equals(name))
+		{
+			java.nio.file.Path f = root.resolve(file + ".json");
+			com.google.gson.JsonObject o = new com.google.gson.JsonParser().parse(
+				new String(java.nio.file.Files.readAllBytes(f), java.nio.charset.StandardCharsets.UTF_8)).getAsJsonObject();
+			o.addProperty("accountId", A);
+			java.nio.file.Files.write(f, o.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+			v1MayChange(f);
+		}
+		looks();
+	}
+
+	private void looks() throws Exception
+	{
+		now.addAndGet(61_000);
+		c.rt.tickNow().join();
+		c.rt.checkV1Soon();
+		settle();
+	}
+
+	private void leftBeforeA1xSave(boolean otherName) throws Exception
+	{
+		for (boolean loginFirst : otherName ? new boolean[]{false} : new boolean[]{true, false})
 		{
 			start(loginFirst ? 65 : 66);
 			// an earlier offer of the slot in 1.x: it records what a login shows only then
 			V1ClientSim before = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
-			before.login(name);
+			String file = otherName ? "Another Name" : name;
+			if (otherName)
+			{
+				before.startEmpty(file);
+			}
+			before.login(file);
 			before.changed(0, new Order(2_000, true, 5, 20), now.addAndGet(600), false);
-			before.logout();
-			c.rt.checkV1Soon();
-			settle();
+			saved(before, file);
 			now.addAndGet(600_000);
 			login();
 			game.place(0, ITEM, true, 1000, 50);
@@ -243,11 +278,9 @@ public class OtherPcsTest extends RecordingFixture
 			sync(c);
 			plugIn(c);
 			V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
-			x.login(name);
+			x.login(file);
 			assertEquals(java.util.Collections.singletonList(0), x.shows(game.slots, now.addAndGet(600)));
-			x.logout();
-			c.rt.checkV1Soon();
-			settle();
+			saved(x, file);
 			if (loginFirst)
 			{
 				login();
@@ -255,15 +288,14 @@ public class OtherPcsTest extends RecordingFixture
 			answer();
 			c.rt.foldOthersNowForTest().join();
 			answer();
-			c.rt.checkV1Soon();
-			settle();
+			looks();
 			if (!loginFirst)
 			{
 				login();
 				answer();
 			}
 			logout();
-			assertUnits("both, " + (loginFirst ? "a login comes first" : "nobody logs in"), 460, ITEM);
+			assertUnits("both, " + file + ", " + (loginFirst ? "a login comes first" : "nobody logs in"), 460, ITEM);
 			assertEquals(2, trades(c, ITEM).size());
 			tearDownClients();
 			clients.clear();
@@ -390,6 +422,26 @@ public class OtherPcsTest extends RecordingFixture
 		assertUnits("once", 400, ITEM);
 	}
 
+	/** The other PC's order comes late here: a login finds its slot empty, the next one, right after it, shows it. */
+	@Test
+	public void theirOrderComesAtTheNextLogin() throws Exception
+	{
+		start(207);
+		game.slots[5] = new Order(555, true, 10, 50);
+		login();
+		linesComeIn("pc-b-1", 0, 300);
+		answer();
+		assertEquals("not in the GE", TradeState.CANCELLED, trades(c, ITEM).get(0).getState());
+		logout();
+		now.addAndGet(20_000);
+		runs(0, 500);
+		login();
+		answer();
+		logout();
+		assertUnits("once", 500, ITEM);
+		assertEquals(1, trades(c, ITEM).size());
+	}
+
 	/** What moved while logged out keeps the time range it has from the last logout, however long it waits. */
 	@Test
 	public void theWaitDoesntMoveTheFills() throws Exception
@@ -459,6 +511,61 @@ public class OtherPcsTest extends RecordingFixture
 			rest();
 			logout();
 			assertUnits("kept in .pending", 1000, ITEM);
+			assertEquals(1, trades(c, ITEM).size());
+			tearDownClients();
+			clients.clear();
+			setUpClients();
+			pulls.clear();
+		}
+	}
+
+	/**
+	 * A 1.x client found the order running and recorded nothing of it. It was over when 2.0 looked, and that look waited: the
+	 * client stopped before the other PCs answered, or a minute passed. Neither the next session nor that minute says anything about
+	 * what was known then (seed 90083).
+	 */
+	@Test
+	public void whatA1xClientFoundRunningIsKnownAfterTheWaitToo() throws Exception
+	{
+		for (String meanwhile : new String[]{"closed", "crashed", "a minute"})
+		{
+			start(83 + meanwhile.length());
+			game.place(0, ITEM, true, 10, 50);
+			game.fill(0, 4);
+			V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+			x.login(name);
+			assertEquals("a 1.x client records an offer with its next change", Collections.emptyList(), x.shows(game.slots, now.addAndGet(600)));
+			x.logout();
+			c.rt.checkV1Soon();
+			settle();
+			now.addAndGet(600_000);
+			game.fill(0, 6);
+			login();
+			now.addAndGet(60_000);
+			if (meanwhile.equals("a minute"))
+			{
+				c.rt.tickNow().join();
+			}
+			else
+			{
+				game.close();
+				if (meanwhile.equals("crashed"))
+				{
+					crash(c);
+				}
+				else
+				{
+					close(c);
+				}
+				c = client();
+				sync(c);
+				plugIn(c);
+				login();
+			}
+			assertUnits("waits", 0, ITEM);
+			answer();
+			logout();
+			assertUnits(meanwhile + ": it was seen running", 10, ITEM);
 			assertEquals(1, trades(c, ITEM).size());
 			tearDownClients();
 			clients.clear();

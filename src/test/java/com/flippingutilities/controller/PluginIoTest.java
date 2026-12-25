@@ -1,5 +1,6 @@
 package com.flippingutilities.controller;
 
+import com.flippingutilities.Logged;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -57,6 +58,25 @@ public class PluginIoTest
 		AtomicReference<String> ran = new AtomicReference<>();
 		io.submit("next", () -> ran.set("yes")).get(10, TimeUnit.SECONDS);
 		assertEquals("yes", ran.get());
+		io.close().get(10, TimeUnit.SECONDS);
+	}
+
+	/** The caller waits for the future, and the poll repeats: neither may end with an Error nobody sees. */
+	@Test
+	public void anErrorDoesntStopTheThreadEither() throws Exception
+	{
+		PluginIo io = new PluginIo();
+		try (Logged log = new Logged())
+		{
+			io.submit("failing", () ->
+			{
+				throw new AssertionError("io boom");
+			}).get(10, TimeUnit.SECONDS);
+			AtomicReference<String> ran = new AtomicReference<>();
+			io.submit("next", () -> ran.set("yes")).get(10, TimeUnit.SECONDS);
+			assertEquals("yes", ran.get());
+			assertEquals(1, log.count("io boom"));
+		}
 		io.close().get(10, TimeUnit.SECONDS);
 	}
 }

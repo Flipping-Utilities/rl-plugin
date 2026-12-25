@@ -1,7 +1,9 @@
 package com.flippingutilities.v2.unresolved;
 
+import com.flippingutilities.Logged;
 import com.flippingutilities.v2.ledger.InMemoryLedgerStore;
 import com.flippingutilities.v2.model.Confidence;
+import com.flippingutilities.v2.model.MovementRecord;
 import com.flippingutilities.v2.model.Pool;
 import com.flippingutilities.v2.ui.model.AccountScope;
 import java.util.Collections;
@@ -101,6 +103,39 @@ public class UnresolvedAnswersAndPassesTest
 		k.service.undoResolved(Collections.singletonList(k.service.recentAnswers(AccountScope.of(A)).get(0)));
 		assertNotNull("back in the list without waiting for another pass", k.service.view().get(s.getKey()));
 		assertTrue(k.unresolvedValue(A) > 0);
+	}
+
+	/** A cost entered on a PC whose clock is ahead, or in the same millisecond: taking the answer back counts, also elsewhere. */
+	@Test
+	public void theUndoOfACostComesAfterTheCost()
+	{
+		for (long back : new long[]{0, 10 * 60_000L})
+		{
+			UnresolvedKit k = new UnresolvedKit();
+			k.buy(A, 11802, 1, 14_000_000L, T);
+			k.sell(A, 11802, 1, 15_000_000L, T + H);
+			k.sell(A, 11802, 1, 15_300_000L, T + D);
+			k.scan();
+			Suggestion s = k.service.view().getSuggestions().get(0);
+			k.service.accept(s.getKey(), AnswerId.COST, "14.2m", false, false);
+			k.scan();
+			assertEquals(0, k.unresolvedValue(A));
+			k.clock.addAndGet(-back);
+			k.service.undoResolved(k.service.recentAnswers(AccountScope.of(A)));
+			List<Long> edits = new java.util.ArrayList<>();
+			k.engine.itemHistory(A, 11802).join().getFacts().forEach(f -> {
+				if (f.getRecord() instanceof MovementRecord)
+				{
+					edits.add(((MovementRecord) f.getRecord()).getModifiedAt());
+				}
+			});
+			assertEquals("entered and deleted", 2, edits.size());
+			assertTrue(back + ": " + edits, edits.get(1) > edits.get(0));
+			k.engine.rebuild(A).join();
+			k.scan();
+			assertTrue(back + ": asked again", k.unresolvedValue(A) > 0);
+			assertNotNull(k.service.view().get(s.getKey()));
+		}
 	}
 
 	// ------------------------------------------------------------------ incremental passes
@@ -280,6 +315,93 @@ public class UnresolvedAnswersAndPassesTest
 		{
 			k.service.close();
 			k.engine.close();
+		}
+	}
+
+	/** An Error is a failure like any other: the toast comes, and "Sorting out" ends. */
+	@Test(timeout = 30_000)
+	public void anErrorInABackgroundBulkReachesTheCallback() throws Exception
+	{
+		UnresolvedKit k = new UnresolvedKit();
+		UnresolvedService svc = new UnresolvedService(k.engine, k.options().inline(false).backgroundBulk(0).build());
+		try (Logged log = new Logged())
+		{
+			k.buy(A, 11802, 1, 14_000_000L, T);
+			k.sell(A, 11802, 1, 15_000_000L, T + H);
+			k.sell(A, 11802, 1, 15_300_000L, T + D);
+			svc.fullPass();
+			AtomicReference<RuntimeException> failure = new AtomicReference<>();
+			CountDownLatch done = new CountDownLatch(1);
+			svc.bulkAsync(svc.suggestions(AccountScope.ALL, null), s -> {
+				throw new AssertionError("bulk boom");
+			}, "Sorting out", (a, e) -> {
+				failure.set(e);
+				done.countDown();
+			});
+			assertTrue(done.await(20, TimeUnit.SECONDS));
+			assertEquals("bulk boom", failure.get().getCause().getMessage());
+			assertNull(svc.getBulkProgress());
+			assertEquals(1, log.count("bulk boom"));
+		}
+		finally
+		{
+			svc.close();
+		}
+	}
+
+	/** A first pass that fails was never tried again: the review said it was still looking until the next start. */
+	@Test(timeout = 60_000)
+	public void aFirstPassThatFailsIsTriedAgain() throws Exception
+	{
+		UnresolvedKit k = new UnresolvedKit();
+		boolean[] fail = {true};
+		k.buy(A, 11802, 1, 14_000_000L, T);
+		k.sell(A, 11802, 1, 15_000_000L, T + H);
+		k.sell(A, 11802, 1, 15_300_000L, T + D);
+		UnresolvedService svc = new UnresolvedService(k.engine, k.options().passCache(new PassCache.Store()
+		{
+			@Override
+			public byte[] read(String account)
+			{
+				if (fail[0])
+				{
+					throw new NoClassDefFoundError("first pass boom");
+				}
+				return null;
+			}
+
+			@Override
+			public void write(String account, byte[] data)
+			{
+			}
+
+			@Override
+			public boolean writer()
+			{
+				return false;
+			}
+
+			@Override
+			public com.flippingutilities.v2.ledger.LedgerStore journal()
+			{
+				return k.store;
+			}
+		}).build());
+		try (Logged log = new Logged())
+		{
+			svc.start();
+			assertFalse(svc.view().isComplete());
+			assertEquals(1, log.count("first pass boom"));
+			fail[0] = false;
+			k.buy(A, 4151, 1, 1_000_000L, T + D + 30_000);
+			assertFalse("not with every trade", svc.view().isComplete());
+			k.buy(A, 4151, 1, 1_000_000L, T + D + H);
+			assertTrue(svc.view().isComplete());
+			assertFalse(svc.suggestions(AccountScope.ALL, null).isEmpty());
+		}
+		finally
+		{
+			svc.close();
 		}
 	}
 }

@@ -133,6 +133,17 @@ public final class UpgradeScenes extends MultiClientFixture implements LedgerSid
 		return show(client);
 	}
 
+	/** @param opening looks at the sidebar while the runtime hasn't opened the histories yet */
+	public UpgradeScenes start(Runnable opening)
+	{
+		client = clientWith(rt ->
+		{
+			show(clients.get(clients.size() - 1));
+			opening.run();
+		});
+		return show(client);
+	}
+
 	/** A second client on the folder (it doesn't write the history), which the sidebar shows from now on. */
 	public UpgradeScenes second()
 	{
@@ -151,6 +162,17 @@ public final class UpgradeScenes extends MultiClientFixture implements LedgerSid
 		directory = new AccountDirectory(() -> c.rt);
 		source = new LedgerSidebarSource(() -> c.rt, this, (LiveSnapshotProvider) null, directory, this::name);
 		return this;
+	}
+
+	/** A sidebar over the upgrade of an account (there is no such file: nothing else changes its status), which moves on at every look. */
+	public LedgerSidebarSource sourceWhileItMoves(String hash, String name)
+	{
+		java.util.concurrent.atomic.AtomicInteger looks = new java.util.concurrent.atomic.AtomicInteger();
+		return new LedgerSidebarSource(() ->
+		{
+			shown.rt.publish(name + ".json", MigrationStatus.queued(hash, name, name + ".json").running(0.5, looks.incrementAndGet(), 1_000));
+			return shown.rt;
+		}, this, (LiveSnapshotProvider) null, directory, this::name);
 	}
 
 	public V2Runtime runtime()

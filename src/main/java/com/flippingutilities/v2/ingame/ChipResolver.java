@@ -454,6 +454,10 @@ public final class ChipResolver
 		{
 			Position pos = snap.position(itemId);
 			long held = pos == null ? 0 : pos.getHeldQty();
+			if (held < q && snap.getBuysOnTheWay().ofNextSale(itemId, q - held))
+			{
+				return Collections.singletonList(Collections.singletonList(Seg.of(SnapshotBuilder.ON_ITS_WAY, Theme.DETAIL)));
+			}
 			if (held < q)
 			{
 				return Collections.singletonList(Collections.singletonList(

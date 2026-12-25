@@ -5,8 +5,10 @@ import com.flippingutilities.v2.ledger.LedgerEngine;
 import com.flippingutilities.v2.live.SessionState;
 import com.flippingutilities.v2.migration.LiveSeed;
 import com.flippingutilities.v2.ledger.StoredRecord;
+import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.Quality;
 import com.flippingutilities.v2.model.TradeRecord;
+import com.flippingutilities.v2.model.TradeState;
 import com.flippingutilities.v2.storage.AccountStore;
 import com.flippingutilities.v2.storage.AtomicFiles;
 import com.flippingutilities.v2.storage.Inbox;
@@ -105,6 +107,8 @@ final class AccountRuntime
 	 * its end, or the order that followed it in the slot.
 	 */
 	java.util.function.Supplier<List<TradeRecord>> slotTrades = Collections::emptyList;
+	/** The items an item is made from. */
+	java.util.function.IntFunction<List<Integer>> partsOf = item -> Collections.emptyList();
 	/** Offers other clients, or an earlier session, left waiting may be recorded now ({@link Player#foldEarlier} later, else). */
 	java.util.function.BooleanSupplier mayFold = () -> true;
 	/** Offers seen while the account wasn't open in some client ({@code accounts/.pending}): folded by the player. */
@@ -210,15 +214,15 @@ final class AccountRuntime
 	}
 
 	/** When 1.x wrote the file that waits to be imported. */
-	long v1SavedAt() throws IOException
+	private long v1SavedAt(String file) throws IOException
 	{
-		return gameRoot.joinSegment(v1.fileName()).getLastModifiedTime().toMillis();
+		return gameRoot.joinSegment(file).getLastModifiedTime().toMillis();
 	}
 
-	/** Offers another client (not {@code clientId}) left before that: 1.x can have gone on with those orders, or with the next ones. */
-	boolean leftBefore1xSaved(String clientId) throws IOException
+	/** Offers another client (not {@code clientId}) left before 1.x saved this file: it can have gone on with those orders, or the next ones. */
+	boolean leftBefore1xSaved(String clientId, String file) throws IOException
 	{
-		long until = v1SavedAt();
+		long until = v1SavedAt(file);
 		if (preAccount != null && preAccount.othersWaiting(hash, until))
 		{
 			return true;
@@ -524,11 +528,25 @@ final class AccountRuntime
 			leased = true;
 			inbox.forgetWriteSegment();
 			coalescer = new FillCoalescer(new InboxFactLog(store, inbox, afterAppend, direct));
-			coalescer.setListener((t, seq, qty, from, to, q) ->
+			coalescer.setPartsOf(partsOf);
+			coalescer.setListener(new FillCoalescer.FillListener()
 			{
-				if (recentBuys != null && t.isBuy())
+				@Override
+				public void filled(TradeRecord t, int seq, long qty, long from, long to, Quality q)
 				{
-					recentBuys.observed(t.getId(), seq, t.getItemId(), qty, from, to, q, store.options().now());
+					if (recentBuys != null && t.isBuy())
+					{
+						recentBuys.observed(t.getId(), seq, t.getItemId(), qty, from, to, q, store.options().now());
+					}
+				}
+
+				@Override
+				public void handedOn(FillRecord f)
+				{
+					if (recentBuys != null)
+					{
+						recentBuys.handedOn(f, store.options().now());
+					}
 				}
 			});
 		}
@@ -537,7 +555,7 @@ final class AccountRuntime
 		 * Before a 1.x save is imported: what other clients left waiting before it was written. Recorded under the lease, which goes
 		 * again: later offers come after the import.
 		 */
-		void recordLeft(Runnable afterAppend, InboxFactLog.Direct direct) throws IOException
+		void recordLeft(String v1File, Runnable afterAppend, InboxFactLog.Direct direct) throws IOException
 		{
 			if (leased || !store.tryAcquirePlayer())
 			{
@@ -547,8 +565,8 @@ final class AccountRuntime
 			try
 			{
 				coalescer.recover();
-				foldPending(v1SavedAt());
-				foldPreAccount(v1SavedAt());
+				foldPending(v1SavedAt(v1File));
+				foldPreAccount(v1SavedAt(v1File));
 				coalescer.flushAll();
 			}
 			finally
@@ -620,11 +638,25 @@ final class AccountRuntime
 		 */
 		private void observeLeased(OfferSeen offer, boolean waited) throws IOException
 		{
+			try
+			{
+				recordLeased(offer, waited);
+			}
+			catch (Error e)
+			{
+				// not recorded, like a write that failed: whoever called keeps the offer and tries again
+				throw new IllegalStateException("offer " + offer.getTrade().getId(), e);
+			}
+		}
+
+		private void recordLeased(OfferSeen offer, boolean waited) throws IOException
+		{
 			java.util.function.Predicate<TradeRecord> fail = failObserveForTest;
 			if (fail != null && fail.test(offer.getTrade()))
 			{
 				throw new IOException("injected write failure");
 			}
+			coalescer.sellSeen(offer.getTrade());
 			if (offer.getTrade().getFilledQty() == 0 && offer.getStart() == OfferSeen.Start.PLACED)
 			{
 				// an order is journaled with its first fill. What it says already: the one before it in the slot is over. Told now,
@@ -635,7 +667,7 @@ final class AccountRuntime
 			String seenAs = offer.getTrade().getId();
 			if (offer.getQuality() == Quality.OFFLINE && V1LastOffers.has(store.state().v1(), offer.getTrade().getSlot()))
 			{
-				offer = V1LastOffers.withStart(store.state().v1(), offer, offlineSince(),
+				offer = V1LastOffers.withStart(store.state().v1(), offer, watchedBefore(offer),
 					!coalescer.hasRecorded(offer.getTrade()));
 			}
 			// remembered: once that trade is finished nothing else tells that the two ids are one order, and its last
@@ -658,7 +690,7 @@ final class AccountRuntime
 			}
 			// an offer that moved while logged out (first event at login) filled at some point since the account was
 			// last watched (the last logout, or the last heartbeat after a hard exit)
-			long since = offlineSince();
+			long since = watchedBefore(offer);
 			long from = offer.getQuality() == Quality.OFFLINE && offer.getAtMin() <= 0 ? (since > 0 ? since : offer.getAtMax())
 				: offer.getAtMin();
 			coalescer.observe(offer.getTrade(), from, offer.getAtMax(), offer.getQuality(), waited);
@@ -678,6 +710,10 @@ final class AccountRuntime
 			}
 			int slot = offer.getTrade().getSlot();
 			TradeRecord open = coalescer.openOrder(offer, elsewhere, waited);
+			if (open == null && !ended)
+			{
+				open = coalescer.endedByLogin(offer, elsewhere);
+			}
 			if (open != null)
 			{
 				log.info("account {}: slot {} continues trade {} (seen as {})", hash, slot, open.getId(), was);
@@ -743,15 +779,17 @@ final class AccountRuntime
 
 		private void reconcile(List<SlotSnapshot> slots, long loginAt) throws IOException
 		{
-			if (slots.stream().allMatch(SlotSnapshot::isEmpty) && !coalescer.activeTrades().isEmpty())
+			List<TradeRecord> elsewhere = slotTrades.get();
+			if (slots.stream().allMatch(SlotSnapshot::isEmpty)
+				&& (!coalescer.activeTrades().isEmpty() || elsewhere.stream().anyMatch(t -> t.getState() == TradeState.ACTIVE)))
 			{
-				// an empty GE right after login is more likely not loaded yet than collected elsewhere: keep the
-				// active trades open (the next order in their slot, or the next login, ends them)
-				log.info("GE slots look empty at login with {} active trades; not closing them", coalescer.activeTrades().size());
+				// an empty GE right after login is more likely not loaded yet than collected elsewhere: keep the active trades
+				// open, whoever recorded them (the next order in their slot, or the next login, ends them)
+				log.info("GE slots look empty at login with active trades; not closing them");
 				return;
 			}
 			long since = offlineSince();
-			coalescer.reconcileLogin(slots, slotTrades.get(), since > 0 ? since : loginAt, loginAt);
+			coalescer.reconcileLogin(slots, elsewhere, since > 0 ? since : loginAt, loginAt);
 		}
 
 		private Map<String, String> aliases;
@@ -823,6 +861,16 @@ final class AccountRuntime
 			{
 				throw failed instanceof IOException ? (IOException) failed : new IOException(failed);
 			}
+		}
+
+		/**
+		 * When the account was last watched before a login showed the offer, 0: not known. One that waited says it itself
+		 * ({@link #watchedSince}): there can have been a session since, and that one says nothing about what was known then.
+		 */
+		private long watchedBefore(OfferSeen o)
+		{
+			long since = offlineSince();
+			return o.getAtMin() > 0 ? o.getAtMin() : since <= o.getAtMax() ? since : 0;
 		}
 
 		/** An offer that will wait: what moved while logged out did since the account was last watched, as of now. */

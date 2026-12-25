@@ -30,19 +30,21 @@ final class Matcher
 	private final DecisionIndex decisionIndex;
 	private final Policies policies;
 	private final Transactions txs;
+	private final LegacyFreeze legacy;
 	/** Recipe decisions match through this matcher (their nodes take lots by causal FIFO). */
 	final RecipeMatcher recipes;
 
 	Matcher(LedgerState state, LotIndex lots, Sources sources, DecisionIndex decisionIndex, Policies policies,
-		Transactions txs)
+		Transactions txs, LegacyFreeze legacy)
 	{
+		this.legacy = legacy;
 		this.state = state;
 		this.lots = lots;
 		this.sources = sources;
 		this.decisionIndex = decisionIndex;
 		this.policies = policies;
 		this.txs = txs;
-		this.recipes = new RecipeMatcher(state, lots, sources, policies, txs, this);
+		this.recipes = new RecipeMatcher(state, lots, sources, decisionIndex, policies, txs, this);
 	}
 
 	void onInflow(Src s)
@@ -178,6 +180,7 @@ final class Matcher
 
 	void onOutflow(Src s)
 	{
+		state.wanting.remove(s);
 		// ranges not yet covered, split by the decisions that target them (latest decision per unit wins)
 		for (long[] r : uncoveredRanges(s))
 		{
@@ -193,7 +196,12 @@ final class Matcher
 					e = decisionIndex.nextBoundary(s, e, b);
 				}
 				b = Math.min(b, e);
-				if (d == null)
+				DecisionRecord order = d == null ? decisionIndex.followed(s) : null;
+				if (order != null)
+				{
+					follow(order, s, a, b);
+				}
+				else if (d == null)
 				{
 					regular(s, a, b, Method.V2, null);
 				}
@@ -204,6 +212,43 @@ final class Matcher
 				a = b;
 			}
 		}
+	}
+
+	/**
+	 * Units of a part that was recorded after the player said what the order was made from. One that sold after the answer is made
+	 * the same way. One from before it wasn't in the question (it was kept back a while): what it could be paired with stays.
+	 */
+	private void follow(DecisionRecord d, Src s, long a, long b)
+	{
+		boolean after = s.orderTime > d.getMadeAt();
+		if (after)
+		{
+			recipes.recipe(d, s, a, b);
+		}
+		for (long[] r : uncoveredRanges(s, a, b))
+		{
+			regular(s, r[0], r[1], Method.V2, null);
+		}
+		if (!after)
+		{
+			for (long[] r : uncoveredRanges(s, a, b))
+			{
+				recipes.recipe(d, s, r[0], r[1]);
+			}
+		}
+	}
+
+	private List<long[]> uncoveredRanges(Src s, long a, long b)
+	{
+		List<long[]> out = new ArrayList<>();
+		for (long[] r : uncoveredRanges(s))
+		{
+			if (r[0] < b && r[1] > a)
+			{
+				out.add(new long[]{Math.max(a, r[0]), Math.min(b, r[1])});
+			}
+		}
+		return out;
 	}
 
 	List<long[]> uncoveredRanges(Src s)
@@ -223,7 +268,7 @@ final class Matcher
 				}
 			}
 		}
-		return out;
+		return legacy.unclaimed(s, out);
 	}
 
 	/** Regular matching of units [a, b) of an outflow: merch_next, then the sell pools by causal FIFO; then produced. */
@@ -485,6 +530,7 @@ final class Matcher
 		}
 		for (Tx.L l : legs)
 		{
+			state.touch(l.src);
 			for (Seg g : l.src.cut(l.from, l.to))
 			{
 				g.reservedBy = null;
@@ -495,8 +541,18 @@ final class Matcher
 
 	void fillGaps(Book b, OKey from)
 	{
+		fillGaps(b, from, null);
+	}
+
+	/** @param before only the sales before this one (null: all) */
+	void fillGaps(Book b, OKey from, OKey before)
+	{
 		for (Src s : new ArrayList<>(b.srcs.tailSet(probe(from), true)))
 		{
+			if (before != null && s.key.compareTo(before) >= 0)
+			{
+				return;
+			}
 			if (s.inflow || !s.usable || s.engineMade())
 			{
 				continue;
