@@ -538,6 +538,11 @@ the engine match a sale after the cutover themselves.
 - 1.x takes an order that goes on out of its list and adds it at the end, and it pairs in the list's order. `V1Baseline` puts such an
   order back in front of what was saved after its last change before the upgrade. Another sale got a 1.x result otherwise, and the site
   had one too many (`anOrderThatWentOnKeepsItsPlace`).
+- A released 1.x saves an average price without its fraction, for every order of the file: also those 2.0 wrote into it, and those 1.x found
+  finished in their GE slots at a login. Where the journal has the exact price of an order and the file as many units for the estimate, a
+  rebuild takes the order from the journal, with its parts (`V2Runtime.noteExact`). The site refuses a fill that has other gp than the one it
+  has (`FILLS_INCONSISTENT`), and with it every result made of it: a rebuild took those results off the site for good, and a new PC didn't
+  get them (`aRebuildKeepsThePrices1xDropped`).
 - A purchase or sale older than the upgrade that 1.x only saved after it doesn't change 1.x's results either: it stays what it became when
   2.0 heard of it (a purchase is in stock). `noteThen` marks it `Then.NOT_YET`, and its id stays in account.json (`migration.cameLater`), as
   a rebuild can give it its own time in the journal. A file the account took over that has it too keeps the result it had with it

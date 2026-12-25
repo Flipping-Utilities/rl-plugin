@@ -79,6 +79,15 @@ public final class V1Converter
 			return null;
 		}
 
+		/**
+		 * An order that didn't change, but that the file has with an estimated price only: as it is known exactly, or null. {@link #fillThen} and
+		 * {@link #since} go with it.
+		 */
+		default TradeRecord exact(String id, long units, long price)
+		{
+			return null;
+		}
+
 		/** What came of that order since: its later fills, and its last trade. Empty: whoever converts adds that itself. */
 		default List<StoredRecord> since(String id)
 		{
@@ -278,6 +287,11 @@ public final class V1Converter
 			if (extra != null && extra.tradeThen(id) != null)
 			{
 				t = extra.tradeThen(id);
+				f = extra.fillThen(id);
+			}
+			else if (extra != null && o.spentIsEstimate() && extra.exact(id, o.filled, o.price) != null)
+			{
+				t = extra.exact(id, o.filled, o.price);
 				f = extra.fillThen(id);
 			}
 			// (what an earlier conversion read was there then: only what came of it since can be late)
