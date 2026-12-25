@@ -140,6 +140,42 @@ abstract class MultiClientFixture
 		return Files.getLastModifiedTime(f).toMillis() + ":" + Arrays.hashCode(Files.readAllBytes(f));
 	}
 
+	/** What a client that died now would leave: a copy of the profile (lock files apart: a dead client holds none). */
+	Path copyProfile()
+	{
+		try
+		{
+			Path to = Files.createTempDirectory("r8-crash-");
+			try (java.util.stream.Stream<Path> s = Files.walk(root))
+			{
+				for (Path p : (Iterable<Path>) s::iterator)
+				{
+					Path t = to.resolve(root.relativize(p).toString());
+					if (Files.isDirectory(p))
+					{
+						Files.createDirectories(t);
+					}
+					else if (!p.getFileName().toString().contains("lock"))
+					{
+						try
+						{
+							Files.copy(p, t, java.nio.file.StandardCopyOption.COPY_ATTRIBUTES);
+						}
+						catch (java.nio.file.NoSuchFileException e)
+						{
+							// a temporary file that went meanwhile
+						}
+					}
+				}
+			}
+			return to;
+		}
+		catch (IOException e)
+		{
+			throw new AssertionError(e);
+		}
+	}
+
 	/** The test wrote this v1 file itself (the escape hatch, a hand-made 1.x save): its current state is the expected one. */
 	void v1MayChange(Path f) throws IOException
 	{

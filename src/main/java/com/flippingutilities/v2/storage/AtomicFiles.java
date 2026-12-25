@@ -26,6 +26,8 @@ public final class AtomicFiles
 {
 	private static final boolean WINDOWS = java.io.File.separatorChar == '\\';
 	public static final String TMP_SUFFIX = ".tmp";
+	/** Tests only: a file it accepts isn't written, the way a held one refuses it on Windows. */
+	static volatile java.util.function.Predicate<Filepath> refuse;
 
 	private AtomicFiles()
 	{
@@ -73,6 +75,12 @@ public final class AtomicFiles
 	public static void replace(Filepath tmp, Filepath target) throws IOException
 	{
 		IOException last = null;
+		java.util.function.Predicate<Filepath> r = refuse;
+		if (r != null && r.test(target))
+		{
+			tmp.deleteIfExists();
+			throw new java.nio.file.AccessDeniedException(target.toString(), null, "refused by test");
+		}
 		// Windows refuses a replace while another process has the target open without delete sharing; retry briefly
 		for (int attempt = 0; attempt < 20; attempt++)
 		{
