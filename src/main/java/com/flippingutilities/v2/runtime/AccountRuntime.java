@@ -214,15 +214,15 @@ final class AccountRuntime
 	}
 
 	/** When 1.x wrote the file that waits to be imported. */
-	long v1SavedAt() throws IOException
+	private long v1SavedAt(String file) throws IOException
 	{
-		return gameRoot.joinSegment(v1.fileName()).getLastModifiedTime().toMillis();
+		return gameRoot.joinSegment(file).getLastModifiedTime().toMillis();
 	}
 
-	/** Offers another client (not {@code clientId}) left before that: 1.x can have gone on with those orders, or with the next ones. */
-	boolean leftBefore1xSaved(String clientId) throws IOException
+	/** Offers another client (not {@code clientId}) left before 1.x saved this file: it can have gone on with those orders, or the next ones. */
+	boolean leftBefore1xSaved(String clientId, String file) throws IOException
 	{
-		long until = v1SavedAt();
+		long until = v1SavedAt(file);
 		if (preAccount != null && preAccount.othersWaiting(hash, until))
 		{
 			return true;
@@ -555,7 +555,7 @@ final class AccountRuntime
 		 * Before a 1.x save is imported: what other clients left waiting before it was written. Recorded under the lease, which goes
 		 * again: later offers come after the import.
 		 */
-		void recordLeft(Runnable afterAppend, InboxFactLog.Direct direct) throws IOException
+		void recordLeft(String v1File, Runnable afterAppend, InboxFactLog.Direct direct) throws IOException
 		{
 			if (leased || !store.tryAcquirePlayer())
 			{
@@ -565,8 +565,8 @@ final class AccountRuntime
 			try
 			{
 				coalescer.recover();
-				foldPending(v1SavedAt());
-				foldPreAccount(v1SavedAt());
+				foldPending(v1SavedAt(v1File));
+				foldPreAccount(v1SavedAt(v1File));
 				coalescer.flushAll();
 			}
 			finally
