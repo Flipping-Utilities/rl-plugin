@@ -5,7 +5,9 @@ import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.MovementRecord;
+import com.flippingutilities.v2.model.Origin;
 import com.flippingutilities.v2.model.PolicyRecord;
+import com.flippingutilities.v2.model.RecordValidator;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TransactionRecord;
 import com.flippingutilities.v2.model.VoidRecord;
@@ -17,12 +19,14 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import lombok.extern.slf4j.Slf4j;
 
 /**
  * Writes lines to the accounts' journals and keeps the engine's view in step with what was written: choices are
  * held, the hot window takes the transactions and voids, item change counters move. A follower account holds back
  * what it derives ({@link #ownLines}); local mode makes an account a writer once an offer is recorded.
  */
+@Slf4j
 final class Journal
 {
 	// All fields belong to the ledger thread, like the ledger (not thread-safe).
@@ -86,7 +90,24 @@ final class Journal
 		{
 			return lines;
 		}
-		List<StoredRecord> done = sync.journalingRemote ? state.store.appendRemote(account, lines) : state.store.append(account, lines);
+		List<StoredRecord> done;
+		try
+		{
+			done = append(account, lines);
+		}
+		catch (IllegalArgumentException e)
+		{
+			// a result this engine made that the files refuse: left out, or this account couldn't be opened or changed any more. It is
+			// made again at every start, so a version that makes it right writes it
+			List<StoredRecord> good = lines.stream().filter(s -> !derived(s.getRecord()) || RecordValidator.isValid(s.getRecord()))
+				.collect(java.util.stream.Collectors.toList());
+			if (good.size() == lines.size())
+			{
+				throw e;
+			}
+			log.error("{} results couldn't be written: {}", lines.size() - good.size(), e.getMessage());
+			done = good.isEmpty() ? Collections.emptyList() : append(account, good);
+		}
 		if (sync.journaledSince != null)
 		{
 			sync.journaledSince.addAll(done);
@@ -104,6 +125,17 @@ final class Journal
 		}
 		state.dirty.add(account);
 		return done;
+	}
+
+	private List<StoredRecord> append(String account, List<StoredRecord> lines) throws IOException
+	{
+		return sync.journalingRemote ? state.store.appendRemote(account, lines) : state.store.append(account, lines);
+	}
+
+	private static boolean derived(LedgerRecord r)
+	{
+		return r instanceof TransactionRecord && !ItemTags.isLegacy(r)
+			|| r instanceof MovementRecord && ((MovementRecord) r).getOrigin() == Origin.ENGINE;
 	}
 
 	List<StoredRecord> flushPending(String account, List<StoredRecord> pending) throws IOException

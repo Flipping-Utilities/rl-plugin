@@ -191,7 +191,7 @@ final class Reservations
 				take(target, d.getFrom(), d.getTo(), order, res);
 			}
 		}
-		else if (target != null && !d.getRefs().isEmpty())
+		else if (target != null && !d.getRefs().isEmpty() && decides(d, target))
 		{
 			reserveRefs(order, d, target, res);
 		}
@@ -199,6 +199,23 @@ final class Reservations
 		{
 			made.put(order, res);
 		}
+	}
+
+	/** Whether any unit of the sale is this choice's: not when the trade is hidden, or when later choices have all of them. */
+	private boolean decides(DecisionRecord d, Src sale)
+	{
+		if (!sale.usable)
+		{
+			return false;
+		}
+		for (long u = d.getFrom(); u < d.getTo(); u = decisionIndex.nextBoundary(sale, u, d.getTo()))
+		{
+			if (decisionIndex.decisionAt(sale, u) == d)
+			{
+				return true;
+			}
+		}
+		return false;
 	}
 
 	private void reserveRefs(int order, DecisionRecord d, Src target, List<Seg> res)
@@ -215,7 +232,7 @@ final class Reservations
 			{
 				need = cap != null ? cap[0] : Long.MAX_VALUE;
 			}
-			if (s == null || !s.inflow || need <= 0)
+			if (s == null || !s.inflow || !s.usable || need <= 0) // (a purchase the player deleted funds nothing)
 			{
 				continue;
 			}

@@ -180,6 +180,7 @@ final class Matcher
 
 	void onOutflow(Src s)
 	{
+		state.wanting.remove(s);
 		// ranges not yet covered, split by the decisions that target them (latest decision per unit wins)
 		for (long[] r : uncoveredRanges(s))
 		{
@@ -529,6 +530,7 @@ final class Matcher
 		}
 		for (Tx.L l : legs)
 		{
+			state.touch(l.src);
 			for (Seg g : l.src.cut(l.from, l.to))
 			{
 				g.reservedBy = null;

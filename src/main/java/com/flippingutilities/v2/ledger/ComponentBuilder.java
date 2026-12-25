@@ -5,6 +5,7 @@ import com.flippingutilities.v2.ledger.ComponentBuilder.Gathered;
 import com.flippingutilities.v2.ledger.ComponentBuilder.JournalLine;
 import com.flippingutilities.v2.ledger.ComponentBuilder.State;
 import com.flippingutilities.v2.model.AccountRecord;
+import com.flippingutilities.v2.model.DecisionOp;
 import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.GroupRecord;
@@ -661,7 +662,7 @@ final class ComponentBuilder
 		// consecutive choices of one account are applied together: they share recalculations, as the command that made them did
 		List<LedgerRecord> run = new ArrayList<>();
 		String runAccount = null;
-		long runAt = 0;
+		long runAt = 0, runFrom = 0;
 		Map<LedgerRecord, Refused> waiting = new LinkedHashMap<>();
 		Set<LedgerRecord> yielding = v.yielding();
 		long lastAt = Long.MIN_VALUE;
@@ -674,7 +675,9 @@ final class ComponentBuilder
 				continue;
 			}
 			boolean facts = next < v.facts.size() && c.after(v.facts.get(next));
-			if (!run.isEmpty() && (facts || !(r instanceof DecisionRecord) || !c.line.account.equals(runAccount)))
+			// (the parts of one answer share their recipe's batches; an answer given later for another part doesn't)
+			if (!run.isEmpty() && (facts || !(r instanceof DecisionRecord) || !c.line.account.equals(runAccount)
+				|| (((DecisionRecord) r).getOp() == DecisionOp.RECIPE && c.at != runFrom)))
 			{
 				applyRun(l, v, runAccount, run, runAt, waiting);
 			}
@@ -685,6 +688,7 @@ final class ComponentBuilder
 			l.arrives(Edits.idOf(r), c.line.line.getArrivedAt());
 			if (r instanceof DecisionRecord)
 			{
+				runFrom = run.isEmpty() ? c.at : runFrom;
 				run.add(r);
 				runAccount = c.line.account;
 				runAt = c.at;

@@ -78,6 +78,7 @@ final class LedgerBatch
 	List<LedgerRecord> applyAll(String journalAccount, List<? extends LedgerRecord> rs, long arrivedAt,
 		java.util.function.BiConsumer<LedgerRecord, LedgerException> refused)
 	{
+		state.now = arrivedAt; // the arrival of every choice stored here, also before its recalculation begins
 		Batch b = new Batch(journalAccount, arrivedAt, refused);
 		for (LedgerRecord r : rs)
 		{
@@ -350,6 +351,13 @@ final class LedgerBatch
 				}
 				refused.accept(r, e);
 			}
+			finally
+			{
+				if (r instanceof DecisionRecord)
+				{
+					state.arrivalOf.remove(((DecisionRecord) r).getId()); // (refused before it was stored)
+				}
+			}
 		}
 
 		void take(List<LedgerRecord> records)
@@ -432,7 +440,9 @@ final class LedgerBatch
 		{
 			DecisionRecord prev = x.lines.get(i)[0];
 			DecisionRecord d = x.lines.get(i)[1];
+			long arrived = state.arrivalOf(d.getId());
 			choices.putBack(prev, x.arrived.get(i), d);
+			state.arrivalOf.put(d.getId(), arrived); // applied again right after this: the arrival its line carries is still that one
 		}
 	}
 

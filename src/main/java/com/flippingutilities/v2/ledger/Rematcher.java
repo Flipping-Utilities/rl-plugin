@@ -7,6 +7,7 @@ import com.flippingutilities.v2.model.Method;
 import com.flippingutilities.v2.model.MovementKind;
 import com.flippingutilities.v2.model.MovementRecord;
 import com.flippingutilities.v2.model.Origin;
+import com.flippingutilities.v2.model.Pool;
 import com.flippingutilities.v2.model.RecipeNode;
 import com.flippingutilities.v2.model.TxKind;
 import java.util.ArrayList;
@@ -128,6 +129,22 @@ final class Rematcher
 				}
 			}
 			boolean changed = false;
+			for (Map.Entry<Src, Set<Book>> w : state.wanting.entrySet())
+			{
+				Src sale = w.getKey();
+				if (!sale.usable || state.srcs.get(sale.ref) != sale || (bs.contains(sale.book) && sale.key.compareTo(t0) >= 0)
+					|| !comesFree(w.getValue(), sale.key, bs, t0, touched))
+				{
+					continue;
+				}
+				changed = true;
+				t0 = OKey.min(t0, sale.key);
+				bs.add(sale.book);
+				for (DecisionRecord d : decisionIndex.targeting(sale.ref))
+				{
+					bs.addAll(decisionBooks(d));
+				}
+			}
 			for (Tx t : touched)
 			{
 				if (t.eventKey.compareTo(t0) < 0)
@@ -188,6 +205,30 @@ final class Rematcher
 				b.lateAnchors.clear();
 			}
 		}
+	}
+
+	/** Whether a recalculation can leave units of one of these books to a sale: it replays the book from before it, or releases a lot it could use. */
+	private static boolean comesFree(Set<Book> books, OKey sale, Set<Book> bs, OKey from, Set<Tx> released)
+	{
+		if (Collections.disjoint(books, bs))
+		{
+			return false;
+		}
+		if (from.compareTo(sale) <= 0)
+		{
+			return true;
+		}
+		for (Tx t : released)
+		{
+			for (Tx.L l : t.in)
+			{
+				if (books.contains(l.src.book) && l.src.key.compareTo(sale) < 0)
+				{
+					return true;
+				}
+			}
+		}
+		return false;
 	}
 
 	private void release(Tx t, OKey start)
@@ -279,7 +320,12 @@ final class Rematcher
 			{
 				if (s.inflow && (restoreAll || !used(s)))
 				{
-					s.basePool = policies.resolvePool(s);
+					Pool pool = policies.resolvePool(s);
+					if (pool != s.basePool)
+					{
+						state.touch(s);
+						s.basePool = pool;
+					}
 					List<Book.PoolEvent> events = bySrc.getOrDefault(s, Collections.emptyList());
 					// a recalculation reaches few of a book's sources: most are already as the start needs them
 					if (restoreAll || !events.isEmpty() || !settled(s))
@@ -296,6 +342,7 @@ final class Rematcher
 	/** Makes the free runs of a source again: its base pool, then the pool changes given. */
 	private void restoreFree(Src s, List<Book.PoolEvent> events)
 	{
+		state.touch(s);
 		List<Seg> rebuilt = new ArrayList<>();
 		for (Seg g : s.segs)
 		{
@@ -402,18 +449,30 @@ final class Rematcher
 				{
 					continue;
 				}
-				for (Seg g : lots.cut(c.src, c.from, c.to))
-				{
-					if (g.owner == null && g.reservedBy == null)
-					{
-						lots.unindex(g);
-						g.reservedBy = d.getId();
-						held.add(g);
-					}
-				}
+				held.addAll(hold(c, d));
 			}
 			state.reservations.put(d.getId(), held);
 		}
+	}
+
+	/** Sets the free ones of these units aside for a choice. */
+	private List<Seg> hold(Seg c, DecisionRecord d)
+	{
+		List<Seg> held = new ArrayList<>();
+		for (Seg g : lots.cut(c.src, c.from, c.to))
+		{
+			if (g.free())
+			{
+				lots.unindex(g);
+				g.reservedBy = d.getId();
+				held.add(g);
+			}
+			else
+			{
+				lots.index(g);
+			}
+		}
+		return held;
 	}
 
 	void clearReservations()
@@ -435,6 +494,7 @@ final class Rematcher
 			{
 				if (g.reservedBy != null && state.reservations.containsKey(g.reservedBy))
 				{
+					state.touch(s);
 					g.reservedBy = null;
 					lots.index(g);
 					changed = true;
@@ -467,14 +527,13 @@ final class Rematcher
 		}
 		for (DecisionRecord d : decisionIndex.entries().events)
 		{
+			// (without its lot: it may be made again on the way)
+			Src s = sources.src(d.getRef());
+			OKey k = DecisionIndex.decisionKey(d);
+			if ((s == null || bs.contains(s.book)) && k.compareTo(start) >= 0)
 			{
-				Src s = sources.src(d.getRef());
-				OKey k = DecisionIndex.decisionKey(d);
-				if (s != null && bs.contains(s.book) && k.compareTo(start) >= 0)
-				{
-					events.add(d);
-					keys.put(d, k);
-				}
+				events.add(d);
+				keys.put(d, k);
 			}
 		}
 		events.sort(Comparator.comparing(keys::get));
@@ -497,6 +556,10 @@ final class Rematcher
 			{
 				onDecisionEvent((DecisionRecord) e);
 			}
+			for (Src lot : new ArrayList<>(state.lateLots))
+			{
+				keepForChoices(lot, keys.get(e));
+			}
 			// a lot made now is there since its ingredients were: a sale before this moment that found none goes first, as when
 			// the recipe was made live. Left to the end, a later sale would have it, and the order of undone choices would show
 			fundEarlier(keys.get(e));
@@ -517,6 +580,49 @@ final class Rematcher
 			}
 		}
 		state.lateLots.clear();
+	}
+
+	/**
+	 * A lot that a recipe or a transfer just made (again) wasn't there when the units of the choices were set aside. What the player
+	 * wrote off or transferred of it is set aside now, before a sale can take it; one from before this moment applies here.
+	 */
+	private void keepForChoices(Src lot, OKey now)
+	{
+		if (state.srcs.get(lot.ref) != lot)
+		{
+			return;
+		}
+		for (DecisionRecord d : new ArrayList<>(decisionIndex.targeting(lot.ref)))
+		{
+			if (!DecisionIndex.isEventOp(d.getOp()))
+			{
+				continue;
+			}
+			if (DecisionIndex.decisionKey(d).compareTo(now) <= 0)
+			{
+				onDecisionEvent(d);
+			}
+			else if (d.getOp() != DecisionOp.MOVE)
+			{
+				state.reservations.put(d.getId(), hold(new Seg(lot, d.getFrom(), Math.min(d.getTo(), lot.qty), null, 0), d));
+			}
+		}
+	}
+
+	/** What a write-off or transfer takes: its units that are set aside for it, and those nothing else has. */
+	private List<Tx.L> ownUnits(DecisionRecord d, Src s)
+	{
+		matcher.takeReserved(d.getId(), Long.MAX_VALUE);
+		List<Tx.L> out = new ArrayList<>();
+		for (Seg g : lots.cut(s, d.getFrom(), d.getTo()))
+		{
+			lots.index(g);
+			if (g.free())
+			{
+				out.add(new Tx.L(s, g.from, g.to));
+			}
+		}
+		return out;
 	}
 
 	private void onDecisionEvent(DecisionRecord d)
@@ -548,7 +654,7 @@ final class Rematcher
 			}
 			case WRITEOFF:
 			{
-				List<Tx.L> legs = matcher.takeReserved(d.getId(), Long.MAX_VALUE);
+				List<Tx.L> legs = ownUnits(d, s);
 				if (legs.isEmpty())
 				{
 					return;
@@ -567,7 +673,7 @@ final class Rematcher
 			}
 			case TRANSFER:
 			{
-				List<Tx.L> legs = matcher.takeReserved(d.getId(), Long.MAX_VALUE);
+				List<Tx.L> legs = ownUnits(d, s);
 				if (legs.isEmpty())
 				{
 					return;
@@ -599,6 +705,7 @@ final class Rematcher
 				recipes.registerCraft(outS);
 				recipes.registerCraft(inS);
 				state.lateLots.remove(inS); // available from the transfer on: later events see it in order
+				keepForChoices(inS, at);
 				t.out.add(new Tx.L(outS, 0, q));
 				txs.finish(t);
 				break;

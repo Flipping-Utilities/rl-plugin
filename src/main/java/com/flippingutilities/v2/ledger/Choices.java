@@ -4,7 +4,6 @@ import com.flippingutilities.v2.model.ApplyTo;
 import com.flippingutilities.v2.model.DecisionOp;
 import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.DecisionType;
-import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.PolicyRecord;
 import com.flippingutilities.v2.model.Rule;
 import java.util.Collections;
@@ -17,7 +16,7 @@ import java.util.Set;
 /**
  * Choices: decisions and policies. A decision is validated and stored ({@link #prepare}), then the books it concerns
  * are recalculated from the earliest key it changes ({@link #scope}); a refused one puts everything back
- * ({@link #restore}). A rematch decision drops the unpinned decisions it overrides, and its undo brings them back.
+ * ({@link LedgerUndo}). A rematch decision drops the unpinned decisions it overrides, and its undo brings them back.
  * A policy recalculates the books of its account and items.
  */
 final class Choices
@@ -27,17 +26,15 @@ final class Choices
 	private final Sources sources;
 	private final DecisionIndex decisionIndex;
 	private final Policies policies;
-	private final Transactions txs;
 	private final Rematcher rematcher;
 
-	Choices(LedgerState state, Sources sources, DecisionIndex decisionIndex, Policies policies, Transactions txs,
+	Choices(LedgerState state, Sources sources, DecisionIndex decisionIndex, Policies policies,
 		Rematcher rematcher)
 	{
 		this.state = state;
 		this.sources = sources;
 		this.decisionIndex = decisionIndex;
 		this.policies = policies;
-		this.txs = txs;
 		this.rematcher = rematcher;
 	}
 
@@ -95,7 +92,15 @@ final class Choices
 		{
 			return;
 		}
-		strict(c);
+		if (!strict(c))
+		{
+			rematcher.rematch(c.bs, c.from);
+			state.unfunded.remove(d.getId());
+			return;
+		}
+		// refused in the middle of its recalculation, it puts back all of it: the results of other sales that it released too
+		LedgerUndo before = new LedgerUndo(state);
+		state.undo = before;
 		try
 		{
 			rematcher.rematch(c.bs, c.from);
@@ -103,27 +108,23 @@ final class Choices
 		}
 		catch (LedgerException e)
 		{
-			state.strictRecipes.clear();
-			restore(c, d);
-			if (d.getOp() == DecisionOp.RECIPE)
-			{
-				state.unfunded.put(d.getId(), new LedgerState.Unfunded(rematcher.decisionBooks(d), sources.src(d.getRef())));
-			}
+			state.undo = null;
+			before.restore();
+			putBack(c.prev, c.prevArrived, d);
+			state.unfunded.put(d.getId(), new LedgerState.Unfunded(rematcher.decisionBooks(d), sources.src(d.getRef())));
 			throw e;
 		}
 		finally
 		{
+			state.undo = null;
 			state.strictRecipes.clear();
 		}
 	}
 
 	/** A recipe chosen now is refused when nothing can fund it. The caller clears this after the recalculation. */
-	void strict(Change c)
+	boolean strict(Change c)
 	{
-		if (c.d.isActive() && !c.revert && c.d.getOp() == DecisionOp.RECIPE)
-		{
-			state.strictRecipes.add(c.d.getId());
-		}
+		return c.d.isActive() && !c.revert && c.d.getOp() == DecisionOp.RECIPE && state.strictRecipes.add(c.d.getId());
 	}
 
 	/** A stored decision whose recalculation is still to run: the books and the order key it starts at. */
@@ -216,27 +217,6 @@ final class Choices
 			}
 		}
 		return bs.isEmpty() || from[0] == null ? null : new Change(prev, prevArrived, d, revert, bs, from[0]);
-	}
-
-	/**
-	 * Undoes a decision refused in the middle of its recalculation: the previous version comes back and the same
-	 * books are recalculated again, so "refused, then nothing changed" holds (review B3). Released transactions
-	 * re-made identically keep their ids.
-	 */
-	private void restore(Change c, DecisionRecord d)
-	{
-		rematcher.clearReservations();
-		state.replaying = false;
-		state.lateLots.clear();
-		putBack(c.prev, c.prevArrived, d);
-		rematcher.rematch(c.bs, c.from);
-		List<LedgerRecord> diverged = txs.commit();
-		if (!diverged.isEmpty())
-		{
-			// the books were not a time-ordered replay before (stub or late-locked data): what the restore re-derived
-			// is kept, the caller's journal doesn't list it
-			state.stats.restoreDivergences += diverged.size();
-		}
 	}
 
 	private void recomputeDropped()

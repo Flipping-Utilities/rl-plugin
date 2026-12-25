@@ -88,7 +88,7 @@ final class LedgerState
 	/** Decision reservations in force during a replay: decision id → reserved segments. */
 	final Map<String, List<Seg>> reservations = new HashMap<>();
 	boolean replaying;
-	/** Set while a run of a batch recalculates: {@link Rematcher#rematch} saves the books it is about to change into it. */
+	/** Set while a recalculation runs that may have to be put back: whatever changes a lot or a book saves it there first. */
 	LedgerUndo undo;
 	/**
 	 * The recipe decisions being applied by the current line (or run of a batch). A recipe that none of its ingredients can fund is
@@ -97,10 +97,15 @@ final class LedgerState
 	 */
 	final Set<String> strictRecipes = new HashSet<>();
 	/**
-	 * Recipes that nothing could fund when they were tried last, by id. Trying one costs two recalculations from its sale on, so a
+	 * Recipes that nothing could fund when they were tried last, by id. Trying one costs a recalculation from its sale on, so a
 	 * replay does it again only when something changed there ({@link Unfunded}).
 	 */
 	final Map<String, Unfunded> unfunded = new HashMap<>();
+	/**
+	 * Sales whose recipe didn't get all of a part, and the books of those parts. The sale has no result there, or one of unknown cost, so
+	 * nothing else leads a recalculation to it when another choice lets units of that part go ({@link Rematcher}).
+	 */
+	final Map<Src, Set<Book>> wanting = new LinkedHashMap<>();
 	/** Legacy transactions restored by the last command (journal input, not engine output). */
 	final List<Tx> lastLegacy = new ArrayList<>();
 	final List<Tx> lastAdded = new ArrayList<>();
@@ -128,6 +133,15 @@ final class LedgerState
 		{
 			this.books = new HashSet<>(books);
 			this.sale = sale;
+		}
+	}
+
+	/** Called before a source's units change ({@link LotIndex} does it by itself). */
+	void touch(Src s)
+	{
+		if (undo != null)
+		{
+			undo.touch(s);
 		}
 	}
 
@@ -282,7 +296,14 @@ final class LedgerState
 	/** The book as it is (watermarks only: its lots may still be compact). */
 	Book bookRaw(String scope, int item)
 	{
-		return books.computeIfAbsent(Book.key(scope, item), k -> new Book(scope, item));
+		return books.computeIfAbsent(Book.key(scope, item), k ->
+		{
+			if (undo != null)
+			{
+				undo.newBook(k);
+			}
+			return new Book(scope, item);
+		});
 	}
 
 	String scopeOf(String account)

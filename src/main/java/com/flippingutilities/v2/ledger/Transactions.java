@@ -189,6 +189,7 @@ final class Transactions
 		}
 		for (Tx.L l : t.in)
 		{
+			state.touch(l.src);
 			for (Seg g : l.src.cut(l.from, l.to))
 			{
 				if (g.owner == t)
@@ -202,6 +203,7 @@ final class Transactions
 		}
 		for (Tx.L l : t.out)
 		{
+			state.touch(l.src);
 			for (Seg g : l.src.cut(l.from, l.to))
 			{
 				if (g.owner == t)

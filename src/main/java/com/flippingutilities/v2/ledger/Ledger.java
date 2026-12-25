@@ -86,7 +86,6 @@ public final class Ledger
 		public long rematches;
 		public long replayedEvents;
 		public long gapFills;
-		public long restoreDivergences;
 		/** Units recipe nodes with explicit lots took from FIFO because their refs no longer held them. */
 		public long explicitShort;
 		/** Runs of a batch applied with one recalculation ({@link #applyAll}). */
@@ -114,7 +113,7 @@ public final class Ledger
 		matcher = new Matcher(state, lots, sources, decisionIndex, policies, txs, legacy);
 		recipes = matcher.recipes;
 		rematcher = new Rematcher(state, lots, sources, decisionIndex, policies, txs, matcher, recipes, legacy);
-		choices = new Choices(state, sources, decisionIndex, policies, txs, rematcher);
+		choices = new Choices(state, sources, decisionIndex, policies, rematcher);
 		batches = new LedgerBatch(this, state, decisionIndex, txs, rematcher, choices);
 		facts = new Facts(state, lots, sources, decisionIndex, policies, legacy, matcher, rematcher);
 	}
@@ -854,6 +853,7 @@ public final class Ledger
 				}
 			}
 		}
+		state.wanting.keySet().removeIf(s -> state.srcs.get(s.ref) != s);
 	}
 
 	// ------------------------------------------------------------------ per-command results for the engine

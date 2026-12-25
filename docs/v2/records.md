@@ -332,7 +332,17 @@ needs `orderTime(re-buy) > orderTime(sale)`. `user` and `legacy` transactions ar
 5. A choice that can't apply stays stored and waits. It is tried again after every choice that follows, and after a fill or movement
    that comes late for it or for its item (`ComponentBuilder.tryAgain`), and counts from there on. Not at the end: a sale that comes
    later would take its units then, but only in a recalculation. A recipe is tried only when something it can use changed
-   (`LedgerState.Unfunded`), as that costs two recalculations.
+   (`LedgerState.Unfunded`), as that costs a recalculation. One gap: a purchase from before its sale that is free again because a
+   later sale was deleted doesn't start another try, so the recipe stays listed as not counted (only a recipe with picked lots, `in`,
+   gets there, and no page makes one).
+6. A choice sets units aside for itself only while it decides any unit of its sale: not when that trade is hidden, or when later
+   choices have all of it. A deleted purchase funds no swap or recipe that names it (`Reservations`).
+7. A write-off or transfer of a lot that a recipe or a transfer makes applies again whenever that lot is made again, before a sale can
+   take its units (`Rematcher.keepForChoices`). A recipe that lost a part to another choice is made again when units of that part are
+   free (`LedgerState.wanting`).
+
+A recipe that is refused puts back everything its recalculation released, also results of other sales (`LedgerUndo`). The choices of one
+command share recalculations; recipes chosen at different moments don't, or a recalculation could make other batches than the player saw.
 
 So an undone choice leaves what there would be if it had never been made. A command that comes last in this order is applied to the
 ledger as it is; any other one (an undo, a choice made again) is a replay with it, of which the difference is written. Edit times only
@@ -543,7 +553,8 @@ null-ness ([§5](#5-transactions-x)); per kind: flips have inputs and outputs wi
 `legacy`), awaiting_rebuy has no inputs and unknown cost/profit, writeoff has proceeds 0 and a mode,
 produced has no inputs and its mode's cost, writeoff outputs are movements only, transfer profit 0, alch/trade/transfer outputs are movements, only recipes
 `mk` and have a `tree`, tree guards ([§6.3](#63-recipe-trees)); decisions carry their op's arguments, writeoffs a mode;
-policies their type's argument; suggestion keys match their parts.
+policies their type's argument; suggestion keys match their parts. A result of the engine that fails here is left out and logged, the
+rest of its batch is written (`Journal.write`): one bad result must not keep a profile from opening.
 
 **Cross-record checks** (need the sources; engine W2 and site W7): refs exist, are usable (trade not excluded/deleted,
 movement not deleted) and belong to the account or its group; inputs are inflows, outputs outflows; one item per

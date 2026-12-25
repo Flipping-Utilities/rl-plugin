@@ -33,7 +33,7 @@ The parts of `Ledger` and `LedgerEngine` are package-private classes, one concer
 | `Reservations` | The units each decision holds in one recalculation, worked out only for the decisions it reaches. |
 | `Choices` | Decisions and policies: validation, scope and change. |
 | `Facts` | Fills, trades and movements. |
-| `LedgerBatch`, `LedgerUndo` | `applyAll` (batches, quiet mode) and its undo snapshot. |
+| `LedgerBatch`, `LedgerUndo` | `applyAll` (batches, quiet mode); what a recalculation changed, saved as it goes, to put a refused recipe or a batch back. |
 
 | `LedgerEngine` part | role |
 |---|---|
