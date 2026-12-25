@@ -3668,7 +3668,7 @@ public final class V2Runtime implements AutoCloseable
 		try
 		{
 			V1Files.Candidate c = V1Files.unclaimedFor(profile, a.hash, displayName == null ? "" : displayName);
-			if (c == null || statuses.containsKey(c.getFile()) || attached.contains(attachKey(c.getFile())))
+			if (c == null || beingClaimed.contains(c.getFile()) || statuses.containsKey(c.getFile()) || attached.contains(attachKey(c.getFile())))
 			{
 				return;
 			}

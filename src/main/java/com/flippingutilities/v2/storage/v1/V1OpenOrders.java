@@ -48,8 +48,9 @@ public final class V1OpenOrders
 	}
 
 	/**
-	 * Which of 2.0's trades is one of them: the first one 2.0 saw in the slot after 1.x's last look, when nobody saw it start and it
-	 * can be that order further along ({@link SameOrder}).
+	 * Which of 2.0's trades is one of them. One with the very start 1.x noted is: the player copied the file to the new name, and 1.x
+	 * went on in the copy, which 2.0 read since. Else the first one 2.0 saw in the slot after 1.x's last look, when nobody saw it start
+	 * and it can be that order further along ({@link SameOrder}).
 	 *
 	 * @param facts all 2.0 has of the account, in order
 	 * @return id in the file -> 2.0's
@@ -83,21 +84,64 @@ public final class V1OpenOrders
 			{
 				return;
 			}
-			TradeRecord next = null;
+			TradeRecord same = null, next = null;
 			for (TradeRecord t : trades.values())
 			{
-				if (t.getSlot() != null && t.getSlot().equals(slot) && t.getCreatedAt() > o.time && (next == null || t.getCreatedAt() < next.getCreatedAt()))
+				if (t.getSlot() == null || !t.getSlot().equals(slot))
+				{
+					continue;
+				}
+				if (startOf(o) != null && startOf(o) == t.getCreatedAt() && (SameOrder.fits(V1Sync.seen(o), SameOrder.of(t))
+					|| SameOrder.fits(SameOrder.of(t), V1Sync.seen(o))))
+				{
+					same = t;
+				}
+				if (t.getCreatedAt() > o.time && (next == null || t.getCreatedAt() < next.getCreatedAt()))
 				{
 					next = t;
 				}
 			}
-			FillRecord first = next == null ? null : firstFill.get(next.getId());
-			if (first != null && !next.isDeleted() && first.getAtMax() <= next.getCreatedAt() && first.getQty() >= o.filled
-				&& SameOrder.fits(V1Sync.seen(o), SameOrder.of(next)))
+			TradeRecord it = same != null ? same : next != null && goesOn(o, next, firstFill.get(next.getId())) ? next : null;
+			if (it != null)
 			{
-				out.put(id, next.getId());
+				out.put(id, it.getId());
 			}
 		});
 		return out;
+	}
+
+	/** 2.0 first saw the trade when it was running, and it can be the order further along. */
+	private static boolean goesOn(V1Offer o, TradeRecord t, FillRecord first)
+	{
+		return first != null && !t.isDeleted() && first.getAtMax() <= t.getCreatedAt() && first.getQty() >= o.filled
+			&& SameOrder.fits(V1Sync.seen(o), SameOrder.of(t));
+	}
+
+	/** When the order started, as far as 1.x noted it: the same in each of its snapshots, though 1.x gives each an id of its own. */
+	private static Long startOf(V1Offer o)
+	{
+		return o.tradeStartedAt != null ? o.tradeStartedAt : o.firstSeenAt;
+	}
+
+	/** An order open in the one file is in the other one too, as it was or further along. */
+	static boolean share(V1Source open, V1Source file) throws IOException
+	{
+		Map<Integer, V1Offer> last = of(open);
+		boolean[] any = {false};
+		if (!last.isEmpty())
+		{
+			try (InputStream in = file.open())
+			{
+				V1Reader.read(in, (itemId, name, by, offers) ->
+				{
+					for (V1Offer o : offers)
+					{
+						V1Offer l = last.get(o.slot);
+						any[0] |= l != null && l.itemId == itemId && l.buy == o.buy && startOf(l) != null && startOf(l).equals(startOf(o));
+					}
+				});
+			}
+		}
+		return any[0];
 	}
 }
