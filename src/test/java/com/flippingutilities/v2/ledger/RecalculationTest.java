@@ -117,16 +117,21 @@ public class RecalculationTest
 			else if (target != null && (d.getOp() == DecisionOp.SWAP_REVERSE || d.getOp() == DecisionOp.RECIPE))
 			{
 				boolean recipe = d.getOp() == DecisionOp.RECIPE;
-				long need = Long.MAX_VALUE;
-				if (!recipe)
+				List<long[]> units = new ArrayList<>();
+				for (long u = d.getFrom(); u < d.getTo(); u++)
 				{
-					need = 0;
-					for (long u = d.getFrom(); u < d.getTo(); u++)
+					if (l.decisionIndex.decisionAt(target, u) != d)
 					{
-						need += l.decisionIndex.decisionAt(target, u) == d ? 1 : 0;
+						continue;
 					}
+					if (units.isEmpty() || units.get(units.size() - 1)[1] != u)
+					{
+						units.add(new long[]{u, u});
+					}
+					units.get(units.size() - 1)[1]++;
 				}
-				Map<Integer, long[]> caps = recipe ? l.rematcher.recipes.explicitLotCaps(d) : Collections.emptyMap();
+				long need = recipe ? Long.MAX_VALUE : units.stream().mapToLong(r -> r[1] - r[0]).sum();
+				Map<Integer, long[]> caps = recipe ? l.rematcher.recipes.explicitLotCaps(d, units) : Collections.emptyMap();
 				for (int i = 0; i < d.getRefs().size(); i++)
 				{
 					Src s = l.sources.src(d.getRefs().get(i));
