@@ -189,6 +189,10 @@ The apply of the same decision takes the same time, plus the journal write. W1's
 **W8 (recipes).** Implement `RecipeCatalog` over the catalog.
 - `RecipeCatalog.decision(...)` builds the FIFO-node tree for a product sale. It rounds batches up, and the extra product units become a root leftover craft lot.
 - Fractional quantities and by-products are scaled or split by the adapter.
+- Units left over of a batch, and its co-products, are lots of their own (`<decision>...`). A choice about such a lot (keep, write
+  off, move to another account) stays when the recipe is made anew, and applies as soon as the lot is there
+  (`Rematcher.keepForChoices`). One moved to another account for a sale from before the recipe covers that sale.
+  `RecipeLotChoicesTest`.
 
 **W11 (live loop).** Implement `LiveSnapshotProvider` over `LedgerEngine`:
 - `current()` builds from `snapshot()`.

@@ -91,7 +91,7 @@ final class RecipeMatcher
 		if (!made && state.strictRecipes.contains(d.getId()) && sale.ref.equals(d.getRef()) && !sameAnswerMade(d, sale))
 		{
 			// the decision being made now: refused (decision-time validation)
-			throw new LedgerException("recipe " + d.getId() + ": no ingredient lots before the sale");
+			throw new LedgerException("None of its ingredients were left before this sale"); // (shown to the player)
 		}
 	}
 

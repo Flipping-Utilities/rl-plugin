@@ -554,7 +554,7 @@ final class Rematcher
 			}
 			else
 			{
-				onDecisionEvent((DecisionRecord) e);
+				onDecisionEvent((DecisionRecord) e, false);
 			}
 			for (Src lot : new ArrayList<>(state.lateLots))
 			{
@@ -600,7 +600,7 @@ final class Rematcher
 			}
 			if (DecisionIndex.decisionKey(d).compareTo(now) <= 0)
 			{
-				onDecisionEvent(d);
+				onDecisionEvent(d, true);
 			}
 			else if (d.getOp() != DecisionOp.MOVE)
 			{
@@ -625,7 +625,8 @@ final class Rematcher
 		return out;
 	}
 
-	private void onDecisionEvent(DecisionRecord d)
+	/** @param past whether later events were replayed already: the lot it is about was made after them */
+	private void onDecisionEvent(DecisionRecord d, boolean past)
 	{
 		Src s = sources.src(d.getRef());
 		if (s == null || !s.usable)
@@ -704,7 +705,10 @@ final class Rematcher
 				inS.producer = t;
 				recipes.registerCraft(outS);
 				recipes.registerCraft(inS);
-				state.lateLots.remove(inS); // available from the transfer on: later events see it in order
+				if (!past)
+				{
+					state.lateLots.remove(inS); // available from the transfer on: later events see it in order
+				}
 				keepForChoices(inS, at);
 				t.out.add(new Tx.L(outS, 0, q));
 				txs.finish(t);
