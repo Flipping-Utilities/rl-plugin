@@ -560,9 +560,10 @@ orders.)
 
 - The same order: item, side, slot, time to the millisecond, units and gp, and as many equal ones on both sides. (An id 2.0 made from
   the content stands for every copy.) Anything else, and every later order, keeps its id and goes up.
-- This PC takes the site's ids: it keeps them as `aliases` and makes the account again from the 1.x file once (`V2Runtime.renameOrders`,
-  a rebuild in the mode it has). The player's choices about those orders go along. A client that dies meanwhile finds the old folder at
-  the next start and does it again. After three failures the orders keep their ids.
+- This PC takes the site's ids. It keeps them in `order-ids.json.gz` (`V1Sync.takenIds`) and makes the account again from the 1.x file
+  once (`V2Runtime.renameOrders`, a rebuild in the mode it has). The player's choices about those orders go along, and offers made
+  meanwhile wait and are recorded after it, as in any rebuild. A client that dies meanwhile finds the old folder at the next start and
+  does it again. After three failures the orders keep their ids.
 - Two PCs at once: the answer to the account record says if another PC wrote since the last pull (`sentBehind`). This PC then pulls and
   compares first. It sends its remaining old orders once none of the other's has come for 3 minutes (`STILL_SENDING_MS`). A PC that
   went away halfway through its first upload compares again before it sends the rest (`OLD_UNSENT`, `behind`).

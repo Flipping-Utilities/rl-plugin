@@ -21,6 +21,7 @@ every file access, Gson tree API only (no `new Gson()`).
       index.json.gz                per closed month: size, items with their totals, what it can settle (changes on seal)
       lots.json.gz, totals.json.gz   W2 derived state (open lots + engine state; per-month totals), same position or rebuilt
       dead-<n>.json.gz             positions of journal lines sync replaced, when there are over 1,000 (below)
+      order-ids.json.gz            the 1.x file's ids of orders from before March 2022 that another PC sent under other ones (sync.md)
       slots.json                   fill coalescing buffer (active trades, unflushed fills); not fsync'd
       session.json                 player-owned: last logout/seen, the GE tracker's slots, limit windows, session (below)
     <hash>.building-<ms>/          a conversion or restore being built (swapped in atomically)

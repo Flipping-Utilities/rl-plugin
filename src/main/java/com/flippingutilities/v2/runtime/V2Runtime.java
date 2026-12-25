@@ -5513,6 +5513,8 @@ public final class V2Runtime implements AutoCloseable
 		 * and a purchase that late funds no earlier sale. With its own time here, this PC would match the same trades otherwise.
 		 */
 		final Map<String, Long> late = new HashMap<>();
+		/** Those of them another PC's orders gave ({@link V1Sync#takenIds}). */
+		Map<String, String> takenIds = Collections.emptyMap();
 		/** What the user chose to keep though the 1.x file lacks it ({@link V1Sync#KEPT}). */
 		com.google.gson.JsonElement kept;
 		/** Those of them, and others, to write into the file when the user asks ({@link V1Sync#REMIRROR}). */
@@ -5703,8 +5705,10 @@ public final class V2Runtime implements AutoCloseable
 				r.then.clear();
 				r.late.clear();
 				JsonObject v1 = a.store.state().v1() == null ? new JsonObject() : a.store.state().v1();
-				r.orderIds = a.v1.aliasesWith(ids);
-				r.orderIdsByFile = V1Sync.targets(r.orderIds);
+				r.orderIds = v1.get(V1Sync.ALIASES);
+				r.takenIds = a.v1.takenIds();
+				r.takenIds.putAll(ids);
+				r.orderIdsByFile = V1Sync.targets(r.orderIds, r.takenIds);
 				r.kept = v1.get(V1Sync.KEPT);
 				r.remirror = v1.get(V1Sync.REMIRROR);
 				r.lastOffers = v1.get(V1LastOffers.KEY);
@@ -6178,10 +6182,14 @@ public final class V2Runtime implements AutoCloseable
 		{
 			a.store.state().v1().remove(V1LastOffers.KEY);
 		}
-		if (r.orderIds != null)
+		if (r.orderIds != null || !r.takenIds.isEmpty())
 		{
 			// the file has them under its ids still: its next import
-			a.store.state().v1().add(V1Sync.ALIASES, r.orderIds);
+			if (r.orderIds != null)
+			{
+				a.store.state().v1().add(V1Sync.ALIASES, r.orderIds);
+			}
+			a.v1.setTakenIds(r.takenIds);
 			a.store.saveState();
 		}
 		a.v1.fileHoldsWhatIsHere();

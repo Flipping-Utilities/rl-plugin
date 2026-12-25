@@ -7925,6 +7925,50 @@ public class MultiPcSyncTest
 
 	/** The client dies while it makes the account again with the site's ids: the next start does. */
 	@Test
+	public void playedWhileOldOrdersGetTheSitesIds() throws Exception
+	{
+		Pc a = pc("A"), b = pc("B");
+		String x = h("8094");
+		String name = a.seedFuzz(134, 100, x);
+		beforeIds(a, name);
+		Files.copy(a.root.resolve(name + ".json"), b.root.resolve(name + ".json"));
+		giveIds(b, name);
+		upgradedAs(a, x, name, MigrationMode.RECALC);
+		rounds();
+		int before = siteState().fills.size();
+		b.net.offline = true;
+		b.start();
+		b.awaitUpgraded(name);
+		b.login(x, name);
+		boolean[] played = {false};
+		b.rt.beforeRebuildDoneForTest = hash ->
+		{
+			Thread player = new Thread(() ->
+			{
+				b.flip(x, 561, 10, 119, 127);
+				played[0] = true;
+			});
+			player.start();
+			try
+			{
+				player.join(2_000);
+			}
+			catch (InterruptedException e)
+			{
+				Thread.currentThread().interrupt();
+			}
+		};
+		b.net.offline = false;
+		b.tick();
+		renamed(b);
+		awaitTrue("played", () -> played[0]);
+		settle();
+		check("played meanwhile");
+		assertEquals("one buy and one sale more", before + 2, siteState().fills.size());
+		sameOnANewPc("a new PC", a, x);
+	}
+
+	@Test
 	public void aCrashWhileOldOrdersGetTheSitesIds() throws Exception
 	{
 		Pc a = pc("A"), b = pc("B"), c = pc("C");

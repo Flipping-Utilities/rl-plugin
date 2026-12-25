@@ -16,6 +16,7 @@ import com.flippingutilities.v2.model.TradeState;
 import com.flippingutilities.v2.storage.AccountState;
 import com.flippingutilities.v2.recipes.V1Recipes;
 import com.flippingutilities.v2.storage.AccountStore;
+import com.flippingutilities.v2.storage.AtomicFiles;
 import com.flippingutilities.v2.storage.JournalEntry;
 import com.flippingutilities.v2.storage.JournalLines;
 import com.flippingutilities.v2.storage.StorageHealth;
@@ -25,6 +26,7 @@ import com.google.gson.JsonObject;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.YearMonth;
 import java.util.ArrayList;
@@ -231,6 +233,13 @@ public final class V1Sync
 	public static final String STAMP0 = "stamp0";
 	/** Ids of 1.x snapshots that continue an order under another id: {@code {"<file id>": ["<trade id>", at]}}. */
 	public static final String ALIASES = "aliases";
+	/**
+	 * The file with the ids of orders from before 1.x gave them any, that another PC sent first: {@code {"<file id>": "<trade id>"}}. Said
+	 * by {@link #TAKEN} in the state. There can be one for every order of a history, and {@code account.json} is written after almost
+	 * every trade.
+	 */
+	static final String TAKEN_FILE = "order-ids.json.gz";
+	static final String TAKEN = "orderIds";
 	static final int MAX_BASES = 8;
 	/** An alias whose snapshot left the file is forgotten after this long (a stale copy may still bring it back). */
 	static final long ALIAS_TTL_MS = 30L * 24 * 3600_000L;
@@ -465,7 +474,7 @@ public final class V1Sync
 		{
 			throw new IOException(fileName() + " reads differently twice; it isn't written over");
 		}
-		renameAliases(data, aliasTargets(v1));
+		renameAliases(data, orderIds());
 		apply(data, new ArrayList<>(changed.values()), displayName());
 		data.setLastStoredAt(Instant.now());
 		long stamp = nextStamp(v1);
@@ -799,29 +808,47 @@ public final class V1Sync
 	}
 
 	/** The 1.x file's ids of orders that 2.0 has under another one, for a rebuild from that file. */
-	public Map<String, String> orderIds()
+	public Map<String, String> orderIds() throws IOException
 	{
-		return aliasTargets(store.state().v1());
+		JsonObject v1 = store.state().v1();
+		return targets(v1 == null ? null : v1.get(ALIASES), takenIds());
 	}
 
-	/** 1.x snapshot id → the trade it continues. */
-	private static Map<String, String> aliasTargets(JsonObject v1)
+	/** {@link #TAKEN_FILE}, empty when there is none. */
+	public Map<String, String> takenIds() throws IOException
 	{
-		return targets(v1 == null ? null : v1.get(ALIASES));
-	}
-
-	/** {@link #ALIASES} with these too (an order's id -> the trade it is); null when there are none. */
-	public JsonObject aliasesWith(Map<String, String> more)
-	{
-		JsonObject v1 = store.state().v1().deepCopy();
-		more.forEach((id, trade) -> alias(v1, id, trade));
-		return v1.has(ALIASES) && v1.get(ALIASES).isJsonObject() ? v1.getAsJsonObject(ALIASES) : null;
-	}
-
-	/** What {@link #ALIASES} says each of its ids is. */
-	public static Map<String, String> targets(com.google.gson.JsonElement aliases)
-	{
+		JsonObject v1 = store.state().v1();
 		Map<String, String> out = new HashMap<>();
+		if (v1 != null && v1.has(TAKEN))
+		{
+			byte[] file = store.readFile(TAKEN_FILE);
+			if (file == null)
+			{
+				throw new IOException(TAKEN_FILE + " of account " + store.accountHash() + " is missing");
+			}
+			new com.google.gson.JsonParser().parse(new String(AtomicFiles.gunzip(file), StandardCharsets.UTF_8)).getAsJsonObject().entrySet()
+				.forEach(e -> out.put(e.getKey(), e.getValue().getAsString()));
+		}
+		return out;
+	}
+
+	/** Keeps these in {@link #TAKEN_FILE}; the caller saves the state. */
+	public void setTakenIds(Map<String, String> ids) throws IOException
+	{
+		if (ids.isEmpty())
+		{
+			return;
+		}
+		JsonObject o = new JsonObject();
+		new java.util.TreeMap<>(ids).forEach(o::addProperty);
+		store.writeFile(TAKEN_FILE, AtomicFiles.gzip(o.toString().getBytes(StandardCharsets.UTF_8)));
+		store.state().v1().addProperty(TAKEN, ids.size());
+	}
+
+	/** 1.x snapshot id -> the trade it continues, by {@link #ALIASES} and these. */
+	public static Map<String, String> targets(com.google.gson.JsonElement aliases, Map<String, String> taken)
+	{
+		Map<String, String> out = new HashMap<>(taken);
 		if (aliases != null && aliases.isJsonObject())
 		{
 			for (Map.Entry<String, com.google.gson.JsonElement> e : aliases.getAsJsonObject().entrySet())
@@ -1470,7 +1497,7 @@ public final class V1Sync
 
 		// best snapshot per id, as the converter keeps it; explicit tombstones (deleted: true) noted apart. A snapshot
 		// known to continue a trade under another id counts under that trade's id
-		Map<String, String> aliases = aliasTargets(store.state().v1());
+		Map<String, String> aliases = orderIds();
 		Set<String> fileIds = new HashSet<>();
 		Map<String, String> named = new LinkedHashMap<>();
 		Map<String, V1Offer> offers = new LinkedHashMap<>();
