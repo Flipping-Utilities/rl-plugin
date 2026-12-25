@@ -19,11 +19,12 @@ public class OsrsCloudSlotsTest
 
 	private final List<String> pushes = new ArrayList<>();
 	private boolean online = true;
+	private String kept;
 	private long now = 1_800_000_000_000L;
 	private final OsrsCloudSlots slots = new OsrsCloudSlots((update, accountId, playing) -> {
 		pushes.add(update.getRsn() + " " + accountId + " " + update.getSlots().get(0).getFilledQty() + " playing=" + playing);
 		return online;
-	}, () -> now, new SlotSenderJob.Backoff(10_000, 300_000));
+	}, id -> id.equals(kept), () -> now, new SlotSenderJob.Backoff(10_000, 300_000));
 
 	private static AccountSlotsUpdate offer(String rsn, int filled)
 	{
@@ -55,6 +56,37 @@ public class OsrsCloudSlotsTest
 
 		slots.loggedOut(true);
 		assertEquals("the lease says it", 2, pushes.size());
+	}
+
+	/** Switched off while its offers were read, or while it plays: nothing more of it goes, the logout neither. */
+	@Test
+	public void nothingOfAnAccountThatWasSwitchedOff()
+	{
+		slots.onAccountLogin();
+		play(1, MIN, false);
+		assertEquals(1, pushes.size());
+		kept = "1";
+		play(2, 60 * MIN, false);
+		slots.loggedOut(true);
+		assertEquals(1, pushes.size());
+
+		slots.onAccountLogin();
+		play(2, MIN, true);
+		assertEquals(1, pushes.size());
+		kept = null;
+		play(2, MIN, true);
+		assertEquals("on again", Arrays.asList("Zezima 1 1 playing=true", "Zezima 1 2 playing=null"), pushes);
+	}
+
+	/** Another account that is kept here logs in: the one before it isn't played any more. */
+	@Test
+	public void theLogoutOfTheOneBeforeIsStillTold()
+	{
+		slots.onAccountLogin();
+		play(1, MIN, false);
+		kept = "2";
+		slots.loggedOut(true);
+		assertEquals(Arrays.asList("Zezima 1 1 playing=true", "Zezima 1 1 playing=false"), pushes);
 	}
 
 	@Test

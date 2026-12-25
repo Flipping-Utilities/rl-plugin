@@ -23,6 +23,8 @@ final class OsrsCloudSlots {
     }
 
     private final Push push;
+    //the accounts nothing is sent of; asked right before each push, as the player can switch one off at any time
+    private final java.util.function.Predicate<String> keptHere;
     private final LongSupplier clock;
     private final SlotSenderJob.Backoff backoff;
     private AccountSlotsUpdate sent;
@@ -31,8 +33,9 @@ final class OsrsCloudSlots {
     private String playingAccount;
     private long playingSaidAt;
 
-    OsrsCloudSlots(Push push, LongSupplier clock, SlotSenderJob.Backoff backoff) {
+    OsrsCloudSlots(Push push, java.util.function.Predicate<String> keptHere, LongSupplier clock, SlotSenderJob.Backoff backoff) {
         this.push = push;
+        this.keptHere = keptHere;
         this.clock = clock;
         this.backoff = backoff;
     }
@@ -64,6 +67,9 @@ final class OsrsCloudSlots {
         if (update.equals(sent) && !justLoggedIn && !repeat) {
             return;
         }
+        if (keptHere.test(accountId)) {
+            return;
+        }
         if (!push.slots(update, accountId, tradesSync ? null : true)) {
             backoff.failure(now);
             return;
@@ -84,7 +90,7 @@ final class OsrsCloudSlots {
     void loggedOut(boolean allowed) {
         String account = playingAccount;
         playingAccount = null;
-        if (account != null && allowed) {
+        if (account != null && allowed && !keptHere.test(account)) {
             push.slots(sent, account, false);
         }
     }

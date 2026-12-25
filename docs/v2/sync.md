@@ -70,13 +70,19 @@ results and its name go up by themselves.
   its character's login, or for the player to say whose it is.
 - **A name proves less than a login.** A file matched by its name doesn't join an account that has a file of its own (only a login does
   that), and doesn't bring back one that was deleted here. If another character turns out to have the name, by logging in, an
-  upgrade that runs is stopped and the file goes to that character (`takeBack`). If it was upgraded and the site doesn't have
-  it yet, the account is kept here until the player switches it on (`keepWrongName`). What the site has stays there.
+  upgrade that runs is stopped and the file goes to that character (`takeBack`), which is switched off too if the player had switched the
+  name off. If it was upgraded and the site doesn't have it yet, the account is kept here until the player switches it on
+  (`keepWrongName`). What the site has stays there.
 - **A file another account took over** (`V2Runtime.claim`, on another PC) is that account's, whatever name RuneLite's list has for it. A
   1.x order has the same trade id on every PC, so a few of the file's trades tell. If they came from the site already, the file isn't
   upgraded for the name and waits as unknown (`isOthersAlready`). If they came after the upgrade, the account made of the file stays on
-  this computer, also when it is switched on (`isItsOwn`, asked once after its first complete pull and before anything of it goes up). It
-  counts twice there until the player deletes it on that computer.
+  this computer, also when it is switched on (`isItsOwn`, asked once after its first complete pull and before anything of it goes up). The
+  account's folder has a few of the file's trades for that (`migration.byName`), also after its past is counted another way or a backup
+  is restored.
+- **Known limits.** Such an account counts twice on that computer, and switching it on turns it off again without a word. The way out: log
+  out, delete the account on that computer, and switch it on again; what osrs.cloud has of it comes back. And if the PC that took the file over
+  was offline, and the second one sent the file for its name first, the site has the trades as the other account's and refuses them for
+  the right one: the first PC counts them for both.
 - **A login doesn't wait**: its own file is upgraded next, and its trades are recorded meanwhile.
 - **Played accounts first.** `LedgerSync.pending` takes the accounts played now, then the others in their own lane: at most `LANE`
   (2,000) lines a round, one round per 5 s tick while there are more (`laneFull`). Results of an account go once its facts were
@@ -86,14 +92,20 @@ results and its name go up by themselves.
 
 - `accounts/not-synced.json` (`LeftOut`) has the ones that are off. It is this computer's choice: another one that has the account
   syncs it. If the file is there but can't be read, no account is sent and the round fails.
-- `SyncV2Host.leftOut` is read at every tick. An account that is off is written here as without sync (local mode, only for that
+- `SyncV2Host.leftOut` is read at every tick, and again right before each page of a push, the last one at a logout or stop too. So from
+  the press on no request with a line of the account starts; one on its way may finish, and what the site confirms is noted. Live offers
+  are looked at the same way (`OsrsCloudSlots`). An account that is off is written here as without sync (local mode, only for that
   account), its lease is released, nothing of it goes up or comes down, its login waits for nobody, and the live slots
   aren't sent (`SlotSenderJob`).
 - **Switched on again**, it pulls the account from rev 0 like a new folder (`pull` is removed), then sends what is new.
   Results made meanwhile go up if this PC gets the lease, or give way to the other PC's.
 - **An item bought on an account that is off, sold on one that is synced** ("Bought on Alt"): the sale's trade goes up, its result stays
   here, because the site would refuse a result whose purchase it doesn't have. It counts here, and the page says how many wait
-  (`linkedWaiting`). Section key `linked` holds them. Once the other account is switched on and all of it is on the site, they go.
+  (`linkedWaiting`). Section key `linked` holds them. Once the other account is switched on and all of it is on the site, they go, whichever
+  others are still off (`stillLinked`: each line is looked at again when an account goes off or comes back).
+- **A line about an account that is off can be in another one's journal**: a choice made without sync is written with its result in the
+  journal of the account it was made on. So a line waits when the account it names is off, not only its journal's
+  (`waitsForItsAccount`), and goes when that one is switched on.
 - An account all of whose lines were pulled, never played here, stays that: no switch sends it (`playedHere`). So folders of
   accounts that were removed on the site don't go up again.
 - **Off, and gone from the site** ("An account removed on the site"): the two don't touch each other. Off and on again brings nothing
