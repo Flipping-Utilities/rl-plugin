@@ -83,6 +83,7 @@ public final class MigrationWizardRenders
 		s.put("4-old-stock-out-of-scale", w -> w.choose(MigrationMode.RECALC));
 		s.put("5-still-have", w -> w.tick(4151, com.flippingutilities.v2.model.Pool.FLIP));
 		s.put("6-not-at-all", w -> w.choose(MigrationMode.FRESH));
+		s.put("7-synced", w -> { });
 		return s;
 	}
 
@@ -98,7 +99,7 @@ public final class MigrationWizardRenders
 			SwingUtilities.invokeAndWait(() ->
 			{
 				MigrationWizardTest.Model m = new MigrationWizardTest.Model();
-				m.statuses.put(MigrationWizardTest.FILE, status(state.getKey().contains("out-of-scale")));
+				m.statuses.put(MigrationWizardTest.FILE, status(state.getKey().contains("out-of-scale")).withOnSite(state.getKey().contains("synced")));
 				// names as ItemManager gives them in the client; an id it doesn't know stays unknown
 				MigrationWizard w = new MigrationWizard(m, NAMES::get);
 				w.open(MigrationWizardTest.FILE);

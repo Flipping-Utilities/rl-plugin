@@ -46,8 +46,22 @@ public final class V1Mapping
 		{
 			return o.uuid;
 		}
+		return madeId(o, itemId, o.uuid);
+	}
+
+	/**
+	 * The trade id of the offer when it was read from a file without ids. A 1.x client gives such an offer a random one at each load,
+	 * and saves that: the same offer then has an id in the file, and is still this trade.
+	 */
+	public static String madeId(V1Offer o, int itemId)
+	{
+		return madeId(o, itemId, null);
+	}
+
+	private static String madeId(V1Offer o, int itemId, String uuid)
+	{
 		String content = itemId + "|" + o.buy + "|" + o.time + "|" + o.slot + "|" + o.filled + "|" + o.price + "|"
-			+ o.total + "|" + o.state + "|" + o.tradeStartedAt + "|" + o.uuid;
+			+ o.total + "|" + o.state + "|" + o.tradeStartedAt + "|" + uuid;
 		return "v1-" + Long.toHexString(LongIntMap.hash(content));
 	}
 
