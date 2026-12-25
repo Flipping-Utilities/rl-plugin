@@ -88,6 +88,12 @@ public final class V1Converter
 			return null;
 		}
 
+		/** Orders that are {@link #tradeThen} only: the file lacks them now. */
+		default List<String> dropped()
+		{
+			return Collections.emptyList();
+		}
+
 		/** What came of that order since: its later fills, and its last trade. Empty: whoever converts adds that itself. */
 		default List<StoredRecord> since(String id)
 		{
@@ -184,6 +190,18 @@ public final class V1Converter
 			if (!sha1.equals(sha2) || file.size() != report.fileBytes)
 			{
 				throw new IOException("the v1 file changed during the conversion; try again");
+			}
+			for (String id : extra == null ? Collections.<String>emptyList() : extra.dropped())
+			{
+				TradeRecord t = extra.tradeThen(id);
+				FillRecord f = extra.fillThen(id);
+				builder.add(t, Math.min(t.getUpdatedAt(), now), null);
+				extra.fact(t, Math.min(t.getUpdatedAt(), now));
+				if (f != null)
+				{
+					builder.add(f, Math.min(f.getAtMax(), now), null);
+					extra.fact(f, Math.min(f.getAtMax(), now));
+				}
 			}
 			report.sha256 = sha1;
 			report.offersRead = global[0];

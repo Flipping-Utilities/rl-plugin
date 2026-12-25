@@ -108,6 +108,27 @@ stale and refused their choices.
   writer folds files a client left for an account nobody plays (`foldOthersWaiting`, every 2 s). A crash between
   folding and deleting folds again: the coalescer's identity rules record nothing twice. Folders starting with `.`
   are never accounts.
+- **Sales from before the upgrade, with 1.x's figures.** They stay as 1.x had them. One that 1.x had no purchase for isn't in the totals'
+  "without a cost", and "To review" doesn't ask about it (`KeptSales`). When a purchase from
+  before the upgrade is deleted, in 1.x or in 2.0, the 1.x result made with it goes, and its sales count like any later sale: they are matched
+  with what is in stock from before them, and "To review" asks about the rest. The same goes for the other sales of that item that 1.x had
+  no purchase for.
+- **A deleted trade that is brought back.** Its 1.x flips don't return: the sales are matched the 2.0 way, which gives what 1.x had unless the
+  item had other purchases then. For a recipe flip nothing would say what was made of what. So "Bring it back" also makes a choice, as if the
+  player had said it in 2.0: this sale was made from these purchases (`Recipes1x`, from the ended result's units; a cost in coins is kept).
+  The profit is what 1.x had.
+  - When several trades of a flip were deleted, the last one that comes back makes the choice. Units with a recipe choice of the player's
+    keep that one, and the rest get this one.
+  - The choice takes its units, also those 2.0 sold meanwhile: "To review" asks about that sale.
+  - Stock the upgrade had closed as older than 2.0 gets a choice that closes it again, for the units nobody used since. A rebuild in "The
+    2.0 way" leaves that one out, as it closes nothing of 1.x's.
+  - Undo takes the choices back with the trade.
+  - The choice needs the ended result. A PC that never had it (new, or without this account until then) only brings the trade back, and so
+    does taking the mark off in the site's editor. The trades are matched as usual then.
+  - A rebuild makes the 1.x result again from the file, and it ends at once: its trade is still deleted, or the choice stands for it.
+    That goes for these choices only (`Edits.standsForOne`). Any other choice about units of a 1.x result still has no place while 1.x's
+    results are kept ("Review and rebuild").
+  - Taken apart ("Not a recipe"), it stays apart, also after a rebuild.
 - **Review and rebuild.** "Compare with 1.x" (or the Backup and data page's) recomputes the wizard's numbers from the
   frozen file (`V2Runtime.review`, status `REVIEW`); Apply calls `rebuild(hash, mode, carry, oldStock)`, which replaces
   1.x-era Redo: a backup, the folder moved aside (`<hash>.rebuild-<ms>`, gone once the rebuild finished and that backup
