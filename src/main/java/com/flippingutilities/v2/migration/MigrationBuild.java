@@ -128,6 +128,11 @@ public final class MigrationBuild implements V1Converter.Extra
 			atMax = f.getAtMax();
 		}
 
+		long orderTime()
+		{
+			return buy ? atMin : atMax;
+		}
+
 		/** Clips [from, to) to the fill, minus what is used; marks the result used. */
 		List<long[]> take(long from, long to)
 		{
@@ -193,6 +198,8 @@ public final class MigrationBuild implements V1Converter.Extra
 	private final Summary summary = new Summary();
 	private String account;
 	private Map<String, Then> then = Collections.emptyMap();
+	/** {@link #recipesSince}. */
+	private boolean onlySince;
 	/** {@link #setExact}. */
 	private Map<String, Then> exact = Collections.emptyMap();
 	/** Those of {@link #exact} that stood in for the file's. */
@@ -409,6 +416,72 @@ public final class MigrationBuild implements V1Converter.Extra
 			summary.closes, summary.moves, summary.invalid);
 	}
 
+	/**
+	 * The recipe flips a 1.x client made since the upgrade, as the decisions that a recalculation makes of them (the same ids). Their units
+	 * come after those the upgrade closed the books on: a sale from before it keeps 1.x's result, so a recipe flip of only such units makes none.
+	 *
+	 * @param baseline  of the file as it is now
+	 * @param cutover   the upgrade
+	 * @param arrivedAt when 2.0 has the file from: no decision is made later
+	 * @param facts     the account's trades and fills, each trade once, for {@link #ordersOfRecipesSince}
+	 */
+	public static List<LedgerRecord> recipesSince(MigrationMode mode, V1Baseline.Result baseline, String account, long cutover, long arrivedAt,
+		List<StoredRecord> facts) throws IOException
+	{
+		MigrationBuild b = new MigrationBuild(mode, baseline, cutover, null);
+		b.account = account;
+		b.onlySince = true;
+		facts.forEach(s -> b.fact(s.getRecord(), s.getArrivedAt()));
+		b.laterFills.values().forEach(l -> l.sort(java.util.Comparator.comparingInt(f -> f.seq)));
+		b.recipeDecisions(null, arrivedAt);
+		return b.emitted;
+	}
+
+	/** The orders those recipe flips use. */
+	public static java.util.Set<String> ordersOfRecipesSince(V1Baseline.Result baseline, long cutover)
+	{
+		java.util.Set<String> ids = new java.util.HashSet<>();
+		for (V1Baseline.RecipeSlice r : baseline.getRecipes())
+		{
+			if (r.getTime() >= cutover)
+			{
+				r.getInputs().values().forEach(l -> l.forEach(p -> ids.add(p.getUuid())));
+				r.getOutputs().values().forEach(l -> l.forEach(p -> ids.add(p.getUuid())));
+			}
+		}
+		return ids;
+	}
+
+	/** One of the file as a decision's id names it: by its place, as at the upgrade; one made since by what it is, wherever it is by then. */
+	private String nameOf(V1Baseline.RecipeSlice r)
+	{
+		if (r.getTime() < cutover)
+		{
+			return String.valueOf(r.getIndex() + 1);
+		}
+		List<String> parts = new ArrayList<>();
+		r.getInputs().values().forEach(l -> l.forEach(p -> parts.add(p.getUuid() + ":" + (p.getTo() - p.getFrom()))));
+		r.getOutputs().values().forEach(l -> l.forEach(p -> parts.add(p.getUuid() + ":" + (p.getTo() - p.getFrom()))));
+		Collections.sort(parts);
+		return r.getTime() + "|" + parts;
+	}
+
+	/** Units of an order that are the upgrade's: 1.x's results have them, or they were closed. */
+	private long closedUnits(String uuid)
+	{
+		long units = 0;
+		Fill first = mode == MigrationMode.RECALC ? null : fillOf(uuid);
+		if (first != null)
+		{
+			units += first.orderTime() < cutover ? first.qty : 0;
+			for (Fill f : laterFills.getOrDefault(first.tradeId, Collections.emptyList()))
+			{
+				units += f.orderTime() < cutover ? f.qty : 0;
+			}
+		}
+		return units;
+	}
+
 	private void add(JournalBuilder builder, LedgerRecord r, long arrival, int[] items) throws IOException
 	{
 		List<String> problems = RecordValidator.problems(r);
@@ -418,7 +491,10 @@ public final class MigrationBuild implements V1Converter.Extra
 			log.warn("migration record dropped ({}): {}", problems, r);
 			return;
 		}
-		builder.add(r, arrival, tags(r, items));
+		if (builder != null)
+		{
+			builder.add(r, arrival, tags(r, items));
+		}
 		emitted.add(r);
 	}
 
@@ -854,7 +930,7 @@ public final class MigrationBuild implements V1Converter.Extra
 
 	private long unitsOf(Fill first)
 	{
-		return first.qty + laterFills.getOrDefault(first.tradeId, Collections.emptyList()).stream().mapToLong(f -> f.qty).sum();
+		return first == null ? 0 : first.qty + laterFills.getOrDefault(first.tradeId, Collections.emptyList()).stream().mapToLong(f -> f.qty).sum();
 	}
 
 	/** One sold part of a v1 recipe flip. */
@@ -898,7 +974,23 @@ public final class MigrationBuild implements V1Converter.Extra
 		V1Baseline.ConsumptionCursor cursor = new V1Baseline.ConsumptionCursor();
 		for (V1Baseline.RecipeSlice r : baseline.getRecipes())
 		{
-			int n = r.getIndex() + 1;
+			String n = nameOf(r);
+			if (onlySince && r.getTime() < cutover)
+			{
+				if (mode == MigrationMode.RECALC)
+				{
+					r.getInputs().values().forEach(l -> l.forEach(cursor::place));
+					r.getOutputs().values().forEach(l -> l.forEach(cursor::place));
+				}
+				continue;
+			}
+			if (onlySince)
+			{
+				r.getOutputs().values().forEach(l -> l.forEach(p -> cursor.startAt(p.getUuid(), closedUnits(p.getUuid()))));
+				// (a purchase from before the upgrade can still have units in stock: the engine takes what is left of it)
+				r.getInputs().values().forEach(l -> l.forEach(p -> cursor.startAt(p.getUuid(),
+					Math.max(0, Math.min(closedUnits(p.getUuid()), unitsOf(fillOf(p.getUuid())) - p.getTo() + p.getFrom())))));
+			}
 			// ingredients: the flip's bought parts, in v1's order (placed like the header, so units never overlap)
 			Map<Integer, List<Lot>> lots = new LinkedHashMap<>();
 			for (Map.Entry<Integer, List<V1Baseline.Part>> e : r.getInputs().entrySet())
@@ -936,13 +1028,19 @@ public final class MigrationBuild implements V1Converter.Extra
 					V1Baseline.Part placed = cursor.place(p);
 					long units = placed.getTo() - placed.getFrom();
 					Fill f = fillOf(p.getUuid());
+					if (onlySince && placed.getFrom() < unitsOf(f) && placed.getTo() > unitsOf(f))
+					{
+						// some of its units sold before the upgrade: the others keep their share of the ingredients
+						placed = new V1Baseline.Part(p.getUuid(), placed.getFrom(), unitsOf(f), placed.getUnitPrice(), placed.getPreTaxPrice(), placed.getTime());
+					}
 					if (f == null || f.buy || f.itemId != e.getKey() || placed.getTo() > unitsOf(f) || units <= 0)
 					{
 						summary.recipeOutputsDropped++;
 						continue;
 					}
 					List<Piece> in = pieces(f, placed);
-					in.forEach(q -> outs.add(new Out(e.getKey(), placed, q, in.size() == 1)));
+					V1Baseline.Part of = placed;
+					in.forEach(q -> outs.add(new Out(e.getKey(), of, q, in.size() == 1)));
 					total += units;
 				}
 			}
@@ -1022,7 +1120,7 @@ public final class MigrationBuild implements V1Converter.Extra
 	 * a co-product of its own weighted by its v1 proceeds; the engine matches their sales (a craft lot of that item,
 	 * available from the ingredients' time). A main sale that filled in several parts has one for each, with its share.
 	 */
-	private int coProductDecision(JournalBuilder builder, int n, V1Baseline.RecipeSlice r, Map<Integer, List<Lot>> lots,
+	private int coProductDecision(JournalBuilder builder, String n, V1Baseline.RecipeSlice r, Map<Integer, List<Lot>> lots,
 		List<Out> outs, long now) throws IOException
 	{
 		Out main = null;

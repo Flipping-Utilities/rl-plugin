@@ -744,12 +744,72 @@ public final class V2Runtime implements AutoCloseable
 		}
 	}
 
+	/** {@code v1} key: when 1.x made the newest recipe flip that was imported ({@link #recipesOf1x}). */
+	private static final String RECIPES_SEEN = "recipesSeen";
+
+	/**
+	 * A recipe flip the player made in a 1.x client since the upgrade is one here too: it becomes the decision that a recalculation of the
+	 * file makes of it, whatever way the account counts. One that is here already, also changed or undone by the player, stays as it is.
+	 * Ledger thread, once the trades of the file are in.
+	 *
+	 * @param newest when 1.x made the newest one of the file
+	 */
+	private void recipesOf1x(AccountRuntime a, long newest) throws IOException
+	{
+		JsonObject v1 = a.store.state().v1();
+		JsonObject m = a.store.state().section("migration");
+		if (!m.has("cutover") || newest < m.get("cutover").getAsLong() || v1.has(RECIPES_SEEN) && newest <= v1.get(RECIPES_SEEN).getAsLong())
+		{
+			return;
+		}
+		recipesOf1x(a, Migrator.shownNow(Claims.history(profile.gameRoot(), a.hash, a.v1.fileName(), a.v1.orderIds(), a.store.state().claim()), host.gson()));
+		v1.addProperty(RECIPES_SEEN, newest);
+		a.store.saveState();
+	}
+
+	private void recipesOf1x(AccountRuntime a, com.flippingutilities.v2.migration.V1Baseline.Result file) throws IOException
+	{
+		long cutover = a.store.state().section("migration").get("cutover").getAsLong();
+		Set<String> orders = MigrationBuild.ordersOfRecipesSince(file, cutover);
+		if (orders.isEmpty())
+		{
+			return;
+		}
+		Map<String, StoredRecord> facts = new LinkedHashMap<>();
+		Set<String> had = new HashSet<>();
+		Set<Long> dead = ledgerStore().dead(a.hash);
+		a.store.loadAll(e ->
+		{
+			LedgerRecord r = e.getRecord();
+			if (r instanceof DecisionRecord)
+			{
+				had.add(((DecisionRecord) r).getId());
+			}
+			else if (!dead.contains(e.getPosition()) && (r instanceof TradeRecord && orders.contains(((TradeRecord) r).getId())
+				|| r instanceof FillRecord && orders.contains(((FillRecord) r).getTradeId())))
+			{
+				facts.put(r instanceof FillRecord ? ((FillRecord) r).ref() : ((TradeRecord) r).getId(), StoredRecord.of(e.getArrivedAt(), e.getItems(), r));
+			}
+		});
+		List<LedgerRecord> made = MigrationBuild.recipesSince(modeOf(a), file, a.hash, cutover, options.now(), new ArrayList<>(facts.values()));
+		made.removeIf(d -> had.contains(((DecisionRecord) d).getId()));
+		if (!made.isEmpty())
+		{
+			a.store.append(made);
+			log.info("account {}: {} recipe flips made in 1.x since the upgrade", a.hash, made.size());
+		}
+	}
+
 	/**
 	 * A 1.x save was imported: the first time it brought something, the sidebar asks once whether to write 2.0's trades
 	 * into the file (the user may be going back to 1.x).
 	 */
 	private void oneXSaved(AccountRuntime a, com.flippingutilities.v2.storage.v1.ConversionReport r) throws IOException
 	{
+		if (r != null)
+		{
+			recipesOf1x(a, r.newestRecipe);
+		}
 		if (r == null || r.newTrades + r.filledMore + r.userEdits + r.stateChanges + r.deletionsHeld == 0)
 		{
 			return;
@@ -6317,6 +6377,7 @@ public final class V2Runtime implements AutoCloseable
 		a.v1.fileHoldsWhatIsHere();
 		int facts = carryFacts(a, r.facts);
 		Set<String> lost = CarriedChoices.apply(engine, a.store, r.hash, r.choices);
+		recipesOf1x(a, base.getResult());
 		if (!lost.isEmpty())
 		{
 			String are = Long.toHexString(LedgerSync.fnv(String.join(" ", lost)));

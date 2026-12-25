@@ -1507,6 +1507,7 @@ public final class V1Sync
 				}
 			});
 			report.fileVersion = s.version;
+			report.newestRecipe = s.newestRecipe;
 			stamp[0] = s.lastModifiedAt;
 			if (latest)
 			{

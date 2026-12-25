@@ -555,8 +555,12 @@ the engine match a sale after the cutover themselves.
   2.0 heard of it (a purchase is in stock). `noteThen` marks it `Then.NOT_YET`, and its id stays in account.json (`migration.cameLater`), as
   a rebuild can give it its own time in the journal. A file the account took over that has it too keeps the result it had with it
   (`aLatePurchaseLeaves1xResultsAlone`).
-- A recipe made in 1.x after the upgrade isn't a recipe in 2.0, as before the rebuild: its purchases and sales count by themselves.
-  Only "The 2.0 way" reads all of the file's recipes, whenever they were made. One can use more units of an order than that had at the
+- A recipe flip made in 1.x after the upgrade is one here in every mode (`V2Runtime.recipesOf1x`, after each import that brings a newer one,
+  and after a rebuild). It becomes the decision a recalculation makes of it. Its id is made from what it is (`MigrationBuild.nameOf`), not
+  from its place in the file, so another PC or a rebuild makes the same one, and one the player undid stays undone. In "As 1.x showed it" and
+  "Start at zero" the units an order had at the upgrade are closed: the recipe is about the others, with their share of the ingredients
+  (`aRecipeMadeIn1xIsOneHere`). A recipe flip removed in 1.x later stays here.
+- "The 2.0 way" reads all of the file's recipes, whenever they were made. One can use more units of an order than that had at the
   upgrade: then all parts of the order are converted, each a fill as osrs.cloud has it, and the recipe names the units in each
   (`MigrationBuild.since`, `pieces`). A sale in two parts has a decision for each, with its share of the ingredients
   (`aRecipeOfAnOrderThatWasRunning`).

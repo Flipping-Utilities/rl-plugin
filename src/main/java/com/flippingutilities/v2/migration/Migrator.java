@@ -125,6 +125,12 @@ public final class Migrator
 		return baseline(profile, V1Source.file(profile, v1File), gson);
 	}
 
+	/** What 1.x makes of the file as it is now. */
+	public static V1Baseline.Result shownNow(V1Source source, Gson gson) throws IOException
+	{
+		return V1Baseline.compute(V1Baseline.load(source, gson, Collections.emptyMap()));
+	}
+
 	/** {@link #baseline(ProfileStore, String, Gson)} of a v1 file, or of the compressed copy that stands in for it. */
 	public static Baseline baseline(ProfileStore profile, V1Source source, Gson gson) throws IOException
 	{

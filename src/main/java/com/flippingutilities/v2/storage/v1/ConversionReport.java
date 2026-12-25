@@ -15,6 +15,8 @@ public final class ConversionReport
 	public int items;
 	public int offersRead;
 	public int recipeFlipGroups;
+	/** {@link V1Reader.Summary#newestRecipe}, of an import. */
+	public transient long newestRecipe;
 	/** Timestamp encodings seen (V1Offer.ENC_* bits). */
 	public int encodings;
 
