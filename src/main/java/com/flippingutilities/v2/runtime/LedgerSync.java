@@ -2398,6 +2398,15 @@ public final class LedgerSync implements SyncLedger
 	private boolean known(AccountRuntime a, Hashes h, Acct s, LedgerRecord r, Set<Long> dead, List<Long> replaced) throws IOException
 	{
 		long hash = hash(r);
+		if (r instanceof TransactionRecord && ((TransactionRecord) r).getMethod() == com.flippingutilities.v2.model.Method.LEGACY
+			&& flag(a.store.state().section(SECTION), GIVES_BACK) && isVoidedHere(h, ((TransactionRecord) r).getId()))
+		{
+			// went with the file the account gave back, and the site hasn't heard so yet: it would count here again until the next start
+			h.txPos.put(idHash(((TransactionRecord) r).getId()), -1);
+			h.add(hash);
+			skipped++;
+			return true;
+		}
 		long mine = r instanceof FillRecord ? h.ownFills.get(hash) : LongLongMap.MISSING;
 		if (mine != LongLongMap.MISSING && ((FillRecord) r).getQuality() == com.flippingutilities.v2.model.Quality.LEGACY)
 		{
@@ -2457,6 +2466,12 @@ public final class LedgerSync implements SyncLedger
 			acknowledgedByPull++;
 		}
 		return true;
+	}
+
+	private static boolean isVoidedHere(Hashes h, String txId)
+	{
+		long p = h.voidPos.get(voidHash(txId));
+		return p != LongLongMap.MISSING && p >= 0;
 	}
 
 	/** Whether it is the first fill of an order as this PC had sent it, before its folder was made anew ({@link #FIRST_PARTS}). */
