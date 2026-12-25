@@ -139,8 +139,6 @@ public final class AccountState
 	 * mtime, ...}}}, as each was then. They are its files, and offered to nobody.
 	 */
 	public static final String IMPORTS = "imports";
-	/** Of such a file: a restore can have taken its trades out, so it is to be imported again. */
-	public static final String AGAIN = "again";
 
 	/** Every 1.x file under another name than the account's own that is in this account, with its size and time then. */
 	public Map<String, JsonObject> tookIn()
@@ -158,7 +156,10 @@ public final class AccountState
 		return out;
 	}
 
-	/** The files that were imported since this state are still the account's, but their trades aren't in it. */
+	/**
+	 * The files that were imported since this state are still the account's, but their trades aren't in it. So each is kept without its
+	 * size and time, as if 1.x had saved it again: it is looked at, and imported.
+	 */
 	public void keepImports(AccountState now)
 	{
 		if (now == null || !now.json.has(IMPORTS))
@@ -166,13 +167,14 @@ public final class AccountState
 			return;
 		}
 		JsonObject mine = section(IMPORTS);
-		for (String file : now.json.getAsJsonObject(IMPORTS).keySet())
+		for (Map.Entry<String, JsonElement> e : now.json.getAsJsonObject(IMPORTS).entrySet())
 		{
-			if (!mine.has(file))
+			if (!mine.has(e.getKey()))
 			{
-				JsonObject o = new JsonObject();
-				o.addProperty(AGAIN, true);
-				mine.add(file, o);
+				JsonObject o = e.getValue().getAsJsonObject().deepCopy();
+				o.remove("size");
+				o.remove("mtime");
+				mine.add(e.getKey(), o);
 			}
 		}
 	}
