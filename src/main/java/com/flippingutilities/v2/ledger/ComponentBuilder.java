@@ -521,7 +521,8 @@ final class ComponentBuilder
 		/**
 		 * A recipe flip of 1.x ended with one of its trades, and that is back. Nothing here could make it again: no answer says what was made
 		 * of what. So it is made as 1.x had it, under an id every PC gives it: a line that ended stays so, on the site too. The same for
-		 * stock the upgrade closed: it wasn't there any more.
+		 * stock the upgrade closed: it wasn't there any more. From then on it goes like a result of the engine ({@link
+		 * TransactionRecord#isMadeAgain}): the account's writer journals it, behind the void of what had its units meanwhile.
 		 */
 		private void backAgain(List<JournalLine> lines, java.util.function.Function<String, Long> frozenBefore)
 		{
@@ -535,7 +536,7 @@ final class ComponentBuilder
 					continue;
 				}
 				TransactionRecord x = (TransactionRecord) o.line.getRecord();
-				known.add(x.getId());
+				known.add(ownId(x));
 				if (!gone.contains(x.getId()))
 				{
 					legs(x).forEach(l -> used.computeIfAbsent(l.getRef(), k -> new ArrayList<>()).add(new long[]{l.getFrom(), l.getTo()}));
@@ -548,7 +549,7 @@ final class ComponentBuilder
 			for (JournalLine o : ended.values())
 			{
 				TransactionRecord x = (TransactionRecord) o.line.getRecord();
-				String id = (x.getType() == TxKind.RECIPE ? "lr-" : "lc-") + java.util.UUID.nameUUIDFromBytes((x.getId() + "|again").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+				String id = TransactionRecord.MADE_AGAIN + java.util.UUID.nameUUIDFromBytes((ownId(x) + "|again").getBytes(java.nio.charset.StandardCharsets.UTF_8));
 				// (it was made before, or another result has its units since)
 				if (known.add(id) && legs(x).noneMatch(l -> used.getOrDefault(l.getRef(), Collections.emptyList()).stream()
 					.anyMatch(u -> u[0] < l.getTo() && l.getFrom() < u[1])))
@@ -557,6 +558,12 @@ final class ComponentBuilder
 						x.toBuilder().id(id).build())));
 				}
 			}
+		}
+
+		/** Without the suffix of a copy that keeps its numbers only, or that was moved to other units (LedgerSync): that is it, too. */
+		private static String ownId(TransactionRecord x)
+		{
+			return x.getId().endsWith(".n") || x.getId().endsWith(".m") ? x.getId().substring(0, x.getId().length() - 2) : x.getId();
 		}
 
 		private static java.util.stream.Stream<com.flippingutilities.v2.model.Leg> legs(TransactionRecord x)
@@ -1084,15 +1091,13 @@ final class ComponentBuilder
 		List<LedgerRecord> made = new ArrayList<>();
 		for (String id : with.rec.orphanIds)
 		{
-			if (!ItemTags.isLegacy(had.results.get(id)) || with.gone.contains(id))
+			if (!ItemTags.isLegacy(had.results.get(id)) || had.results.get(id).isMadeAgain() || with.gone.contains(id))
 			{
 				made.add(VoidRecord.builder().transactionId(id).at(at).reason(why).by(by).build());
 			}
 		}
 		with.lots.forEach(m -> made.add(CHANGED.equals(m.getModifiedAt()) ? m.toBuilder().modifiedAt(at).build() : m));
 		made.addAll(with.rec.missing);
-		// (one of 1.x that is back is journaled here, whoever writes the account's results: it is listed as such)
-		with.rec.missing.stream().filter(ItemTags::isLegacy).forEach(x -> with.stored.put(x.getId(), x));
 		return new Applied(with, made, new HashMap<>());
 	}
 
@@ -1287,7 +1292,7 @@ final class ComponentBuilder
 		{
 			TransactionRecord x = c.stored.get(id);
 			boolean deleted = c.gone.contains(id);
-			if (x != null && ItemTags.isLegacy(x) && !deleted)
+			if (x != null && ItemTags.isLegacy(x) && !x.isMadeAgain() && !deleted)
 			{
 				// frozen v1 results are never voided by a repair (review L1): kept, and reported
 				state.stats.keptLegacy++;

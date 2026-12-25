@@ -23,6 +23,9 @@ import lombok.Value;
 @Builder(toBuilder = true)
 public class TransactionRecord implements LedgerRecord
 {
+	/** How the id of a 1.x result starts that the engine made again ({@link #isMadeAgain}). */
+	public static final String MADE_AGAIN = "back-";
+
 	String id;
 	/** Attribution account: the account that sold / owns the outflow. Null inside its own journal. */
 	String account;
@@ -98,5 +101,11 @@ public class TransactionRecord implements LedgerRecord
 	public long outputQty()
 	{
 		return outputs.stream().mapToLong(Leg::qty).sum();
+	}
+
+	/** A 1.x result whose deleted trade is back: 1.x's figures, but it is written and sent like a result of the engine. */
+	public boolean isMadeAgain()
+	{
+		return method == Method.LEGACY && id != null && id.startsWith(MADE_AGAIN);
 	}
 }
