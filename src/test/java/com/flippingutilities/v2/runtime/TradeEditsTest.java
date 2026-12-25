@@ -241,6 +241,36 @@ public class TradeEditsTest extends MultiClientFixture
 		assertEquals("undone: deleted again", 1, rows(t, HELM, HistoryKind.DELETED).size());
 	}
 
+	/** A trade 1.x added a second time from the GE history was never counted. Deleted too (a 1.x client with sync), it can't come back. */
+	@Test
+	public void aRepeatedTradeIsntOfferedAsDeleted() throws Exception
+	{
+		String name = seed(704, 3, A);
+		Client c = client();
+		awaitUpgraded(c, name);
+		add(c, A, "b1", HELM, true, 10, 100);
+		add(c, A, "b2", HELM, true, 10, 100);
+		add(c, A, "s1", HELM, false, 10, 150);
+		for (String id : new String[]{"b1", "b2"})
+		{
+			TradeRecord t = trade(c, id);
+			c.rt.engine().append(A, Collections.singletonList(t.toBuilder().deleted(true).excluded(id.equals("b2"))
+				.extra(id.equals("b2") ? "{\"v1dup\":\"b1\"}" : null).modifiedAt(now.addAndGet(1_000)).build())).join();
+		}
+		LedgerSidebarSource s = source(c);
+		HistoryEntry deleted = only(s, HELM, HistoryKind.DELETED);
+		assertTrue(deleted.getKey(), deleted.getKey().endsWith(":b1"));
+		assertFalse(s.bringBack(HELM, deleted.getKey().replace(":b1", ":b2")).isOk());
+		assertTrue(s.bringBack(HELM, deleted.getKey()).isOk());
+		assertTrue(rows(s, HELM, HistoryKind.DELETED).isEmpty());
+		assertEquals(1, rows(s, HELM, HistoryKind.FLIP).size());
+	}
+
+	private TradeRecord trade(Client c, String id)
+	{
+		return new TradeEdits(() -> c.rt, () -> java.time.ZoneOffset.UTC).read(A, HELM).trade(id);
+	}
+
 	/** Without transaction ids: a flip made again is another one. */
 	private static String totals(String view)
 	{

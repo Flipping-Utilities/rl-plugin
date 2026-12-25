@@ -2499,7 +2499,7 @@ public class MultiPcSyncTest
 		b.rt.engine().apply(h("8001"), del, 4151).join();
 		settle();
 		check("B deleted a sale");
-		assertTrue(siteState().live.values().stream().noneMatch(t -> t.getOutputs().stream().anyMatch(l -> l.getRef().startsWith(sale))));
+		assertTrue(siteState().live.values().stream().noneMatch(t -> t.getOutputs().stream().anyMatch(l -> l.getRef().contains(sale))));
 
 		// A undoes it
 		site.advance(1_000);
@@ -2521,7 +2521,7 @@ public class MultiPcSyncTest
 		assertTrue(onB.apply(4151, pulled.getKey()).isOk());
 		settle();
 		check("B deleted it from the item page");
-		assertTrue(siteState().live.values().stream().noneMatch(t -> t.getOutputs().stream().anyMatch(l -> l.getRef().startsWith(sale))));
+		assertTrue(siteState().live.values().stream().noneMatch(t -> t.getOutputs().stream().anyMatch(l -> l.getRef().contains(sale))));
 		TradeEdits onA = new TradeEdits(() -> a.rt, () -> java.time.ZoneOffset.UTC);
 		assertTrue(onA.bringBack(4151, TradeEdits.DELETED + h("8001") + ":" + sale).isOk());
 		settle();
@@ -3395,6 +3395,107 @@ public class MultiPcSyncTest
 			assertEquals("nothing deleted here", folders, new TreeSet<>(a.rt.ledgerStore().accounts()));
 			a.stop();
 		}
+	}
+
+	/**
+	 * A trade somebody deleted with a 1.x client of the betas, or in the site's trade editor: its own record says so. Brought back on the
+	 * item page here it counts on the site too, for the other PC and for that client; undone it is deleted again.
+	 */
+	@Test
+	public void aTradeDeletedOnTheSiteIsBroughtBack() throws Exception
+	{
+		for (String how : new String[]{"the writer", "the other PC", "rebuilt since", "deleted here too", "by a PC whose clock is ahead",
+			"left out there, deleted here too"})
+		{
+			String x = h("81" + folderRun++);
+			Pc a = pc("A");
+			Pc b = pc("B");
+			String name = a.seedFuzz(8_200 + folderRun, 20, x);
+			b.seedEmpty(name, x);
+			a.start();
+			b.start();
+			a.awaitUpgraded(name);
+			b.awaitUpgraded(name);
+			a.login(x, name);
+			settle();
+			a.offer(x, 20997, true, 10, 1_500_000);
+			String buy = a.lastTrade;
+			a.offer(x, 20997, false, 4, 1_560_000);
+			String sale = a.lastTrade;
+			settle();
+			check(how);
+			Set<String> flips = flipsWith(buy);
+			assertEquals(how, 1, flips.size());
+
+			TradeRecord known = a.trade(x, buy);
+			site.advance(1_000);
+			boolean leftOut = how.startsWith("left out");
+			TradeRecord deleted = known.toBuilder().deleted(!leftOut).excluded(leftOut)
+				.modifiedAt(site.now() + (how.contains("ahead") ? 60_000 : 0)).build();
+			Assume.assumeTrue("this test server has no sync v1", site.v1Push(user, deleted));
+			settle();
+			check(how + ", deleted");
+			assertEquals(!leftOut, a.trade(x, buy).isDeleted());
+			assertEquals(leftOut, a.trade(x, buy).isExcluded());
+			assertEquals(how, Collections.emptySet(), flipsWith(buy));
+
+			Pc on = how.equals("the other PC") ? b : a;
+			TradeEdits edits = new TradeEdits(() -> on.rt, () -> java.time.ZoneOffset.UTC);
+			if (how.equals("rebuilt since"))
+			{
+				assertTrue(a.rt.rebuild(x, MigrationMode.RECALC, null, null).join());
+				settle();
+				check(how);
+			}
+			if (how.endsWith("deleted here too"))
+			{
+				b.rt.engine().apply(x, decision(x, DecisionOp.DELETE_TRADE).tradeId(buy).build(), 20997).join();
+				settle();
+				check(how);
+			}
+			site.advance(1_000);
+			com.flippingutilities.v2.ui.model.ActionResult back = edits.bringBack(20997, TradeEdits.DELETED + x + ":" + buy);
+			assertTrue(back.getMessage(), back.isOk());
+			settle();
+			check(how + ", brought back");
+			assertEquals(how, 1, flipsWith(buy).size());
+			assertFalse(how, b.trade(x, buy).isDeleted() || b.trade(x, buy).isExcluded());
+			sameOnANewPc(how, a, x);
+
+			// the client that deleted it sends its old copy once more, with what it knows of the offer
+			site.v1Push(user, deleted);
+			settle();
+			check(how + ", the old delete again");
+			assertEquals(how, 1, flipsWith(buy).size());
+
+			site.advance(1_000);
+			back.getUndo().run();
+			settle();
+			check(how + ", undone");
+			assertEquals(how, Collections.emptySet(), flipsWith(buy));
+			assertEquals(leftOut, b.trade(x, buy).isExcluded());
+			assertTrue(on.rt.rebuild(x, MigrationMode.RECALC, null, null).join());
+			settle();
+			check(how + ", undone and rebuilt");
+			assertEquals(how, Collections.emptySet(), flipsWith(buy));
+			assertTrue("the sale still counts", siteState().fills.containsKey(sale));
+			startOver();
+		}
+	}
+
+	/** The site's results in force that use units of a trade. */
+	private Set<String> flipsWith(String trade) throws Exception
+	{
+		Set<String> out = new HashSet<>();
+		siteState().live.forEach((id, t) ->
+		{
+			if (java.util.stream.Stream.concat(t.getInputs().stream(), t.getOutputs().stream())
+				.anyMatch(l -> l.getRef().contains(trade)))
+			{
+				out.add(id);
+			}
+		});
+		return out;
 	}
 
 	/** A stop or restart in the middle of a push: the site applied it but the answer was lost. */
@@ -9208,27 +9309,54 @@ public class MultiPcSyncTest
 				com.google.gson.JsonArray list = new com.google.gson.JsonArray();
 				for (TradeRecord t : trades.subList(i, Math.min(trades.size(), i + 1_000)))
 				{
-					JsonObject o = new JsonObject();
-					o.addProperty("id", t.getId());
-					o.addProperty("accountId", account);
-					o.addProperty("game", "osrs");
-					o.addProperty("itemId", t.getItemId());
-					o.addProperty("isBuy", t.isBuy());
-					o.addProperty("totalQty", t.getTotalQty());
-					o.addProperty("filledQty", t.getFilledQty());
-					o.addProperty("spent", t.getSpent());
-					o.addProperty("state", t.getState().name());
-					o.addProperty("createdAt", t.getCreatedAt());
-					o.addProperty("updatedAt", t.getUpdatedAt());
-					list.add(o);
+					list.add(v1Trade(t.toBuilder().account(account).build()));
 				}
-				JsonObject push = new JsonObject();
-				push.addProperty("deviceId", "one-x");
-				push.add("trades", list);
-				v1(user, "push", "POST", push); // (ids that aren't uuids are refused: 1.x has some, and they stay off the site)
+				v1Trades(user, list); // (ids that aren't uuids are refused: 1.x has some, and they stay off the site)
 			}
 			summaryProfit(user); // the site makes its results before a read
 			return true;
+		}
+
+		private String v1Trades(String user, com.google.gson.JsonArray trades) throws IOException
+		{
+			JsonObject push = new JsonObject();
+			push.addProperty("deviceId", "one-x");
+			push.add("trades", trades);
+			return v1(user, "push", "POST", push);
+		}
+
+		@Override
+		public boolean v1Push(String user, TradeRecord t) throws IOException
+		{
+			JsonObject o = v1Trade(t);
+			o.addProperty("slot", t.getSlot());
+			o.addProperty("offerPrice", t.getOfferPrice());
+			o.addProperty("note", t.getNote());
+			o.addProperty("excluded", t.isExcluded());
+			o.addProperty("deleted", t.isDeleted());
+			o.addProperty("modifiedAt", t.getModifiedAt());
+			com.google.gson.JsonArray one = new com.google.gson.JsonArray();
+			one.add(o);
+			String answer = v1Trades(user, one);
+			assertFalse(answer, answer.contains("rejected"));
+			return true;
+		}
+
+		private static JsonObject v1Trade(TradeRecord t)
+		{
+			JsonObject o = new JsonObject();
+			o.addProperty("id", t.getId());
+			o.addProperty("accountId", t.getAccount());
+			o.addProperty("game", "osrs");
+			o.addProperty("itemId", t.getItemId());
+			o.addProperty("isBuy", t.isBuy());
+			o.addProperty("totalQty", t.getTotalQty());
+			o.addProperty("filledQty", t.getFilledQty());
+			o.addProperty("spent", t.getSpent());
+			o.addProperty("state", t.getState().name());
+			o.addProperty("createdAt", t.getCreatedAt());
+			o.addProperty("updatedAt", t.getUpdatedAt());
+			return o;
 		}
 
 		private String v1(String user, String what, String method, JsonObject body) throws IOException
