@@ -23,22 +23,35 @@ public class V1Source
 	Filepath file;
 	/** 1.x's ids of orders that 2.0 has under another one ({@link V1Sync#orderIds}): read as that. */
 	Map<String, String> orderIds;
+	/** When 2.0 heard of an order (its id there), where that was later than the order itself ({@link #withArrivals}). */
+	Map<String, Long> arrivals;
 
 	public V1Source(String name, Filepath file)
 	{
-		this(name, file, Collections.emptyMap());
+		this(name, file, Collections.emptyMap(), Collections.emptyMap());
 	}
 
-	private V1Source(String name, Filepath file, Map<String, String> orderIds)
+	private V1Source(String name, Filepath file, Map<String, String> orderIds, Map<String, Long> arrivals)
 	{
 		this.name = name;
 		this.file = file;
 		this.orderIds = orderIds;
+		this.arrivals = arrivals;
 	}
 
 	public V1Source withOrderIds(Map<String, String> ids)
 	{
-		return new V1Source(name, file, ids);
+		return new V1Source(name, file, ids, arrivals);
+	}
+
+	public V1Source withArrivals(Map<String, Long> at)
+	{
+		return new V1Source(name, file, orderIds, at);
+	}
+
+	long arrival(String id, long own)
+	{
+		return Math.max(own, arrivals.getOrDefault(id, own));
 	}
 
 	/** A few of the file's trades of different items: 2.0's id of each to its item. */

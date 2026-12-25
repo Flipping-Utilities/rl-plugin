@@ -211,6 +211,8 @@ public final class V1Sync
 	 */
 	public static final String IMPORTED = "imported";
 	static final int MAX_IMPORTED = 2_000;
+	/** Of a file that was imported ({@link AccountState#IMPORTS}): {@link V1Marks}. */
+	private static final String MARKS = "marks";
 	/** {@code {"<trade id>": <time>}}: the offers the file held unfinished at its last import, and as of when. */
 	static final String OPEN_THERE = "openThere";
 	/**
@@ -593,6 +595,31 @@ public final class V1Sync
 	public void importAside(Filepath file) throws IOException
 	{
 		reimport(file, null, true, null);
+	}
+
+	/**
+	 * The file of a name one was imported under is that one, saved again since: it has an order that one had, or a trade of this account.
+	 * A finished one, or one that was open and can have gone on.
+	 */
+	public boolean hasSomeOf(V1Source file) throws IOException
+	{
+		JsonObject was = store.state().tookIn().get(file.getName());
+		if (was != null && was.has(MARKS) && V1Marks.in(was.getAsJsonObject(MARKS), file))
+		{
+			return true;
+		}
+		V1BackupFile.Content in = new V1BackupFile.Content(file.withOrderIds(orderIds()));
+		List<LedgerRecord> trades = new ArrayList<>();
+		boolean[] any = {false};
+		store.loadAll(e ->
+		{
+			if (e.getRecord() instanceof TradeRecord)
+			{
+				any[0] |= in.has(((TradeRecord) e.getRecord()).getId());
+				trades.add(e.getRecord());
+			}
+		});
+		return any[0] || !V1OpenOrders.continued(file, trades, orderIds()).isEmpty();
 	}
 
 	/**
@@ -1446,6 +1473,7 @@ public final class V1Sync
 				V1LastOffers.keep(store.state().v1(), s.lastOffers, fileIds::contains);
 			}
 		}
+		JsonObject marks = linked ? null : V1Marks.of(offers.values()); // (as the file has them: a start can be taken from one below)
 		Map<YearMonth, Long> base = linked ? baseFor(stamp[0]) : null;
 		Set<String> gone = new HashSet<>();
 		V1Archive.Fuller fuller = !linked || archived() ? null : V1Archive.fuller(gameRoot, store.accountHash(), file, id ->
@@ -1778,10 +1806,13 @@ public final class V1Sync
 		}
 		else
 		{
-			JsonObject imports = store.state().section("imports");
+			JsonObject imports = store.state().section(AccountState.IMPORTS);
 			JsonObject one = report.toJson();
+			one.addProperty("size", report.fileBytes);
+			one.addProperty("mtime", mtime);
 			one.addProperty("sha256", V1Converter.sha256(file));
 			one.addProperty("at", store.options().now());
+			one.add(MARKS, marks);
 			imports.add(file.getFileName(), one);
 		}
 		store.saveState();

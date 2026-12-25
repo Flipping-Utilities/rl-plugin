@@ -8,6 +8,8 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 /**
  * {@code account.json}: the small, whole-file state of one account (tmp + fsync + atomic replace, previous copy kept
@@ -130,6 +132,51 @@ public final class AccountState
 	{
 		JsonObject m = json.has("migration") && json.get("migration").isJsonObject() ? json.getAsJsonObject("migration") : null;
 		return m != null && m.has(CLAIM) && m.get(CLAIM).isJsonObject() ? m.getAsJsonObject(CLAIM) : null;
+	}
+
+	/**
+	 * The 1.x files under another name whose trades were imported into this account ({@code V1Sync.importOnce}): {@code {"<file>": {size,
+	 * mtime, ...}}}, as each was then. They are its files, and offered to nobody.
+	 */
+	public static final String IMPORTS = "imports";
+
+	/** Every 1.x file under another name than the account's own that is in this account, with its size and time then. */
+	public Map<String, JsonObject> tookIn()
+	{
+		Map<String, JsonObject> out = new LinkedHashMap<>();
+		if (json.has(IMPORTS) && json.get(IMPORTS).isJsonObject())
+		{
+			json.getAsJsonObject(IMPORTS).entrySet().forEach(e -> out.put(e.getKey(), e.getValue().getAsJsonObject()));
+		}
+		JsonObject claim = claim();
+		if (claim != null)
+		{
+			out.put(claim.get("file").getAsString(), claim);
+		}
+		return out;
+	}
+
+	/**
+	 * The files that were imported since this state are still the account's, but their trades aren't in it. So each is kept without its
+	 * size and time, as if 1.x had saved it again: it is looked at, and imported.
+	 */
+	public void keepImports(AccountState now)
+	{
+		if (now == null || !now.json.has(IMPORTS))
+		{
+			return;
+		}
+		JsonObject mine = section(IMPORTS);
+		for (Map.Entry<String, JsonElement> e : now.json.getAsJsonObject(IMPORTS).entrySet())
+		{
+			if (!mine.has(e.getKey()))
+			{
+				JsonObject o = e.getValue().getAsJsonObject().deepCopy();
+				o.remove("size");
+				o.remove("mtime");
+				mine.add(e.getKey(), o);
+			}
+		}
 	}
 
 	/** Whatever this state is of, the account has taken over what it has now: a restore changes the history, not whose file it is. */

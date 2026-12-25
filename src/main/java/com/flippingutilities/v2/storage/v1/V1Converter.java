@@ -133,7 +133,7 @@ public final class V1Converter
 				{
 					report.items++;
 					offers.forEach(source::rename);
-					convertItem(itemId, offers, global, scan, report, builder, extra, now);
+					convertItem(itemId, offers, source, global, scan, report, builder, extra, now);
 				});
 				sha2 = hex(((DigestInputStream) in).getMessageDigest().digest());
 			}
@@ -195,7 +195,7 @@ public final class V1Converter
 		return report;
 	}
 
-	private static void convertItem(int itemId, List<V1Offer> offers, int[] global, Scan scan, ConversionReport report,
+	private static void convertItem(int itemId, List<V1Offer> offers, V1Source source, int[] global, Scan scan, ConversionReport report,
 		JournalBuilder builder, Extra extra, long now) throws IOException
 	{
 		List<V1Offer> kept = new ArrayList<>(offers.size());
@@ -246,7 +246,7 @@ public final class V1Converter
 			{
 				report.futureDated++;
 			}
-			builder.add(t, Math.min(t.getUpdatedAt(), now), null);
+			builder.add(t, source.arrival(id, Math.min(t.getUpdatedAt(), now)), null);
 			if (extra != null)
 			{
 				extra.fact(t);
@@ -266,7 +266,7 @@ public final class V1Converter
 			}
 			if (f != null)
 			{
-				builder.add(f, Math.min(f.getAtMax(), now), null);
+				builder.add(f, source.arrival(id, Math.min(f.getAtMax(), now)), null);
 				if (extra != null)
 				{
 					extra.fact(f);
