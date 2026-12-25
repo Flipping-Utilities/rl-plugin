@@ -15,6 +15,14 @@ public interface SyncControl
 	void syncNow();
 
 	/**
+	 * Everything this PC has of an account goes up once more at the next tick ({@code SyncV2Engine.sendAgain}; docs/v2/sync.md, "An
+	 * account removed on the site"). Call it once the site allows the account again. Never blocks.
+	 *
+	 * @param account its hash
+	 */
+	void sendAgain(String account);
+
+	/**
 	 * The user signs out: push what waits and release the leases while the session is still valid, so another PC writes
 	 * at once. Blocking (bounded by sync v2's stop budget); called on the osrs.cloud thread, between ticks.
 	 */
