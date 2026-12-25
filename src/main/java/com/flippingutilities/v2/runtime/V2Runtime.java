@@ -5619,6 +5619,8 @@ public final class V2Runtime implements AutoCloseable
 		Filepath copy;
 		/** What the account gives back ({@link #unclaim}), or null. */
 		GivenBack back;
+		/** A claim of a file the account had given back: its trades. All that is left of them here is that they went. */
+		final Set<String> takenAgain = new HashSet<>();
 		/** Every file it gave back: goes along ({@link AccountState#gaveBack}). */
 		com.google.gson.JsonArray gaveBack;
 		/** Orders of the file it is made from that aren't its own. */
@@ -5831,6 +5833,7 @@ public final class V2Runtime implements AutoCloseable
 				r.then.clear();
 				r.late.clear();
 				r.exact.clear();
+				r.takenAgain.clear();
 				JsonObject v1 = a.store.state().v1() == null || back != null && r.file == null ? new JsonObject() : a.store.state().v1();
 				r.orderIds = v1.get(V1Sync.ALIASES);
 				r.orderIdsByFile = a.v1.orderIds();
@@ -5893,6 +5896,7 @@ public final class V2Runtime implements AutoCloseable
 				noteExact(a, r, file, dead);
 				noteFirstParts(a, r, dead);
 				noteLate(a, r.sync, dead, r.late);
+				r.late.keySet().removeAll(r.takenAgain);
 				if (!backedUp.equals(journalEnds(a)))
 				{
 					// another client flushed its fills meanwhile: the folder goes once a backup holds all of it
@@ -5984,6 +5988,7 @@ public final class V2Runtime implements AutoCloseable
 		{
 			return;
 		}
+		r.takenAgain.addAll(latest.keySet());
 		r.facts.removeIf(s -> s.getRecord() instanceof TradeRecord && latest.containsKey(((TradeRecord) s.getRecord()).getId()));
 		for (StoredRecord s : latest.values())
 		{
@@ -6146,6 +6151,7 @@ public final class V2Runtime implements AutoCloseable
 				wentOn.add(((TradeRecord) s.getRecord()).getId());
 			}
 		}
+		wentOn.removeAll(r.takenAgain); // (the file is read as at the first claim)
 		if (wentOn.isEmpty())
 		{
 			return;
