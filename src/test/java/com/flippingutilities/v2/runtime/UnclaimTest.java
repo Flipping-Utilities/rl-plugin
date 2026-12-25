@@ -141,6 +141,63 @@ public class UnclaimTest extends ClaimFixture
 		}
 	}
 
+	/**
+	 * The account's own 1.x file was upgraded one way or the other, on 2.0's own or as the player chose: how, its results and 1.x's total
+	 * are what they were, whatever was chosen for both files together.
+	 */
+	@Test
+	public void howItsOwnFileWasUpgraded() throws Exception
+	{
+		for (MigrationMode chosen : new MigrationMode[]{null, MigrationMode.RECALC, MigrationMode.HYBRID})
+		{
+			for (MigrationMode since : new MigrationMode[]{null, MigrationMode.RECALC, MigrationMode.HYBRID})
+			{
+				String what = "own file " + chosen + ", with the other one " + since;
+				Files.move(file(9022), root.resolve(NEW + ".json"));
+				v1MayChange(root.resolve(NEW + ".json"));
+				file(9009);
+				Client w = waiting();
+				trade2(w, "before", NEW);
+				if (chosen != null)
+				{
+					assertTrue(what, w.rt.rebuild(A, chosen, null, null).join());
+					settle();
+				}
+				own = filled(w.rt, A);
+				figures = figures(w, A);
+				String upgraded = upgraded(w);
+				assertEquals(what, chosen == MigrationMode.HYBRID, upgraded.contains("HYBRID"));
+				w.rt.claim(old + ".json", A, NEW).join();
+				settle();
+				if (since != null)
+				{
+					assertTrue(what, w.rt.rebuild(A, since, null, null).join());
+					settle();
+				}
+				assertFalse(what, figures.equals(figures(w, A)));
+				w.rt.unclaim(A).join();
+				settle();
+				assertEquals(what, own, filled(w.rt, A));
+				assertEquals(what, figures, figures(w, A));
+				assertEquals(what, upgraded, upgraded(w));
+				close(w);
+				w = client();
+				w.rt.read(() -> null).join();
+				settle();
+				assertEquals(what + ", started again", figures, figures(w, A));
+				assertEquals(what + ", started again", upgraded, upgraded(w));
+				again();
+			}
+		}
+	}
+
+	private static String upgraded(Client w)
+	{
+		return w.rt.statuses().values().stream().filter(s -> A.equals(s.getAccountHash())).map(s -> s.getV1File() + " " + s.getState() + " " + s.getMode()
+			+ ", 1.x " + s.getV1AllTime() + ", 2.0 " + s.getV2AllTime() + ", large " + s.isLarge() + ", auto " + s.isAuto() + ", " + s.getCutover())
+			.collect(Collectors.joining("; "));
+	}
+
 	/** Played, started again, rebuilt, restored; then the right account gets it, and then this one again. */
 	private void goesOn(String what, Client w, String how) throws Exception
 	{

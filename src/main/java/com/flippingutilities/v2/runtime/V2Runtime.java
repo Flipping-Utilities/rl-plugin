@@ -6027,7 +6027,7 @@ public final class V2Runtime implements AutoCloseable
 			MigrationMode chosen = m;
 			publish(r.key, statuses.get(r.key).chose(chosen).running(0, 0, orders));
 			Migrator.Outcome o = Migrator.migrate(profile, source, r.hash, r.name, host.game(), chosen,
-				carry == null ? Collections.emptyMap() : new HashMap<>(carry), r.cutover, host.gson(), base, mode == null,
+				carry == null ? Collections.emptyMap() : new HashMap<>(carry), r.cutover, host.gson(), base, r.back == null ? mode == null : r.back.auto(),
 				n -> publish(r.key, statuses.get(r.key).running(Math.min(0.9, 0.9 * n / Math.max(1, orders)), n, orders)),
 				true, old, b -> writeGivenBack(r, b));
 			onLedger(() ->
