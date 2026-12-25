@@ -629,6 +629,38 @@ public class FillCoalescerTest
 		}
 	}
 
+	/**
+	 * A login shows an order nobody saw start, and it fills again seconds later: one record. An earlier sight of the slot, that waited in a
+	 * file, is of the same order. When the order was seen to start, it isn't.
+	 */
+	@Test
+	public void aSightThatWaitedIsOfTheOrderTheNextLoginShowed() throws Exception
+	{
+		for (boolean running : new boolean[]{true, false})
+		{
+			try (AccountStore s = open(tempRoot("fc-waited")))
+			{
+				FillCoalescer c = new FillCoalescer(s);
+				if (running)
+				{
+					c.observe(snap("a", 1, 5, 500, TradeState.ACTIVE, T0), T0 - MIN, T0, Quality.OFFLINE);
+				}
+				else
+				{
+					c.observe(snap("a", 1, 0, 0, TradeState.ACTIVE, T0), T0, T0, Quality.LIVE);
+				}
+				c.observe(snap("a", 1, 8, 800, TradeState.ACTIVE, T0 + 3 * SEC), T0 + 3 * SEC, T0 + 3 * SEC, Quality.LIVE);
+				c.flushAll();
+				assertEquals("one record", 1, fills(s).size());
+				long before = T0 - MIN;
+				OfferSeen seen = new OfferSeen(snap("b", 1, 3, 300, TradeState.ACTIVE, before).toBuilder().createdAt(before).build(), before, before,
+					Quality.OFFLINE, OfferSeen.Start.RUNNING);
+				TradeRecord of = c.recordedSince(seen, new ArrayList<>(trades(s).values()));
+				assertEquals(running ? "a" : null, of == null ? null : of.getId());
+			}
+		}
+	}
+
 	@Test
 	public void fillsNeverGoBackwards() throws Exception
 	{
