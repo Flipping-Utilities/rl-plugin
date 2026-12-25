@@ -105,6 +105,8 @@ public final class Migrator
 		Long claimedAllTime;
 	}
 
+	/** {@code migration} key: ids of orders from before the upgrade that 1.x only saved after it ({@link MigrationBuild.Then#NOT_YET}). */
+	public static final String CAME_LATER = "cameLater";
 	/** {@code migration} key: {@link MigrationStatus.Both}, {@code [1.x, 2.0]}. */
 	public static final String BOTH = "both";
 
@@ -135,13 +137,13 @@ public final class Migrator
 		throws IOException
 	{
 		String sha = source.sha256();
-		AccountData data = V1Baseline.load(source, gson);
+		AccountData data = V1Baseline.load(source, gson, then);
 		long now = profile.options().now();
 		V1Baseline.Result all = V1Baseline.compute(data);
 		long until = Math.min(cutover, V1Baseline.last(data) + 1);
 		return new Baseline(all, sha, now, V1Baseline.periodTotal(data, now - 90 * DAY_MS),
 			V1Baseline.periodTotal(data, now - 30 * DAY_MS), LiveSeed.of(data), V1Baseline.since(data),
-			until == cutover ? V1Baseline.compute(data, until, then) : all, until, then, V1Baseline.claimedAllTime(data));
+			until == cutover || !then.isEmpty() ? V1Baseline.compute(data, until, then) : all, until, then, V1Baseline.claimedAllTime(data));
 	}
 
 	/**

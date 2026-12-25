@@ -5670,7 +5670,7 @@ public final class V2Runtime implements AutoCloseable
 				{
 					oneOrderEach(r);
 				}
-				if (claims == null || r.claimsCopy)
+				if (claims == null || r.ownFile != null)
 				{
 					noteThen(a, r, dead); // (else no upgrade read any of its orders here)
 				}
@@ -5827,9 +5827,17 @@ public final class V2Runtime implements AutoCloseable
 		log.info("account {}: {} orders were open in {} and went on in 2.0", r.hash, same.size(), r.claims);
 	}
 
-	/** The lines the upgrade made of the orders that went on since ({@link Rebuild#then}), for those the file has. */
+	/**
+	 * The lines the upgrade made of the orders that went on since ({@link Rebuild#then}), for those the file has; and the orders from before
+	 * the upgrade that 1.x only saved after it. A rebuild can give those their own time in the journal, so their ids are kept.
+	 */
 	private static void noteThen(AccountRuntime a, Rebuild r, Set<Long> dead) throws IOException
 	{
+		JsonElement before = a.store.state().section("migration").get(Migrator.CAME_LATER);
+		if (before != null && before.isJsonArray())
+		{
+			before.getAsJsonArray().forEach(id -> r.then.put(id.getAsString(), MigrationBuild.Then.NOT_YET));
+		}
 		Set<String> wentOn = new HashSet<>();
 		for (StoredRecord s : r.facts)
 		{
@@ -5852,7 +5860,7 @@ public final class V2Runtime implements AutoCloseable
 			{
 				last.put(((TradeRecord) s.getRecord()).getId(), s);
 			}
-			else if (s.getRecord() instanceof FillRecord)
+			else if (s.getRecord() instanceof FillRecord && s.getArrivedAt() >= r.cutover)
 			{
 				// (after a kill a journal can have the same line twice)
 				parts.computeIfAbsent(((FillRecord) s.getRecord()).getTradeId(), k -> new java.util.TreeMap<>())
@@ -5885,6 +5893,15 @@ public final class V2Runtime implements AutoCloseable
 				r.then.put(id, new MigrationBuild.Then(t, f, since));
 			}
 		});
+		for (StoredRecord s : r.facts)
+		{
+			FillRecord f = s.getRecord() instanceof FillRecord ? (FillRecord) s.getRecord() : null;
+			if (f != null && s.getArrivedAt() >= r.cutover && f.getAtMax() < r.cutover && !fills.containsKey(f.getTradeId())
+				&& !trades.containsKey(f.getTradeId()))
+			{
+				r.then.put(f.getTradeId(), MigrationBuild.Then.NOT_YET);
+			}
+		}
 	}
 
 	/** The units of the first fill of every order 2.0 or a later import added to, in a folder the site has all of. */
@@ -6066,6 +6083,13 @@ public final class V2Runtime implements AutoCloseable
 		// then puts the history aside back at the next start (recoverRebuilds)
 		m.addProperty(Migrator.LARGE, !MigrationPolicy.small(base.getResult().getOrders()));
 		m.addProperty("rebuiltAt", options.now());
+		com.google.gson.JsonArray later = new com.google.gson.JsonArray();
+		r.then.entrySet().stream().filter(e -> e.getValue() == MigrationBuild.Then.NOT_YET).map(Map.Entry::getKey).sorted()
+			.forEach(id -> later.add(id));
+		if (later.size() > 0)
+		{
+			m.add(Migrator.CAME_LATER, later);
+		}
 		if (r.sync != null)
 		{
 			// the rebuilt history waits for a complete pull to be reconciled with the site's before anything goes up

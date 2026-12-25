@@ -211,6 +211,10 @@ public final class MigrationBuild implements V1Converter.Extra
 	@lombok.Value
 	public static class Then
 	{
+		/** One that is older than the upgrade, but that 1.x only saved afterwards: what 1.x had shown doesn't change by it. */
+		public static final Then NOT_YET = new Then(null, null, Collections.emptyList());
+
+		/** Null: {@link #NOT_YET}. */
 		TradeRecord trade;
 		/** Null when nothing had filled. */
 		FillRecord fill;
@@ -701,7 +705,8 @@ public final class MigrationBuild implements V1Converter.Extra
 		for (Fill f : fills.values())
 		{
 			TradeRecord t = trades.get(f.tradeId);
-			if (!f.buy || f.claimed != claimed || t == null || t.isExcluded() || t.isDeleted() || f.atMin >= cutover)
+			if (!f.buy || f.claimed != claimed || t == null || t.isExcluded() || t.isDeleted() || f.atMin >= cutover
+				|| then.get(f.tradeId) == Then.NOT_YET && !f.claimed) // (2.0 has had that open since it came)
 			{
 				continue;
 			}

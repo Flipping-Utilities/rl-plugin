@@ -141,17 +141,17 @@ public final class V1Baseline
 	/** Reads a v1 file through the client's Gson and completes it the way 1.x does for these numbers. */
 	public static AccountData load(Filepath file, Gson gson) throws IOException
 	{
-		return load(new V1Source(file.getFileName(), file), gson);
+		return load(new V1Source(file.getFileName(), file), gson, Collections.emptyMap());
 	}
 
 	/** With the account's own file when it took this one over ({@link V1Source#getOwn}). */
-	static AccountData load(V1Source source, Gson gson) throws IOException
+	static AccountData load(V1Source source, Gson gson, Map<String, MigrationBuild.Then> then) throws IOException
 	{
 		if (source.getOwn() == null)
 		{
 			return loadOne(source, gson);
 		}
-		Both both = new Both(loadOne(source.getOwn(), gson), loadOne(source, gson));
+		Both both = new Both(loadOne(source.getOwn(), gson), loadOne(source, gson), then);
 		hydrate(both);
 		return both;
 	}
@@ -169,9 +169,14 @@ public final class V1Baseline
 		private final long claimedAllTime;
 		/** For a recipe flip of the other file: how many before it were in the own one too, and aren't here twice. */
 		private final Map<RecipeFlip, Integer> skipped = new java.util.IdentityHashMap<>();
+		/** Orders that came too late for the own file's results ({@link MigrationBuild.Then#NOT_YET}), but that the other file had. */
+		private final java.util.Set<String> hadThem = new java.util.HashSet<>();
 
-		Both(AccountData own, AccountData claimed)
+		Both(AccountData own, AccountData claimed, Map<String, MigrationBuild.Then> then)
 		{
+			claimed.getTrades().forEach(i -> i.getHistory().getCompressedOfferEvents().stream().map(OfferEvent::getUuid)
+				.filter(id -> then.get(id) == MigrationBuild.Then.NOT_YET).forEach(hadThem::add));
+			own.getTrades().forEach(i -> i.getHistory().getCompressedOfferEvents().removeIf(o -> hadThem.contains(o.getUuid())));
 			claimedAllTime = compute(claimed).getAllTime();
 			setSessionStartTime(own.getSessionStartTime());
 			setAccumulatedSessionTimeMillis(own.getAccumulatedSessionTimeMillis());
@@ -310,18 +315,28 @@ public final class V1Baseline
 	}
 
 	/**
-	 * What the header showed at {@code until}: without the offers and recipe flips from then on. 1.x keeps only an order's last
-	 * snapshot, so one that went on since counts as {@code then} has it, or not at all.
+	 * What the header showed at {@code until}: without the offers and recipe flips from then on, and without what the file only got later
+	 * ({@link MigrationBuild.Then#NOT_YET}). 1.x keeps only an order's last snapshot, so one that went on since counts as {@code then} has
+	 * it, or not at all.
 	 */
 	static Result compute(AccountData data, long until, Map<String, MigrationBuild.Then> then)
 	{
+		java.util.Set<String> notYet = new java.util.HashSet<>();
+		then.forEach((id, t) ->
+		{
+			if (t == MigrationBuild.Then.NOT_YET && !(data instanceof Both && ((Both) data).hadThem.contains(id)))
+			{
+				notYet.add(id);
+			}
+		});
 		List<RecipeFlipGroup> groups = new ArrayList<>();
 		for (RecipeFlipGroup g : groups(data))
 		{
 			List<RecipeFlip> before = new ArrayList<>();
 			for (RecipeFlip f : g.getRecipeFlips())
 			{
-				if (f.getTimeOfCreation() == null || f.getTimeOfCreation().toEpochMilli() < until)
+				if ((f.getTimeOfCreation() == null || f.getTimeOfCreation().toEpochMilli() < until)
+					&& (notYet.isEmpty() || f.getPartialOffers().stream().noneMatch(p -> notYet.contains(p.getOfferUuid()))))
 				{
 					before.add(f);
 				}
@@ -345,7 +360,7 @@ public final class V1Baseline
 			java.util.Set<String> ids = new java.util.HashSet<>();
 			for (OfferEvent o : history)
 			{
-				if (o.getTime() == null || !o.getTime().isAfter(Instant.EPOCH))
+				if (o.getTime() == null || !o.getTime().isAfter(Instant.EPOCH) || notYet.contains(o.getUuid()))
 				{
 					continue;
 				}
@@ -354,7 +369,7 @@ public final class V1Baseline
 					offers.add(o);
 					ids.add(o.getUuid());
 				}
-				else if (then.containsKey(o.getUuid()) && ids.add(o.getUuid()))
+				else if (then.containsKey(o.getUuid()) && then.get(o.getUuid()) != MigrationBuild.Then.NOT_YET && ids.add(o.getUuid()))
 				{
 					ran.add(then(o, then.get(o.getUuid()).getTrade()));
 					offers.add(ran.get(ran.size() - 1));

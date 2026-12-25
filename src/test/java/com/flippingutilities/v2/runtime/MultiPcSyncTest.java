@@ -7235,6 +7235,90 @@ public class MultiPcSyncTest
 	}
 
 	/**
+	 * 1.x saved a purchase days after the upgrade that is older than it. 1.x's results from before the upgrade don't change by it, whatever
+	 * the account is calculated as in between, and it stays in stock. A file taken over that has it too counted it, and still does.
+	 */
+	@Test
+	public void aLatePurchaseLeaves1xResultsAlone() throws Exception
+	{
+		String suffix = folderSuffix;
+		long day = 86_400_000L;
+		StringBuilder bad = new StringBuilder();
+		for (boolean synced : new boolean[]{false, true})
+		{
+			for (String old : new String[]{"", "takes over a file", "takes over a file that has it"})
+			{
+				folderSuffix = String.valueOf(folderRun++);
+				String msg = (synced ? "synced" : "never synced") + ", " + old + ": ";
+				String x = h(NEW_FOLDER), name = "Late" + folderSuffix, before = "Old" + folderSuffix, id = folderSuffix + "-";
+				Pc a = pc("A");
+				a.signedIn = synced;
+				long t = site.now() - 10 * day;
+				String offers = offerOf(id + "b1", 4151, true, 10, 10, 1_000, t, 1) + "," + offerOf(id + "b2", 4151, true, 10, 10, 2_000, t + 2 * day, 1) + ","
+					+ offerOf(id + "s1", 4151, false, 30, 30, 3_000, t + 3 * day, 1);
+				String late = offerOf(id + "late", 4151, true, 10, 10, 1_500, t + day, 2);
+				file(a, name, x, "", 4151, offers);
+				upgradedAs(a, x, name, MigrationMode.HYBRID);
+				rounds();
+				site.advance(2 * day);
+				file(a, name, x, "", 4151, offers + "," + late);
+				a.rt.checkV1Soon();
+				awaitTrue("the purchase came", () -> held(a, x) == 10);
+				rounds();
+				long all = 20 * (3_000 - 60) - 10 * 1_000 - 10 * 2_000;
+				long held = 10;
+				if (synced)
+				{
+					check(msg);
+				}
+				if (!old.isEmpty())
+				{
+					boolean has = old.endsWith("it");
+					file(a, before, x, "", 4151, offerOf(id + "o1", 4151, true, 5, 5, 1_000, t - 10 * day, 1) + "," + (has ? late + "," : "")
+						+ offerOf(id + "o2", 4151, false, 12, 12, 3_000, t + 3 * day, 1));
+					Path f = a.root.resolve(before + ".json");
+					Files.write(f, new String(Files.readAllBytes(f), StandardCharsets.UTF_8).replace(",\"accountId\":\"" + x + "\"", "").getBytes(StandardCharsets.UTF_8));
+					a.stop();
+					a.restart();
+					awaitTrue("offered", () -> a.rt.claimable().stream().anyMatch(c -> c.getOrders() != null));
+					a.rt.claim(before + ".json", x).join();
+					rounds();
+					all += (has ? 12 : 5) * (3_000 - 60) - 5 * 1_000 - (has ? 7 * 1_500 : 0);
+					held -= has ? 7 : 0;
+				}
+				for (MigrationMode mode : new MigrationMode[]{null, MigrationMode.HYBRID, MigrationMode.RECALC, MigrationMode.HYBRID, MigrationMode.HYBRID})
+				{
+					// (the site's way stands while the account is on it)
+					if (mode != null && (!synced || mode == MigrationMode.HYBRID))
+					{
+						assertTrue(a.rt.rebuild(x, mode, null, null).join());
+						rounds();
+					}
+					if (mode != MigrationMode.RECALC && (totalOf(a, x) != all || held(a, x) != held))
+					{
+						bad.append(msg).append(mode).append(' ').append(totalOf(a, x)).append(" not ").append(all).append(", held ").append(held(a, x)).append(" not ")
+							.append(held).append(NL);
+					}
+				}
+				a.stop();
+				a.signedIn = true;
+				a.restart();
+				rounds();
+				rounds();
+				check(msg + "synced");
+				if (siteState().profit != all)
+				{
+					bad.append(msg).append("the site ").append(siteState().profit).append(" not ").append(all).append(NL);
+				}
+				sameOnANewPc(msg, a, x);
+				startOver();
+			}
+		}
+		folderSuffix = suffix;
+		assertEquals("", bad.toString());
+	}
+
+	/**
 	 * The first PC's file has purchases and no sale, so its upgrade has no 1.x result to send. The second PC's copy has a sale from before
 	 * that upgrade: it counts when the account keeps 1.x's figures, and doesn't when it starts at zero.
 	 */
