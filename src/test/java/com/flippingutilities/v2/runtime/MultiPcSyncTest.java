@@ -3293,6 +3293,8 @@ public class MultiPcSyncTest
 
 	/** The account it is given to has a 1.x file of its own. */
 	private boolean ownFileToo;
+	/** That file has a history, and was upgraded this way before the account synced; null: an empty one. */
+	private MigrationMode ownFileAs;
 	/** So has the other one. */
 	private boolean otherFileToo;
 
@@ -3305,7 +3307,12 @@ public class MultiPcSyncTest
 		a.waitsForOthers = true;
 		a.signedIn = signedIn;
 		oldName(a, seed);
-		if (ownFileToo)
+		if (ownFileAs != null)
+		{
+			Files.move(a.root.resolve(a.seedFuzz(seed + 1, 25, wrong) + ".json"), a.root.resolve("Wrong.json"));
+			a.signedIn = false;
+		}
+		else if (ownFileToo)
 		{
 			a.seedEmpty("Wrong", wrong);
 		}
@@ -3315,6 +3322,14 @@ public class MultiPcSyncTest
 		}
 		a.start();
 		readsTheFile(a);
+		if (ownFileAs != null)
+		{
+			a.awaitUpgraded("Wrong");
+			assertTrue(a.rt.rebuild(wrong, ownFileAs, null, null).join());
+			settle();
+			a.signedIn = signedIn;
+			later();
+		}
 		plays(a, wrong);
 		a.flip(wrong, LOGS, 10, 100, 130);
 		a.offer(wrong, LOGS, true, 5, 100);
@@ -3325,12 +3340,12 @@ public class MultiPcSyncTest
 		if (signedIn)
 		{
 			check("both played");
-			assertEquals("their results are on the site", 2, siteState().live.size());
+			assertEquals("their results are on the site", true, ownFileAs != null ? siteState().live.size() > 4 : siteState().live.size() == 2);
 		}
 		wrongHad = counted(a.rt, wrong);
 		rightHad = counted(a.rt, right);
 		wrongView = a.view(Collections.singleton(wrong));
-		assertEquals(3, wrongHad.size());
+		assertTrue(ownFileAs != null ? wrongHad.size() > 20 : wrongHad.size() == 3);
 		return a;
 	}
 
@@ -3418,9 +3433,9 @@ public class MultiPcSyncTest
 		fromFile = counted(a.rt, wrong);
 		fromFile.keySet().removeAll(wrongHad.keySet());
 		assertTrue(fromFile.size() > 20);
-		assertEquals(fromFile.size() + 3, counted(a.rt, wrong).size());
+		assertEquals(fromFile.size() + wrongHad.size(), counted(a.rt, wrong).size());
 		soldOfFile = soldOfFile(a.localState(Collections.singleton(wrong)));
-		assertTrue(soldOfFile > 0);
+		assertTrue(soldOfFile > 0 || ownFileAs == MigrationMode.HYBRID);
 	}
 
 	/** Units of the file's purchases that results have, as {@link #claimsWrongly} left it. */
@@ -4068,6 +4083,60 @@ public class MultiPcSyncTest
 				anotherUser();
 			}
 		}
+	}
+
+	/**
+	 * The account's own 1.x file was upgraded one way or the other before it synced. Once the wrong file is taken out again, its figures
+	 * and how it was upgraded are what they were, and both PCs, the site and a new PC have the same total.
+	 */
+	@Test
+	public void theOwnFileCountsAsBeforeOnceTheOtherIsGivenBack() throws Exception
+	{
+		for (MigrationMode as : new MigrationMode[]{MigrationMode.RECALC, MigrationMode.HYBRID})
+		{
+			ownFileToo = true;
+			ownFileAs = as;
+			String what = "own file " + as;
+			Pc a = withAnOldName(281, true);
+			String upgraded = upgraded(a);
+			assertTrue(what + ": " + upgraded, upgraded.startsWith(as.name()));
+			Pc b = pc("B");
+			b.waitsForOthers = true;
+			b.start();
+			later();
+			check(what);
+			claimsWrongly(a);
+			later();
+			hasTheFile(what, wrong);
+			a.rt.unclaim(wrong).join();
+			later();
+			hasTheFile(what + ", given back", null);
+			check(what + ", given back");
+			for (Pc p : pcs)
+			{
+				assertEquals(what + ", given back: " + p, "", lineDiff(wrongView, p.view(Collections.singleton(wrong))));
+			}
+			assertEquals(what, upgraded, upgraded(a));
+			assertTrue(a.rt.rebuild(wrong, as, null, null).join());
+			later();
+			check(what + ", rebuilt");
+			assertEquals(what + ", rebuilt", "", lineDiff(wrongView, a.view(Collections.singleton(wrong))));
+			assertEquals(what + ", rebuilt", upgraded, upgraded(a));
+			a.rt.claim(oldFile, right, "Right").join();
+			later();
+			hasTheFile(what + ", the right one", right);
+			brandNew();
+			hasTheFile(what + ", a new PC", right);
+			check(what);
+			anotherUser();
+		}
+		ownFileAs = null;
+	}
+
+	private String upgraded(Pc p)
+	{
+		return p.rt.statuses().values().stream().filter(s -> wrong.equals(s.getAccountHash()))
+			.map(s -> s.getMode() + ", 1.x " + s.getV1AllTime() + ", 2.0 " + s.getV2AllTime()).findFirst().orElse("none");
 	}
 
 	/** The right account gets it on another PC, before or after the site heard that the wrong one gave it back; and the wrong one again. */
