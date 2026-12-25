@@ -13441,6 +13441,82 @@ public class MultiPcSyncTest
 		}
 	}
 
+	/**
+	 * The 1.x file still has the average when the account is calculated again from it: the exact price stays, on the PC that saw it and on one
+	 * that upgraded the same file itself. What 1.x made of these units keeps 1.x's profit.
+	 */
+	@Test
+	public void aRebuildKeepsAPriceThatWasPutRight() throws Exception
+	{
+		String suffix = folderSuffix;
+		for (MigrationMode mode : new MigrationMode[]{MigrationMode.HYBRID, MigrationMode.RECALC})
+		{
+			for (boolean synced : new boolean[]{true, false})
+			{
+				for (boolean ended : new boolean[]{false, true})
+				{
+					String msg = mode + (synced ? ", synced" : ", never synced") + (ended ? ", it had ended" : ", it ran");
+					folderSuffix = String.valueOf(folderRun++);
+					String x = h(NEW_FOLDER), name = "Priced" + folderSuffix;
+					Pc a = pc("A"), b = pc("B");
+					a.signedIn = synced;
+					long t = site.now();
+					// 100 bought for 98,050, of which 1.x says 980 each; it sold 40 of them
+					for (Pc p : new Pc[]{a, b})
+					{
+						file(p, name, x, "", PRICED, offerOf("1x-b", PRICED, true, 100, ended ? 100 : 200, 980, t - 900_000, 1) + ","
+							+ offerOf("1x-s", PRICED, false, 40, 40, 1_100, t - 800_000, 2));
+					}
+					upgradedAs(a, x, name, mode);
+					rounds();
+					long before = 40 * (1_100 - 22 - 980);
+					assertEquals(msg, before, totalOf(a, x));
+					if (synced)
+					{
+						upgradedAs(b, x, name, mode);
+						rounds();
+						check(msg + ", both upgraded");
+					}
+					a.login(x, name);
+					rounds();
+					long at = site.now();
+					a.rt.observe(x, TradeRecord.builder().id("ge-b").account(x).itemId(PRICED).buy(true).slot(1).offerPrice(990L).totalQty(ended ? 100 : 200)
+						.filledQty(100).spent(98_050).state(ended ? TradeState.COMPLETE : TradeState.ACTIVE).createdAt(at).updatedAt(at).source("plugin").build(),
+						at, at, Quality.LIVE);
+					rounds();
+					Map<String, String> fills = fillsOf(a, x);
+					assertEquals(msg, of("f:1x-b:0", "100 for 98050", "f:1x-s:0", "40 for 44000"), fills);
+					long profit = totalOf(a, x);
+					// (40 of 100 units cost 39,220, 20 more than 1.x thought)
+					assertEquals(msg, mode == MigrationMode.HYBRID ? before : before - 20, profit);
+					State was = synced ? siteState() : null;
+					a.logout(x);
+					rounds();
+					for (Pc p : synced ? new Pc[]{a, b, a} : new Pc[]{a, a})
+					{
+						site.advance(3_600_000L);
+						assertTrue(msg, p.rt.rebuild(x, mode, null, null).join());
+						rounds();
+						assertEquals(msg + ", rebuilt on " + p, fills, fillsOf(p, x));
+						assertEquals(msg + ", rebuilt on " + p, profit, totalOf(p, x));
+						assertEquals(msg + ", rebuilt on " + p, 60, held(p, x));
+						if (synced)
+						{
+							check(msg + ", rebuilt on " + p);
+							same(msg + ", rebuilt on " + p, was);
+						}
+					}
+					if (synced)
+					{
+						sameOnANewPc(msg + ", a new PC", a, x);
+					}
+					startOver();
+				}
+			}
+		}
+		folderSuffix = suffix;
+	}
+
 	/** Units {@code from} to {@code to} of a purchase aren't for sale. */
 	private void keep(Pc p, String trade, long from, long to)
 	{
