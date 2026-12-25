@@ -276,6 +276,11 @@ public class SyncV2EngineTest
 		}
 
 		@Override
+		public void resend(String account)
+		{
+		}
+
+		@Override
 		public void resendAll()
 		{
 			resends++;
