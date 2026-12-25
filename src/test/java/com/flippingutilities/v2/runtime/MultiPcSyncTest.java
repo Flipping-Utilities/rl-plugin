@@ -6880,6 +6880,8 @@ public class MultiPcSyncTest
 				for (Pc p : Arrays.asList(a, b))
 				{
 					assertEquals(msg + p, first, p.rt.statusOf(x).getMode());
+					// (else "To review" has the sales 1.x counted)
+					assertEquals(msg + p, a.rt.engine().frozenBefore(x).join(), p.rt.engine().frozenBefore(x).join());
 					p.rt.review(x).join();
 					p.await(name + ".json", s -> s.getPreview() != null);
 					assertTrue(msg + p + " can't count it another way", p.rt.statusOf(x).isOnSite());

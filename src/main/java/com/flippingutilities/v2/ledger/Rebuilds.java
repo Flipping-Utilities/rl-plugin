@@ -261,6 +261,8 @@ final class Rebuilds
 		final String a;
 		long maxPos;
 		final Map<String, TransactionRecord> legless = new LinkedHashMap<>();
+		/** The account's record as this journal has it. */
+		AccountRecord account;
 
 		ScanState(String a, long maxPos)
 		{
@@ -295,6 +297,10 @@ final class Rebuilds
 			{
 				graph.addChoice(new EngineState.Held(a, s));
 				state.hot.restoreChoice(r, s.getArrivedAt());
+				if (r instanceof AccountRecord && a.equals(((AccountRecord) r).getId()))
+				{
+					st.account = LegacyFreeze.latest((AccountRecord) r, st.account);
+				}
 			}
 			else if (r instanceof TradeRecord || (r instanceof MovementRecord && ((MovementRecord) r).getOrigin() != Origin.ENGINE))
 			{
@@ -339,6 +345,11 @@ final class Rebuilds
 		}
 		state.lastPosition.put(a, st.maxPos);
 		state.dirty.add(a);
+		if (st.account != null)
+		{
+			// (one that isn't in the journal any more, as osrs.cloud had the account first, would win by its time)
+			state.hot.accountIs(st.account);
+		}
 		if (!state.accounts.contains(a))
 		{
 			state.accounts.add(a);
