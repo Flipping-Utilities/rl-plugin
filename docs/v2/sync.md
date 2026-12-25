@@ -229,6 +229,11 @@ of the account's site lease (`POST lease`) once its pull reached the lease's `ac
   writes. Derived lines made meanwhile are pushed if this PC gets the lease. If another device holds it, they are marked
   dead (`JournalLedgerStore.markDead`, kept in `account.json`; reads skip them) and their items recalculated:
   the writer's results arrive with the pull.
+- **A result left to the writer isn't forgotten.** That writer can give the lease back before it pulls the trades of this PC, and a PC
+  leaves what pulled trades need to whoever made them: the site then never got the result. So the PC that drops a result asks for the
+  lease (`LedgerSync.waitsForItsWriter`), as often as after any refused lease (15, 30, 60 s, then at each renewal), until the site's
+  results are what it calculates or it wrote them itself. It is saved, so it goes on after a restart. If that PC never comes back,
+  the next one that plays the account writes the result: it knows since its pull that one is missing (`SyncRoles.waitingItems`).
 
 ## One round
 
