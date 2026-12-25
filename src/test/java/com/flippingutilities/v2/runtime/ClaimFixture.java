@@ -180,6 +180,14 @@ abstract class ClaimFixture extends MultiClientFixture
 		}
 	}
 
+	void looksAgain(Client w) throws Exception
+	{
+		now.addAndGet(120_000);
+		w.rt.tickNow().join();
+		w.rt.checkV1Soon();
+		settle();
+	}
+
 	/** Everything there was goes: the next account of the same name starts anew. */
 	void again() throws Exception
 	{
