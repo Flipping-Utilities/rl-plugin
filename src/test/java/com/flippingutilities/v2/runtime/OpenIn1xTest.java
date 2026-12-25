@@ -153,13 +153,13 @@ public class OpenIn1xTest extends RecordingFixture
 		assertStays("switch", TOTAL, 1);
 	}
 
-	/** 1.x goes on in a file under the account's new name, and the one under its old name is still there. */
+	/** 1.x goes on in a file under the account's new name, and the one under its old name is still there. Or another program holds the file. */
 	@Test
 	public void theSameUnderANewName() throws Exception
 	{
-		for (int how = 0; how < 4; how++)
+		for (int how = 0; how < 6; how++)
 		{
-			boolean known = how % 2 == 1, shownLater = how > 1;
+			boolean known = how % 2 == 1, shownLater = how / 2 == 1, held = how / 2 == 2;
 			begin(76);
 			login();
 			logout();
@@ -186,9 +186,22 @@ public class OpenIn1xTest extends RecordingFixture
 			}
 			now.addAndGet(600_000);
 			ends(game.slots[0], TOTAL);
-			login();
+			try (java.nio.channels.FileChannel f = java.nio.channels.FileChannel.open(root.resolve(name + ".json"), java.nio.file.StandardOpenOption.READ,
+				java.nio.file.StandardOpenOption.WRITE))
+			{
+				if (held)
+				{
+					f.lock(); // (on Windows nobody else can read it then)
+				}
+				login();
+				if (held && known)
+				{
+					logout(); // it can also be let go after that
+				}
+			}
 			assertTrue("both files stay", Files.exists(root.resolve(linked + ".json")) && Files.exists(root.resolve(name + ".json")));
-			assertStays("renamed, known " + known + ", the old name shown later " + shownLater, TOTAL, 1);
+			looksAMinuteLater();
+			assertStays("renamed, known " + known + ", the old name shown later " + shownLater + ", held " + held, TOTAL, 1);
 			linked = null;
 			tearDownClients();
 			clients.clear();

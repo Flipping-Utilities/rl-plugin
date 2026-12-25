@@ -104,6 +104,13 @@ final class AccountRuntime
 	 * the import goes first and the player waits for it. Writer; null: none.
 	 */
 	String fileAtLogin;
+	/** A 1.x file of this account couldn't be read yet, though a login brought it in. */
+	java.util.function.BooleanSupplier fileWaits = () -> false;
+	/**
+	 * By slot: orders that were over when a login showed them first, seen while {@link #fileWaits}. Nobody knows of them; the file can,
+	 * when 1.x had them open ({@link Player#overAgain}). In memory: a restart loses them.
+	 */
+	private final Map<Integer, OfferSeen> overAtLogin = new java.util.TreeMap<>();
 	/** What the account bought lately (its GE limits), or null before its first login here. */
 	RecentBuys recentBuys;
 	/**
@@ -591,6 +598,42 @@ final class AccountRuntime
 			}
 		}
 
+		/** The file that waited is in: the orders a login showed as over are judged again, now that it says what 1.x saw of them. */
+		void overAgain(Runnable afterAppend) throws IOException
+		{
+			boolean mine = leased;
+			if (overAtLogin.isEmpty() || !mine && !store.tryAcquirePlayer())
+			{
+				return;
+			}
+			if (!mine)
+			{
+				begin(afterAppend, null);
+			}
+			try
+			{
+				if (!mine)
+				{
+					coalescer.recover();
+				}
+				List<OfferSeen> over = new ArrayList<>(overAtLogin.values());
+				overAtLogin.clear();
+				for (OfferSeen o : over)
+				{
+					observeLeased(o, true);
+				}
+				coalescer.flushAll();
+			}
+			finally
+			{
+				if (!mine)
+				{
+					store.releasePlayer();
+					leased = false;
+				}
+			}
+		}
+
 		void observe(OfferSeen offer) throws IOException
 		{
 			observe(offer, false);
@@ -765,6 +808,11 @@ final class AccountRuntime
 			TradeRecord finished = coalescer.finishedAlready(offer, elsewhere, waited);
 			if (finished != null || offer.getStart() == OfferSeen.Start.OVER)
 			{
+				if (finished == null && fileWaits.getAsBoolean())
+				{
+					// (the first login that shows it says it was over by then: at the next one it was so long before)
+					overAtLogin.merge(slot, watchedSince(offer).withId(seenAs), (first, now) -> now.getTrade().getId().equals(first.getTrade().getId()) ? first : now);
+				}
 				coalescer.endOthers(slot, null, elsewhere, offer.getAtMax(), waited);
 				return null;
 			}
