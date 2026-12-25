@@ -5061,9 +5061,7 @@ public final class V2Runtime implements AutoCloseable
 		{
 			return false;
 		}
-		Map<String, Integer> some = new HashMap<>();
-		m.getAsJsonObject(AccountState.BY_NAME).entrySet().forEach(e -> some.put(e.getKey(), e.getValue().getAsInt()));
-		String has = whoHas(some, a.hash);
+		String has = whoHasItsFile(a);
 		if (has == null)
 		{
 			m.addProperty(AccountState.OWN, true);
@@ -5079,6 +5077,19 @@ public final class V2Runtime implements AutoCloseable
 		twice.put(a.hash, has);
 		lookAtTwice();
 		return false;
+	}
+
+	/** The other account that has the file this one was made of for its name, or null. Ledger thread. */
+	private String whoHasItsFile(AccountRuntime a) throws IOException
+	{
+		JsonObject m = a.store.state().section("migration");
+		if (!m.has(AccountState.BY_NAME) || m.has(AccountState.OWN))
+		{
+			return null;
+		}
+		Map<String, Integer> some = new HashMap<>();
+		m.getAsJsonObject(AccountState.BY_NAME).entrySet().forEach(e -> some.put(e.getKey(), e.getValue().getAsInt()));
+		return whoHas(some, a.hash);
 	}
 
 	/** It was set aside before, and is here again: the player's choice. (Not when the client died before its folder was moved.) */
@@ -8812,6 +8823,7 @@ public final class V2Runtime implements AutoCloseable
 				taken.add(c.getFile());
 			}
 		}
+		String twin = whoHasItsFile(a);
 		boolean wasPlaying = a.player != null;
 		stopPlaying(a, options.now());
 		backup(a, "before-delete");
@@ -8862,6 +8874,10 @@ public final class V2Runtime implements AutoCloseable
 		accounts.remove(id);
 		forgetCrashedLogins(id);
 		engine.open().join(); // (calculates those that were linked with it, too)
+		if (twin != null)
+		{
+			engine.rebuild(twin).join(); // an order is one account's: what the other had of the same ones was left out while both were here
+		}
 		// the account is deleted from here on: what can't go along with it stays, and is never upgraded again
 		if (hasV1 && alsoV1File)
 		{

@@ -32,6 +32,7 @@ import com.flippingutilities.v2.model.TransactionRecord;
 import com.flippingutilities.v2.model.TxKind;
 import com.flippingutilities.v2.model.VoidRecord;
 import com.flippingutilities.v2.selfcheck.SelfCheckMetrics;
+import com.flippingutilities.v2.storage.DirFaults;
 import com.flippingutilities.v2.storage.StoreOptions;
 import com.flippingutilities.v2.sync.DeviceIdentity;
 import com.flippingutilities.v2.sync.FakeSyncServer;
@@ -5840,7 +5841,8 @@ public class MultiPcSyncTest
 			}
 			staysClaimed(how, a);
 			assertEquals(how, rightHad, counted(a.rt, right));
-			assertTrue(how, b.rt.leftOut().contains(z));
+			// (what a backup brought back has nothing more than the file: it is set aside)
+			assertTrue(how, b.rt.leftOut().contains(z) || !b.rt.upgraded(z) && wrong.equals(b.rt.deletedAccounts().get(0).getTwiceOf()));
 			nothingDeleted(how);
 			anotherUser();
 		}
@@ -5983,7 +5985,7 @@ public class MultiPcSyncTest
 			String z = h("9813");
 			Pc b = upgradedForItsName(212, z, p -> { });
 			settle();
-			awaitTrue(then, () -> !b.rt.ledgerStore().accounts().contains(z));
+			awaitTrue(then, () -> !b.rt.upgraded(z));
 			settle();
 			countsOnce(then, b, z);
 			b.stop();
@@ -6116,7 +6118,7 @@ public class MultiPcSyncTest
 			{
 				Pc b = upgradedForItsName(214, z, p -> of[0] = p.root);
 				settle();
-				awaitTrue(what, () -> key[0] != null && !b.rt.ledgerStore().accounts().contains(z));
+				awaitTrue(what, () -> key[0] != null && !b.rt.upgraded(z));
 				settle();
 				b.stop();
 				assertTrue(Files.exists(copy.resolve("accounts").resolve(z)));
@@ -6132,7 +6134,7 @@ public class MultiPcSyncTest
 				b.restart();
 				readsTheFiles(b);
 				settle();
-				awaitTrue(what, () -> !b.rt.ledgerStore().accounts().contains(z));
+				awaitTrue(what, () -> !b.rt.upgraded(z));
 				days(1);
 				countsOnce(what, b, z);
 				b.rt.bringBack(b.rt.deletedAccounts().get(0).getKey()).join();
