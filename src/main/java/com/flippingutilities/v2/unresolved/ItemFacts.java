@@ -9,6 +9,7 @@ import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.Leg;
 import com.flippingutilities.v2.model.MovementRecord;
 import com.flippingutilities.v2.model.Origin;
+import com.flippingutilities.v2.model.Pool;
 import com.flippingutilities.v2.model.Quality;
 import com.flippingutilities.v2.model.Refs;
 import com.flippingutilities.v2.model.TradeRecord;
@@ -48,6 +49,12 @@ final class ItemFacts
 	private boolean deletedPurchase;
 	/** Inflow movements that aren't the engine's (opening stock, produced, gifts...). */
 	int userInflows;
+	/** When units first came in other than by a buy, also the engine's (made, or from another account), per account. */
+	private final Map<String, Long> firstInflow = new HashMap<>();
+	/** Units of buys the user keeps or invests, by fill: {from, to, since when}. */
+	private final Map<String, List<long[]>> aside = new HashMap<>();
+	/** Some units went to a pool in a way {@link #aside} doesn't tell: back to Flip stock, or by a reverse flip. */
+	private boolean poolsUnclear;
 	/** Active transactions covering units of a source of this item: ref -> [from, to, tx index]. */
 	private final Map<String, List<Cover>> covers = new HashMap<>();
 	final List<TransactionRecord> transactions;
@@ -194,6 +201,7 @@ final class ItemFacts
 		this.keptSales = h.getKeptSales();
 		List<FillRecord> raw = new ArrayList<>();
 		Map<String, DecisionRecord> tradeDecisions = new LinkedHashMap<>();
+		Map<String, DecisionRecord> poolChoices = new LinkedHashMap<>();
 		for (StoredRecord s : h.getFacts())
 		{
 			LedgerRecord r = s.getRecord();
@@ -215,10 +223,15 @@ final class ItemFacts
 			else if (r instanceof MovementRecord)
 			{
 				MovementRecord m = (MovementRecord) r;
-				if (m.getItemId() == itemId && m.isInflow() && !m.isDeleted() && m.getOrigin() != Origin.ENGINE)
+				if (m.getItemId() == itemId && m.isInflow() && !m.isDeleted())
 				{
-					userInflows++;
+					userInflows += m.getOrigin() != Origin.ENGINE ? 1 : 0;
+					firstInflow.merge(m.getAccount(), m.getAt(), Math::min);
 				}
+			}
+			else if (r instanceof DecisionRecord && ofPools((DecisionRecord) r))
+			{
+				poolChoices.put(((DecisionRecord) r).getId(), (DecisionRecord) r);
 			}
 			else if (r instanceof DecisionRecord && ((DecisionRecord) r).getTradeId() != null
 				&& (((DecisionRecord) r).getOp() == DecisionOp.DELETE_TRADE || ((DecisionRecord) r).getOp() == DecisionOp.INCLUDE_TRADE))
@@ -248,6 +261,7 @@ final class ItemFacts
 			fills.put(x.ref(), x);
 			(f.isBuy() ? buys : sells).add(x);
 		}
+		poolChoices.values().stream().filter(DecisionRecord::isActive).forEach(this::poolChoice);
 		Comparator<Fill> order = Comparator.comparingLong((Fill x) -> x.orderTime).thenComparing(Fill::ref);
 		buys.sort(order);
 		sells.sort(order);
@@ -270,6 +284,29 @@ final class ItemFacts
 			c.sort(Comparator.comparingLong(v -> v.from));
 		}
 		index();
+	}
+
+	private static boolean ofPools(DecisionRecord d)
+	{
+		return d.getOp() == DecisionOp.MOVE || d.getOp() == DecisionOp.POOL_TRADE || d.getOp() == DecisionOp.SWAP_REVERSE;
+	}
+
+	private void poolChoice(DecisionRecord d)
+	{
+		if (d.getOp() == DecisionOp.SWAP_REVERSE || d.getPool() == null || d.getPool() == Pool.FLIP)
+		{
+			poolsUnclear = true;
+		}
+		else if (d.getOp() == DecisionOp.MOVE)
+		{
+			aside.computeIfAbsent(d.getRef(), k -> new ArrayList<>(1)).add(new long[]{d.getFrom(), d.getTo(), d.getMadeAt()});
+		}
+		else
+		{
+			// a whole trade, from its start
+			buys.stream().filter(b -> b.f.getTradeId().equals(d.getTradeId())).forEach(b -> aside.computeIfAbsent(b.ref(), k -> new ArrayList<>(1))
+				.add(new long[]{0, b.f.getQty(), Long.MIN_VALUE}));
+		}
 	}
 
 	private void index()
@@ -421,10 +458,9 @@ final class ItemFacts
 		return out;
 	}
 
-	/** Transactions using units of a buy fill. */
 	/**
 	 * What the engine's FIFO would take for a recipe input at {@code t}: the oldest units of the account's buys before
-	 * {@code t} not used by a transaction closed before {@code t}. Returns {units, cost, oldest order time}.
+	 * {@code t} not used by a transaction closed before {@code t}, and not kept or invested by then. Returns {units, cost, oldest order time}.
 	 */
 	long[] fifoAt(String account, long t, long need)
 	{
@@ -439,15 +475,7 @@ final class ItemFacts
 			{
 				continue;
 			}
-			long used = 0;
-			for (Cover c : covers.getOrDefault(b.ref(), Collections.emptyList()))
-			{
-				if (c.tx.getClosedAt() < t)
-				{
-					used += c.to - c.from;
-				}
-			}
-			long free = Math.max(0, b.f.getQty() - used);
+			long free = Math.max(0, b.f.getQty() - goneOf(b.ref(), t));
 			if (free == 0)
 			{
 				continue;
@@ -460,6 +488,73 @@ final class ItemFacts
 		return new long[]{units, cost, oldest};
 	}
 
+	/** Units of a buy used, kept or invested before {@code t}, each counted once (kept ones can be sold later). */
+	private long goneOf(String ref, long t)
+	{
+		List<long[]> gone = new ArrayList<>();
+		for (Cover c : covers.getOrDefault(ref, Collections.emptyList()))
+		{
+			if (c.tx.getClosedAt() < t)
+			{
+				gone.add(new long[]{c.from, c.to});
+			}
+		}
+		for (long[] a : aside.getOrDefault(ref, Collections.emptyList()))
+		{
+			if (a[2] < t)
+			{
+				gone.add(a);
+			}
+		}
+		gone.sort(Comparator.comparingLong(g -> g[0]));
+		long out = 0, end = 0;
+		for (long[] g : gone)
+		{
+			out += Math.max(0, g[1] - Math.max(end, g[0]));
+			end = Math.max(end, g[1]);
+		}
+		return out;
+	}
+
+	/** Whether {@link #fifoAt} can miss units, or take ones that aren't free: some didn't come from a buy, or changed pools. */
+	boolean unclearAt(String account, long t)
+	{
+		return poolsUnclear || cameOtherwise(account, t);
+	}
+
+	/** Whether units came in other than by a buy at or before {@code t}: {@link #fifoAt} doesn't see them. */
+	boolean cameOtherwise(String account, long t)
+	{
+		Long first = firstInflow.get(account);
+		return first != null && first <= t;
+	}
+
+	/** Whether units came (bought) or went (sold on their own, used, kept) from {@code from} on and before {@code to}. */
+	boolean movedBetween(String account, long from, long to)
+	{
+		for (Fill b : buys)
+		{
+			if (b.orderTime >= to)
+			{
+				break;
+			}
+			if (!b.account().equals(account))
+			{
+				continue;
+			}
+			if (b.orderTime >= from)
+			{
+				return true;
+			}
+			if (goneOf(b.ref(), from) != goneOf(b.ref(), to))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/** Transactions using units of a buy fill. */
 	List<TransactionRecord> usersOf(String buyRef)
 	{
 		List<TransactionRecord> out = new ArrayList<>();

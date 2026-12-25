@@ -41,6 +41,8 @@ public class DetVersionTest
 		GOLDEN.put(6, "4c5d93ab16ad22d0");
 		// (sales from before the upgrade, where 1.x's results were kept, and items whose purchases were all deleted)
 		GOLDEN.put(7, "4c5d93ab16ad22d0");
+		// (recipes with ingredients sold on their own, kept, or not bought)
+		GOLDEN.put(8, "4c5d93ab16ad22d0");
 	}
 
 	/** One of each phase-1 row: recipe, decant, cross-account, missing buy (kept and rebought), broken order, a dismantle split by value. */

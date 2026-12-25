@@ -4,13 +4,18 @@ import com.flippingutilities.v2.ledger.LedgerPosition;
 import com.flippingutilities.v2.ledger.PeriodTotals;
 import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
+import com.flippingutilities.v2.model.MovementKind;
+import com.flippingutilities.v2.model.MovementRecord;
+import com.flippingutilities.v2.model.Origin;
 import com.flippingutilities.v2.model.Pool;
 import com.flippingutilities.v2.model.Quality;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TradeState;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
+import java.util.Random;
 import java.util.function.BiConsumer;
 import org.junit.Test;
 
@@ -328,6 +333,120 @@ public class OrdersInPartsTest
 			answered++;
 		}
 		assertTrue("answered " + answered, answered > 15);
+	}
+
+	/** Every ingredient was sold on its own before the sale: the ledger refuses the answer, and the question says so beforehand. */
+	@Test
+	public void aDecantWithNothingLeftToMakeItFrom()
+	{
+		for (boolean moved : new boolean[]{false, true})
+		{
+			UnresolvedKit k = new UnresolvedKit();
+			k.buy(A, 6687, 100, 6_000L, T);
+			k.sell(A, 6687, 100, 6_500L, T + H);
+			if (moved)
+			{
+				// some came from another account: those can have been used
+				k.engine.append(A, Collections.singletonList(MovementRecord.builder().id("m").account(A).itemId(6687)
+					.qty(100).value(600_000L).type(MovementKind.OPENING).at(T + 2 * H)
+					.origin(Origin.USER).build())).join();
+			}
+			order(k, "sale", 6685, false, 9_000L, T + 5 * H, 75);
+			k.scan();
+			List<Suggestion> asked = k.service.view().getSuggestions();
+			Suggestion s = asked.stream().filter(x -> x.getDetector().equals(Det.DECANT)).findFirst().get();
+			assertEquals(s.getWhatWeSaw(), !moved, s.getWhatWeSaw().endsWith("so it needs another answer."));
+			assertEquals("no figure", null, s.guessDelta());
+			String refused = null;
+			try
+			{
+				k.service.accept(s.getKey(), s.getGuessChoice(), null, false, false);
+			}
+			catch (UnresolvedService.AnswerException e)
+			{
+				refused = e.getMessage();
+			}
+			assertEquals(moved ? null : "None of its ingredients were left before this sale", refused);
+		}
+	}
+
+	/**
+	 * Decants and sets sold in parts, with ingredients bought, sold on their own, kept, and had from before, before and between the parts: an answer is
+	 * refused only when the question says so, and a figure on the question is what the answer books. Without a sure one there is none.
+	 */
+	@Test
+	public void theFigureIsWhatTheAnswerBooks()
+	{
+		int figures = 0, none = 0;
+		int from = Integer.getInteger("v2.figures.seed", 1);
+		for (int seed = from; seed < from + Integer.getInteger("v2.figures.runs", 600); seed++)
+		{
+			Random r = new Random(seed);
+			boolean decant = r.nextBoolean();
+			int product = decant ? 6685 : 11802;
+			int[] of = decant ? new int[]{6687} : new int[]{11810, 11798};
+			UnresolvedKit k = new UnresolvedKit();
+			StringBuilder story = new StringBuilder("seed " + seed);
+			long[] qty = new long[1 + r.nextInt(4)];
+			Arrays.setAll(qty, i -> 1 + r.nextInt(decant ? 40 : 4));
+			long all = Arrays.stream(qty).sum(), filled = 0, t = T;
+			for (int i = 0; i < qty.length; i++)
+			{
+				for (int j = r.nextInt(i == 0 ? 4 : 3); j > 0; j--)
+				{
+					int item = of[r.nextInt(of.length)];
+					long units = 1 + r.nextInt((int) Math.max(2, decant ? all * 4 / 3 : all));
+					boolean buy = r.nextInt(5) > 0;
+					units = buy ? units : Math.max(1, units / 3);
+					long price = (decant ? 6_000 : 6_000_000) + r.nextInt(1000);
+					int other = r.nextInt(12);
+					t += 60_000;
+					if (other == 0)
+					{
+						k.engine.append(A, Collections.singletonList(MovementRecord.builder().id("had" + t).account(A).itemId(item).qty(units).value(units * price)
+							.type(MovementKind.OPENING).at(t).origin(Origin.USER).build())).join();
+						story.append(", had ").append(item).append('x').append(units);
+						continue;
+					}
+					String trade = k.trade(A, item, buy, units, price, t, false);
+					story.append(buy ? ", buy " : ", sell ").append(item).append('x').append(units);
+					if (other == 1 && buy)
+					{
+						k.move(A, item, trade, (units + 1) / 2, Pool.PERSONAL, t + 1);
+						story.append(" (half kept)");
+					}
+				}
+				k.clock.set(t += 60_000);
+				filled += qty[i];
+				k.engine.append(A, Arrays.asList(
+					TradeRecord.builder().id("sale").account(A).itemId(product).buy(false).totalQty(all).filledQty(filled).spent(filled * (decant ? 9_000 : 15_000_000))
+						.state(filled == all ? TradeState.COMPLETE : TradeState.ACTIVE).createdAt(T + 1).updatedAt(t).slot(1).build(),
+					FillRecord.builder().tradeId("sale").seq(i).account(A).itemId(product).buy(false).qty(qty[i]).spent(qty[i] * (decant ? 9_000 : 15_000_000))
+						.atMin(t).atMax(t).quality(Quality.LIVE).build())).join();
+				story.append(", SOLD ").append(qty[i]);
+			}
+			k.scan();
+			Suggestion s = k.service.view().getSuggestions().stream().filter(x -> x.getItemId() == product
+				&& (x.getDetector().equals(Det.DECANT) || x.getDetector().equals(Det.RECIPE))).findFirst().orElse(null);
+			if (s == null || s.getWhatWeSaw().endsWith("so it needs another answer."))
+			{
+				continue;
+			}
+			long before = k.engine.totals(0, Long.MAX_VALUE, null).join().getTotal().getProfit();
+			k.service.accept(s.getKey(), s.getGuessChoice(), null, false, false);
+			PeriodTotals after = k.engine.totals(0, Long.MAX_VALUE, null).join();
+			if (s.guessDelta() == null)
+			{
+				none++;
+				continue;
+			}
+			figures++;
+			// (the profit of an ingredient's own sale can move with it: then it is what the total changes by)
+			long booked = after.getByItem().containsKey(product) ? after.getByItem().get(product).getProfit() : 0;
+			assertTrue(story + ": says " + s.guessDelta() + ", books " + booked + ". " + s.getWhatWeSaw(),
+				s.guessDelta() == booked || s.guessDelta() == after.getTotal().getProfit() - before);
+		}
+		assertTrue("figures " + figures + ", none " + none, figures > none && none > 10);
 	}
 
 	/** Answered while it sells: what sells after the answer is asked about too, whatever the answer was. */

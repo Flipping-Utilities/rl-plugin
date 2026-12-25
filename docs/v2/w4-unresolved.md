@@ -70,7 +70,11 @@ Each sale is claimed by the first detector that explains it, so later detectors 
    7-day window (see below).
    Where Flip stock has enough for only some of the batches, the guess is likely, says for how many units, and its figure is
    the profit of those (`Detectors.costOf`): what the ledger books, the rest being without a cost. It shows no figure when some of
-   the ingredients were bought between two parts of the sale: which units have a cost then depends on what was there at each part.
+   the ingredients were bought, sold on their own, used or kept between two parts of the sale: which units have a cost then depends on
+   what was there at each part. Nor when some weren't bought (opening stock, made, from another account) or changed pools in a way
+   `ItemFacts` doesn't follow (`unclearAt`): the ledger can take those. Units kept or invested before the sale don't count as there.
+   When nothing at all was left before the sale, the ledger refuses the guess; the question stays, and says that it needs another
+   answer. `OrdersInPartsTest.theFigureIsWhatTheAnswerBooks` compares the figures with the ledger over random sales.
    Parts that sold before any ingredient was bought aren't in the answer: they stay without a buy, a question of their own.
    A multi-output recipe (a set break, a dismantle) makes the sold item and the other outputs as co-products (records.md
    §6.3), splitting the batch cost by the outputs' latest wiki prices, rounded to 8 steps per doubling (`PriceBuckets`,

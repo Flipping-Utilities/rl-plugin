@@ -302,8 +302,12 @@ public final class Detectors
 				recs.add(Guesses.recipe(account, t, r.sale.ref(), r.from, r.to));
 			}
 		}
+		boolean gone = false;
 		if (recs.isEmpty())
 		{
+			long sold = at;
+			// all of them were sold or used before the sale: the ledger refuses this answer, but the sale still needs one
+			gone = t.getComponents().stream().noneMatch(c -> inputs.get(c.getItemId()).cameOtherwise(account, sold));
 			runs.forEach(r -> recs.add(Guesses.recipe(account, t, r.sale.ref(), r.from, r.to)));
 		}
 		long batches = (qty + t.getMakes() - 1) / t.getMakes();
@@ -314,7 +318,9 @@ public final class Detectors
 		List<String> parts = new ArrayList<>();
 		List<String> bought = new ArrayList<>();
 		boolean costKnown = true;
-		// ingredients were bought while the sale went on: the earlier parts can't have used them
+		// some of the ingredients weren't bought, or changed pools: which ones the ledger takes isn't known here
+		boolean unclear = false;
+		// ingredients were bought or sold on their own while the sale went on: each part had others to use
 		boolean later = false;
 		// whole batches there is enough for
 		long made = batches;
@@ -342,7 +348,8 @@ public final class Detectors
 				costKnown = false;
 				made = Math.min(made, fifo[0] / c.getQty());
 			}
-			later |= first < at && in.fifoAt(account, first, need)[0] < fifo[0];
+			unclear |= in.unclearAt(account, at);
+			later |= first < at && in.movedBetween(account, first, at);
 			claims.add(new Suggestion.Claim(account, c.getItemId(), need, null));
 			parts.add(shortName(c.getItemId()));
 			bought.add(UiFormat.qty(b[0]) + " " + names.apply(c.getItemId()));
@@ -361,8 +368,8 @@ public final class Detectors
 		long unitCost = before + com.flippingutilities.v2.model.Shares.share(cost - before, 0, qty - (batches - 1) * t.getMakes(),
 			t.getMakes());
 		// enough for some of the batches: the ledger counts those, and not the rest. Which ones depends on what was there at each
-		// part when some was bought between them: no figure then
-		long counted = costKnown ? qty : later ? 0 : made * t.getMakes();
+		// part when some was bought or sold between them: no figure then
+		long counted = unclear ? 0 : costKnown ? qty : later ? 0 : made * t.getMakes();
 		Long newProfit = counted == 0 ? null : costKnown ? Long.valueOf(proceeds - tax - unitCost)
 			: Long.valueOf(netOf(runs, counted) - costOf(account, t, inputs, at, made));
 		Long current = old ? currentProfit(runs) : null;
@@ -382,11 +389,17 @@ public final class Detectors
 		saw.append("In the 7 days before it you bought ").append(String.join(" and ", bought))
 			.append(hit.isDecant() ? ": the same potion in other doses." : ": what " + lowerFirst(recipeName) + " needs.");
 		Confidence confidence = Det.baseConfidence(det);
-		if (!costKnown && confidence == Confidence.SURE)
+		if (unclear)
+		{
+			confidence = Confidence.LIKELY;
+			saw.append(" Some of what you had of them wasn't bought on this account, or was moved, so the profit shows once you answer.");
+		}
+		else if (!costKnown && confidence == Confidence.SURE)
 		{
 			// the inputs in Flip stock don't cover the batch: the recipe's profit would be unknown (review M19)
 			confidence = Confidence.LIKELY;
-			saw.append(counted == 0 ? " But there aren't enough of them left in Flip stock to make it, so its cost isn't known."
+			saw.append(gone ? " But all of them were sold or used before this sale, so it needs another answer."
+				: counted == 0 ? " But there aren't enough of them left in Flip stock to make it, so its cost isn't known."
 				: " But what is left of them in Flip stock is enough for " + UiFormat.qty(counted) + " of the " + UiFormat.qty(qty)
 					+ ". The profit is of those; the cost of the rest isn't known.");
 		}
