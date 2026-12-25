@@ -271,6 +271,10 @@ public final class MigrationWizard extends JPanel
 				{
 					card.add(WrapText.small(title(s.getMode()) + ". " + text(s.getMode()), Theme.LIGHT));
 				}
+				if (s.getBackupAt() > 0)
+				{
+					card.add(WrapText.small(FirstRunCards.fromBackup(name, UiFormat.date(s.getBackupAt(), java.time.ZoneId.systemDefault())), Theme.WARN));
+				}
 				body.add(card);
 				FlatButton close = FlatButton.primary("Close", this::close);
 				footer(close, null);

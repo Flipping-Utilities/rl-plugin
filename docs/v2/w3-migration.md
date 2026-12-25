@@ -293,6 +293,66 @@ restore, and applying deletions. "Export first…" before a delete saves a full 
 
 2.1 auto-switch: `Host.autoSwitch()` upgrades every account in hybrid without the window. Off.
 
+### A file under an old name
+
+1.x names a file after the player and doesn't write whose it is. After a rename nobody logs in under that name again, so the
+file waits. `V2Runtime.claimable()` lists such files (name, offers, first year and 1.x's all-time profit, each null until it is
+read). Files that belong to another account, `accountwide.json`, backups and "(earlier)" files are never in it.
+
+- **`claim(file, hash[, name])`** gives the file to an account. It needn't be logged in, nor known on this computer. The file
+  becomes its original and the normal rebuild runs, in the recommended mode. Everything the account has stays: 2.0's trades,
+  those of a file 1.x started under the new name, those the site sent. An account that has a history from 1.x already and
+  took one over refuses a second one.
+- **Its file.** An account without a 1.x file gets this one, renamed to the account's name when no other file has it. An account
+  with a file of its own keeps it: a compressed copy of the claimed one stands in (`.1x/`), as if 1.x had started its file since,
+  and the claimed file stays where it is. While the claim stands, an offer the user removes in 1.x isn't asked about then: what the
+  account's file lacks isn't taken for removed when a copy stands in.
+- **One step decides.** Before it, everything is prepared beside the account: the compressed copy is made and compared with the
+  file, a backup is written and read back (`before-claim`; without one the claim is refused), the account's folder is moved aside
+  (`<hash>.before-claim-<ms>`) and the new one is built. The step is saving the new folder's state without `Migrator.PENDING`. Any
+  failure or crash before it leaves the account, the file and the offer as they were. After it nothing brings the old history back: what
+  is left (the file's name, the clean-up) is done again at the next start when it fails. `ClaimStepsTest` makes every step fail,
+  and stops at every step.
+- **Nobody else is offered the file** while the account has it: not after 1.x saved it again without changes, nor while the claim runs
+  (`V1Files.Candidate.takenBy`; the claim has the file's size and time), nor when it has open offers only. An account that logs in
+  under its name meanwhile gets nothing of it. A file somebody else starts under that name later is theirs.
+- **An order open in 1.x's last look** is one order (`V1OpenOrders`): when 2.0 went on with it, when the player copied the file to the new
+  name and 1.x went on in the copy, and when a 1.x client still open under the old name saves the file once more. An order that started
+  exactly when 1.x says is the same one, also when 1.x has fewer units of it, unless the file has that one as well: 1.x gives an offer it
+  first sees at a login the start of the one before it in the slot. Else it is the first in that slot after the last look. An order that
+  was running when 1.x first saw it has no start: a file with only such orders is the account's when all of them are in it, as far or
+  further, and none of them got a start.
+- **Taking a claim back** comes in a change of its own. Everything it needs is kept from the first claim on, and goes along when the
+  account is deleted: the claim in `account.json` (`claim`: `file`, `at`, `original`, `was`, `copy`), the folder from before (`was`), the
+  backup `before-claim`, and the file byte for byte as it was (`original`: `.1x/claimed-<hash>-<ms>.json.gz`). That copy gets its name
+  right before the claim is saved. A crash in between leaves one nothing names, which does no harm.
+- **By hand**, for support, with RuneLite closed on every PC (`ClaimTest.putBackByHand`): move `accounts/<hash>` out of the way, rename
+  `accounts/<hash>.before-claim-<ms>` to `<hash>`, delete `accounts/.1x/<hash>.json.gz`, and give the 1.x file its old name back if it
+  got the account's, or unpack `original` under it when 1.x saved over the file. Every other folder of the account (`<hash>.rebuild-<ms>`,
+  `<hash>.before-restore-<ms>` and so on) goes out of the way too: without a `before-claim` folder, for an account that had nothing here,
+  the newest of them would be taken for its history. The file waits again then, also when the account was deleted and brought back
+  since. Trades recorded since the claim are in the folder that was moved away. What osrs.cloud has of the file stays there under the
+  account, and comes back with the next pull: with sync on this helps only before the first upload.
+
+  Known limits, each about an order that was open then, whose first units count twice after the claim: the PC's clock was set back between
+  1.x's last save and 2.0's first login; or 1.x noted no start for it, and went on with it under the old name after the player had copied
+  the file to the new one. Nothing says that it is the same order.
+- **A restore** changes the history, not whose file it is: a backup made since the claim can be restored, and the claim stays. One
+  from before it is refused with a sentence, and nothing changes: the file would only be imported into it again.
+
+### A damaged 1.x file
+
+A power cut can leave the 1.x file cut off or full of zeros. 1.x starts from its own `<name>.backup.json` then, and 2.0 does the
+same (`V1BackupFile.insteadOf`): when the file can be read byte by byte but isn't a 1.x file any more, and its backup is one.
+
+- The backup becomes the copy that stands in (`.1x/<hash>.json.gz`, storage.md "The 1.x file, compressed"), as if 1.x had
+  started the damaged file since. So nothing the file lacks counts as deleted, a rebuild reads the backup, and what 1.x saves into the
+  file later is imported. Both files stay where they are.
+- The review says "Its backup from <date> was loaded instead" (`migration.fromBackup`): what 1.x recorded after that date was only in the
+  damaged file.
+- No backup, or a damaged one: the upgrade fails and says so, as before. A file another program holds open isn't damaged: it is tried again.
+- A damaged file under an old name can't be claimed as it is. The message says which file to rename.
+
 ## 4. Keeping the sidebar fast on a converted account
 
 The upgrade used to journal the account's whole past in the upgrade month (27 MB plain on Novitas). Transactions are now
