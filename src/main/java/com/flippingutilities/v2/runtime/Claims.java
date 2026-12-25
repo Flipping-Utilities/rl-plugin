@@ -38,7 +38,9 @@ public final class Claims
 	}
 
 	/** In {@link #claim}: the copy of the file the account had already. */
-	private static final String OWN = "own";
+	static final String OWN = "own";
+	/** In {@link #claim}: the account had a file of its own, but nothing readable says any more what 1.x made of it. */
+	static final String WITHOUT_OWN = "withoutOwn";
 	/** In {@link #claim}: the all-time profit of the file it took over alone, calculated the 2.0 way. Once it was needed. */
 	static final String RECALCULATED = "recalculated";
 
@@ -53,6 +55,23 @@ public final class Claims
 		V1Source s = V1Archive.fullSource(gameRoot, hash, file).withOrderIds(orderIds);
 		return claim == null || !claim.has(OWN) ? s
 			: s.withOwn(new V1Source(file, V1Archive.ownCopy(gameRoot, claim.get(OWN).getAsString())).withOrderIds(orderIds));
+	}
+
+	/** The same claim, with another copy of the account's own file. Null: there is none ({@link #WITHOUT_OWN}). */
+	static JsonObject withOwn(JsonObject claim, String copy)
+	{
+		JsonObject c = claim.deepCopy();
+		c.remove(OWN);
+		c.remove(WITHOUT_OWN);
+		if (copy == null)
+		{
+			c.addProperty(WITHOUT_OWN, true);
+		}
+		else
+		{
+			c.addProperty(OWN, copy);
+		}
+		return c;
 	}
 
 	private Claims()
