@@ -28,6 +28,7 @@ import java.io.InputStream;
 import java.time.Instant;
 import java.time.YearMonth;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -213,6 +214,8 @@ public final class V1Sync
 	static final int MAX_IMPORTED = 2_000;
 	/** {@code {"<trade id>": <time>}}: the offers the file held unfinished at its last import, and as of when. */
 	static final String OPEN_THERE = "openThere";
+	/** When 1.x last saw an offer change, in any of its files that was imported. */
+	private static final String LAST_LOOK = "lastLook";
 	/**
 	 * Trade ids the file lacks that the user chose to keep, or that 1.x dropped by itself: not asked about again until the file has
 	 * had them again.
@@ -1266,6 +1269,14 @@ public final class V1Sync
 		return reimport(file, null, false, null);
 	}
 
+	/** When 1.x last saw an offer change, as far as its files that were imported say; 0: not known. */
+	public long lastLook()
+	{
+		JsonObject v1 = store.state().v1();
+		long at = v1 != null && v1.has(LAST_LOOK) ? v1.get(LAST_LOOK).getAsLong() : 0;
+		return at > store.options().now() ? 0 : at; // (the PC's clock was ahead once)
+	}
+
 	/** What the file holds that the mirror cursor doesn't say it does ({@link #IMPORTED}). */
 	private void rememberHeld(Map<String, V1Offer> offers, Map<String, Known> known) throws IOException
 	{
@@ -1323,8 +1334,10 @@ public final class V1Sync
 		boolean deleted;
 		String note;
 		long updatedAt;
-		/** When its first fill was known at the latest, 0: it has none. */
+		/** When its first fill was known at the latest, 0: it has none; {@link SameOrder#filledFrom} of it, and its units. */
 		long filledAt;
+		long filledFrom;
+		long firstQty;
 		int nextSeq;
 
 		SameOrder.Seen seen()
@@ -1396,7 +1409,12 @@ public final class V1Sync
 				FillRecord f = (FillRecord) r;
 				Known k = known.computeIfAbsent(f.getTradeId(), x -> new Known());
 				k.nextSeq = Math.max(k.nextSeq, f.getSeq() + 1);
-				k.filledAt = k.filledAt == 0 ? f.getAtMax() : Math.min(k.filledAt, f.getAtMax());
+				if (k.filledAt == 0 || f.getAtMax() < k.filledAt)
+				{
+					k.filledAt = f.getAtMax();
+					k.filledFrom = SameOrder.filledFrom(f);
+					k.firstQty = f.getQty();
+				}
 			}
 		});
 
@@ -1463,6 +1481,7 @@ public final class V1Sync
 				V1LastOffers.keep(store.state().v1(), s.lastOffers, fileIds::contains);
 			}
 		}
+		store.state().v1().addProperty(LAST_LOOK, Math.max(lastLook(), Arrays.stream(slotNewest).max().getAsLong()));
 		Map<YearMonth, Long> base = linked ? baseFor(stamp[0]) : null;
 		Set<String> gone = new HashSet<>();
 		V1Archive.Fuller fuller = !linked || archived() ? null : V1Archive.fuller(gameRoot, store.accountHash(), file, id ->
@@ -1821,6 +1840,7 @@ public final class V1Sync
 	 * and a client that found the same offer there again took it for the first.
 	 */
 	private void continueOrders(Map<String, V1Offer> offers, Map<String, Known> known, Slots slots, ConversionReport report, Set<String> news)
+		throws IOException
 	{
 		// a slot holds one order at a time: one that another was recorded in its slot after isn't there any more
 		Known[] newest = new Known[8];
@@ -1883,6 +1903,10 @@ public final class V1Sync
 			if (best == null && !recorded)
 			{
 				best = endedBefore(en.getKey(), o, offers, slots);
+			}
+			if (best == null && !recorded)
+			{
+				best = wentOn(o, offers, slots);
 			}
 			if (best != null)
 			{
@@ -1970,6 +1994,41 @@ public final class V1Sync
 		SameOrder.Is is = SameOrder.underItsId(l.trade(last), l.guessed, V1Mapping.trade(o, fileId, o.itemId, false, null), o.time,
 			o.time > l.updatedAt, !o.beforeLogin);
 		return is == SameOrder.Is.ANOTHER ? null : last;
+	}
+
+	/**
+	 * The file is read after 2.0 went on with the order (it was locked, or it has another name and waited for a login): what it has is an
+	 * earlier sight. Of the order 2.0 had in the slot at that time; or, when 1.x saw nothing in the slot after it, of the first one 2.0
+	 * saw there since ({@link V1OpenOrders#goesOn}). Null: another order.
+	 */
+	private String wentOn(V1Offer o, Map<String, V1Offer> offers, Slots slots) throws IOException
+	{
+		List<Known> started = slots.started.of(o.slot);
+		int next = slots.started.firstAt(started, o.time + 1);
+		Known there = next == 0 ? null : started.get(next - 1);
+		if (there != null && there.updatedAt > o.time && !offers.containsKey(there.id) && !startedLater(o, there)
+			&& SameOrder.fits(seen(o), there.seen()) && filledBy(there, o.time) <= o.filled)
+		{
+			return there.id;
+		}
+		Known since = next == started.size() ? null : started.get(next);
+		return since != null && since.filledAt > 0 && o.isActive() && !offers.containsKey(since.id) && slots.offers.next(o.slot, o.time) == null
+			&& V1OpenOrders.goesOn(seen(o), since.seen(), since.createdAt, since.filledFrom, since.firstQty) ? since.id : null;
+	}
+
+	/** The units 2.0 knew of at that time. */
+	private long filledBy(Known k, long at) throws IOException
+	{
+		Map<String, Long> fills = new HashMap<>();
+		store.loadItem(k.itemId, e ->
+		{
+			if (e.getRecord() instanceof FillRecord && ((FillRecord) e.getRecord()).getTradeId().equals(k.id))
+			{
+				FillRecord f = (FillRecord) e.getRecord();
+				fills.put(f.ref(), f.getAtMax() <= at ? f.getQty() : 0);
+			}
+		});
+		return fills.values().stream().mapToLong(q -> q).sum();
 	}
 
 	/**

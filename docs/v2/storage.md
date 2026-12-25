@@ -207,6 +207,9 @@ only grow; it ends once; a slot holds one order at a time.
 | An order part-filled at the upgrade ends in 2.0, 1.x drops it from its file, and the account is rebuilt | one: a trade the file lacks is carried over whole, with what the upgrade read of it |
 | An order placed in 2.0 went on in a 1.x client, and the account is rebuilt from the 1.x file | one: the file's ids of 2.0's orders (`aliases`) are read as those orders' (`V1Source.orderIds`) and kept for the next import |
 | An offer that waited in a file is older than what its slot has now | recorded, and it ends nothing that came later |
+| 2.0 went on with an order before it read the 1.x file that has it: the file was locked, or waited for a login under another name | one: the order 2.0 had in the slot when 1.x looked, or the first one it saw there since, if that was running already with as many units or more, and nothing came after it in the file (`V1Sync.wentOn`; a claim asks the same, `V1OpenOrders.goesOn`) |
+| The same, but the order was over when that login showed it | one, and what filled after 1.x's last look is missing: nobody could say that it had run (6) |
+| 1.x saved its file again while a login waited for the other PCs' lines | one: what that login showed is older than the file, and judged as such (`V1Sync.lastLook`) |
 | It went on in 1.x and ended on mobile; a login in 2.0 finds the slot empty or with another order; then the same offer is placed in 1.x and gets further | two (4) |
 | The offers of a login come only after the GE was read, or only this one's does | one (4) |
 | The same, and the player logs out and in again before it came | one (4), within the 90 seconds. Later: two, its units so far count twice |

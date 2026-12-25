@@ -114,7 +114,9 @@ public final class V1OpenOrders
 					next = t;
 				}
 			}
-			TradeRecord it = same != null ? same : next != null && goesOn(o, next, firstFill.get(next.getId())) ? next : null;
+			FillRecord first = next == null || next.isDeleted() ? null : firstFill.get(next.getId());
+			TradeRecord it = same != null ? same : first != null && goesOn(V1Sync.seen(o), SameOrder.of(next), next.getCreatedAt(),
+				SameOrder.filledFrom(first), first.getQty()) ? next : null;
 			if (it != null)
 			{
 				out.put(id, it.getId());
@@ -123,11 +125,15 @@ public final class V1OpenOrders
 		return out;
 	}
 
-	/** 2.0 first saw the trade when it was running, and it can be the order further along. */
-	private static boolean goesOn(V1Offer o, TradeRecord t, FillRecord first)
+	/**
+	 * The first trade 2.0 saw in the slot after 1.x's last look can be the order {@code then} further along: it was running when 2.0 first
+	 * saw it, with as many units or more.
+	 *
+	 * @param from {@link SameOrder#filledFrom} of its first fill
+	 */
+	static boolean goesOn(SameOrder.Seen then, SameOrder.Seen now, long createdAt, long from, long firstQty)
 	{
-		return first != null && !t.isDeleted() && first.getAtMax() <= t.getCreatedAt() && first.getQty() >= o.filled
-			&& SameOrder.fits(V1Sync.seen(o), SameOrder.of(t));
+		return from <= createdAt && firstQty >= then.getFilled() && SameOrder.fits(then, now);
 	}
 
 	/** When the order started, as far as 1.x noted it: the same in each of its snapshots, though 1.x gives each an id of its own. */
