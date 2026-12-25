@@ -184,7 +184,9 @@ public class SameOrdersTest
 		assertFalse("a sale", twice(a, as, b.toBuilder().buy(false).build(), bs));
 		// the first one was over by then
 		assertFalse("cancelled", twice(a.toBuilder().state(TradeState.CANCELLED).build(), as, b, bs));
-		assertFalse("its slot was found without it", twice(a.toBuilder().state(TradeState.CANCELLED).extra("{\"unobs\":1}").build(), as, b, bs));
+		TradeRecord guess = a.toBuilder().state(TradeState.CANCELLED).extra("{\"unobs\":1}").build();
+		assertTrue("the login that recorded the second one ended it", twice(guess.toBuilder().updatedAt(60).build(), as, b, bs));
+		assertFalse("its slot was found without it", twice(guess, as, b.toBuilder().createdAt(200_000).build(), bs));
 		// it ended later, on the PC that had it first
 		TradeRecord endedLater = a.toBuilder().filledQty(1000).updatedAt(90).state(TradeState.COMPLETE).build();
 		List<FillRecord> all = Arrays.asList(as.get(0), fill("a", 1, 90, 90, 700, 70_000));
@@ -251,6 +253,20 @@ public class SameOrdersTest
 		now = 5_000;
 		merge();
 		assertEquals(new java.util.HashSet<>(here), lines.stream().map(StoredRecord::getRecord).collect(Collectors.toSet()));
+	}
+
+	/** The first one's lines came between the login that recorded the second one and its look at the GE, which ended the first. */
+	@Test
+	public void theLoginThatRecordedTheSecondEndedTheFirst()
+	{
+		twoCopies();
+		line(60, trades().get("a").toBuilder().state(TradeState.CANCELLED).updatedAt(60).extra("{\"kept\":2,\"unobs\":1}").build());
+		mergedForGood();
+		TradeRecord a = trades().get("a");
+		assertEquals(TradeState.COMPLETE, a.getState());
+		assertEquals(1000, a.getFilledQty());
+		assertEquals("{\"kept\":2}", a.getExtra());
+		assertEquals("a", trades().get("b").copyOf());
 	}
 
 	/** Killed after any of the lines: the next look writes what is left, and it is the same in the end. */

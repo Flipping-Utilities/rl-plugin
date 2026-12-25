@@ -44,8 +44,7 @@ final class SameOrders
 		final int slot;
 		final int itemId;
 		final long created;
-		final long updated;
-		final boolean active;
+		final long over;
 		final long total;
 		final long price;
 		final boolean buy;
@@ -59,8 +58,7 @@ final class SameOrders
 			slot = t.getSlot();
 			itemId = t.getItemId();
 			created = t.getCreatedAt();
-			updated = t.getUpdatedAt();
-			active = t.getState() == TradeState.ACTIVE;
+			over = SameOrder.overAt(t);
 			total = t.getTotalQty();
 			price = t.getOfferPrice() == null ? 0 : t.getOfferPrice();
 			buy = t.isBuy();
@@ -72,7 +70,7 @@ final class SameOrders
 		private boolean canBe(Sight next)
 		{
 			return itemId == next.itemId && buy == next.buy && total == next.total && price > 0 && price == next.price
-				&& (active || updated > next.created);
+				&& over > next.created;
 		}
 	}
 
@@ -300,11 +298,12 @@ final class SameOrders
 			had = upTo;
 			more.add(StoredRecord.of(s.getArrivedAt(), s.getItems(), g));
 		}
-		// the end one of them saw; else whoever looked last
-		TradeRecord end = SameOrder.ended(a) ? a : SameOrder.ended(b) || b.getUpdatedAt() > a.getUpdatedAt() ? b : a;
+		// the end one of them saw; else whoever looked last (the login that recorded the second one can have ended the first)
+		TradeRecord end = SameOrder.ended(a) ? a : SameOrder.ended(b) || b.getUpdatedAt() > a.getUpdatedAt()
+			|| b.getUpdatedAt() == a.getUpdatedAt() && SameOrder.guessed(a) ? b : a;
 		TradeRecord t = a.toBuilder().filledQty(Math.max(a.getFilledQty(), b.getFilledQty())).spent(Math.max(paid, a.getSpent()))
 			.state(end.getState()).updatedAt(Math.max(a.getUpdatedAt(), b.getUpdatedAt()))
-			.extra(end == b && SameOrder.guessed(b) ? withGuess(a.getExtra()) : a.getExtra()).build();
+			.extra(end == b ? withGuess(a.getExtra(), SameOrder.guessed(b)) : a.getExtra()).build();
 		if (!t.equals(a))
 		{
 			write(first, t);
@@ -317,11 +316,19 @@ final class SameOrders
 	}
 
 	@SuppressWarnings("deprecation")
-	private static String withGuess(String extra)
+	private static String withGuess(String extra, boolean guessed)
 	{
 		JsonObject o = extra == null ? new JsonObject() : new JsonParser().parse(extra).getAsJsonObject();
-		o.addProperty(SameOrder.UNOBSERVED, 1);
-		return o.toString();
+		if (o.has(SameOrder.UNOBSERVED) == guessed)
+		{
+			return extra;
+		}
+		o.remove(SameOrder.UNOBSERVED);
+		if (guessed)
+		{
+			o.addProperty(SameOrder.UNOBSERVED, 1);
+		}
+		return o.size() == 0 ? null : o.toString();
 	}
 
 	private void write(Order o, TradeRecord t)

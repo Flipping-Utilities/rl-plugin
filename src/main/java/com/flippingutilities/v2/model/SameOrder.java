@@ -94,7 +94,7 @@ public final class SameOrder
 			return false;
 		}
 		long seen = second.getCreatedAt();
-		if (first.getState() != TradeState.ACTIVE && first.getUpdatedAt() <= seen)
+		if (overAt(first) <= seen)
 		{
 			return false; // it was over, or its slot had been found without it
 		}
@@ -119,6 +119,15 @@ public final class SameOrder
 		// (what an order already had when it was first seen is in its first fill, from before that moment)
 		FillRecord start = secondFills.get(0);
 		return had == 0 || start.getQuality() == Quality.OFFLINE && start.getAtMin() <= seen && start.getQty() >= had && start.getSpent() >= paid;
+	}
+
+	/**
+	 * From when on another record can't be this order. A login that didn't take the order in the slot for this one ended it with a guess,
+	 * and recorded the other one: when this one's lines came between the login's offers and the look at the GE.
+	 */
+	public static long overAt(TradeRecord t)
+	{
+		return t.getState() == TradeState.ACTIVE ? Long.MAX_VALUE : guessed(t) ? t.getUpdatedAt() + LATE_MS + 1 : t.getUpdatedAt();
 	}
 
 	/** Nothing the GE keeps of an order tells them apart. False when the listed price of one isn't known. */
