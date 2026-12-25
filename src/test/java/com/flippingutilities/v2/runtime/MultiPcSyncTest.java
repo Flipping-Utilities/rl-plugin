@@ -7997,6 +7997,84 @@ public class MultiPcSyncTest
 		assertEquals("", bad.toString());
 	}
 
+	/**
+	 * The same, and the ingredient is sold in 2.0 while the recipe's sale is gone, or before that. The recipe takes its units back, and the
+	 * later sale is asked about. On the site the other result is gone first: it refuses a recipe whose units are taken.
+	 */
+	@Test
+	public void aRecipeOf1xIsBackAndItsIngredientWasSold() throws Exception
+	{
+		String suffix = folderSuffix;
+		long day = 86_400_000L, t = 1_690_000_000_000L;
+		StringBuilder bad = new StringBuilder();
+		for (String sold : new String[]{"before", "meanwhile", "one of two", "on the other PC", "on the other PC, offline"})
+		{
+			folderSuffix = String.valueOf(folderRun++);
+			String msg = sold + ": ";
+			try
+			{
+				String x = h(NEW_FOLDER), name = "Sold" + folderSuffix;
+				Pc a = pc("A"), b = pc("B");
+				file(a, name, x, recipeOf(t + 3 * day, "p1", 4161, "m1", 4163), 4161, offerOf("p1", 4161, true, 5, 5, 1_000, t, 3),
+					4163, offerOf("m1", 4163, false, 2, 2, 9_000, t + 2 * day, 4));
+				b.seedEmpty(name, x);
+				upgradedAs(a, x, name, MigrationMode.HYBRID);
+				b.start();
+				b.awaitUpgraded(name);
+				rounds();
+				long all = totalOf(a, x);
+				Pc p = sold.startsWith("on") && !sold.startsWith("one") ? b : a;
+				int units = sold.startsWith("one") ? 1 : 2;
+				if (sold.equals("before"))
+				{
+					sold(p, x, name, units);
+					rounds();
+				}
+				for (int i = 0; i < 2; i++)
+				{
+					marked(a, x, "m1", true);
+					rounds();
+					p.net.offline = sold.endsWith("offline");
+					if (i == 0 && !sold.equals("before"))
+					{
+						sold(p, x, name, units);
+						rounds();
+					}
+					marked(a, x, "m1", false);
+					rounds();
+					p.net.offline = false;
+					rounds();
+					rounds();
+					assertEquals(msg + "back", all, totalOf(a, x));
+					assertEquals(msg + "back, PC B", all, totalOf(b, x));
+					assertEquals(msg + "back, the site", all, siteState().profit);
+					assertTrue(msg + asked(a, x, null), asked(a, x, null).endsWith(" " + units + ", ") && asked(a, x, null).startsWith("missing-buy:4161:"));
+					check(msg + "back");
+					sameOnANewPc(msg + "back", a, x);
+				}
+				synchronized (refusals)
+				{
+					assertTrue(msg + refusals, refusals.stream().noneMatch(r -> r.contains("OVER_ALLOCATED")));
+				}
+			}
+			catch (AssertionError e)
+			{
+				bad.append(msg).append(e.getMessage(), 0, Math.min(1_500, e.getMessage().length())).append(NL);
+				refusals.clear();
+			}
+			startOver();
+		}
+		folderSuffix = suffix;
+		assertEquals("", bad.toString());
+	}
+
+	private void sold(Pc p, String x, String name, int units) throws Exception
+	{
+		p.login(x, name);
+		p.offer(x, 4161, false, units, 1_500);
+		p.logout(x);
+	}
+
 	/** Deletes a trade that has a result of 1.x, as 1.x and the site do, or brings it back, as an item's page does. */
 	private void marked(Pc p, String x, String id, boolean deleted) throws Exception
 	{

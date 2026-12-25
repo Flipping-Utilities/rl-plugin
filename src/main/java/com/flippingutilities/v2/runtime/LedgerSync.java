@@ -1266,13 +1266,14 @@ public final class LedgerSync implements SyncLedger
 	/** What the engine derives (pushed only by a writer); legacy results are journal input. */
 	static boolean derived(LedgerRecord r)
 	{
-		return (r instanceof TransactionRecord && ((TransactionRecord) r).getMethod() != Method.LEGACY)
+		return (r instanceof TransactionRecord && !legacy(r))
 			|| r instanceof VoidRecord || (r instanceof MovementRecord && ((MovementRecord) r).getOrigin() == Origin.ENGINE);
 	}
 
+	/** A result as an upgrade made it: any PC sends its own. */
 	private static boolean legacy(LedgerRecord r)
 	{
-		return r instanceof TransactionRecord && ((TransactionRecord) r).getMethod() == Method.LEGACY;
+		return r instanceof TransactionRecord && ((TransactionRecord) r).getMethod() == Method.LEGACY && !((TransactionRecord) r).isMadeAgain();
 	}
 
 	@Override
