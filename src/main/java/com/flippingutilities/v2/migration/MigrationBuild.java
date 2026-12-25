@@ -27,6 +27,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -248,7 +249,10 @@ public final class MigrationBuild implements V1Converter.Extra
 		FillRecord fill;
 		/** What came since: its later fills by number, then its last trade. */
 		List<StoredRecord> since;
-		/** 1.x took it out of the file: it drops an order that runs once the next one is in its slot. */
+		/**
+		 * The file lacks it, though it isn't deleted here: 1.x drops an order that runs once the next one is in its slot, and one that was
+		 * removed there can be brought back in 2.0.
+		 */
 		boolean dropped;
 	}
 
@@ -732,6 +736,8 @@ public final class MigrationBuild implements V1Converter.Extra
 			long want = e.getValue().qty;
 			List<V1Baseline.Part> unsold = new ArrayList<>(baseline.getUnsold().getOrDefault(e.getKey(), Collections.emptyList()));
 			Collections.reverse(unsold);
+			// (those of a file the account took over last: the player had its own ones)
+			unsold.sort(Comparator.comparing(p -> fills.containsKey(p.getUuid()) && fills.get(p.getUuid()).claimed));
 			long got = 0;
 			for (V1Baseline.Part p : unsold)
 			{

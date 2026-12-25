@@ -6234,8 +6234,8 @@ public final class V2Runtime implements AutoCloseable
 					return; // it didn't go on here; the file it takes over can know more of it
 				}
 				since.add(last.get(id));
-				r.then.put(id, new MigrationBuild.Then(t, f, since, f != null && f.getQuality() == Quality.LEGACY && t.getState() == TradeState.ACTIVE
-					&& !has.test(id) && !((TradeRecord) last.get(id).getRecord()).isDeleted()));
+				r.then.put(id, new MigrationBuild.Then(t, f, since, f != null && f.getQuality() == Quality.LEGACY && !has.test(id)
+					&& !((TradeRecord) last.get(id).getRecord()).isDeleted()));
 			}
 		});
 		for (StoredRecord s : r.facts)
