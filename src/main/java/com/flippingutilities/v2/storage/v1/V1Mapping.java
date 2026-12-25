@@ -33,6 +33,12 @@ public final class V1Mapping
 	{
 	}
 
+	/** Whether an imported trade repeats another one ({@link #DUP}): it doesn't count, unless its mark was taken away since. */
+	public static boolean repeats(TradeRecord t)
+	{
+		return t.getExtra() != null && t.getExtra().contains("\"" + DUP + "\"");
+	}
+
 	/** The v2 trade id of an offer. */
 	public static String tradeId(V1Offer o, int itemId)
 	{
