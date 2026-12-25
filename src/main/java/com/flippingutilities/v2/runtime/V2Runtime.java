@@ -3354,6 +3354,12 @@ public final class V2Runtime implements AutoCloseable
 		close(2 * 60_000);
 	}
 
+	/** Tests: it lets go as soon as the ledger thread is free. */
+	boolean isClosing()
+	{
+		return closed;
+	}
+
 	private final java.util.concurrent.atomic.AtomicBoolean closing = new java.util.concurrent.atomic.AtomicBoolean();
 	private final CompletableFuture<Void> closedDone = new CompletableFuture<>();
 
@@ -4254,7 +4260,7 @@ public final class V2Runtime implements AutoCloseable
 
 	private void firstPullOver()
 	{
-		if (firstPullPending)
+		if (firstPullPending && !leavesThemWaiting())
 		{
 			firstPullPending = false;
 			foldPulled();
@@ -4407,14 +4413,27 @@ public final class V2Runtime implements AutoCloseable
 		}
 	}
 
+	/**
+	 * This client is closing, and another one writes the journal: the other PCs' lines in it aren't read here any more, so what waited
+	 * for them goes on waiting, in its file, for the next client that has read them. Recorded now, an order of theirs would count twice.
+	 */
+	private boolean leavesThemWaiting()
+	{
+		return closed && !primary;
+	}
+
 	private void otherPcsAnswered(String hash, Object login, String why) throws IOException
 	{
+		if (leavesThemWaiting())
+		{
+			return;
+		}
 		if (!waitingForOtherPcs.remove(hash, login))
 		{
 			return; // another login since, with its own wait
 		}
 		log.debug("account {}: its offers are recorded now ({})", hash, why);
-		if (!primary && !closed)
+		if (!primary)
 		{
 			followWork(true); // the writer pulled: its journal lines are read first
 		}
