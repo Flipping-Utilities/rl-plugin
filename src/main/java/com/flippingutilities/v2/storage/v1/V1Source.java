@@ -27,29 +27,42 @@ public class V1Source
 	Map<String, String> orderIds;
 	/** Orders of the file that aren't this account's ({@link LeftOut}), by the id the file has: read as if they weren't there. */
 	Set<String> leftOut;
+	/** When 2.0 heard of an order (its id there), where that was later than the order itself ({@link #withArrivals}). */
+	Map<String, Long> arrivals;
 
 	public V1Source(String name, Filepath file)
 	{
-		this(name, file, Collections.emptyMap(), Collections.emptySet());
+		this(name, file, Collections.emptyMap(), Collections.emptySet(), Collections.emptyMap());
 	}
 
-	private V1Source(String name, Filepath file, Map<String, String> orderIds, Set<String> leftOut)
+	private V1Source(String name, Filepath file, Map<String, String> orderIds, Set<String> leftOut, Map<String, Long> arrivals)
 	{
 		this.name = name;
 		this.file = file;
 		this.orderIds = orderIds;
 		this.leftOut = leftOut;
+		this.arrivals = arrivals;
 	}
 
 	public V1Source withOrderIds(Map<String, String> ids)
 	{
-		return new V1Source(name, file, ids, leftOut);
+		return new V1Source(name, file, ids, leftOut, arrivals);
+	}
+
+	public V1Source withArrivals(Map<String, Long> at)
+	{
+		return new V1Source(name, file, orderIds, leftOut, at);
+	}
+
+	long arrival(String id, long own)
+	{
+		return Math.max(own, arrivals.getOrDefault(id, own));
 	}
 
 	/** @param ids see {@link LeftOut} */
 	public V1Source without(Set<String> ids)
 	{
-		return ids.isEmpty() ? this : new V1Source(name, file, orderIds, ids);
+		return ids.isEmpty() ? this : new V1Source(name, file, orderIds, ids, arrivals);
 	}
 
 	/** The offers of an item that are read, with the ids they are read under. */

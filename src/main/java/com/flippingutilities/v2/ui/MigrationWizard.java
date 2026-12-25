@@ -419,6 +419,11 @@ public final class MigrationWizard extends JPanel
 			body.add(WrapText.small(UiFormat.plural(p.getMissingBuyItems(), "item was", "items were") + " sold without a buy on record. Those sales"
 				+ " count once you say what the items cost (Profit, To review).", Theme.LIGHT));
 		}
+		if (p.getLateTrades() > 0)
+		{
+			body.add(WrapText.small(UiFormat.plural(p.getLateTrades(), "trade", "trades") + " came days late, and older sales aren't matched with"
+				+ (p.getLateTrades() == 1 ? " it" : " them") + ". \"Late trades: recalculate?\" in Profit, To review does that, on every PC.", Theme.LIGHT));
+		}
 		if (!p.getBiggest().isEmpty())
 		{
 			body.add(new SectionHeader("Biggest differences"));

@@ -12,6 +12,7 @@ import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
@@ -51,9 +52,9 @@ public final class V1Files
 		long modifiedAt;
 		/** Account hash recorded in the file (written by plugin versions that knew it), or null. */
 		String accountId;
-		/** Account that has this file: its account.json links it, or it took it over and has all that is in it. Null: none. */
+		/** Account that has this file: its account.json links it, or it took it in and has all that is in it. Null: none. */
 		String linkedTo;
-		/** Account that took over a file of this name which was saved again since, or null. */
+		/** Account that took in a file of this name which was saved again since, and doesn't say that it is another's. Or null. */
 		String takenBy;
 
 		public boolean isClaimed()
@@ -66,17 +67,11 @@ public final class V1Files
 	public static List<Candidate> scan(ProfileStore profile) throws IOException
 	{
 		Map<String, String> links = new HashMap<>();
-		Map<String, String> takers = new HashMap<>();
-		Map<String, JsonObject> claims = new HashMap<>();
+		Map<String, Map<String, JsonObject>> tookIn = new HashMap<>(); // (a name can have had several holders)
 		for (String hash : profile.accounts())
 		{
 			LeftOut.heldNames(profile.account(hash).state()).forEach(name -> links.put(name, hash));
-			JsonObject claim = profile.account(hash).state().claim();
-			if (claim != null)
-			{
-				takers.put(claim.get("file").getAsString(), hash);
-				claims.put(claim.get("file").getAsString(), claim);
-			}
+			profile.account(hash).state().tookIn().forEach((file, was) -> tookIn.computeIfAbsent(file, x -> new HashMap<>()).put(hash, was));
 			JsonObject v1 = profile.account(hash).state().v1();
 			if (v1 != null && v1.has("file"))
 			{
@@ -96,23 +91,34 @@ public final class V1Files
 					continue;
 				}
 				String link = links.get(name);
-				String taker = link == null ? takers.get(name) : null;
-				if (taker != null && isAsTaken(f, claims.get(name)))
+				String accountId = accountIdOf(f);
+				String taker = null;
+				if (link == null)
 				{
-					link = taker;
-					taker = null;
+					long last = Long.MIN_VALUE;
+					for (Map.Entry<String, JsonObject> e : tookIn.getOrDefault(name, Collections.emptyMap()).entrySet())
+					{
+						long at = e.getValue().has("at") ? e.getValue().get("at").getAsLong() : 0;
+						link = isAsTaken(f, e.getValue()) ? e.getKey() : link;
+						if (at > last && (accountId == null || accountId.equals(e.getKey())))
+						{
+							taker = e.getKey();
+							last = at;
+						}
+					}
+					taker = link != null ? null : taker;
 				}
 				out.add(new Candidate(name, name.substring(0, name.length() - ".json".length()), f.size(),
-					f.getLastModifiedTime().toMillis(), accountIdOf(f), link, taker));
+					f.getLastModifiedTime().toMillis(), accountId, link, taker));
 			}
 		}
 		out.sort((a, b) -> a.getFile().compareToIgnoreCase(b.getFile()));
 		return out;
 	}
 
-	private static boolean isAsTaken(Filepath f, JsonObject claim) throws IOException
+	private static boolean isAsTaken(Filepath f, JsonObject was) throws IOException
 	{
-		return claim.has("size") && f.size() == claim.get("size").getAsLong() && f.getLastModifiedTime().toMillis() == claim.get("mtime").getAsLong();
+		return was.has("size") && f.size() == was.get("size").getAsLong() && f.getLastModifiedTime().toMillis() == was.get("mtime").getAsLong();
 	}
 
 	/** The other account that is linked to this file name (its file may be kept compressed), or null. */
@@ -129,7 +135,7 @@ public final class V1Files
 		return null;
 	}
 
-	/** Whether the file at the game root under this name is another account's: that one is linked to it or took it over, or the file says so. */
+	/** Whether the file at the game root under this name is another account's: that one is linked to it or took it in, or the file says so. */
 	public static boolean isAnothers(ProfileStore profile, String hash, String file) throws IOException
 	{
 		if (linkedToAnother(profile, hash, file) != null)
@@ -137,12 +143,18 @@ public final class V1Files
 			return true;
 		}
 		Filepath f = profile.gameRoot().joinSegment(file);
-		for (String other : f.exists() ? profile.accounts() : java.util.Collections.<String>emptyList())
+		for (String other : f.exists() ? profile.accounts() : Collections.<String>emptyList())
 		{
-			JsonObject claim = other.equals(hash) ? null : profile.account(other).state().claim();
-			if (claim != null && file.equalsIgnoreCase(claim.get("file").getAsString()) && isAsTaken(f, claim))
+			if (other.equals(hash))
 			{
-				return true;
+				continue;
+			}
+			for (Map.Entry<String, JsonObject> e : profile.account(other).state().tookIn().entrySet())
+			{
+				if (file.equalsIgnoreCase(e.getKey()) && isAsTaken(f, e.getValue()))
+				{
+					return true;
+				}
 			}
 		}
 		String id = f.exists() ? accountIdOf(f) : null;
@@ -238,16 +250,8 @@ public final class V1Files
 		}
 	}
 
-	/**
-	 * Attaches a v1 file to an account: converts it when the account has no journal, otherwise imports it (new
-	 * trades, extra fills, closes and edits; no deletions). The file is linked to the account afterwards (frozen: 1.x
-	 * changes to it are imported, 2.0 never writes it). The runtime calls it when the linked file is gone (1.x renamed
-	 * it); while the linked file exists it imports the other one once ({@link V1Sync#importOnce}).
-	 *
-	 * @throws IOException if the file is linked to another account or records another account id
-	 */
-	public static ConversionReport attach(ProfileStore profile, String file, String accountHash, String displayName,
-		String game, Gson gson) throws IOException
+	/** @throws IOException the file is linked to another account, or says it is another's: 1.x can have saved it again since it was read */
+	public static void mayTake(ProfileStore profile, String file, String accountHash) throws IOException
 	{
 		Candidate c = null;
 		for (Candidate x : scan(profile))
@@ -269,6 +273,20 @@ public final class V1Files
 		{
 			throw new IOException(file + " belongs to another account");
 		}
+	}
+
+	/**
+	 * Attaches a v1 file to an account: converts it when the account has no journal, otherwise imports it (new
+	 * trades, extra fills, closes and edits; no deletions). The file is linked to the account afterwards (frozen: 1.x
+	 * changes to it are imported, 2.0 never writes it). The runtime calls it when the linked file is gone (1.x renamed
+	 * it); while the linked file exists it imports the other one once ({@link V1Sync#importOnce}).
+	 *
+	 * @throws IOException if the file is linked to another account or records another account id
+	 */
+	public static ConversionReport attach(ProfileStore profile, String file, String accountHash, String displayName,
+		String game, Gson gson) throws IOException
+	{
+		mayTake(profile, file, accountHash);
 		AccountStore store = profile.account(accountHash);
 		if (!store.hasJournal())
 		{

@@ -99,6 +99,11 @@ final class AccountRuntime
 
 	/** Non-null while the account is logged in here. */
 	Player player;
+	/**
+	 * A 1.x file that doesn't say whose it is, and is this account's as its login says. What 1.x recorded is from before that login, so
+	 * the import goes first and the player waits for it. Writer; null: none.
+	 */
+	String fileAtLogin;
 	/** What the account bought lately (its GE limits), or null before its first login here. */
 	RecentBuys recentBuys;
 	/**
@@ -578,6 +583,11 @@ final class AccountRuntime
 
 		void observe(OfferSeen offer) throws IOException
 		{
+			observe(offer, false);
+		}
+
+		private void observe(OfferSeen offer, boolean waited) throws IOException
+		{
 			if (!leased)
 			{
 				queued.add(offer);
@@ -588,7 +598,7 @@ final class AccountRuntime
 			{
 				try
 				{
-					observeLeased(offer, false);
+					observeLeased(offer, waited);
 					return;
 				}
 				catch (IOException | RuntimeException e)
@@ -825,12 +835,13 @@ final class AccountRuntime
 		}
 
 		/**
-		 * Offers that waited while the account was open here, in the order seen: everything journaled is from before them. What
-		 * can't be recorded now is queued like any offer.
+		 * Offers that waited while the account was open here, in the order seen: everything journaled is from before them, but for what
+		 * 1.x saved meanwhile. What can't be recorded now is queued like any offer.
 		 */
 		void record(PreAccountStore.Waiting w) throws IOException
 		{
 			Exception failed = null;
+			long in1x = v1.fileName() == null ? 0 : v1.lastLook();
 			try
 			{
 				coalescer.catchUp(); // the lines they waited for can be of orders this player has open
@@ -849,7 +860,7 @@ final class AccountRuntime
 					}
 					if (i < w.snapshots.size())
 					{
-						observe(w.snapshots.get(i));
+						observe(w.snapshots.get(i), w.snapshots.get(i).getAtMax() < in1x);
 					}
 				}
 				catch (IOException | RuntimeException e)

@@ -117,13 +117,22 @@ public final class FakeSyncServer
 	 * A trade as sync v1 stores it (a 1.x build of the 2.0 betas, the site's trade editor): a row of the trades table the
 	 * v2 pull reads (prices.osrs.cloud reads.ts pullPage), with the user's next rev, under its own id, and no fill: the
 	 * site makes legacy fills only for accounts no 2.0 client ever leased (its site pass, site.ts). The v1 push registers
-	 * the account like an acct record does (the same player_accounts row).
+	 * the account like an acct record does (the same player_accounts row). A trade it knows is merged as one of a v2 push is.
 	 */
 	public synchronized void v1Push(String user, TradeRecord t)
 	{
-		UserData d = data(user); // (a new trade: what sync v1 merges into a known one is the same rule as applyTrade)
+		UserData d = data(user);
 		d.accounts.add(t.getAccount());
 		owners.putIfAbsent(t.getAccount(), user);
+		if (d.trades.containsKey(t.getId()))
+		{
+			List<String> voids = new ArrayList<>();
+			pushing = RecordCodec.toJson(t);
+			applyTrade(d, t, voids);
+			pushing = null;
+			settle(d, voids);
+			return;
+		}
 		d.trades.put(t.getId(), t);
 		store(d, "t:" + t.getId(), t);
 	}
@@ -900,6 +909,13 @@ public final class FakeSyncServer
 		return m != null && m.record instanceof MovementRecord && ((MovementRecord) m.record).getOrigin() == com.flippingutilities.v2.model.Origin.ENGINE;
 	}
 
+	/** Validate.ts: the trade's own record says that it doesn't count, whatever a choice says. */
+	private static boolean unusable(UserData d, FillRecord f)
+	{
+		TradeRecord t = d.trades.get(f.getTradeId());
+		return t != null && (t.isDeleted() || t.isExcluded());
+	}
+
 	/** The site voids the results on units that changed or became unusable (voids.ts). */
 	private void voidUsersOf(UserData d, Set<String> refs, String why, List<String> sideVoids)
 	{
@@ -980,6 +996,10 @@ public final class FakeSyncServer
 			{
 				return "UNKNOWN_REF " + l.getRef();
 			}
+			if (unusable(d, f))
+			{
+				return "UNUSABLE_REF " + l.getRef();
+			}
 			cost = cost == null ? null : (Long) (cost + Shares.of(f.getSpent(), f.getQty(), l));
 		}
 		long proceeds = 0, tax = 0, lastOut = 0;
@@ -989,6 +1009,10 @@ public final class FakeSyncServer
 			if (f == null)
 			{
 				return "UNKNOWN_REF " + l.getRef();
+			}
+			if (unusable(d, f))
+			{
+				return "UNUSABLE_REF " + l.getRef();
 			}
 			proceeds += Shares.of(f.getSpent(), f.getQty(), l);
 			tax += Shares.of(f.tax(), f.getQty(), l);

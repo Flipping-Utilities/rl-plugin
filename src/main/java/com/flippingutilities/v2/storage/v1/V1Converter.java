@@ -1,5 +1,6 @@
 package com.flippingutilities.v2.storage.v1;
 
+import com.flippingutilities.v2.ledger.StoredRecord;
 import com.flippingutilities.v2.model.AccountRecord;
 import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
@@ -56,8 +57,8 @@ public final class V1Converter
 	/** Lets W3 add records (frozen legacy transactions…) to the same build. */
 	public interface Extra
 	{
-		/** Each converted trade and fill, as it is added (W3 keeps what its legacy results may refer to). */
-		default void fact(LedgerRecord record)
+		/** Each converted trade and fill, as it is added (W3 keeps what its legacy results may refer to), and when it arrives. */
+		default void fact(LedgerRecord record, long arrival)
 		{
 		}
 
@@ -71,6 +72,12 @@ public final class V1Converter
 		default FillRecord fillThen(String id)
 		{
 			return null;
+		}
+
+		/** What came of that order since: its later fills, and its last trade. Empty: whoever converts adds that itself. */
+		default List<StoredRecord> since(String id)
+		{
+			return Collections.emptyList();
 		}
 
 		/** Called after the facts and the account record, before the build is finished. */
@@ -143,7 +150,7 @@ public final class V1Converter
 				V1Reader.read(in, (itemId, name, by, offers) ->
 				{
 					report.items++;
-					convertItem(itemId, source.read(itemId, offers), global, scan, report, builder, extra, now);
+					convertItem(itemId, source.read(itemId, offers), source, global, scan, report, builder, extra, now);
 				});
 				sha2 = hex(((DigestInputStream) in).getMessageDigest().digest());
 			}
@@ -205,7 +212,7 @@ public final class V1Converter
 		return report;
 	}
 
-	private static void convertItem(int itemId, List<V1Offer> offers, int[] global, Scan scan, ConversionReport report,
+	private static void convertItem(int itemId, List<V1Offer> offers, V1Source source, int[] global, Scan scan, ConversionReport report,
 		JournalBuilder builder, Extra extra, long now) throws IOException
 	{
 		List<V1Offer> kept = new ArrayList<>(offers.size());
@@ -255,16 +262,20 @@ public final class V1Converter
 				t = extra.tradeThen(id);
 				f = extra.fillThen(id);
 			}
+			// (what an earlier conversion read was there then: only what came of it since can be late)
+			boolean late = extra == null || extra.tradeThen(id) == null;
+			long tradeAt = Math.min(t.getUpdatedAt(), now);
+			tradeAt = late ? source.arrival(id, tradeAt) : tradeAt;
 			// arrival never after the conversion: one offer dated in the future (a wrong PC clock once) would open a
 			// future month above every live append (review M1). The record keeps its own times.
 			if (t.getUpdatedAt() > now)
 			{
 				report.futureDated++;
 			}
-			builder.add(t, Math.min(t.getUpdatedAt(), now), null);
+			builder.add(t, tradeAt, null);
 			if (extra != null)
 			{
-				extra.fact(t);
+				extra.fact(t, tradeAt);
 			}
 			report.tradesWritten++;
 			if (isStuck)
@@ -281,10 +292,12 @@ public final class V1Converter
 			}
 			if (f != null)
 			{
-				builder.add(f, Math.min(f.getAtMax(), now), null);
+				long fillAt = Math.min(f.getAtMax(), now);
+				fillAt = late ? source.arrival(id, fillAt) : fillAt;
+				builder.add(f, fillAt, null);
 				if (extra != null)
 				{
-					extra.fact(f);
+					extra.fact(f, fillAt);
 				}
 				report.fillsWritten++;
 				if (f.isBuy())
@@ -297,6 +310,11 @@ public final class V1Converter
 					report.sellQty += f.getQty();
 					report.sellSpent += f.getSpent();
 				}
+			}
+			for (StoredRecord s : extra == null ? Collections.<StoredRecord>emptyList() : extra.since(id))
+			{
+				builder.add(s.getRecord(), s.getArrivedAt(), null);
+				extra.fact(s.getRecord(), s.getArrivedAt());
 			}
 			report.firstAt = Math.min(report.firstAt, t.getCreatedAt());
 			report.lastAt = Math.max(report.lastAt, t.getUpdatedAt());

@@ -535,8 +535,14 @@ the engine match a sale after the cutover themselves.
 - 1.x keeps only an order's last snapshot. An order that was running at the upgrade and went on is therefore taken as the upgrade read
   it, from the journal (`V2Runtime.noteThen`), and keeps 1.x's result and closing of those units. Its later parts are carried over
   like all else 2.0 recorded since. A folder an older build calculated again has the order as one: it counts as one from after the upgrade.
+- 1.x takes an order that goes on out of its list and adds it at the end, and it pairs in the list's order. `V1Baseline` puts such an
+  order back in front of what was saved after its last change before the upgrade. Another sale got a 1.x result otherwise, and the site
+  had one too many (`anOrderThatWentOnKeepsItsPlace`).
 - A recipe made in 1.x after the upgrade isn't a recipe in 2.0, as before the rebuild: its purchases and sales count by themselves.
-  Only "The 2.0 way" reads all of the file's recipes, whenever they were made.
+  Only "The 2.0 way" reads all of the file's recipes, whenever they were made. One can use more units of an order than that had at the
+  upgrade: then all parts of the order are converted, each a fill as osrs.cloud has it, and the recipe names the units in each
+  (`MigrationBuild.since`, `pieces`). A sale in two parts has a decision for each, with its share of the ingredients
+  (`aRecipeOfAnOrderThatWasRunning`).
 
 **Offers without an id** (files from before 1.x had them) get one made from what they hold, for the trade (`V1Mapping.tradeId`) and for
 1.x's results of it (`V1Sync.nameTheNameless`, in `V1Baseline.load`). They got a random one at every load before, and so did their
@@ -562,6 +568,17 @@ A replay applies the account records first (`LedgerEngine.replay`): a hybrid upg
 history, but a PC that pulled the account has only the site's latest copy, which arrived at the cutover. Without that,
 the follower's replay matched the 1.x sales before the cutover against carried-in units, and showed other numbers than
 the writer.
+
+**A rebuild keeps when 2.0 heard of an order.** 1.x can save a purchase days after the upgrade (an old client still ran). It then arrives
+late, and funds no sale from before it came (records.md §7, "Late data"). The file has the order's own time, so the rebuilt history matched
+it with that sale: all-time profit on this PC wasn't that of the others, and the site had the results of whichever played last. Once the site
+has the account, the rebuild gives such an order the arrival it had (`V2Runtime.noteLate`, `V1Source.arrival`). "Late trades:
+recalculate?" (Profit, To review) puts it in order, on every PC, also one that is offline then. An account that isn't on the site gets its
+late purchases in order by the rebuild itself. "Compare with 1.x" shows the total that Apply gives, and says when late trades wait.
+On a PC that never played the account an answer counts on every PC at once like any other choice, but the site's results follow when a PC
+that plays the account logs in. An account that takes over an old 1.x file is rebuilt too: its own late purchases
+stay late, and what only that file has counts from its own time. Tests: `aLatePurchaseStaysLateAfterARebuild`,
+`aLatePurchaseStaysLateInAClaim`, `lateTradesAreRecalculatedOnEveryPc`.
 
 The other order: an account that came from the site first, then its 1.x file appears on this PC. The upgrade converts
 the file in a throwaway folder, appends the lines the journal lacks (by sync identity, derived lines left out) as this

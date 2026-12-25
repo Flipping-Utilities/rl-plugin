@@ -27,11 +27,20 @@ abstract class ClaimFixture extends MultiClientFixture
 	String old;
 	Map<String, Long> fromFile;
 
-	/** A 1.x file as the release saves it: it doesn't say whose it is. */
+	/** The files {@link #file} made, by seed. */
+	private final Map<Long, byte[]> made = new HashMap<>();
+
+	/** A 1.x file as the release saves it: it doesn't say whose it is. Made anew it is the same file, with the same ids. */
 	Path file(long seed) throws Exception
 	{
 		old = seed(seed, 25, A);
 		Path f = root.resolve(old + ".json");
+		if (made.containsKey(seed))
+		{
+			Files.write(f, made.get(seed));
+			v1MayChange(f);
+			return f;
+		}
 		JsonObject o = new JsonParser().parse(new String(Files.readAllBytes(f), StandardCharsets.UTF_8)).getAsJsonObject();
 		o.remove("accountId");
 		Files.write(f, o.toString().getBytes(StandardCharsets.UTF_8));
@@ -40,6 +49,7 @@ abstract class ClaimFixture extends MultiClientFixture
 		x.login(old);
 		x.logout();
 		v1MayChange(f);
+		made.put(seed, Files.readAllBytes(f));
 		return f;
 	}
 
@@ -168,6 +178,14 @@ abstract class ClaimFixture extends MultiClientFixture
 		{
 			return s.map(p -> p.getFileName().toString()).filter(n -> !n.endsWith(".tmp")).sorted().collect(Collectors.toList());
 		}
+	}
+
+	void looksAgain(Client w) throws Exception
+	{
+		now.addAndGet(120_000);
+		w.rt.tickNow().join();
+		w.rt.checkV1Soon();
+		settle();
 	}
 
 	/** Everything there was goes: the next account of the same name starts anew. */
