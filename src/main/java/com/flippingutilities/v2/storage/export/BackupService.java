@@ -2,6 +2,7 @@ package com.flippingutilities.v2.storage.export;
 
 import com.flippingutilities.v2.storage.AccountState;
 import com.flippingutilities.v2.storage.AccountStore;
+import com.flippingutilities.v2.storage.Asides;
 import com.flippingutilities.v2.storage.JournalBuilder;
 import com.flippingutilities.v2.storage.Months;
 import com.flippingutilities.v2.storage.ProfileStore;
@@ -65,6 +66,8 @@ public final class BackupService
 		public final Map<String, Integer> months = new LinkedHashMap<>();
 		/** Per month, a hash over its lines in order (filled by {@link #inspect}). */
 		public final Map<String, Long> hashes = new LinkedHashMap<>();
+		/** Accounts that had taken over a 1.x file by then → that file (filled by {@link #inspect}). */
+		public final Map<String, String> claims = new LinkedHashMap<>();
 		public long lines;
 		public long profileLines;
 		/** When the backup was written (its start line), 0 if unknown. */
@@ -320,6 +323,11 @@ public final class BackupService
 				sum.hashes.put(key, s.hashes.get(c.getKey()));
 			}
 			sum.accounts.add(s.hash);
+			JsonObject claim = AccountState.parse(s.state.toString().getBytes(StandardCharsets.UTF_8)).claim();
+			if (claim != null)
+			{
+				sum.claims.put(s.hash, claim.get("file").getAsString());
+			}
 		}
 		sum.lines = lines;
 		sum.profileLines = profileLines;
@@ -390,6 +398,7 @@ public final class BackupService
 				String hash = b.getKey();
 				Section sec = sections.get(hash);
 				AccountState state = AccountState.parse(sec.state.toString().getBytes(StandardCharsets.UTF_8));
+				state.keepClaim(profile.accountsDir().joinSegment(hash).exists() ? profile.account(hash).state() : null);
 				relinkV1(state, currentLink(profile, hash));
 				com.flippingutilities.v2.storage.JournalLedgerStore.forgetPull(state); // these are older lines
 				String[] aside = {null};
@@ -477,9 +486,9 @@ public final class BackupService
 			throw new IOException("account " + hash + " is open in another client; close it before restoring");
 		}
 		profile.closeAccount(hash);
-		String name = hash + ".before-restore-" + profile.options().now();
-		com.flippingutilities.v2.storage.Dirs.move(dir, profile.accountsDir().joinSegment(name));
-		return name;
+		Filepath aside = Asides.next(profile.accountsDir(), hash, Asides.RESTORE, profile.options().now());
+		com.flippingutilities.v2.storage.Dirs.move(dir, aside);
+		return aside.getFileName();
 	}
 
 	private static String type(String controlLine)

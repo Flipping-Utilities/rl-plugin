@@ -105,6 +105,9 @@ public final class Migrator
 
 	public static final long DAY_MS = 86_400_000L;
 
+	/** {@code migration} key: when 1.x's backup was saved that this history was read from, because the 1.x file was damaged. */
+	public static final String FROM_BACKUP = "fromBackup";
+
 	/** Loads and computes the v1 baseline of a file at the profile's game root, with the file's SHA-256 at that time. */
 	public static Baseline baseline(ProfileStore profile, String v1File, Gson gson) throws IOException
 	{

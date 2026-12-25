@@ -295,7 +295,7 @@ public final class RollingBackups
 					ch.force(true);
 				}
 			}
-			tmp.moveTo(out, StandardCopyOption.REPLACE_EXISTING);
+			AtomicFiles.replace(tmp, out);
 			done = true;
 			return out;
 		}

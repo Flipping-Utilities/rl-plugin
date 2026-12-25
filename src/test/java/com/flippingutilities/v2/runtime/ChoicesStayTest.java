@@ -721,6 +721,59 @@ public class ChoicesStayTest extends MultiClientFixture
 		}
 	}
 
+	/** An account that takes over a 1.x file of an earlier name keeps its choices too, and what it answered about old stock. */
+	@Test
+	@Category(SlowTests.class)
+	public void throughAClaim() throws Exception
+	{
+		for (boolean answered : new boolean[]{false, true})
+		{
+			ids.clear();
+			refused.clear();
+			long end = now.get();
+			now.set(end - 390 * DAY);
+			V1ClientSim y = new V1ClientSim("1.x", V1ClientSim.Flavour.CLASSIC, root, GSON);
+			y.startEmpty("Earlier Name");
+			y.place(7777, true, 3, 500, 3, now.addAndGet(60_000));
+			y.logout();
+			now.set(end);
+			Client w = account();
+			if (answered)
+			{
+				assertTrue(w.rt.rebuild(A, MigrationMode.RECALC, null, OldStock.Answer.USED).join());
+				choose(w, "new");
+			}
+			else
+			{
+				choose(w, "new");
+				choose(w, "old");
+				assertEquals(Collections.emptyList(), refused);
+			}
+			settle();
+			w = restarted(w);
+			Map<String, String> choices = choices(w);
+			List<String> figures = without(7777, w);
+			Client c = w;
+			await("read", () -> c.rt.claimable().stream().anyMatch(f -> f.getOrders() != null));
+			w.rt.claim("Earlier Name.json", A).join();
+			settle();
+			assertEquals(0, lost(w));
+			assertEquals(choices, choices(w));
+			assertEquals(figures, without(7777, w));
+			// (what the player said about old stock was about the units there were then)
+			assertTrue("the file's trades came", figures(w).contains("pos 7777 3 1500 "));
+			w = restarted(w);
+			assertEquals(choices, choices(w));
+			assertEquals(figures, without(7777, w));
+			startOver();
+		}
+	}
+
+	private static List<String> without(int item, Client w)
+	{
+		return figures(w).lines().filter(l -> !l.contains(String.valueOf(item)) && !l.startsWith(" hold FLIP ")).collect(Collectors.toList());
+	}
+
 	@Test
 	@Category(SlowTests.class)
 	public void everyKindOfChoiceStays() throws Exception

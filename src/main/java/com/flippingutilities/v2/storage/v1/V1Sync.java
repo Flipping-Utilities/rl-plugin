@@ -1217,7 +1217,21 @@ public final class V1Sync
 		// the re-import records this hash rather than hashing the file a second time; taken before the import reads
 		// the file, it can only be older than what was imported, and an older one only makes the next check import again
 		// a file 1.x started after this one was compressed never held the older trades: they aren't deletions
-		return reimport(file, archived() ? null : cursor(), true, new Seen(size, mtime, sha));
+		try
+		{
+			return reimport(file, archived() ? null : cursor(), true, new Seen(size, mtime, sha));
+		}
+		catch (IOException | RuntimeException e)
+		{
+			if (!archived() || !V1BackupFile.isDamaged(file))
+			{
+				throw e;
+			}
+			// its history came from the copy that stands in; the file is looked at again once 1.x has saved it
+			log.info("{} is damaged: nothing is imported from it", fileName());
+			markSeen();
+			return null;
+		}
 	}
 
 	private static long num(JsonObject o, String key)
@@ -1352,7 +1366,8 @@ public final class V1Sync
 		throws IOException
 	{
 		long started = System.currentTimeMillis();
-		boolean latest = linked && mirrored != null; // else a file saved before the last one that was read
+		// else a file saved before the last one that was read, or the compressed one put back by hand
+		boolean latest = linked && !(archived() && V1Archive.isCopied(gameRoot, store.accountHash(), file));
 		ConversionReport report = new ConversionReport();
 		report.file = file.getFileName();
 		report.fileBytes = file.size();
@@ -1414,7 +1429,7 @@ public final class V1Sync
 
 		// best snapshot per id, as the converter keeps it; explicit tombstones (deleted: true) noted apart. A snapshot
 		// known to continue a trade under another id counts under that trade's id
-		Map<String, String> aliases = linked ? aliasTargets(store.state().v1()) : new HashMap<>();
+		Map<String, String> aliases = aliasTargets(store.state().v1());
 		Set<String> fileIds = new HashSet<>();
 		Map<String, String> named = new LinkedHashMap<>();
 		Map<String, V1Offer> offers = new LinkedHashMap<>();
@@ -1497,22 +1512,22 @@ public final class V1Sync
 			fuller.getMissing().forEach(id -> gone.add(aliases.getOrDefault(id, id)));
 		}
 		Set<String> news = new HashSet<>();
-		if (linked)
+		// (also in a file that isn't linked: a 1.x client still open under the name a claimed file had saves the order it had open there)
+		known.forEach((id, k) -> k.id = id);
+		Slots slots = new Slots(offers.values(), known.values());
+		forgetForeignStarts(offers, known, slots);
+		for (Map.Entry<String, V1Offer> en : offers.entrySet())
 		{
-			known.forEach((id, k) -> k.id = id);
-			Slots slots = new Slots(offers.values(), known.values());
-			forgetForeignStarts(offers, known, slots);
-			for (Map.Entry<String, V1Offer> en : offers.entrySet())
+			Known k = known.get(en.getKey());
+			if (k == null || k.state == null || en.getValue().filled > k.filled || en.getValue().time > k.updatedAt)
 			{
-				Known k = known.get(en.getKey());
-				if (k == null || k.state == null || en.getValue().filled > k.filled || en.getValue().time > k.updatedAt)
-				{
-					news.add(en.getKey());
-				}
+				news.add(en.getKey());
 			}
-			continueOrders(offers, known, slots, report, news);
 		}
+		continueOrders(offers, known, slots, report, news);
 
+		Map<String, String> duplicates = V1Converter.duplicatesOf(offers, id -> !known.containsKey(id) || known.get(id).state == null);
+		Set<String> stuck = V1Converter.stuck(offers);
 		List<LedgerRecord> out = new ArrayList<>();
 		Set<String> editable = new HashSet<>();
 		Map<String, V1Offer> changed = new LinkedHashMap<>();
@@ -1523,8 +1538,8 @@ public final class V1Sync
 			Known k = known.get(id);
 			if (k == null || k.state == null)
 			{
-				// an order 1.x recorded while it ran
-				out.add(V1Mapping.trade(o, id, o.itemId, false, null));
+				// an order 1.x recorded while it ran: judged as an upgrade does (a repeated one, one that ended unseen)
+				out.add(V1Mapping.trade(o, id, o.itemId, stuck.contains(id), duplicates.get(id)));
 				FillRecord f = V1Mapping.fill(o, id, o.itemId, k == null ? 0 : k.nextSeq);
 				if (f != null)
 				{
@@ -1565,6 +1580,16 @@ public final class V1Sync
 			List<String> superseded = new ArrayList<>();
 			Set<String> dropped = new HashSet<>();
 			Set<String> imported = idSet(v1, IMPORTED);
+			for (String id : offers.keySet())
+			{
+				// known from elsewhere (recorded in 2.0, or sent by another PC), and new in this file all the same
+				Known k = known.get(id);
+				if (k != null && k.state != null && !imported.contains(id) && !fromFile.contains(k.position)
+					&& !(mirrored != null && mirrored(mirrored, k.position)))
+				{
+					news.add(id);
+				}
+			}
 			Timeline<Map.Entry<String, V1Offer>> sameItem = new Timeline<>(offers.entrySet(), e -> itemKey(e.getValue()), e -> e.getValue().time);
 			for (Map.Entry<String, Known> en : known.entrySet())
 			{
@@ -2058,7 +2083,7 @@ public final class V1Sync
 		return k.filledAt > 0 && SameOrder.placedAfter(o.tradeStartedAt, k.filledAt) || (o.time != null && o.time < k.createdAt);
 	}
 
-	private static SameOrder.Seen seen(V1Offer o)
+	static SameOrder.Seen seen(V1Offer o)
 	{
 		return SameOrder.Seen.builder().slot(o.slot).itemId(o.itemId).buy(o.buy).total(Math.max(o.total, o.filled)).filled(o.filled)
 			.spent(o.spent()).spentMax(o.spentIsEstimate() ? o.spent() + o.filled - 1 : o.spent()).build();

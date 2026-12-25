@@ -46,9 +46,8 @@ public final class V1BackupFile
 	public static boolean remove(ProfileStore profile, String hash, String v1File, String readSha, long removedAt,
 		BooleanSupplier mayDelete) throws IOException
 	{
-		String name = v1File.substring(0, v1File.length() - ".json".length());
 		Filepath file = profile.gameRoot().joinSegment(v1File);
-		Filepath backup = profile.gameRoot().joinSegment(name + ".backup.json");
+		Filepath backup = profile.gameRoot().joinSegment(nameOf(v1File));
 		if (!backup.exists() || !file.exists()
 			|| removedAt > 0 && profile.options().now() - backup.getLastModifiedTime().toMillis() < RECREATED_GRACE_MS)
 		{
@@ -79,6 +78,44 @@ public final class V1BackupFile
 		backup.delete();
 		log.info("removed {}: {} is upgraded and kept compressed", backup.getFileName(), v1File);
 		return true;
+	}
+
+	/**
+	 * What an account's 1.x history is read from when its file is damaged (cut off, zeros after a power cut): the backup, as 1.x itself
+	 * does. Null while the file can be read, or can't be opened at all just now, and when the backup is no better. Reads both in full.
+	 */
+	public static V1Source insteadOf(ProfileStore profile, String v1File) throws IOException
+	{
+		Filepath backup = profile.gameRoot().joinSegment(nameOf(v1File));
+		Filepath file = profile.gameRoot().joinSegment(v1File);
+		if (!backup.exists() || !file.exists() || !isDamaged(file) || isDamaged(backup))
+		{
+			return null;
+		}
+		return new V1Source(v1File, backup);
+	}
+
+	/** 1.x's backup of a file. */
+	public static String nameOf(String v1File)
+	{
+		return v1File.substring(0, v1File.length() - ".json".length()) + ".backup.json";
+	}
+
+	/** Every byte can be read, but it isn't a 1.x file (any more). Throws when it can't be read now: another program can hold it. */
+	static boolean isDamaged(Filepath file) throws IOException
+	{
+		V1Source s = new V1Source(file.getFileName(), file);
+		s.sha256();
+		try
+		{
+			new Content(s);
+			return false;
+		}
+		catch (IOException | RuntimeException e)
+		{
+			log.debug("{} can't be read", file.getFileName(), e);
+			return true;
+		}
 	}
 
 	/** A compressed copy with this content exists and reads back in full; one is made when there is none. */
@@ -139,6 +176,28 @@ public final class V1BackupFile
 		{
 			return known.get(LongIntMap.hash(tradeId), 0) != 0 || known.get(content(itemId, buy, time, filled, price), 0) != 0;
 		}
+	}
+
+	/** The two have an order in common: a finished one, or one that was open in the first file and can have gone on in the other. */
+	public static boolean share(V1Source a, V1Source b) throws IOException
+	{
+		Content one = new Content(a);
+		boolean[] any = {false};
+		try (InputStream in = b.open())
+		{
+			V1Reader.read(in, (itemId, name, by, offers) ->
+			{
+				for (V1Offer o : offers)
+				{
+					any[0] |= o.isComplete() && o.filled > 0 && one.has(V1Mapping.tradeId(o, itemId), itemId, o.buy, o.time, o.filled, o.price);
+				}
+			});
+		}
+		catch (RuntimeException e)
+		{
+			throw new IOException(b.getFile().getFileName() + " can't be read", e);
+		}
+		return any[0] || V1OpenOrders.share(a, b);
 	}
 
 	/** @throws IOException when one of the two can't be read */

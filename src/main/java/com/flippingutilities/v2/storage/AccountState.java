@@ -122,6 +122,31 @@ public final class AccountState
 		json.addProperty("sealedThrough", month);
 	}
 
+	/** {@code migration} key: the 1.x file this account took over ({@code runtime.Claims}). */
+	public static final String CLAIM = "claim";
+
+	/** What this account took over, or null. */
+	public JsonObject claim()
+	{
+		JsonObject m = json.has("migration") && json.get("migration").isJsonObject() ? json.getAsJsonObject("migration") : null;
+		return m != null && m.has(CLAIM) && m.get(CLAIM).isJsonObject() ? m.getAsJsonObject(CLAIM) : null;
+	}
+
+	/** Whatever this state is of, the account has taken over what it has now: a restore changes the history, not whose file it is. */
+	public void keepClaim(AccountState now)
+	{
+		section("migration").remove(CLAIM);
+		if (now == null || now.claim() == null)
+		{
+			return;
+		}
+		section("migration").add(CLAIM, now.claim().deepCopy());
+		if (v1() == null && now.v1() != null)
+		{
+			json.add("v1", now.v1().deepCopy());
+		}
+	}
+
 	/** A named section owned by another workstream (created empty when missing). */
 	public JsonObject section(String name)
 	{

@@ -478,6 +478,52 @@ public class RebuildCarriesFactsTest extends MultiClientFixture
 		assertEquals("none", "[4:2/20@9-9 500]", text(V2Runtime.missingParts(at, 2, 20, Collections.emptyList(), 4)));
 	}
 
+	/** Whatever the file has of an order: the parts it lacks have the units and the money it lacks, none twice. */
+	@Test
+	public void missingPartsAddUp()
+	{
+		java.util.Random rnd = new java.util.Random(7);
+		int apart = 0;
+		for (int i = 0; i < 100_000; i++)
+		{
+			List<StoredRecord> parts = new ArrayList<>();
+			long units = 0, paid = 0;
+			int n = rnd.nextInt(6);
+			for (int s = 1; s <= n; s++)
+			{
+				long q = 1 + rnd.nextInt(20), p = q * (90 + rnd.nextInt(20));
+				units += q;
+				paid += p;
+				StoredRecord part = StoredRecord.of(1_000 + s, null, FillRecord.builder().tradeId("t").seq(s).itemId(1).buy(true).qty(q).spent(p)
+					.atMin(s).atMax(s).quality(Quality.LIVE).build());
+				parts.add(part);
+				if (rnd.nextInt(30) == 0)
+				{
+					parts.add(part); // written twice (after a kill)
+				}
+			}
+			long qty = 1 + rnd.nextInt((int) units + 5);
+			long spent = Math.max(0, Math.round(qty * (units == 0 ? 100.0 : (double) paid / units)) + rnd.nextInt(41) - 20);
+			List<StoredRecord> out = V2Runtime.missingParts(StoredRecord.of(5_000, null, trade("t", true, 1_000, 1_000, 9)), qty, spent, parts, n + 1);
+			String what = i + ": " + qty + "/" + spent + " of " + text(parts) + " " + text(out);
+			long q = 0, p = 0;
+			java.util.Set<Integer> numbers = new java.util.HashSet<>();
+			for (StoredRecord s : out)
+			{
+				FillRecord f = (FillRecord) s.getRecord();
+				q += f.getQty();
+				p += f.getSpent();
+				assertTrue(what, f.getQty() > 0 && f.getSpent() >= 0 && numbers.add(f.getSeq()));
+				// under a number the order had, a part is as it was
+				assertTrue(what, f.getSeq() == n + 1 || parts.stream().anyMatch(x -> x.getRecord().equals(f)));
+			}
+			assertEquals(what, qty, q);
+			assertEquals(what, spent, p);
+			apart += out.size() > 1 ? 1 : 0;
+		}
+		assertTrue(String.valueOf(apart), apart > 30_000);
+	}
+
 	private static String text(List<StoredRecord> lines)
 	{
 		List<String> out = new ArrayList<>();
