@@ -252,6 +252,9 @@ of the next order would stay on the one that ended. It is the pull the round mak
 - One record can span two orders: its PC had the first one open, that ended elsewhere, and it found at least as many units of the next one
   just like it. It contradicts both other records, so it counts besides them, and nothing asks.
 - A finished order that no login saw running isn't recorded, as on one PC: it is mostly one recorded before, not collected yet.
+- Two orders are joined, and nothing asks, when the second one looks exactly like the first where nobody watched: one PC, offline, last saw 8
+  of 100, the order was cancelled and placed again on mobile, and it has 8 again, for the same gp, when the other PC logs in. 8 units are
+  missing then. What that login found is what proves one order otherwise.
 - Two orders under one id, when the first one's end reaches the site between the second PC's pull and its push, so within one round of
   both: the second PC's line replaces that end before anybody reads it, and the two stay one.
 
