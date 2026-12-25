@@ -101,6 +101,8 @@ public final class Migrator
 		long upTo;
 		/** The orders that went on since, as the upgrade read them, by offer id. */
 		Map<String, MigrationBuild.Then> then;
+		/** Orders 2.0 has the exact price of, and the file only an estimate, by offer id. */
+		Map<String, MigrationBuild.Then> exact;
 		/** The all-time profit of the file the account took over alone, when it has one of its own too; else null. */
 		Long claimedAllTime;
 	}
@@ -124,17 +126,18 @@ public final class Migrator
 	/** {@link #baseline(ProfileStore, String, Gson)} of a v1 file, or of the compressed copy that stands in for it. */
 	public static Baseline baseline(ProfileStore profile, V1Source source, Gson gson) throws IOException
 	{
-		return baselineAt(profile, source, gson, Long.MAX_VALUE, Collections.emptyMap());
+		return baselineAt(profile, source, gson, Long.MAX_VALUE, Collections.emptyMap(), Collections.emptyMap());
 	}
 
 	/**
 	 * With what the file showed at an earlier upgrade too, for calculating the account again: 1.x can have gone on since, and 2.0
 	 * writes its own trades into the file when asked. 2.0 counts all of that itself.
 	 *
-	 * @param then the orders of the file that went on since, as they were
+	 * @param then  the orders of the file that went on since, as they were
+	 * @param exact {@link Baseline#exact}
 	 */
-	public static Baseline baselineAt(ProfileStore profile, V1Source source, Gson gson, long cutover, Map<String, MigrationBuild.Then> then)
-		throws IOException
+	public static Baseline baselineAt(ProfileStore profile, V1Source source, Gson gson, long cutover, Map<String, MigrationBuild.Then> then,
+		Map<String, MigrationBuild.Then> exact) throws IOException
 	{
 		String sha = source.sha256();
 		AccountData data = V1Baseline.load(source, gson, then);
@@ -143,7 +146,7 @@ public final class Migrator
 		long until = Math.min(cutover, V1Baseline.last(data) + 1);
 		return new Baseline(all, sha, now, V1Baseline.periodTotal(data, now - 90 * DAY_MS),
 			V1Baseline.periodTotal(data, now - 30 * DAY_MS), LiveSeed.of(data), V1Baseline.since(data),
-			until == cutover || !then.isEmpty() ? V1Baseline.compute(data, until, then) : all, until, then, V1Baseline.claimedAllTime(data));
+			until == cutover || !then.isEmpty() ? V1Baseline.compute(data, until, then) : all, until, then, exact, V1Baseline.claimedAllTime(data));
 	}
 
 	/**
@@ -208,7 +211,7 @@ public final class Migrator
 		if (baseline.getUpTo() > cutover)
 		{
 			// (the clock was put back since)
-			baseline = baselineAt(profile, source, gson, cutover, baseline.getThen());
+			baseline = baselineAt(profile, source, gson, cutover, baseline.getThen(), baseline.getExact());
 		}
 		// what an earlier attempt left behind: an interrupted folder swap, or the journal of an upgrade that failed
 		// after its conversion (Retry must work: review recheck N3)
@@ -220,6 +223,7 @@ public final class Migrator
 		MigrationBuild build = new MigrationBuild(mode, mode == MigrationMode.RECALC ? baseline.getResult() : baseline.getBefore(),
 			cutover, carryIn);
 		build.setThen(baseline.getThen());
+		build.setExact(baseline.getExact());
 		build.setProgress(progress);
 		ConversionReport report = V1Converter.convert(profile, source, hash, displayName, game, build);
 		try
