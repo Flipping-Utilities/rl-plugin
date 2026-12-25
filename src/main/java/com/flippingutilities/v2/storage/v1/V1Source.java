@@ -24,25 +24,39 @@ public class V1Source
 	Filepath file;
 	/** 1.x's ids of orders that 2.0 has under another one ({@link V1Sync#orderIds}): read as that. */
 	Map<String, String> orderIds;
+	/** When 2.0 heard of an order (its id there), where that was later than the order itself ({@link #withArrivals}). */
+	Map<String, Long> arrivals;
 	/** The account's own file, when this one is one it took over since ({@code V2Runtime.claim}); null otherwise. */
 	V1Source own;
 
 	public V1Source(String name, Filepath file)
 	{
-		this(name, file, Collections.emptyMap(), null);
+		this(name, file, Collections.emptyMap(), Collections.emptyMap(), null);
 	}
 
-	private V1Source(String name, Filepath file, Map<String, String> orderIds, V1Source own)
+	private V1Source(String name, Filepath file, Map<String, String> orderIds, Map<String, Long> arrivals, V1Source own)
 	{
 		this.name = name;
 		this.file = file;
 		this.orderIds = orderIds;
+		this.arrivals = arrivals;
 		this.own = own;
 	}
 
 	public V1Source withOrderIds(Map<String, String> ids)
 	{
-		return new V1Source(name, file, ids, own);
+		return new V1Source(name, file, ids, arrivals, own);
+	}
+
+	/** Those of the account's own file too. */
+	public V1Source withArrivals(Map<String, Long> at)
+	{
+		return new V1Source(name, file, orderIds, at, own == null ? null : own.withArrivals(at));
+	}
+
+	long arrival(String id, long itself)
+	{
+		return Math.max(itself, arrivals.getOrDefault(id, itself));
 	}
 
 	/** Both files are the account's history then. Reads both: an offer can have another id in each (old versions wrote none). */
@@ -50,7 +64,7 @@ public class V1Source
 	{
 		Map<String, String> ids = new HashMap<>(orderIds);
 		V1BackupFile.sameOrders(this, own).forEach((id, there) -> ids.put(id, own.orderIds.getOrDefault(there, there)));
-		return new V1Source(name, file, ids, own);
+		return new V1Source(name, file, ids, arrivals, own);
 	}
 
 	/** The files to read, the account's own one first. */

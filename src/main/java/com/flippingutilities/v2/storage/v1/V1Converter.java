@@ -167,7 +167,7 @@ public final class V1Converter
 					{
 						report.items++;
 						offers.forEach(from::rename);
-						convertItem(itemId, offers, global, scan, report, builder, extra, now);
+						convertItem(itemId, offers, from, global, scan, report, builder, extra, now);
 					});
 					sha2 = hex(((DigestInputStream) in).getMessageDigest().digest());
 				}
@@ -230,7 +230,7 @@ public final class V1Converter
 		return report;
 	}
 
-	private static void convertItem(int itemId, List<V1Offer> offers, int[] global, Scan scan, ConversionReport report,
+	private static void convertItem(int itemId, List<V1Offer> offers, V1Source source, int[] global, Scan scan, ConversionReport report,
 		JournalBuilder builder, Extra extra, long now) throws IOException
 	{
 		List<V1Offer> kept = new ArrayList<>(offers.size());
@@ -280,16 +280,20 @@ public final class V1Converter
 				t = extra.tradeThen(id);
 				f = extra.fillThen(id);
 			}
+			// (what an earlier conversion read was there then: only what came of it since can be late)
+			boolean late = extra == null || extra.tradeThen(id) == null;
+			long tradeAt = Math.min(t.getUpdatedAt(), now);
+			tradeAt = late ? source.arrival(id, tradeAt) : tradeAt;
 			// arrival never after the conversion: one offer dated in the future (a wrong PC clock once) would open a
 			// future month above every live append (review M1). The record keeps its own times.
 			if (t.getUpdatedAt() > now)
 			{
 				report.futureDated++;
 			}
-			builder.add(t, Math.min(t.getUpdatedAt(), now), null);
+			builder.add(t, tradeAt, null);
 			if (extra != null)
 			{
-				extra.fact(t, Math.min(t.getUpdatedAt(), now));
+				extra.fact(t, tradeAt);
 			}
 			report.tradesWritten++;
 			if (isStuck)
@@ -306,10 +310,12 @@ public final class V1Converter
 			}
 			if (f != null)
 			{
-				builder.add(f, Math.min(f.getAtMax(), now), null);
+				long fillAt = Math.min(f.getAtMax(), now);
+				fillAt = late ? source.arrival(id, fillAt) : fillAt;
+				builder.add(f, fillAt, null);
 				if (extra != null)
 				{
-					extra.fact(f, Math.min(f.getAtMax(), now));
+					extra.fact(f, fillAt);
 				}
 				report.fillsWritten++;
 				if (f.isBuy())

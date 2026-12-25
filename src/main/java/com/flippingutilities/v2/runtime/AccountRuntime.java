@@ -99,6 +99,11 @@ final class AccountRuntime
 
 	/** Non-null while the account is logged in here. */
 	Player player;
+	/**
+	 * A 1.x file that doesn't say whose it is, and is this account's as its login says. What 1.x recorded is from before that login, so
+	 * the import goes first and the player waits for it. Writer; null: none.
+	 */
+	String fileAtLogin;
 	/** What the account bought lately (its GE limits), or null before its first login here. */
 	RecentBuys recentBuys;
 	/**
