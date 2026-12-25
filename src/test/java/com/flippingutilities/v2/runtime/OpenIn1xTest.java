@@ -2,6 +2,7 @@ package com.flippingutilities.v2.runtime;
 
 import com.flippingutilities.v2.migration.MigrationMode;
 import com.flippingutilities.v2.runtime.GameSim.Order;
+import java.nio.file.Files;
 import java.util.concurrent.CompletableFuture;
 import net.runelite.api.GrandExchangeOfferState;
 import org.junit.Test;
@@ -139,6 +140,33 @@ public class OpenIn1xTest extends RecordingFixture
 		ends(game.slots[0], TOTAL);
 		login();
 		assertStays("switch", TOTAL, 1);
+	}
+
+	/** Months later 2.0 keeps the file compressed: 1.x starts another one. */
+	@Test
+	public void theSameWhenTheFileIsCompressed() throws Exception
+	{
+		begin(70);
+		login();
+		logout();
+		c.rt.confirm(A).join();
+		for (int i = 0; i < 2; i++)
+		{
+			now.addAndGet(V1ArchiveTest.LATER);
+			c.rt.cleanUpNow().join();
+		}
+		assertFalse(Files.exists(root.resolve(name + ".json")));
+		V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+		x.startEmpty(name);
+		x.shows(game.slots, now.addAndGet(600));
+		placed(x, 0, ITEM);
+		x.logout();
+		c.rt.checkV1Soon();
+		settle();
+		now.addAndGet(600_000);
+		ends(game.slots[0], TOTAL);
+		login();
+		assertStays("compressed", TOTAL, 1);
 	}
 
 	/** Large histories: the login comes while the upgrade still runs, and its offers wait. */
