@@ -6713,7 +6713,7 @@ public class MultiPcSyncTest
 			String name = withALatePurchase(a, b, x, 88 + n++);
 			if (inBoth)
 			{
-				addItemOffer(f, latePurchase, true, 10, 1_500_000, now - 9 * day);
+				addItemOffer(f, latePurchase, true, 10, 1_500_000, latePurchaseAt);
 			}
 			assertFalse(when + "before", oldSaleUses(latePurchase));
 			a.rt.claim(old, x, name).join();
@@ -6748,6 +6748,7 @@ public class MultiPcSyncTest
 	private static final long LATE_GAINS = 5_000_000;
 
 	private String latePurchase;
+	private long latePurchaseAt;
 	private String oldSale;
 
 	private boolean oldSaleUsesTheLatePurchase() throws Exception
@@ -6776,7 +6777,8 @@ public class MultiPcSyncTest
 		a.awaitUpgraded(name);
 		assertTrue(a.rt.rebuild(x, MigrationMode.RECALC, null, null).join());
 		settle();
-		addItemOffer(file, late, true, 10, 1_500_000, now - 9 * day);
+		latePurchaseAt = now - 9 * day;
+		addItemOffer(file, late, true, 10, 1_500_000, latePurchaseAt);
 		a.rt.checkV1Soon();
 		for (int i = 0; i < 100 && a.trades(x).stream().noneMatch(t -> t.getId().equals(late)); i++)
 		{
