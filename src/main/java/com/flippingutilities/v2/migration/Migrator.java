@@ -95,6 +95,8 @@ public final class Migrator
 		com.flippingutilities.v2.live.SessionState liveSeed;
 		/** When the file's first offer was, epoch ms; 0 when it has none. */
 		long since;
+		/** When its last one was, 0 when it has none. */
+		long until;
 		/** The same numbers as they were at {@link #upTo}: without what 1.x, or 2.0 into its file, saved since. */
 		V1Baseline.Result before;
 		/** The upgrade, or right after the file's last trade when that was earlier, epoch ms. */
@@ -143,10 +145,10 @@ public final class Migrator
 		AccountData data = V1Baseline.load(source, gson, then);
 		long now = profile.options().now();
 		V1Baseline.Result all = V1Baseline.compute(data);
-		long until = Math.min(cutover, V1Baseline.last(data) + 1);
+		long upTo = Math.min(cutover, V1Baseline.last(data) + 1);
 		return new Baseline(all, sha, now, V1Baseline.periodTotal(data, now - 90 * DAY_MS),
-			V1Baseline.periodTotal(data, now - 30 * DAY_MS), LiveSeed.of(data), V1Baseline.since(data),
-			until == cutover || !then.isEmpty() ? V1Baseline.compute(data, until, then) : all, until, then, exact, V1Baseline.claimedAllTime(data));
+			V1Baseline.periodTotal(data, now - 30 * DAY_MS), LiveSeed.of(data), V1Baseline.since(data), V1Baseline.until(data),
+			upTo == cutover || !then.isEmpty() ? V1Baseline.compute(data, upTo, then) : all, upTo, then, exact, V1Baseline.claimedAllTime(data));
 	}
 
 	/**

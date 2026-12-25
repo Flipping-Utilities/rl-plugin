@@ -67,6 +67,16 @@ public class TradeTab extends Screen
 		load("firstRun", () -> ctl.sources().getMigration().firstRun(ctl.scope()), this::bindFirstRun);
 	}
 
+	@Override
+	void busyChanged()
+	{
+		// (when it is done the tab is read again, and has the outcome)
+		if (ctl.busy() != null)
+		{
+			arrange();
+		}
+	}
+
 	private void bindFirstRun(FirstRunState s)
 	{
 		upgrade = s;

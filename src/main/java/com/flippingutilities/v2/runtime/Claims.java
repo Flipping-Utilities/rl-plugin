@@ -1,7 +1,10 @@
 package com.flippingutilities.v2.runtime;
 
 import com.flippingutilities.v2.migration.MigrationStatus;
+import com.flippingutilities.v2.storage.AccountState;
 import com.flippingutilities.v2.storage.v1.V1Archive;
+import com.flippingutilities.v2.storage.v1.V1BackupFile;
+import com.flippingutilities.v2.storage.v1.V1Files;
 import com.flippingutilities.v2.storage.v1.V1Source;
 import com.flippingutilities.v2.storage.v1.V1Sync;
 import com.google.gson.JsonObject;
@@ -33,8 +36,31 @@ public final class Claims
 		Integer orders;
 		/** Year of its first offer (UTC), null while that isn't known or there is none. */
 		Integer firstYear;
+		/** Of its last one. */
+		Integer lastYear;
 		/** The all-time profit 1.x showed, null while it isn't read yet. */
 		Long allTimeProfit;
+		/** Another client reads the files and writes the accounts: here nothing more is known of it. */
+		boolean elsewhere;
+		/** The file is damaged: 1.x's backup of it, which has to take its place before it can be claimed. Else null. */
+		String backup;
+	}
+
+	/** The history an account took over ({@link V2Runtime#takenOver}). */
+	@Value
+	public static class Taken
+	{
+		String file;
+		/** The name 1.x saved it under. */
+		String oldName;
+	}
+
+	/** Null: the account took none over. */
+	static Taken taken(AccountState state)
+	{
+		JsonObject c = state.claim();
+		String file = c == null ? null : c.get("file").getAsString();
+		return file == null ? null : new Taken(file, V1Files.withoutEarlier(file.replaceFirst("\\.json$", "")));
 	}
 
 	/** In {@link #claim}: the copy of the file the account had already. */
@@ -71,10 +97,16 @@ public final class Claims
 			}
 			MigrationStatus.Found f = s.getFound();
 			out.add(new Claimable(s.getV1File(), s.getDisplayName(), f == null ? null : (Integer) f.getOffers(),
-				f == null || f.getSince() <= 0 ? null : (Integer) Instant.ofEpochMilli(f.getSince()).atOffset(ZoneOffset.UTC).getYear(),
-				f == null ? null : (Long) f.getV1AllTime()));
+				f == null ? null : year(f.getSince()), f == null ? null : year(f.getUntil()),
+				f == null ? null : (Long) f.getV1AllTime(), s.isElsewhere(),
+				s.getBackupAt() > 0 ? V1BackupFile.nameOf(s.getV1File()) : null));
 		}
 		return Collections.unmodifiableList(out);
+	}
+
+	private static Integer year(long at)
+	{
+		return at <= 0 ? null : (Integer) Instant.ofEpochMilli(at).atOffset(ZoneOffset.UTC).getYear();
 	}
 
 	/** The file waits for its account's login. (One of a name that has a new holder is a linked account's: never here.) */

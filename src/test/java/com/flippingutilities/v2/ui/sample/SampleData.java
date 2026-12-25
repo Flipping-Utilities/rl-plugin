@@ -30,6 +30,8 @@ public final class SampleData implements DataSource
 	public boolean recorded = true;
 	public boolean backups = true;
 	public DataSnapshot.V1 v1 = DataSnapshot.V1.KEPT;
+	/** The histories that wait. */
+	public List<DataSnapshot.OldName> oldNames = new ArrayList<>();
 	/** What {@link #check} says; null: 14 offers came since. */
 	public RestoreCheck check;
 
@@ -41,6 +43,11 @@ public final class SampleData implements DataSource
 	public static Filepath file(String name)
 	{
 		return Filepath.Unchecked.getRooted(Paths.get("sample")).joinSegment(name);
+	}
+
+	public static DataSnapshot.OldName oldName(String name, int offers, int first, int last, long profit)
+	{
+		return DataSnapshot.OldName.builder().file(name + ".json").name(name).read(true).offers(offers).firstYear(first).lastYear(last).profit(profit).build();
 	}
 
 	public SampleData withoutAccounts()
@@ -65,7 +72,8 @@ public final class SampleData implements DataSource
 					new DataSnapshot.Backup(file("b"), "before-upgrade", now - 41 * DAY)))
 				.v1(recorded ? v1 : DataSnapshot.V1.ONLY).v1File(one.getDisplayName() + ".json").canReview(recorded)
 				.deleteBlocked(one.isLoggedIn() ? "Log out of " + one.getDisplayName() + " first" : null)
-				.v1Deletable(v1 == DataSnapshot.V1.KEPT).build())
+				.v1Deletable(v1 == DataSnapshot.V1.KEPT)
+				.oldNames(oldNames).build())
 			.deleted(new ArrayList<>(deleted)).build();
 	}
 
@@ -142,6 +150,14 @@ public final class SampleData implements DataSource
 	{
 		calls.add("writeV1");
 		return ActionResult.done("The 1.x file has your 2.0 trades now", null);
+	}
+
+	@Override
+	public ActionResult takeOver(String accountId, String file)
+	{
+		calls.add("takeOver " + accountId + " " + file);
+		oldNames = new ArrayList<>();
+		return ActionResult.done(file.replace(".json", "") + "'s 1.x history is in " + name(accountId) + " now", null);
 	}
 
 	@Override
