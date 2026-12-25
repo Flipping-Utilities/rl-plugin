@@ -179,8 +179,6 @@ public class SyncV2Engine
 	private long lastFailureAt;
 	/** Accounts whose lease the site refused as another user's, until when they are left alone. */
 	private final Map<String, Long> foreignUntil = new TreeMap<>();
-	/** Accounts to put back in the outbox at the next round ({@link #sendAgain}). */
-	private final Set<String> sendAgain = java.util.concurrent.ConcurrentHashMap.newKeySet();
 	/** Foreign accounts this PC writes itself (nothing of them is synced). */
 	private final Set<String> foreignWriters = new TreeSet<>();
 	/** Accounts refused a lease or a push this session: never played on this PC (logged once each, status). */
@@ -314,11 +312,11 @@ public class SyncV2Engine
 	/**
 	 * Everything this PC has of the account goes up once more, its account record first, at the next tick: for an account the player
 	 * allowed on the site again ("Send again"). The site says of each line that it has it, or takes it, so nothing counts twice, and it
-	 * may be asked at any time. Not remembered over a restart. Takes no lock and never waits.
+	 * may be asked at any time. Kept over a restart. Takes no lock and never waits.
 	 */
 	public void sendAgain(String account)
 	{
-		sendAgain.add(account);
+		ledger.sendAgain(account);
 		syncNow();
 	}
 
@@ -841,11 +839,10 @@ public class SyncV2Engine
 				localAfterMs = clamp(h.getLeaseTtlMs(), MIN_TTL_MS, MAX_TTL_MS);
 			}
 		}
-		for (String a : new ArrayList<>(sendAgain))
+		for (String a : ledger.toSendAgain())
 		{
 			ledger.resend(a);
 			foreignUntil.remove(a);
-			sendAgain.remove(a);
 		}
 		// back online: the accounts follow until their leases say who writes
 		goLocal(false);
@@ -918,16 +915,26 @@ public class SyncV2Engine
 				}
 			}
 		}
+		Set<String> unconfirmed = new TreeSet<>(ledger.unconfirmed());
+		unconfirmed.removeAll(foreign);
 		for (String a : wanted)
 		{
 			LeaseState s = leases.get(a);
 			// (one the site didn't know may be registered by the push above; one another PC held may be free by now, and a round
 			// that asks for news has a call to make anyway)
 			if (s == null || leaseDue(s, now, players.contains(a)) || (s.lease == null && counts.pushed > 0)
-				|| (news && s.lease != null && !s.lease.isHeld()))
+				|| (news && s.lease != null && !s.lease.isHeld()) || unconfirmed.contains(a))
 			{
 				refreshLease(a, now);
 			}
+		}
+		for (String a : unconfirmed)
+		{
+			if (!wanted.contains(a))
+			{
+				askWhetherItIsThere(a, now);
+			}
+			again = true; // its account record goes now, or it is gone there
 		}
 
 		Set<String> unreconciled = ledger.unreconciled();
@@ -1207,6 +1214,43 @@ public class SyncV2Engine
 		return Math.max(min, Math.min(max, v));
 	}
 
+	/** Giving back a lease this PC doesn't have changes nothing, and the answer says whether the site knows the account. */
+	private void askWhetherItIsThere(String account, long now) throws IOException, SyncException
+	{
+		try
+		{
+			transport.lease(game, account, host.deviceId(), true, false, false);
+			ledger.confirmed(account);
+		}
+		catch (SyncException e)
+		{
+			if ("ACCOUNT_OWNED_BY_OTHER_USER".equals(e.getCode()))
+			{
+				foreignUntil.put(account, now + FOREIGN_RECHECK_MS);
+			}
+			else if ("ACCOUNT_NOT_REGISTERED".equals(e.getCode()))
+			{
+				isNotThere(account, e);
+			}
+			else
+			{
+				throw e;
+			}
+		}
+	}
+
+	private void isNotThere(String account, SyncException e)
+	{
+		if (e.isRemoved())
+		{
+			ledger.removedThere(account);
+		}
+		else
+		{
+			ledger.notRegistered(account); // (records go up in this thread too: the answer is no older than the mark)
+		}
+	}
+
 	private void refreshLease(String account, long now) throws IOException, SyncException
 	{
 		LeaseState s = leases.computeIfAbsent(account, k -> new LeaseState());
@@ -1232,14 +1276,7 @@ public class SyncV2Engine
 			{
 				throw e;
 			}
-			if (e.isRemoved())
-			{
-				ledger.removedThere(account);
-			}
-			else
-			{
-				ledger.notRegistered(account); // (records go up in this thread too: the answer is no older than the mark)
-			}
+			isNotThere(account, e);
 			// the ledger has not pushed the account record yet: follower until it has
 			log.debug("sync v2: {} is not registered on the site yet", account);
 			setWriter(account, s, false);
@@ -1249,6 +1286,7 @@ public class SyncV2Engine
 			s.nextAt = now + refusedMs(s);
 			return;
 		}
+		ledger.confirmed(account);
 		s.dirty = false;
 		schedule(s, l, now);
 		if (l.getRev() != null)

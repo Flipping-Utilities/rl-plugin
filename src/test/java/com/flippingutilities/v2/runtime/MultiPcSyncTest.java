@@ -688,6 +688,148 @@ public class MultiPcSyncTest
 		site.advance(24 * 3_600_000L);
 		settle();
 		assertEquals("rebuilt", Set.of(kept), siteState().accounts);
+		// the first this PC does after it was deleted is to send a new record of the account
+		for (String first : new String[]{"renamed", "rebuilt"})
+		{
+			a.engine.sendAgain(gone);
+			settle();
+			site.advance(LEASE_OVER_MS);
+			settle();
+			assertEquals(Set.of(gone, kept), siteState().accounts);
+			a.logout(gone);
+			settle();
+			fake().delete(user, gone);
+			if (first.equals("rebuilt"))
+			{
+				assertTrue(a.rt.rebuild(gone, MigrationMode.RECALC, null, null).join());
+			}
+			a.login(gone, name + "3");
+			settle();
+			a.flip(gone, 561, 100, 120, 130);
+			settle();
+			assertEquals("first " + first, Set.of(kept), siteState().accounts);
+		}
+	}
+
+	/** Pressed offline, or right before the client closes: it goes up at the next start. Also by a PC that has the account from the site only. */
+	@Test
+	public void sendAgainIsKeptOverARestart() throws Exception
+	{
+		Assume.assumeTrue("the test server can't delete", isFake());
+		int id = 3_180;
+		for (boolean pulled : new boolean[]{false, true})
+		{
+			for (boolean offline : new boolean[]{true, false})
+			{
+				String what = (pulled ? "from the site, " : "its own, ") + (offline ? "offline" : "closed at once");
+				String x = h(String.valueOf(id++));
+				Pc a = pc("A"), b = pc("B");
+				String name = a.seedFuzz(id, 20, x);
+				a.start();
+				b.start();
+				a.awaitUpgraded(name);
+				a.login(x, name);
+				a.flip(x, 561, 100, 120, 130);
+				settle();
+				a.logout(x);
+				settle();
+				site.advance(LEASE_OVER_MS);
+				settle();
+				Pc p = pulled ? b : a;
+				(pulled ? a : b).stop();
+				fake().delete(user, x);
+				p.login(x, name);
+				p.flip(x, 561, 100, 120, 130);
+				settle();
+				assertEquals(what, com.flippingutilities.v2.sync.SyncV2Status.AccountState.VANISHED, p.engine.status().getAccounts().get(x));
+				p.net.offline = offline;
+				p.engine.sendAgain(x);
+				if (offline)
+				{
+					p.tick();
+				}
+				p.stop();
+				p.net.offline = false;
+				p.restart();
+				settle();
+				assertEquals(what, Set.of(x), siteState().accounts);
+				site.advance(LEASE_OVER_MS);
+				settle();
+				if (!pulled)
+				{
+					refusals.clear();
+					check(what);
+				}
+				p.stop();
+				p.restart();
+				long pushed = p.engine.counters()[1];
+				settle();
+				assertEquals(what + ": not once more", pushed, p.engine.counters()[1]);
+				startOver();
+			}
+		}
+	}
+
+	/** A result of Alt in Main's journal, made while signed out, and Alt is gone on the site: it waits for Alt, and Main syncs on. */
+	@Test
+	public void anotherAccountsResultWaitsForThatAccount() throws Exception
+	{
+		int id = 3_500;
+		for (boolean deleted : new boolean[]{false, true})
+		{
+			if (deleted && !isFake())
+			{
+				continue; // the test server can't delete
+			}
+			String what = deleted ? "deleted by hand" : "removed";
+			linkedPcs(id += 10, true);
+			other.stop();
+			one.stop();
+			one.signedIn = false;
+			one.restart();
+			awaitTrue("opened", () -> one.rt.upgraded(main) && one.rt.upgraded(alt));
+			one.login(main, "Name " + main);
+			one.offer(main, WHIP, true, 5, 900);
+			String buy = one.lastTrade;
+			site.advance(10_000);
+			long before = site.now() - 1;
+			one.logout(main);
+			one.login(alt, "Name " + alt);
+			one.offer(alt, WHIP, false, 2, 1_000);
+			one.rt.engine().apply(main, moved(main, "f:" + buy + ":0", 2, alt, before), WHIP).join();
+			one.logout(alt);
+			one.stop();
+			if (deleted)
+			{
+				fake().delete(user, alt);
+			}
+			else
+			{
+				one.net.removed.add(alt);
+			}
+			one.signedIn = true;
+			one.restart();
+			one.login(main, "Name " + main);
+			int pushes = one.net.routes.getOrDefault("push", 0);
+			rounds(60, 20_000);
+			assertTrue(what + ": comes to rest", one.net.routes.getOrDefault("push", 0) - pushes < 10);
+			one.flip(main, 561, 10, 100, 110);
+			String last = one.lastTrade;
+			rounds(4, 20_000);
+			assertTrue(what + ": Main syncs on", siteState().fills.containsKey(last));
+			assertEquals(what, com.flippingutilities.v2.sync.SyncV2Status.AccountState.WRITER, one.engine.status().getAccounts().get(main));
+			assertEquals(what, "", siteResults(alt));
+			one.net.removed.remove(alt);
+			one.engine.sendAgain(alt);
+			rounds(6, 20_000);
+			assertEquals(what, "FLIP 160", siteResults(alt));
+			refusals.clear();
+			if (!deleted) // (what the other PC recorded of Alt only that one can send again)
+			{
+				linkedAgree(what);
+			}
+			startOver();
+		}
 	}
 
 	/** The only sale is deleted offline, and the account rebuilt: it has no result left that says so, yet the site has to hear of it without a login. */
@@ -6342,6 +6484,13 @@ public class MultiPcSyncTest
 			return inner.lease(game, accountId, deviceId, release, playing, idle);
 		}
 
+		/** The account the site judges a line by: the one it names, not that of the journal it is in. */
+		private String judged(SyncLedger.Outgoing o)
+		{
+			String of = LedgerSync.accountOf(o.getRecord());
+			return of == null ? o.getAccount() : of;
+		}
+
 		@Override
 		public SyncWire.PushResponse push(String game, String deviceId, long since, Long seen, List<SyncLedger.Outgoing> records)
 			throws IOException, SyncException
@@ -6373,15 +6522,15 @@ public class MultiPcSyncTest
 				first.run();
 			}
 			accountRecords.addAndGet((int) records.stream().filter(o -> o.getRecord() instanceof AccountRecord).count());
-			if (records.stream().anyMatch(o -> removed.contains(o.getAccount())))
+			if (records.stream().anyMatch(o -> removed.contains(judged(o))))
 			{
 				refusedPushes.incrementAndGet();
-				List<SyncLedger.Outgoing> others = records.stream().filter(o -> !removed.contains(o.getAccount())).collect(java.util.stream.Collectors.toList());
+				List<SyncLedger.Outgoing> others = records.stream().filter(o -> !removed.contains(judged(o))).collect(java.util.stream.Collectors.toList());
 				SyncWire.PushResponse taken = others.isEmpty() ? SyncWire.PushResponse.builder().build() : inner.push(game, deviceId, since, seen, others);
 				List<SyncResult> results = new ArrayList<>();
 				for (SyncLedger.Outgoing o : records)
 				{
-					boolean gone = removed.contains(o.getAccount());
+					boolean gone = removed.contains(judged(o));
 					refusedRecords.addAndGet(gone && o.getRecord() instanceof AccountRecord ? 1 : 0);
 					results.add(gone ? SyncResult.rejected(o.getRecord().kind(), SyncWire.idOf(o.getRecord()), "ACCOUNT_REMOVED", null)
 						: taken.getResults().get(others.indexOf(o)));

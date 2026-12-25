@@ -107,6 +107,8 @@ public final class LedgerSync implements SyncLedger
 	static final String REMOVED = "removedThere";
 	/** The site had the account and doesn't know it any more: not even its acct record is sent ({@link #vanished}). */
 	static final String VANISHED = "vanishedThere";
+	/** Everything of the account is to go up again, and the site hasn't taken its acct record since ({@link #sendAgain}). */
+	static final String SEND_AGAIN = "sendAgain";
 	/** The first complete pull of the account was compared with this PC's own upgrade ({@link #reconcile}). */
 	static final String RECONCILED = "reconciled";
 	/**
@@ -147,6 +149,10 @@ public final class LedgerSync implements SyncLedger
 	static final int GIVE_UP_AFTER = 10;
 	/** An acct record is never given up, or nothing of the account would ever go up: tried again after this, and at every start. */
 	static final long REGISTER_AGAIN_MS = 24 * 3_600_000L;
+	/** How long the site's word holds that it has an account ({@link #isThere}). */
+	private static final long THERE_MS = 60_000;
+	/** In {@link Acct#retry}: the line waits for the account it is about, which isn't this journal's ({@link #waitsForItsAccount}). */
+	private static final int WAITS = 2;
 	/** Longest stretch of ledger-thread work per call: a live trade waits at most about this long. */
 	static final long SLICE_NS = 40_000_000L;
 	/** A repair (pull the account again) at most this often per account, then 4 times longer each time. */
@@ -177,6 +183,11 @@ public final class LedgerSync implements SyncLedger
 	private final Set<String> removed = ConcurrentHashMap.newKeySet();
 	/** Those of them that somebody deleted on the site by hand ({@link #VANISHED}): it would take their acct record as a new account's. */
 	private final Set<String> vanished = ConcurrentHashMap.newKeySet();
+	/** Accounts to put back in the outbox at the next round ({@link #SEND_AGAIN}). */
+	private final Set<String> again = ConcurrentHashMap.newKeySet();
+	/** Accounts with a new acct record that waits for the site to say it still has them, and when it said so ({@link #isThere}). */
+	private final Set<String> unsure = ConcurrentHashMap.newKeySet();
+	private final Map<String, Long> there = new ConcurrentHashMap<>();
 	/** The site lost data in this session: an account it doesn't know goes up again. */
 	private volatile boolean siteLostData;
 	/** Accounts not reconciled yet (they wait for a complete pull). */
@@ -228,7 +239,7 @@ public final class LedgerSync implements SyncLedger
 		final Set<Long> answered = new HashSet<>();
 		/** Derived lines accepted past the derived cursors (saved). */
 		final Set<Long> acked = new HashSet<>();
-		/** Rejected lines: when each may go again, and how many times it went (positions saved). */
+		/** Rejected lines: when each may go again, how many times it went, and 1 for a derived one or {@link #WAITS} (positions saved). */
 		final Map<Long, long[]> retry = new HashMap<>();
 		final Set<Long> refused = new HashSet<>();
 		final Set<Long> later = new HashSet<>();
@@ -308,6 +319,10 @@ public final class LedgerSync implements SyncLedger
 		if (section.has(VANISHED))
 		{
 			vanished.add(hash);
+		}
+		if (section.has(SEND_AGAIN))
+		{
+			again.add(hash);
 		}
 		if (section.has(OVERTAKEN))
 		{
@@ -708,6 +723,12 @@ public final class LedgerSync implements SyncLedger
 				{
 					return;
 				}
+				if (!fly.contains(p) && waitsForItsAccount(hash, r))
+				{
+					s.retry.put(p, new long[]{Long.MAX_VALUE, 0, WAITS});
+					s.dirty = true;
+					return;
+				}
 				if (siteSchema < PRODUCTS_SCHEMA && needsProducts(r))
 				{
 					s.later.add(p);
@@ -718,7 +739,7 @@ public final class LedgerSync implements SyncLedger
 				{
 					scan.blocked = off;
 				}
-				if (fly.contains(p))
+				if (fly.contains(p) || r instanceof AccountRecord && !isThere(hash))
 				{
 					return;
 				}
@@ -775,7 +796,7 @@ public final class LedgerSync implements SyncLedger
 	{
 		for (long[] r : s.retry.values())
 		{
-			if (r[2] != 0)
+			if (r[2] == 1)
 			{
 				return true;
 			}
@@ -794,6 +815,7 @@ public final class LedgerSync implements SyncLedger
 		Hashes h = derivedPhase ? hashesOf(hash, a, Long.MAX_VALUE) : null;
 		List<Long> gone = new ArrayList<>();
 		List<Long> done = new ArrayList<>();
+		List<Long> waits = new ArrayList<>();
 		Map<YearMonth, Set<Long>> due = new TreeMap<>();
 		for (Map.Entry<Long, long[]> e : s.retry.entrySet())
 		{
@@ -820,6 +842,14 @@ public final class LedgerSync implements SyncLedger
 					{
 						done.add(en.getPosition());
 					}
+					else if (derivedPhase == derived(en.getRecord()) && waitsForItsAccount(hash, en.getRecord()))
+					{
+						waits.add(en.getPosition());
+					}
+					else if (en.getRecord() instanceof AccountRecord && !isThere(hash))
+					{
+						return; // the next round
+					}
 					else if (out.size() < max && derivedPhase == derived(en.getRecord()))
 					{
 						out.add(outgoing(hash, derivedPhase ? newest(en, h) : en, en.getPosition()));
@@ -837,11 +867,62 @@ public final class LedgerSync implements SyncLedger
 			gone.forEach(s.retry::remove);
 			s.dirty = true;
 		}
+		for (long p : waits)
+		{
+			s.retry.put(p, new long[]{Long.MAX_VALUE, 0, WAITS});
+			s.dirty = true;
+		}
 		for (long p : done)
 		{
 			s.retry.remove(p);
 			s.acked.add(p);
 			s.dirty = true;
+		}
+	}
+
+	/**
+	 * Whether a line of this journal is about another account that the site doesn't have now: it doesn't know it yet, it was removed
+	 * there, or another user has it. The site judges a line by the account it names, so this one waits for that account, and the
+	 * journal's own goes on. {@link #setRegistered} ends it. Ledger thread.
+	 */
+	private boolean waitsForItsAccount(String journal, LedgerRecord r) throws IOException
+	{
+		String of = accountOf(r);
+		if (of == null || of.equals(journal))
+		{
+			return false;
+		}
+		AccountRuntime a = runtime.accountRuntime(of);
+		return foreign.contains(of) || removed.contains(of) || a != null && !registered(a.store.state().section(SECTION));
+	}
+
+	/**
+	 * The site takes the acct record of an account it doesn't have as a new account's. So a new one, after a rename or a rebuild, waits
+	 * until the site says that it still has the account ({@link #confirmed}): one that was deleted there must not come back that way.
+	 */
+	private boolean isThere(String hash)
+	{
+		Long at = there.get(hash);
+		if (at != null && Math.abs(runtime.options().now() - at) <= THERE_MS)
+		{
+			return true;
+		}
+		unsure.add(hash);
+		return false;
+	}
+
+	@Override
+	public Set<String> unconfirmed()
+	{
+		return new HashSet<>(unsure);
+	}
+
+	@Override
+	public void confirmed(String account)
+	{
+		if (unsure.remove(account))
+		{
+			there.put(account, runtime.options().now());
 		}
 	}
 
@@ -884,8 +965,8 @@ public final class LedgerSync implements SyncLedger
 
 	/**
 	 * The newest local acct record (it is journaled at the upgrade's cutover or later: the newest months first), -1
-	 * when none. A remote one registers the account instead, unless it was removed there since: then it is as good as an own one to
-	 * ask with. Ledger thread.
+	 * when none. A remote one registers the account instead, unless it was removed there since, or everything is sent again: then it is as
+	 * good as an own one to ask with. Ledger thread.
 	 */
 	private long findAcctLine(String hash, AccountRuntime a) throws IOException
 	{
@@ -894,7 +975,7 @@ public final class LedgerSync implements SyncLedger
 		Collections.reverse(months);
 		long[] found = {-1};
 		boolean[] remote = {false};
-		boolean gone = removed.contains(hash);
+		boolean gone = removed.contains(hash) || a.store.state().section(SECTION).has(SEND_AGAIN);
 		for (YearMonth m : months)
 		{
 			a.store.scanMonthFrom(m, 0, en ->
@@ -953,10 +1034,24 @@ public final class LedgerSync implements SyncLedger
 			section.addProperty(REGISTERED, true);
 			section.remove(REMOVED);
 			section.remove(VANISHED);
+			section.remove(SEND_AGAIN);
 			a.store.saveState();
 		}
 		foreign.remove(a.hash);
 		vanished.remove(a.hash);
+		for (Acct s : accts.values())
+		{
+			for (long[] r : s.retry.values())
+			{
+				if (r[2] == WAITS)
+				{
+					// (one that waits for yet another account is put off again)
+					r[0] = 0;
+					r[2] = 1;
+					s.derivedWaiting = true;
+				}
+			}
+		}
 		if (removed.remove(a.hash))
 		{
 			log.info("sync v2: account {} is allowed on osrs.cloud again: everything that waited goes up", a.hash);
@@ -1000,6 +1095,7 @@ public final class LedgerSync implements SyncLedger
 	@Override
 	public void notRegistered(String account)
 	{
+		unsure.remove(account);
 		runtime.read(() ->
 		{
 			AccountRuntime a = writable(account);
@@ -1020,6 +1116,7 @@ public final class LedgerSync implements SyncLedger
 	@Override
 	public void removedThere(String account)
 	{
+		unsure.remove(account);
 		runtime.read(() ->
 		{
 			AccountRuntime a = writable(account);
@@ -1171,10 +1268,10 @@ public final class LedgerSync implements SyncLedger
 			Set<String> notThere = new TreeSet<>();
 			for (Outgoing g : sent)
 			{
-				AccountRuntime a = writable(g.getAccount());
+				AccountRuntime a = had.contains(about(g)) ? null : writable(about(g));
 				if (a != null && registered(a.store.state().section(SECTION)))
 				{
-					had.add(g.getAccount());
+					had.add(about(g));
 				}
 			}
 			try
@@ -1195,7 +1292,11 @@ public final class LedgerSync implements SyncLedger
 			}
 			for (String hash : notThere)
 			{
-				notThere(hash, touched.get(hash));
+				AccountRuntime a = writable(hash);
+				if (a != null)
+				{
+					notThere(hash, a);
+				}
 			}
 			return null;
 		})).join();
@@ -1244,6 +1345,7 @@ public final class LedgerSync implements SyncLedger
 				}
 				if (g.getRecord() instanceof AccountRecord)
 				{
+					there.remove(g.getAccount());
 					setRegistered(a);
 				}
 				if (s.retry.remove(p) != null)
@@ -1258,9 +1360,9 @@ public final class LedgerSync implements SyncLedger
 			else if (!r.isLeaseProblem())
 			{
 				rejected++;
-				if ("ACCOUNT_NOT_REGISTERED".equals(r.code()) && had.contains(g.getAccount()))
+				if ("ACCOUNT_NOT_REGISTERED".equals(r.code()) && had.contains(about(g)))
 				{
-					notThere.add(g.getAccount());
+					notThere.add(about(g));
 					// (it goes as soon as the site has the account again)
 					long[] before = s.retry.get(p);
 					s.retry.put(p, new long[]{now, before == null ? 0 : before[1], derived(g.getRecord()) ? 1 : 0});
@@ -1270,6 +1372,13 @@ public final class LedgerSync implements SyncLedger
 				refusedLine(g.getAccount(), a, s, g, r, now, reload);
 			}
 		}
+	}
+
+	/** The account the site judges a line by: the one it names, or that of its journal (a void names none). */
+	private static String about(Outgoing g)
+	{
+		String of = accountOf(g.getRecord());
+		return of == null ? g.getAccount() : of;
 	}
 
 	/** Lines that die with the answers being gone through: no read returns them any more, and they are saved with the rest. Ledger thread. */
@@ -1361,18 +1470,21 @@ public final class LedgerSync implements SyncLedger
 		{
 			// another osrs.cloud user synced this account: nothing of it goes up from here (the acct record is tried
 			// again hourly, in case it is released)
-			if (!foreign.contains(hash))
+			if (foreign.add(about(g)))
 			{
-				log.warn("sync v2: account {} belongs to another osrs.cloud user; it isn't synced here", hash);
+				log.warn("sync v2: account {} belongs to another osrs.cloud user; it isn't synced here", about(g));
 			}
-			foreign.add(hash);
 			s.retry.put(p, new long[]{now + RETRY_MAX_MS, 1, 0});
 			s.dirty = true;
 			return;
 		}
 		if ("ACCOUNT_REMOVED".equals(code))
 		{
-			setRemoved(hash, a);
+			AccountRuntime of = about(g).equals(hash) ? a : writable(about(g));
+			if (of != null)
+			{
+				setRemoved(of.hash, of);
+			}
 			// (any other line goes as soon as the site takes the acct record)
 			long[] before = s.retry.get(p);
 			s.retry.put(p, rec instanceof AccountRecord ? new long[]{now + REGISTER_AGAIN_MS, 1, 0}
@@ -1709,7 +1821,7 @@ public final class LedgerSync implements SyncLedger
 				// another user's account, or one removed there: its record is tried again, nothing else waits
 				if (!foreign.contains(e.getKey()) && !removed.contains(e.getKey()))
 				{
-					n += e.getValue().retry.size();
+					n += (int) e.getValue().retry.values().stream().filter(r -> r[2] != WAITS).count();
 				}
 			}
 			return n;
@@ -1754,8 +1866,49 @@ public final class LedgerSync implements SyncLedger
 	}
 
 	@Override
+	public void sendAgain(String account)
+	{
+		again.add(account);
+		runtime.read(() ->
+		{
+			AccountRuntime a = writable(account);
+			if (a != null)
+			{
+				a.store.state().section(SECTION).addProperty(SEND_AGAIN, true);
+				a.store.saveState();
+			}
+			return null;
+		}).whenComplete((x, e) ->
+		{
+			if (e != null)
+			{
+				log.warn("sync v2: couldn't save that {} is to be sent again", account, e);
+			}
+		});
+	}
+
+	@Override
+	public Set<String> toSendAgain()
+	{
+		runtime.read(() ->
+		{
+			for (String hash : runtime.upgradedAccounts())
+			{
+				AccountRuntime a = runtime.accountRuntime(hash);
+				if (a != null)
+				{
+					acct(hash, a);
+				}
+			}
+			return null;
+		}).join();
+		return new HashSet<>(again);
+	}
+
+	@Override
 	public void resend(String account)
 	{
+		again.remove(account);
 		runtime.read(() ->
 		{
 			AccountRuntime a = writable(account);
@@ -1798,6 +1951,7 @@ public final class LedgerSync implements SyncLedger
 		section.remove(REGISTERED);
 		section.remove(REMOVED);
 		section.remove(VANISHED);
+		section.addProperty(SEND_AGAIN, true); // until the site takes the acct record
 		removed.remove(hash);
 		vanished.remove(hash);
 		foreign.remove(hash);

@@ -438,26 +438,45 @@ with 404, `ACCOUNT_NOT_REGISTERED` and `removed: true`. Its history here stays, 
   - Call it after the site allowed the account again (`POST /restore`). It returns at once and never waits; any thread.
   - At the next tick everything this PC has of the account goes back into the outbox, the account record first: also what was sent,
     refused for good or waited. The sync's own order holds: record, trades and fills, then results once this PC has the lease.
-  - Lines that came from the site or from another PC aren't sent; the site has them.
+  - Lines that came from the site or from another PC aren't sent, only the account record. The site has them after a removal on its
+    page. After a deletion by hand it doesn't: see below.
   - It is safe at any time and more than once. The site knows each line by its id, so nothing counts twice; it costs the traffic of a
     first upload.
   - Still removed on the site: one refused record, and the account waits as before.
-  - It isn't kept over a restart. A start tries the record anyway.
+  - It is kept over a restart (`sendAgain` in the account's `sync` section, until the site takes the account record), so it may be
+    pressed offline. Only an account that isn't open at that moment is forgotten when the client closes.
   - The result shows in `SyncV2Status.accounts`: `REMOVED` or `VANISHED`, then `REGISTERING`, then `WRITER` or `FOLLOWER`.
 
 **Deleted there by hand** (its rows are gone, nobody "removed" it). The site then answers `ACCOUNT_NOT_REGISTERED` for an account it had
 (`registered` is true here), to a lease or a push:
 
-- The account is treated as removed, and its record isn't sent either (`vanishedThere`, `AccountState.VANISHED`). The site would take that
-  as a new account's: a rename would bring the account back. It waits for "Send again", or until another PC sends it.
-- After a `resync` (the site lost data) it goes up again. `resendAll` clears `registered` in every folder before the cursor is saved,
-  so a session that ends in between is told `resync` again. An account that wasn't open then is put back when the site doesn't know it.
+- The account is treated as removed, and its record isn't sent either, not even at a start (`vanishedThere`, `AccountState.VANISHED`).
+  The site would take that as a new account's. It waits for "Send again", or until another PC sends it.
+- **A new account record of an account the site had** (a rename, a rebuild) waits until the site says that it still has the account
+  (`LedgerSync.isThere`): the lease is asked first, by a PC that doesn't want it as a release. Otherwise a rename would bring the
+  account back, with only what is played from then on. The answer holds for a minute.
+- After a `resync` (the site lost data) it goes up again. `resendAll` clears `registered` in every folder that is open and writable,
+  before the cursor is saved, so a session that ends in between is told `resync` again. An account that wasn't open then is put back when
+  the site doesn't know it, in the same session only. If it opens in a later one, it is shown as `VANISHED`.
+- **After a restored backup of the site** a PC can also miss the `resync`, when another PC came first and sent more than it knew of. Its
+  accounts that the backup didn't have are shown as `VANISHED` too. In both cases "Send again" is the way out.
+- **"Send again" on one of two PCs** sends what that PC recorded. What the other one recorded stays away from the site, and nothing says
+  so: that PC sends it when "Send again" is pressed there too. With both pressed, a sale of the second PC can be missing on the site until
+  a restart. Only somebody who deletes rows in the site's database gets there.
 - An account that never went up isn't meant: `registered` is false. Neither is one that the same push registers.
 - Another PC that had pulled the account keeps what it has. If the account is recalculated before it is sent again, that PC has the old
   results as well until it writes the account or calculates it again.
 
 Tests: `aRemovedAccountIsAllowedAgain` (never sent, sent before, only pulled before; for 1, 12 and 60 hours; restarted or not),
-`everythingIsSentAgain`, `anAccountDeletedOnTheSiteByHand`, `theSiteLostItsData`.
+`everythingIsSentAgain`, `anAccountDeletedOnTheSiteByHand`, `sendAgainIsKeptOverARestart`, `anotherAccountsResultWaitsForThatAccount`,
+`theSiteLostItsData`.
+
+**Only the account a line names is gone.** Without sync, a result of Alt can be in Main's journal (units moved between them). The site
+judges each line by its own account, so its answer is about Alt:
+
+- Alt is marked, not Main. Main syncs on.
+- Alt's lines in Main's journal wait there without being sent (`LedgerSync.waitsForItsAccount`), also while Alt isn't registered yet or
+  belongs to another user. They go once the site takes Alt's account record.
 
 ## Held accounts never write (M3)
 

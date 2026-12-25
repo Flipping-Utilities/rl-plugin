@@ -226,6 +226,28 @@ public interface SyncLedger
 	/** The server's data was reset ({@code hello.resync}): put every local record back in the outbox. */
 	void resendAll();
 
+	/** The player wants everything of the account sent again: kept with its state until the site has it. Any thread, never waits. */
+	default void sendAgain(String account)
+	{
+	}
+
+	/** Accounts to {@link #resend}, also those asked for before a restart. Sync thread. */
+	default Set<String> toSendAgain()
+	{
+		return java.util.Collections.emptySet();
+	}
+
+	/** Accounts whose new acct record waits until the site says that it still has the account ({@link #confirmed}). */
+	default Set<String> unconfirmed()
+	{
+		return java.util.Collections.emptySet();
+	}
+
+	/** The site has this account, by its answer just now. */
+	default void confirmed(String account)
+	{
+	}
+
 	/** The same for one account ({@link SyncV2Engine#sendAgain}), and it is asked about anew if the site didn't take it. Sync thread, between pushes. */
 	void resend(String account);
 
