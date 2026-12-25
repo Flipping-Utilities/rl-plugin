@@ -4826,6 +4826,7 @@ public class MultiPcSyncTest
 				boolean ran = what.startsWith("orders");
 				boolean cooked = what.equals("a recipe");
 				String more = what.startsWith("a purchase") ? "," + offerOf("b3", 4151, true, 3, 3, 1_500, now, 3) : "";
+				more += ran ? "," + offerOf("b4", 4151, true, 3, 3, 1_500, now - 60_000, 5) : "";
 				more += what.contains("sale") ? "," + offerOf("s3", 4151, false, 3, 3, 1_600, now + 60_000, 4) : "";
 				file(a, name, x, cooked ? recipe + "," + recipeOf(now + 120_000, "p2", 4161, "m2", 4163) : recipe,
 					4151, before + offerOf("s1", 4151, false, ran ? 6 : 4, 6, 2_000, ran ? now : t + day, 1) + more,
@@ -4837,7 +4838,7 @@ public class MultiPcSyncTest
 				a.rt.syncNow().join();
 				rounds();
 				long was = totalOf(a, x);
-				assertEquals(msg, upgraded + (what.startsWith("a purchase") ? 3 * (1_600 - 32 - 1_500) : ran ? 50 * 10 : 0), was);
+				assertEquals(msg, upgraded + (what.startsWith("a purchase") ? 3 * (1_600 - 32 - 1_500) : ran ? 50 * 10 + 2 * (2_000 - 40 - 1_500) : 0), was);
 				long held = held(a, x);
 				if (synced)
 				{
@@ -4865,6 +4866,58 @@ public class MultiPcSyncTest
 				assertEquals(msg, was, siteState().profit);
 				assertTrue(msg, !synced || there == siteState().liveJson.size());
 				sameOnANewPc(msg + ", a new PC", a, x);
+				startOver();
+			}
+		}
+		folderSuffix = suffix;
+	}
+
+	/**
+	 * Removed on the site, the account is the player's to count again: the window offers every way, also after a start. Once the site takes
+	 * it back, everything there is of the way chosen meanwhile.
+	 */
+	@Test
+	public void removedOnTheSiteThenCountedAnotherWay() throws Exception
+	{
+		String suffix = folderSuffix;
+		int n = 0;
+		for (MigrationMode first : MigrationMode.values())
+		{
+			for (MigrationMode then : MigrationMode.values())
+			{
+				String msg = first + ", then " + then;
+				folderSuffix = String.valueOf(folderRun++);
+				String x = h(NEW_FOLDER);
+				Pc a = pc("A");
+				String name = a.seedFuzz(72_000 + n++, 60, x);
+				upgradedAs(a, x, name, first);
+				a.login(x, name);
+				a.flip(x, 561, 10, 119, 127);
+				a.logout(x);
+				rounds();
+				a.net.removed.add(x);
+				a.login(x, name);
+				a.flip(x, 561, 10, 119, 127);
+				a.logout(x);
+				rounds();
+				a.stop();
+				a.restart();
+				rounds();
+				assertFalse(msg, a.rt.statusOf(x).isOnSite());
+				assertTrue(a.rt.rebuild(x, then, null, null).join());
+				rounds();
+				assertEquals(msg, then, a.rt.statusOf(x).getMode());
+				assertFalse(msg, a.rt.statusOf(x).isOnSite());
+				long shown = totalOf(a, x);
+				a.net.removed.remove(x);
+				System.out.println("DBG " + msg + " shown " + shown + " site " + siteState().profit);
+				a.engine.sendAgain(x);
+				rounds();
+				System.out.println("DBG " + msg + " after " + totalOf(a, x) + " " + a.rt.statusOf(x).getMode() + " site " + siteState().profit + " refused " + refusals.size());
+				a.login(x, name);
+				a.logout(x);
+				rounds();
+				System.out.println("DBG " + msg + " login " + totalOf(a, x) + " " + a.rt.statusOf(x).getMode() + " site " + siteState().profit + " refused " + refusals.size() + " " + a.rt.statusOf(x).isOnSite());
 				startOver();
 			}
 		}

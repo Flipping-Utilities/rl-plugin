@@ -112,7 +112,8 @@ stale and refused their choices.
   frozen file (`V2Runtime.review`, status `REVIEW`); Apply calls `rebuild(hash, mode, carry, oldStock)`, which replaces
   1.x-era Redo: a backup, the folder moved aside (`<hash>.rebuild-<ms>`, gone once the rebuild finished and that backup
   read back in full: storage.md, "Copies 2.0 removes"), the file converted again
-  with the original cutover, then 2.0's facts since the cutover carried (trades, fills, movements; of an order the file
+  with the original cutover (1.x's results are those of that moment, whatever the file got since: sync.md, "What 1.x did after the
+  upgrade"), then 2.0's facts since the cutover carried (trades, fills, movements; of an order the file
   has part of, the parts it lacks, each with its own time, arrival and number, `V2Runtime.missingParts`) and its choices put into the new journal as they were (`CarriedChoices`: decisions,
   policies; groups once they ship), with their own times, as the last of two choices counts, and the items of what they name.
   `LedgerEngine.carryChoices` recalculates those items once. A choice that doesn't fit the history (one about units 1.x's own

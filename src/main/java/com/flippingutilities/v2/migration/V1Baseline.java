@@ -196,9 +196,9 @@ public final class V1Baseline
 
 	/**
 	 * What the header showed at {@code until}: without the offers and recipe flips from then on. 1.x keeps only an order's last
-	 * snapshot, so one that was running then and went on counts as {@code running} has it, or not at all.
+	 * snapshot, so one that went on since counts as {@code then} has it, or not at all.
 	 */
-	static Result compute(AccountData data, long until, Map<String, Running> running)
+	static Result compute(AccountData data, long until, Map<String, MigrationBuild.Then> then)
 	{
 		List<RecipeFlipGroup> groups = new ArrayList<>();
 		for (RecipeFlipGroup g : groups(data))
@@ -226,7 +226,7 @@ public final class V1Baseline
 			orders += history.size();
 			Map<String, Integer> partials = byRecipes.getOrDefault(item.getItemId(), Collections.emptyMap());
 			List<OfferEvent> offers = new ArrayList<>();
-			java.util.Set<String> then = new java.util.HashSet<>();
+			java.util.Set<String> ids = new java.util.HashSet<>();
 			for (OfferEvent o : history)
 			{
 				if (o.getTime() == null || !o.getTime().isAfter(Instant.EPOCH))
@@ -236,11 +236,11 @@ public final class V1Baseline
 				if (o.getTime().toEpochMilli() < until)
 				{
 					offers.add(o);
-					then.add(o.getUuid());
+					ids.add(o.getUuid());
 				}
-				else if (running.containsKey(o.getUuid()) && then.add(o.getUuid()))
+				else if (then.containsKey(o.getUuid()) && ids.add(o.getUuid()))
 				{
-					offers.add(running.get(o.getUuid()).of(o));
+					offers.add(then(o, then.get(o.getUuid()).getTrade()));
 				}
 			}
 			if (offers.isEmpty())
@@ -291,51 +291,17 @@ public final class V1Baseline
 		return last;
 	}
 
-	/** An order as far as it was filled at the upgrade. */
-	@Value
-	public static class Running
+	/** An offer as it was when 2.0 read it at the upgrade. */
+	private static OfferEvent then(OfferEvent now, com.flippingutilities.v2.model.TradeRecord was)
 	{
-		int qty;
-		/** Before tax. */
-		long price;
-		long time;
-
-		private OfferEvent of(OfferEvent now)
-		{
-			OfferEvent o = new OfferEvent();
-			o.setUuid(now.getUuid());
-			o.setBuy(now.isBuy());
-			o.setItemId(now.getItemId());
-			o.setCurrentQuantityInTrade(qty);
-			o.setPrice(price);
-			o.setTime(Instant.ofEpochMilli(time));
-			return o;
-		}
-	}
-
-	/** By offer id: the last order of each GE slot, when it isn't over. Only such an order can go on. */
-	static Map<String, Running> running(AccountData data)
-	{
-		Map<Integer, OfferEvent> bySlot = new HashMap<>();
-		for (FlippingItem i : data.getTrades())
-		{
-			for (OfferEvent o : i.getHistory().getCompressedOfferEvents())
-			{
-				if (o.getTime() != null && o.getTime().isAfter(Instant.EPOCH))
-				{
-					bySlot.merge(o.getSlot(), o, (a, b) -> b.getTime().isBefore(a.getTime()) ? a : b);
-				}
-			}
-		}
-		Map<String, Running> out = new LinkedHashMap<>();
-		for (OfferEvent o : bySlot.values())
-		{
-			if (o.getState() != null && !o.isComplete() && o.getUuid() != null)
-			{
-				out.put(o.getUuid(), new Running(o.getCurrentQuantityInTrade(), o.getPreTaxPrice(), o.getTime().toEpochMilli()));
-			}
-		}
-		return out;
+		OfferEvent o = new OfferEvent();
+		o.setUuid(now.getUuid());
+		o.setBuy(now.isBuy());
+		o.setItemId(now.getItemId());
+		o.setCurrentQuantityInTrade((int) was.getFilledQty());
+		o.setPrice(was.getFilledQty() == 0 ? 0 : was.getSpent() / was.getFilledQty());
+		o.setTime(Instant.ofEpochMilli(was.getUpdatedAt()));
+		return o;
 	}
 
 	/** What the header showed for a "-Nd" interval: offers and recipe flips after {@code fromMs} only. */

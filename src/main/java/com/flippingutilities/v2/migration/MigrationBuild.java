@@ -183,8 +183,7 @@ public final class MigrationBuild implements V1Converter.Extra
 	private final List<LedgerRecord> emitted = new ArrayList<>();
 	private final Summary summary = new Summary();
 	private String account;
-	/** The orders that weren't over at the cutover, by offer id. */
-	private Map<String, V1Baseline.Running> running = Collections.emptyMap();
+	private Map<String, Then> then = Collections.emptyMap();
 	private java.util.function.LongConsumer progress;
 	private long tradesSeen;
 
@@ -194,9 +193,31 @@ public final class MigrationBuild implements V1Converter.Extra
 		this.progress = progress;
 	}
 
-	void setRunning(Map<String, V1Baseline.Running> running)
+	/** An order of the file that went on after the upgrade, as the upgrade read it: 1.x keeps only its last snapshot. */
+	@lombok.Value
+	public static class Then
 	{
-		this.running = running;
+		TradeRecord trade;
+		/** Null when nothing had filled. */
+		FillRecord fill;
+	}
+
+	/** @param then by offer id; what came after it is carried over by the rebuild, like all 2.0 recorded since */
+	void setThen(Map<String, Then> then)
+	{
+		this.then = then;
+	}
+
+	@Override
+	public TradeRecord tradeThen(String id)
+	{
+		return then.containsKey(id) ? then.get(id).getTrade() : null;
+	}
+
+	@Override
+	public FillRecord fillThen(String id)
+	{
+		return then.get(id).getFill();
 	}
 
 	/** @param baseline the file's numbers at the cutover; recalculated, all of them */
@@ -293,17 +314,6 @@ public final class MigrationBuild implements V1Converter.Extra
 			summary.invalid++;
 			log.warn("migration record dropped ({}): {}", problems, r);
 			return;
-		}
-		if (r instanceof TransactionRecord)
-		{
-			// never before the units it is about: the file has an order that went on after the cutover as one fill, at its end
-			for (List<Leg> legs : java.util.Arrays.asList(((TransactionRecord) r).getInputs(), ((TransactionRecord) r).getOutputs()))
-			{
-				for (Leg l : legs)
-				{
-					arrival = Math.max(arrival, fills.get(Refs.id(l.getRef())).atMax);
-				}
-			}
 		}
 		builder.add(r, arrival, tags(r, items));
 		emitted.add(r);
@@ -625,26 +635,17 @@ public final class MigrationBuild implements V1Converter.Extra
 				summary.carried.put(e.getKey(), got);
 			}
 		}
-		// the rest of every buy before the cutover: closed, profit 0; not the units that came after it
-		Map<String, Long> then = new HashMap<>();
-		running.forEach((id, o) ->
-		{
-			Fill f = fillOf(id);
-			if (f != null)
-			{
-				then.put(f.tradeId, (long) o.getQty());
-			}
-		});
+		// the rest of every buy before the cutover: closed, profit 0
 		Map<Integer, List<Leg>> byItem = new TreeMap<>();
 		Map<Integer, long[]> costs = new HashMap<>();
 		for (Fill f : fills.values())
 		{
 			TradeRecord t = trades.get(f.tradeId);
-			if (!f.buy || t == null || t.isExcluded() || t.isDeleted() || f.atMin >= cutover && !then.containsKey(f.tradeId))
+			if (!f.buy || t == null || t.isExcluded() || t.isDeleted() || f.atMin >= cutover)
 			{
 				continue;
 			}
-			for (long[] r : f.take(0, Math.min(f.qty, then.getOrDefault(f.tradeId, f.qty))))
+			for (long[] r : f.take(0, f.qty))
 			{
 				byItem.computeIfAbsent(f.itemId, k -> new ArrayList<>()).add(Leg.of(Refs.fill(f.tradeId, 0), r[0], r[1]));
 				long[] c = costs.computeIfAbsent(f.itemId, k -> new long[3]);

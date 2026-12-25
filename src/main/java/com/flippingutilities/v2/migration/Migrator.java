@@ -99,26 +99,8 @@ public final class Migrator
 		V1Baseline.Result before;
 		/** The upgrade, or right after the file's last trade when that was earlier, epoch ms. */
 		long until;
-		/** The orders that weren't over ({@link #RUNNING}). */
-		Map<String, V1Baseline.Running> running;
-	}
-
-	/** The orders that weren't over at the upgrade: {@code [offer id, units, price before tax, time]}. A rebuild keeps them. */
-	public static final String RUNNING = "running";
-
-	/** {@link #RUNNING} of an account's {@code migration} section. */
-	public static Map<String, V1Baseline.Running> running(JsonObject migration)
-	{
-		Map<String, V1Baseline.Running> out = new java.util.LinkedHashMap<>();
-		if (migration.has(RUNNING))
-		{
-			migration.getAsJsonArray(RUNNING).forEach(e ->
-			{
-				JsonArray o = e.getAsJsonArray();
-				out.put(o.get(0).getAsString(), new V1Baseline.Running(o.get(1).getAsInt(), o.get(2).getAsLong(), o.get(3).getAsLong()));
-			});
-		}
-		return out;
+		/** The orders that went on since, as the upgrade read them, by offer id. */
+		Map<String, MigrationBuild.Then> then;
 	}
 
 	public static final long DAY_MS = 86_400_000L;
@@ -132,27 +114,26 @@ public final class Migrator
 	/** {@link #baseline(ProfileStore, String, Gson)} of a v1 file, or of the compressed copy that stands in for it. */
 	public static Baseline baseline(ProfileStore profile, V1Source source, Gson gson) throws IOException
 	{
-		return baselineAt(profile, source, gson, Long.MAX_VALUE, null);
+		return baselineAt(profile, source, gson, Long.MAX_VALUE, Collections.emptyMap());
 	}
 
 	/**
 	 * With what the file showed at an earlier upgrade too, for calculating the account again: 1.x can have gone on since, and 2.0
 	 * writes its own trades into the file when asked. 2.0 counts all of that itself.
 	 *
-	 * @param running the orders that weren't over then, null: the file's own that aren't over now
+	 * @param then the orders of the file that went on since, as they were
 	 */
-	public static Baseline baselineAt(ProfileStore profile, V1Source source, Gson gson, long cutover, Map<String, V1Baseline.Running> running)
+	public static Baseline baselineAt(ProfileStore profile, V1Source source, Gson gson, long cutover, Map<String, MigrationBuild.Then> then)
 		throws IOException
 	{
 		String sha = source.sha256();
 		AccountData data = V1Baseline.load(source, gson);
 		long now = profile.options().now();
-		Map<String, V1Baseline.Running> open = running == null ? V1Baseline.running(data) : running;
 		V1Baseline.Result all = V1Baseline.compute(data);
 		long until = Math.min(cutover, V1Baseline.last(data) + 1);
 		return new Baseline(all, sha, now, V1Baseline.periodTotal(data, now - 90 * DAY_MS),
 			V1Baseline.periodTotal(data, now - 30 * DAY_MS), LiveSeed.of(data), V1Baseline.since(data),
-			until == cutover ? V1Baseline.compute(data, until, open) : all, until, open);
+			until == cutover ? V1Baseline.compute(data, until, then) : all, until, then);
 	}
 
 	/**
@@ -217,7 +198,7 @@ public final class Migrator
 		if (baseline.getUntil() > cutover)
 		{
 			// (the clock was put back since)
-			baseline = baselineAt(profile, source, gson, cutover, baseline.getRunning());
+			baseline = baselineAt(profile, source, gson, cutover, baseline.getThen());
 		}
 		// what an earlier attempt left behind: an interrupted folder swap, or the journal of an upgrade that failed
 		// after its conversion (Retry must work: review recheck N3)
@@ -228,7 +209,7 @@ public final class Migrator
 		}
 		MigrationBuild build = new MigrationBuild(mode, mode == MigrationMode.RECALC ? baseline.getResult() : baseline.getBefore(),
 			cutover, carryIn);
-		build.setRunning(baseline.getRunning());
+		build.setThen(baseline.getThen());
 		build.setProgress(progress);
 		ConversionReport report = V1Converter.convert(profile, source, hash, displayName, game, build);
 		try
@@ -280,20 +261,6 @@ public final class Migrator
 		m.addProperty(ORDERS, b.getOrders());
 		m.addProperty(AUTO, auto);
 		m.addProperty(PENDING, true);
-		if (!baseline.getRunning().isEmpty())
-		{
-			JsonArray running = new JsonArray();
-			baseline.getRunning().forEach((id, o) ->
-			{
-				JsonArray one = new JsonArray();
-				one.add(id);
-				one.add(o.getQty());
-				one.add(o.getPrice());
-				one.add(o.getTime());
-				running.add(one);
-			});
-			m.add(RUNNING, running);
-		}
 		if (baseline.getLiveSeed() != null)
 		{
 			store.state().json().add(LiveSeed.SECTION, baseline.getLiveSeed().toJson());

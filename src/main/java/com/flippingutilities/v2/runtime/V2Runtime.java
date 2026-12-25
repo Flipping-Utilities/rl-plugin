@@ -5194,8 +5194,8 @@ public final class V2Runtime implements AutoCloseable
 		String file;
 		String name;
 		long cutover;
-		/** The orders that weren't over then ({@link Migrator#RUNNING}). */
-		Map<String, com.flippingutilities.v2.migration.V1Baseline.Running> running;
+		/** The orders of the file that went on since, as the upgrade read them. */
+		final Map<String, MigrationBuild.Then> then = new HashMap<>();
 		boolean wasPlaying;
 		/** The accounts whose journals hold something of this one, or the other way round, before its folder went. */
 		Set<String> linked = Collections.emptySet();
@@ -5292,7 +5292,6 @@ public final class V2Runtime implements AutoCloseable
 		JsonObject m = a.store.state().section("migration");
 		r.cutover = m.has(Migrator.CUTOVER) ? m.get(Migrator.CUTOVER).getAsLong()
 			: m.has("convertedAt") ? m.get("convertedAt").getAsLong() : options.now();
-		r.running = Migrator.running(m);
 		r.choicesSeen = m.has(CHOICES_LOST_ARE) && !m.has(CHOICES_LOST) ? m.get(CHOICES_LOST_ARE).getAsString() : null;
 		r.wasConfirmed = a.confirmed();
 		r.confirmedByUserAt = a.v1.confirmedByUserAt();
@@ -5338,6 +5337,7 @@ public final class V2Runtime implements AutoCloseable
 				r.facts.clear();
 				r.choices.clear();
 				r.firstParts.clear();
+				r.then.clear();
 				r.orderIds = a.store.state().v1().get(V1Sync.ALIASES);
 				r.orderIdsByFile = a.v1.orderIds();
 				r.kept = a.store.state().v1().get(V1Sync.KEPT);
@@ -5366,6 +5366,7 @@ public final class V2Runtime implements AutoCloseable
 						r.facts.add(StoredRecord.of(e.getArrivedAt(), e.getItems(), rec));
 					}
 				});
+				noteThen(a, r, dead);
 				noteFirstParts(a, r, dead);
 				if (!backedUp.equals(journalEnds(a)))
 				{
@@ -5401,6 +5402,48 @@ public final class V2Runtime implements AutoCloseable
 		log.info("rebuild of {}: {} moved aside; {} facts and {} choices since the upgrade are carried over", hash,
 			r.aside.getFileName(), r.facts.size(), r.choices.size());
 		return r;
+	}
+
+	/** The lines the upgrade made of the orders that went on since ({@link Rebuild#then}), for those the file has. */
+	private static void noteThen(AccountRuntime a, Rebuild r, Set<Long> dead) throws IOException
+	{
+		Set<String> wentOn = new HashSet<>();
+		for (StoredRecord s : r.facts)
+		{
+			if (s.getRecord() instanceof TradeRecord)
+			{
+				wentOn.add(((TradeRecord) s.getRecord()).getId());
+			}
+		}
+		if (wentOn.isEmpty())
+		{
+			return;
+		}
+		Map<String, TradeRecord> trades = new HashMap<>();
+		Map<String, FillRecord> fills = new HashMap<>();
+		a.store.loadAll(e ->
+		{
+			if (e.getArrivedAt() >= r.cutover || dead.contains(e.getPosition()))
+			{
+				return;
+			}
+			if (e.getRecord() instanceof TradeRecord && wentOn.contains(((TradeRecord) e.getRecord()).getId()))
+			{
+				trades.put(((TradeRecord) e.getRecord()).getId(), (TradeRecord) e.getRecord());
+			}
+			else if (e.getRecord() instanceof FillRecord && ((FillRecord) e.getRecord()).getSeq() == 0 && wentOn.contains(((FillRecord) e.getRecord()).getTradeId()))
+			{
+				fills.put(((FillRecord) e.getRecord()).getTradeId(), (FillRecord) e.getRecord());
+			}
+		});
+		trades.forEach((id, t) ->
+		{
+			FillRecord f = fills.get(id);
+			if (t.getFilledQty() == (f == null ? 0 : f.getQty()))
+			{
+				r.then.put(id, new MigrationBuild.Then(t, f));
+			}
+		});
 	}
 
 	/** The units of the first fill of every order 2.0 or a later import added to, in a folder the site has all of. */
@@ -5487,7 +5530,7 @@ public final class V2Runtime implements AutoCloseable
 		{
 			// cleanups run on this thread too: whichever of the two is read here stays while it is
 			V1Source source = V1Archive.fullSource(profile.gameRoot(), r.hash, r.file).withOrderIds(r.orderIdsByFile);
-			Migrator.Baseline base = Migrator.baselineAt(profile, source, host.gson(), r.cutover, r.running);
+			Migrator.Baseline base = Migrator.baselineAt(profile, source, host.gson(), r.cutover, r.then);
 			int orders = base.getResult().getOrders();
 			MigrationPreview p = r.preview;
 			MigrationMode m = mode;
