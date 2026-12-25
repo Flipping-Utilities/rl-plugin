@@ -2874,6 +2874,121 @@ public class MultiPcSyncTest
 		}
 	}
 
+	/**
+	 * The claimed file has an open offer only, and 1.x saves it once more, further along. Another account then logs in under its name, here
+	 * and on another PC: it gets nothing of it, and the order is on the site once.
+	 */
+	@Test
+	public void aClaimedFileWithoutAFinishedOffer() throws Exception
+	{
+		for (boolean own : new boolean[]{false, true})
+		{
+			String what = own ? "with a file of its own" : "no file of its own";
+			String other = h("9813");
+			wrong = h("9811");
+			Pc a = pc("A"), b = pc("B");
+			a.waitsForOthers = b.waitsForOthers = true;
+			V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, a.root, GSON);
+			x.startEmpty("Old Name");
+			V1ClientSim.Order o = x.place(1333, true, 100, 9_000, 40, site.now() - 600_000);
+			x.logout();
+			if (own)
+			{
+				a.seedEmpty("Wrong", wrong);
+			}
+			a.start();
+			b.start();
+			a.slot = 1; // the order is in the first one
+			awaitTrue("read", () -> !a.rt.claimable().isEmpty());
+			plays(a, wrong);
+			a.flip(wrong, LOGS, 10, 100, 130);
+			leaves(a, wrong);
+			a.rt.claim("Old Name.json", wrong, "Wrong").join();
+			rounds(2, LEASE_OVER_MS);
+			check(what + ", claimed");
+			assertEquals(what, 20 + 40, units(a, wrong));
+
+			x.login("Old Name");
+			x.snapshot(o, 30, site.now());
+			x.logout();
+			a.rt.tickNow().join();
+			a.rt.tickNow().join();
+			for (Pc p : new Pc[]{a, b})
+			{
+				p.login(other, "Old Name");
+				p.rt.tickNow().join();
+				rounds(2, LEASE_OVER_MS);
+				p.logout(other);
+				rounds(2, LEASE_OVER_MS);
+			}
+			a.stop();
+			a.restart();
+			rounds(2, LEASE_OVER_MS);
+			brandNew();
+			check(what);
+			assertTrue(what, a.rt.claimable().isEmpty());
+			for (Pc p : pcs)
+			{
+				assertEquals(what + ": " + p, 20 + 70, units(p, wrong));
+				assertEquals(what + ": " + p, 0, units(p, other));
+			}
+			nothingDeleted(what);
+			anotherUser();
+		}
+	}
+
+	/** Another account logs in under the file's name in the middle of the claim: it gets nothing of the file, on no PC and on the site. */
+	@Test
+	public void anotherAccountLogsInWhileAFileIsClaimed() throws Exception
+	{
+		int seed = 221;
+		for (boolean own : new boolean[]{false, true})
+		{
+			ownFileToo = own;
+			String what = own ? "with a file of its own" : "no file of its own";
+			Pc a = withAnOldName(seed++, true);
+			Pc b = pc("B");
+			b.waitsForOthers = true;
+			b.start();
+			String name = oldFile.substring(0, oldFile.length() - ".json".length());
+			boolean[] in = {false};
+			try (com.flippingutilities.v2.storage.DirFaults d = com.flippingutilities.v2.storage.DirFaults.refuse((from, to) ->
+			{
+				if (!in[0] && from.contains(".building") && to.equals(wrong))
+				{
+					in[0] = true;
+					a.rt.onLogin(right, name, site.now());
+					a.rt.tickNow().join();
+				}
+				return false;
+			}))
+			{
+				claimsWrongly(a);
+			}
+			assertTrue(what, in[0]);
+			a.rt.tickNow().join();
+			a.offer(right, LOGS, true, 3, 100);
+			rightHad.put(a.lastTrade, 3L);
+			rounds(2, LEASE_OVER_MS);
+			staysClaimed(what, a);
+			hasTheFile(what, wrong);
+			a.logout(right);
+			b.login(right, name);
+			b.offer(right, LOGS, false, 3, 120);
+			rightHad.put(b.lastTrade, 3L);
+			rounds(2, LEASE_OVER_MS);
+			b.logout(right);
+			a.stop();
+			a.restart();
+			rounds(2, LEASE_OVER_MS);
+			brandNew();
+			staysClaimed(what, a);
+			hasTheFile(what + ", played on", wrong);
+			nothingDeleted(what);
+			anotherUser();
+		}
+	}
+
 	/** Another PC gave the same file to the same account, and the site has it from there: before or after this one did. */
 	@Test
 	public void anotherPcSentTheFile() throws Exception

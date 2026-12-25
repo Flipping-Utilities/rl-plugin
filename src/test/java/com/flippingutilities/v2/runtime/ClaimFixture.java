@@ -115,8 +115,18 @@ abstract class ClaimFixture extends MultiClientFixture
 	/** After the rename 1.x started a file of its own, nearly empty. */
 	void ownFile() throws Exception
 	{
+		ownFile(false);
+	}
+
+	/** @param firstTaken an order of the old file is open in the first slot */
+	void ownFile(boolean firstTaken) throws Exception
+	{
 		V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
 		x.startEmpty(NEW);
+		if (firstTaken)
+		{
+			x.found(0, 1333, true, 100, 9_000, 40);
+		}
 		x.place(1333, true, 4, 9_000, 4, now.addAndGet(60_000));
 		x.logout();
 	}

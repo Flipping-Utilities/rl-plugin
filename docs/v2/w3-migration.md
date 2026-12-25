@@ -312,16 +312,25 @@ read). Files that belong to another account, `accountwide.json`, backups and "(e
   is left (the file's name, the clean-up) is done again at the next start when it fails. `ClaimStepsTest` makes every step fail,
   and stops at every step.
 - **Nobody else is offered the file** while the account has it: not after 1.x saved it again without changes, nor while the claim runs
-  (`V1Files.Candidate.takenBy`; the claim has the file's size and time). A file somebody else starts under that name later is theirs.
+  (`V1Files.Candidate.takenBy`; the claim has the file's size and time), nor when it has open offers only. An account that logs in
+  under its name meanwhile gets nothing of it. A file somebody else starts under that name later is theirs.
+- **An order open in 1.x's last look** is one order (`V1OpenOrders`): when 2.0 went on with it, when the player copied the file to the new
+  name and 1.x went on in the copy, and when a 1.x client still open under the old name saves the file once more. An order that started
+  exactly when 1.x says is the same one, also when 1.x has fewer units of it. Else it is the first in that slot after the last look.
 - **Taking a claim back** comes in a change of its own. Everything it needs is kept from the first claim on, and goes along when the
   account is deleted: the claim in `account.json` (`claim`: `file`, `at`, `original`, `was`, `copy`), the folder from before (`was`), the
   backup `before-claim`, and the file byte for byte as it was (`original`: `.1x/claimed-<hash>-<ms>.json.gz`). That copy gets its name
   right before the claim is saved. A crash in between leaves one nothing names, which does no harm.
 - **By hand**, for support, with RuneLite closed on every PC (`ClaimTest.putBackByHand`): move `accounts/<hash>` out of the way, rename
   `accounts/<hash>.before-claim-<ms>` to `<hash>`, delete `accounts/.1x/<hash>.json.gz`, and give the 1.x file its old name back if it
-  got the account's, or unpack `original` under it when 1.x saved over the file. The file waits again then. Trades recorded since the claim are in the folder that was moved away. What
-  osrs.cloud has of the file stays there under the account, and comes back with the next pull: with sync on this helps only before
-  the first upload.
+  got the account's, or unpack `original` under it when 1.x saved over the file. Every other folder of the account (`<hash>.rebuild-<ms>`,
+  `<hash>.before-restore-<ms>` and so on) goes out of the way too: without a `before-claim` folder, for an account that had nothing here,
+  the newest of them would be taken for its history. The file waits again then, also when the account was deleted and brought back
+  since. Trades recorded since the claim are in the folder that was moved away. What osrs.cloud has of the file stays there under the
+  account, and comes back with the next pull: with sync on this helps only before the first upload.
+
+  Known limit: the PC's clock was set back between 1.x's last save and 2.0's first login, with an order open then. Nothing says it is the
+  same order, and its first units count twice after the claim.
 - **A restore** changes the history, not whose file it is: a backup made since the claim can be restored, and the claim stays. One
   from before it is refused with a sentence, and nothing changes: the file would only be imported into it again.
 
