@@ -252,6 +252,8 @@ of the next order would stay on the one that ended. It is the pull the round mak
 - One record can span two orders: its PC had the first one open, that ended elsewhere, and it found at least as many units of the next one
   just like it. It contradicts both other records, so it counts besides them, and nothing asks.
 - A finished order that no login saw running isn't recorded, as on one PC: it is mostly one recorded before, not collected yet.
+- Two orders under one id, when the first one's end reaches the site between the second PC's pull and its push, so within one round of
+  both: the second PC's line replaces that end before anybody reads it, and the two stay one.
 
 Tests: `RecordedTwiceTest`, `SameOrdersTest`, `TwoUnderOneIdTest`, `OneOrderOrTwoTest`; in `MultiPcSyncTest` `anOrderTwoPcsRecordedApart*`,
 `oneOrderOrTwoIsAskedOnce`, `theSamePurchaseAllDayAsksNothing`, `theNextOrderIsTakenForOneBothKnow`, `randomOrdersJustAlike`.

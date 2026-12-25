@@ -148,4 +148,20 @@ public class TwoUnderOneIdTest
 		assertNull(TwoUnderOneId.otherId(saved(), site));
 		assertNull("saved by an older version", TwoUnderOneId.otherId(new JsonObject(), Collections.emptyList()));
 	}
+
+	/** The site refused this PC's second fill, as the other PC's was there just before, and took its third one: that one isn't the other PC's. */
+	@Test
+	public void oneOrderWhereTheSiteTookAFillOfThisPc()
+	{
+		saw(own, false, TradeState.ACTIVE, new long[]{90, 10, 0}, new long[]{250, 300, 1}, new long[]{400, 310, 0});
+		saw(site, true, TradeState.ACTIVE, new long[]{90, 10, 0}, new long[]{200, 200, 0});
+		LedgerRecord taken = own.get(2).getRecord();
+		add(site, true, 310, taken);
+		assertNull(TwoUnderOneId.otherId(saved(), site));
+
+		site.clear();
+		saw(site, true, TradeState.CANCELLED, new long[]{90, 10, 0}, new long[]{200, 200, 0});
+		add(site, true, 310, taken);
+		assertNotNull("the other PC saw its end", TwoUnderOneId.otherId(saved(), site));
+	}
 }

@@ -104,6 +104,7 @@ final class TwoUnderOneId
 				theirs = (TradeRecord) s.getRecord();
 			}
 		}
+		withoutMine(site, mine);
 		if (mine.isEmpty() || site.isEmpty() || !SameOrder.alike(own, theirs) || !exact(mine.values()) || !exact(site.values())
 			|| RecordedTwice.stillOne(own, new ArrayList<>(mine.values()), upTo(theirs, site, theirs != own), new ArrayList<>(site.values())))
 		{
@@ -122,6 +123,24 @@ final class TwoUnderOneId
 			out.put(f.getSeq(), f);
 		});
 		return out;
+	}
+
+	/**
+	 * The other PC's fill can arrive between this PC's pull and its push: the site refuses that number, and takes this PC's later ones. Those
+	 * say nothing of what the other PC saw.
+	 */
+	private static void withoutMine(TreeMap<Integer, FillRecord> site, TreeMap<Integer, FillRecord> mine)
+	{
+		boolean apart = false;
+		for (Map.Entry<Integer, FillRecord> f : mine.entrySet())
+		{
+			boolean same = f.getValue().equals(site.get(f.getKey()));
+			apart |= !same;
+			if (apart && same)
+			{
+				site.remove(f.getKey());
+			}
+		}
 	}
 
 	/** The order as these fills say, where its line doesn't know of them, or is of the other order. */

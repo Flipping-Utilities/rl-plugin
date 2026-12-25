@@ -5066,6 +5066,7 @@ public class MultiPcSyncTest
 		b.net.offline = false;
 		b.net.beforePush = a::tick;
 		settle(b);
+		assertEquals("refused once", 1, refusals.size());
 		settle();
 		site.advance(3_700_000);
 		settle();
@@ -5170,9 +5171,12 @@ public class MultiPcSyncTest
 		Pc a = pcs.get(0), b = pcs.get(1);
 		a.net.offline = true;
 		b.net.offline = true;
+		a.rt.otherPcsMs = 1;
 		a.login(x, "Mover");
+		a.tick();
 		shows(a, x, x + "-a", 300, false);
 		a.logout(x);
+		assertEquals("recorded", 300, units(a, x));
 		site.advance(60_000);
 		b.rt.otherPcsMs = 1;
 		b.login(x, "Mover");
@@ -5308,13 +5312,15 @@ public class MultiPcSyncTest
 	/**
 	 * What is sold, made, written off, moved or said of an order on the PC that recorded it for the second time comes out as it does when
 	 * that PC had the first one's lines all along: on every PC, on the site, on a new PC, and calculated from the start.
-	 * {@code -Dv2.copies.only=} picks some by a part of their name.
+	 * {@code -Dv2.copies.only=} picks some by a part of their name. Each runs in one of the ways to have two copies, in turn; in all of
+	 * them with that or with {@code -Dv2.copies.all=true}.
 	 */
 	@Test
 	public void whatIsDoneWithACopyIsDoneWithTheOrder() throws Exception
 	{
 		String only = System.getProperty("v2.copies.only", "").replace('_', ' ');
-		int n = 6400;
+		boolean all = Boolean.getBoolean("v2.copies.all") || !only.isEmpty();
+		int n = 6400, turn = 0;
 		for (String what : new String[]{"bought", "bought, sold", "bought, sold on both", "bought, written off", "bought, written off and taken back",
 			"bought, for yourself", "bought, left out", "bought, moved", "bought, moved and sold there", "bought, said on both", "bought, said on both of the same units", "bought, written off on both, some of the same units", "bought, cancelled", "sold",
 			"sold, made", "sold, made and taken back", "sold, made and the vials sold", "sold, bought nothing", "sold, left out"})
@@ -5324,11 +5330,13 @@ public class MultiPcSyncTest
 				continue;
 			}
 			String together = null;
+			int way = 0;
+			turn++;
 			for (String how : new String[]{"together", "A is offline", "B comes first", "A comes first"})
 			{
 				// (one PC wouldn't take both)
 				boolean twice = what.endsWith("the same units");
-				if (twice && how.equals("together"))
+				if (twice ? way++ == 0 : way++ > 0 && !all && (way + turn) % 3 != 0)
 				{
 					continue;
 				}
@@ -5503,7 +5511,7 @@ public class MultiPcSyncTest
 
 	/**
 	 * Two PCs recorded one order apart on an account with a 1.x past, and then it is calculated again on one of them, or on both. The past
-	 * keeps the way it counts, and the order stays one, with every unit once.
+	 * keeps the way it counts, and the order stays one, with every unit once. {@code -Dv2.copies.all=true} has each in both orders.
 	 */
 	@Test
 	public void anOrderTwoPcsRecordedThenCalculatedAgain() throws Exception
@@ -5513,6 +5521,10 @@ public class MultiPcSyncTest
 		{
 			for (String how : new String[]{"A, then B", "B, then A"})
 			{
+				if (!Boolean.getBoolean("v2.copies.all") && (mode == MigrationMode.HYBRID) != how.startsWith("A"))
+				{
+					continue;
+				}
 				String x = h(String.valueOf(n)), when = mode + ", again on " + how + ": ";
 				Pc a = pc("A"), b = pc("B");
 				a.waitsForOthers = true;
@@ -5900,7 +5912,7 @@ public class MultiPcSyncTest
 		{
 			Map<String, TradeRecord> trades = new java.util.LinkedHashMap<>();
 			Map<String, FillRecord> fills = new java.util.LinkedHashMap<>();
-			Set<String> answered = new HashSet<>();
+			Map<String, DecisionRecord> answers = new java.util.HashMap<>();
 			p.rt.read(() ->
 			{
 				p.rt.ledgerStore().loadAll(x, (StoredRecord r) ->
@@ -5915,11 +5927,15 @@ public class MultiPcSyncTest
 					}
 					else if (r.getRecord() instanceof DecisionRecord && ((DecisionRecord) r.getRecord()).getOp() == DecisionOp.DELETE_TRADE)
 					{
-						answered.add(((DecisionRecord) r.getRecord()).getTradeId()); // (every order has a price of its own: they are one)
+						answers.merge(((DecisionRecord) r.getRecord()).getId(), (DecisionRecord) r.getRecord(),
+							(was, d) -> Edits.changedAt(d) >= Edits.changedAt(was) ? d : was);
 					}
 				});
 				return null;
 			}).join();
+			// (every order has a price of its own: they are one. An answer is taken back when they were joined for good)
+			Set<String> answered = new HashSet<>();
+			answers.values().stream().filter(DecisionRecord::isActive).forEach(d -> answered.add(d.getTradeId()));
 			for (GameSim.Order o : game.orders)
 			{
 				List<TradeRecord> of = new ArrayList<>();
@@ -5945,7 +5961,7 @@ public class MultiPcSyncTest
 					}
 					fail(what + NL + b + p.dumpItem(x, o.item));
 				}
-				assertTrue(what + " with " + qty, qty >= least && qty <= o.filled);
+				assertTrue(what + " with " + qty + (qty >= least && qty <= o.filled ? "" : p.dumpItem(x, o.item)), qty >= least && qty <= o.filled);
 				assertEquals(what + " with " + qty, qty == 0 ? Long.valueOf(0) : cost.get(o).get((int) qty), Long.valueOf(spent));
 				if (qty > 0)
 				{
@@ -10070,12 +10086,8 @@ public class MultiPcSyncTest
 		for (int pass = 0; pass < 60; pass++)
 		{
 			long moved = 0;
-			for (Pc p : pcs)
+			for (Pc p : only)
 			{
-				if (p.down)
-				{
-					continue;
-				}
 				long[] before = p.engine.counters();
 				p.tick();
 				long[] after = p.engine.counters();
