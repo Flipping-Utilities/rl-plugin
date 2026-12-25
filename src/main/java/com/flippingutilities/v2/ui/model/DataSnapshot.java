@@ -49,7 +49,7 @@ public class DataSnapshot
 
 	/** A 1.x history that waits for its account. */
 	@Value
-	@Builder
+	@Builder(toBuilder = true)
 	public static class OldName
 	{
 		String file;
@@ -64,6 +64,10 @@ public class DataSnapshot
 		int lastYear;
 		/** All time, as 1.x showed it. */
 		long profit;
+		/** The file is damaged: 1.x's backup of it, which has to take its place first. Else null. */
+		String backup;
+		/** Another account here has this name now, and gets the file when it logs in. */
+		boolean taken;
 	}
 
 	/** The account's 1.x file. */

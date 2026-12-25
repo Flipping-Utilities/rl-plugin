@@ -3462,7 +3462,7 @@ public class MultiPcSyncTest
 	/** It is this account's on that PC, and offered to nobody. */
 	private void staysClaimed(String when, Pc p) throws Exception
 	{
-		assertEquals(when, oldFile, p.rt.claimedFile(wrong).join());
+		assertEquals(when, oldFile, p.rt.takenOver(wrong).join().getFile());
 		assertTrue(when, p.rt.claimable().isEmpty());
 		assertEquals(when, plus(wrongHad, true), counted(p.rt, wrong));
 		keepsAllForLater(when, p);
@@ -3646,7 +3646,7 @@ public class MultiPcSyncTest
 				settle();
 				site.advance(LEASE_OVER_MS);
 				settle();
-				boolean claimed = a.rt.claimedFile(wrong).join() != null;
+				boolean claimed = a.rt.takenOver(wrong).join() != null;
 				fromFile = new TreeMap<>();
 				if (claimed)
 				{

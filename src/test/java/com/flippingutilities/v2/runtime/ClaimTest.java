@@ -50,7 +50,7 @@ public class ClaimTest extends ClaimFixture
 		assertEquals(Collections.emptyList(), offered(w));
 		assertFalse("named after the account", Files.exists(f));
 		assertArrayEquals(was, Files.readAllBytes(root.resolve(NEW + ".json")));
-		assertEquals(old + ".json", w.rt.claimedFile(A).join());
+		assertEquals(old + ".json", w.rt.takenOver(A).join().getFile());
 		assertEquals(MigrationStatus.State.MIGRATED, w.rt.statusOf(A).getState());
 		assertStays("claimed", w, fromFile);
 		// a login goes on with it
@@ -889,7 +889,7 @@ public class ClaimTest extends ClaimFixture
 			settle();
 			assertEquals("one made since", all, filled(w.rt, A));
 			assertEquals(read, judged(w));
-			assertEquals(old + ".json", w.rt.claimedFile(A).join());
+			assertEquals(old + ".json", w.rt.takenOver(A).join().getFile());
 			assertEquals(Collections.emptyList(), offered(w));
 			trade2(w, "s2", NEW);
 			assertStays("restored", w, plus(all, "s2"));

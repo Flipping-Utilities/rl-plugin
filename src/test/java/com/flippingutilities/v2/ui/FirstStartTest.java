@@ -12,6 +12,7 @@ import com.flippingutilities.v2.runtime.Claims;
 import com.flippingutilities.v2.runtime.UpgradeScenes;
 import com.flippingutilities.v2.ui.components.FlatButton;
 import com.flippingutilities.v2.ui.components.GroupHeader;
+import com.flippingutilities.v2.ui.components.SettingRow;
 import com.flippingutilities.v2.ui.components.Txt;
 import com.flippingutilities.v2.ui.components.WhereRow;
 import com.flippingutilities.v2.ui.components.WrapText;
@@ -31,6 +32,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.Executor;
 import javax.swing.SwingUtilities;
 import org.junit.After;
 import org.junit.Before;
@@ -50,6 +52,8 @@ public class FirstStartTest
 	private LiveSource live;
 	private SidebarViewState state;
 	private SidebarPanel panel;
+	/** Runs what a button starts. */
+	private Executor worker = Runnable::run;
 
 	@Before
 	public void setUp() throws Exception
@@ -75,7 +79,7 @@ public class FirstStartTest
 				.migration(scenes.source()).actions(scenes.source()).catalog(SidebarV2Preview.catalog())
 				.market(new SidebarV2Preview.SyntheticMarket(scenes.at)).icons(SidebarV2Preview.icons()).version(() -> 1).data(scenes.data())
 				.clock(Clock.fixed(Instant.ofEpochMilli(scenes.at), SidebarV2Preview.ZONE)).build();
-			panel = new SidebarPanel(new SidebarController(sources, state, s -> scenes.seen = s.getWhatsNewSeen() != null, Runnable::run, Runnable::run, Runnable::run), null);
+			panel = new SidebarPanel(new SidebarController(sources, state, s -> scenes.seen = s.getWhatsNewSeen() != null, worker, Runnable::run, Runnable::run), null);
 		});
 		return shown();
 	}
@@ -344,6 +348,92 @@ public class FirstStartTest
 		hasNot(shown(), "Old name");
 	}
 
+	/** With one old history waiting nothing else knows of it while it is added: no new user's steps, on either page it says so. */
+	@Test
+	public void whileTheOnlyOldHistoryIsAdded() throws Exception
+	{
+		scenes.file("Old name", 100, 2, 0).start();
+		scenes.until("Old name", State.WAITING);
+		scenes.login(HASH, ME);
+		scenes.await(() -> scenes.runtime().upgraded(HASH));
+		live = TradeScenes.fresh(scenes.at);
+		List<Runnable> started = new ArrayList<>();
+		worker = started::add;
+		open();
+		press("I was renamed");
+		press("Old name");
+		press("Yes, add it");
+		scenes.whileClaiming("Old name", HASH, () ->
+		{
+			assertTrue("in no list", scenes.runtime().claimable().isEmpty());
+			shown();
+			SettingRow row = panel.<DataScreen>screen(SidebarPanel.DATA).oldNameRow();
+			assertTrue(row.getParent().isVisible());
+			assertEquals("Adding the history…", row.state());
+			SwingUtilities.invokeAndWait(() -> panel.showTab(SidebarViewState.TAB_TRADE));
+			String t = shown();
+			has(t, "Adding your 1.x history", "Keep playing, new offers count too.");
+			hasNot(t, "Your first flip");
+			return null;
+		});
+		for (Runnable r : new ArrayList<>(started))
+		{
+			SwingUtilities.invokeAndWait(r);
+		}
+		String t = shown();
+		has(t, "Your 1.x history is here", "Old name: Old name");
+		hasNot(t, "Adding your");
+	}
+
+	/** Alt plays in 2.0 and its 1.x file comes later: others are told whose name it is now, and can still say it was theirs first. */
+	@Test
+	public void aFileUnderTheNameOfAnotherAccount() throws Exception
+	{
+		scenes.file("Zulrah alt", 100, 2, 0).start();
+		scenes.until("Zulrah alt", State.WAITING);
+		scenes.login("7709", "Alt");
+		scenes.await(() -> scenes.runtime().upgraded("7709"));
+		scenes.logout("7709");
+		scenes.login(HASH, ME);
+		scenes.await(() -> scenes.runtime().upgraded(HASH));
+		scenes.file("Alt", 60, 2, 0).look();
+		scenes.until("Alt", State.WAITING);
+		live = TradeScenes.fresh(scenes.at);
+		open();
+		openOldName(HASH);
+		String t = shown();
+		has(t, "[Zulrah alt]", "[Alt]", "Now your other account's name");
+		assertTrue("the likely one first:\n" + t, t.indexOf("[Zulrah alt]") < t.indexOf("[Alt]"));
+		press("Alt");
+		has(shown(), "Your account Alt gets this file when it logs in. Add it here only if " + ME + " had the name first.", "[Yes, add it]");
+		// Alt only has to log in: it isn't asked whether it was called Alt
+		openOldName("7709");
+		has(shown(), "[Zulrah alt]");
+		hasNot(shown(), "[Alt]");
+		scenes.logout(HASH);
+		scenes.login("7709", "Alt");
+		scenes.await(() -> scenes.trades("7709") == 60);
+		openOldName(HASH);
+		hasNot(shown(), "[Alt]");
+	}
+
+	/** 1.x's backup of a damaged file has to take its place first: the question says so, not the answer to it. */
+	@Test
+	public void aDamagedOldNameSaysWhatToDo() throws Exception
+	{
+		scenes.file("Old name.backup", 100, 2, 0).raw("Old name", "{\"trades\":[{\"id\":4151,\"h\":{\"sO\":[{\"uuid\":\"5a0c").start();
+		scenes.until("Old name", State.WAITING);
+		scenes.login(HASH, ME);
+		scenes.await(() -> scenes.runtime().upgraded(HASH));
+		live = TradeScenes.fresh(scenes.at);
+		open();
+		openOldName(HASH);
+		press("Old name");
+		has(shown(), "This file is damaged", "close RuneLite, move the file away, rename Old name.backup.json to Old name.json and start again.");
+		hasNot(shown(), "Be sure");
+		SwingUtilities.invokeAndWait(() -> assertFalse(find(panel.visible(), FlatButton.class, x -> x.getText().equals("Yes, add it")).isEnabled()));
+	}
+
 	/** The client that doesn't write knows no figures: nobody decides without them there. */
 	@Test
 	public void aSecondClientSendsThePlayerToTheFirst() throws Exception
@@ -353,7 +443,7 @@ public class FirstStartTest
 		open();
 		openOldName(HASH);
 		press("Old name");
-		has(shown(), "Your other RuneLite client reads the 1.x files. Add it there.");
+		has(shown(), "Your other RuneLite client reads the 1.x files. Add it there.", "Offers\n" + UiFormat.UNKNOWN, "Profit in 1.x\n" + UiFormat.UNKNOWN);
 		hasNot(shown(), "being read");
 		SwingUtilities.invokeAndWait(() -> assertFalse(find(panel.visible(), FlatButton.class, x -> x.getText().equals("Yes, add it")).isEnabled()));
 	}

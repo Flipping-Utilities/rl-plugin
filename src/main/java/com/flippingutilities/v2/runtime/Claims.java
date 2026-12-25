@@ -2,6 +2,7 @@ package com.flippingutilities.v2.runtime;
 
 import com.flippingutilities.v2.migration.MigrationStatus;
 import com.flippingutilities.v2.storage.AccountState;
+import com.flippingutilities.v2.storage.v1.V1BackupFile;
 import com.flippingutilities.v2.storage.v1.V1Files;
 import com.google.gson.JsonObject;
 import java.io.IOException;
@@ -37,6 +38,8 @@ public final class Claims
 		Long allTimeProfit;
 		/** Another client reads the files and writes the accounts: here nothing more is known of it. */
 		boolean elsewhere;
+		/** The file is damaged: 1.x's backup of it, which has to take its place before it can be claimed. Else null. */
+		String backup;
 	}
 
 	/** The history an account took over ({@link V2Runtime#takenOver}). */
@@ -73,7 +76,8 @@ public final class Claims
 			MigrationStatus.Found f = s.getFound();
 			out.add(new Claimable(s.getV1File(), s.getDisplayName(), f == null ? null : (Integer) f.getOffers(),
 				f == null ? null : year(f.getSince()), f == null ? null : year(f.getUntil()),
-				f == null ? null : (Long) f.getV1AllTime(), s.isElsewhere()));
+				f == null ? null : (Long) f.getV1AllTime(), s.isElsewhere(),
+				s.getBackupAt() > 0 ? V1BackupFile.nameOf(s.getV1File()) : null));
 		}
 		return Collections.unmodifiableList(out);
 	}

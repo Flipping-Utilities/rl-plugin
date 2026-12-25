@@ -6719,17 +6719,6 @@ public final class V2Runtime implements AutoCloseable
 		engine.flush().join();
 	}
 
-	/** The 1.x file under another name an account took over ({@link #claim}), or null. Any thread. */
-	public CompletableFuture<String> claimedFile(String hash)
-	{
-		return engine.submit(() ->
-		{
-			AccountRuntime a = hash == null ? null : accounts.get(hash);
-			JsonObject c = a == null ? null : a.store.state().claim();
-			return c == null ? null : c.get("file").getAsString();
-		});
-	}
-
 	/** The history an account took over ({@link #claim}); null: none. Any thread, logged in or not. */
 	public CompletableFuture<Claims.Taken> takenOver(String hash)
 	{

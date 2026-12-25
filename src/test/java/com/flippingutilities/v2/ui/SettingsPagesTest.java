@@ -314,6 +314,36 @@ public class SettingsPagesTest
 		});
 	}
 
+	/** While it is added its file waits for nobody: with only one, the row used to go, and what it says with it. */
+	@Test
+	public void theRowStaysWhileTheHistoryIsAdded() throws Exception
+	{
+		SettingsRenders.Run r = new SettingsRenders.Run();
+		Deque<Runnable> waiting = new ArrayDeque<>();
+		edt(() ->
+		{
+			r.open();
+			r.ctl = new SidebarController(r.ctl.sources(), r.state, null, waiting::add, Runnable::run, Runnable::run);
+			r.panel = new SidebarPanel(r.ctl, null);
+			r.panel.refreshAll();
+			// the page is there before the file is: the link unfolds it when it comes
+			r.panel.openOldName(SampleSidebarData.NOVITAS);
+			DataScreen s = r.data();
+			assertFalse(s.oldNameRow().getParent().isVisible());
+			r.data.oldNames = Collections.singletonList(SampleData.oldName("Old name", 1_234, 2021, 2025, 0));
+			s.refresh();
+			button(s.oldNameCard(), "Old name").doClick();
+			button(s.oldNameCard(), "Yes, add it").doClick();
+			r.data.oldNames = Collections.emptyList();
+			s.refresh();
+			assertTrue(s.oldNameRow().getParent().isVisible());
+			assertEquals("Adding the history…", s.oldNameRow().state());
+			assertFalse("nothing to pick", s.oldNameCard().isVisible());
+			waiting.poll().run();
+			assertFalse(s.oldNameRow().getParent().isVisible());
+		});
+	}
+
 	@Test
 	public void anotherAccountOrPageClosesAnOpenQuestion() throws Exception
 	{

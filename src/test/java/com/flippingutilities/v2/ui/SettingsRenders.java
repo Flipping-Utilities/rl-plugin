@@ -2,6 +2,7 @@ package com.flippingutilities.v2.ui;
 
 import com.flippingutilities.v2.ui.components.Theme;
 import com.flippingutilities.v2.ui.model.CloudSnapshot;
+import com.flippingutilities.v2.ui.model.ActionResult;
 import com.flippingutilities.v2.ui.model.DataSnapshot;
 import com.flippingutilities.v2.ui.model.RestoreCheck;
 import com.flippingutilities.v2.ui.sample.SampleCloud;
@@ -178,7 +179,8 @@ public final class SettingsRenders
 		m.put("31-v1-away", new Shot(r -> r.data.v1 = DataSnapshot.V1.PACKED, r -> r.data().v1Row().press(), ALL));
 		Consumer<Run> waiting = r -> r.data.oldNames = Arrays.asList(SampleData.oldName("Zulrah alt", 3_200, 2021, 2026, 1_204_600_000L),
 			SampleData.oldName("Iron no more", 214, 2024, 2024, -1_310_000L),
-			SampleData.oldName("Mule one", 96, 2023, 2024, 0));
+			SampleData.oldName("Mammoth Womb", 124_000, 2021, 2026, 86_000_000L).toBuilder().backup("Mammoth Womb.backup.json").build(),
+			SampleData.oldName("Pak hem", 96, 2023, 2024, 420_000).toBuilder().taken(true).build());
 		Consumer<Run> oldName = r ->
 		{
 			r.data();
@@ -188,6 +190,12 @@ public final class SettingsRenders
 		m.put("41-old-name", new Shot(waiting, oldName, ALL, NARROW));
 		m.put("42-old-name-ask", new Shot(waiting, oldName.andThen(r ->
 			SettingsPagesTest.button(r.panel.<DataScreen>screen(SidebarPanel.DATA).oldNameCard(), "Zulrah alt").doClick()), ALL, NARROW));
+		m.put("43-old-name-damaged", new Shot(waiting, oldName.andThen(r ->
+			SettingsPagesTest.button(r.panel.<DataScreen>screen(SidebarPanel.DATA).oldNameCard(), "Mammoth Womb").doClick()), ALL, NARROW));
+		m.put("44-old-name-taken", new Shot(waiting, oldName.andThen(r ->
+			SettingsPagesTest.button(r.panel.<DataScreen>screen(SidebarPanel.DATA).oldNameCard(), "Pak hem").doClick()), ALL, NARROW));
+		m.put("45-old-name-refused", new Shot(waiting, oldName.andThen(r -> r.ctl.act(() -> ActionResult.failed(
+			"Mammoth Womb.json is gone, and the profit 1.x showed is in it. Put it back first"))), NARROW, FOLD));
 		m.put("32-no-account", new Shot(r -> r.data.withoutAccounts(), data));
 		m.put("33-not-set-up", new Shot(r -> r.data.recorded = false, data));
 		m.put("34-loading", new Shot(r -> r.data.running = false, data));

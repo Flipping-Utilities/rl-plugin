@@ -94,17 +94,21 @@ final class FirstRunCards
 			return;
 		}
 		boolean steps = s.isNewUser() && !trading;
-		if (s.equals(shown) && steps == stepsShown && live == liveShown)
+		boolean adds = DataScreen.ADDING.equals(ctl.busy());
+		if (s.equals(shown) && steps == stepsShown && live == liveShown && adds == addsShown)
 		{
 			return;
 		}
 		shown = s;
 		stepsShown = steps;
+		addsShown = adds;
 		liveShown = live;
 		build();
 	}
 
 	private boolean stepsShown;
+	/** An old name's history is being added: no upgrade says so until it is there. */
+	private boolean addsShown;
 	private boolean liveShown;
 
 	private static FirstRunState without(FirstRunState s)
@@ -138,6 +142,10 @@ final class FirstRunCards
 		if (loading != null)
 		{
 			loading(loading);
+		}
+		else if (addsShown)
+		{
+			adding();
 		}
 		else if (!loaded.isEmpty())
 		{
@@ -211,6 +219,15 @@ final class FirstRunCards
 		c.add(WrapText.small("Keep playing, new offers count too.", Theme.DETAIL));
 		reached = 0;
 		progress(u);
+		card.add(c);
+	}
+
+	private void adding()
+	{
+		inPlaceOfEmpty = true;
+		Stack c = history();
+		c.add(new Txt(Theme.bold(), Color.WHITE).text("Adding your 1.x history"));
+		c.add(WrapText.small("Keep playing, new offers count too.", Theme.DETAIL));
 		card.add(c);
 	}
 

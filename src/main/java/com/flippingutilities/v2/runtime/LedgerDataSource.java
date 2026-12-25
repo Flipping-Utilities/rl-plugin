@@ -29,6 +29,8 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.CompletionException;
 import java.util.function.IntFunction;
 import java.util.function.Supplier;
@@ -94,15 +96,21 @@ public final class LedgerDataSource implements DataSource
 		return DataSnapshot.Account.builder().ref(ref).recorded(recorded).backups(recorded ? backups(r, ref.getId()) : Collections.emptyList())
 			.v1(v1).v1File(v1File == null ? ref.getDisplayName() + ".json" : v1File).canReview(recorded && v1File != null && (there || packed))
 			.deleteBlocked(deleteBlocked(r, ref, s)).v1Deletable(recorded && there && !packed)
-			.oldNames(recorded && !packed && (s == null || s.getTakenFrom() == null) ? oldNames(r) : Collections.emptyList()).build();
+			.oldNames(recorded && !packed && (s == null || s.getTakenFrom() == null) ? oldNames(r, ref) : Collections.emptyList()).build();
 	}
 
-	private static List<DataSnapshot.OldName> oldNames(V2Runtime r)
+	private List<DataSnapshot.OldName> oldNames(V2Runtime r, AccountRef mine)
 	{
-		return r.claimable().stream().map(c -> DataSnapshot.OldName.builder().file(c.getFile()).name(c.getDisplayName()).read(c.getOrders() != null).elsewhere(c.isElsewhere())
+		// 1.x's file of a name goes to whoever logs in under it. Where that is another account here, it can still be from this one,
+		// which had the name before: nothing in the file tells. It is listed last, and says so
+		Set<String> others = directory.accounts().stream().filter(a -> a.getNote() == null && !a.getId().equals(mine.getId()))
+			.map(a -> a.getDisplayName().toLowerCase(Locale.ROOT)).collect(Collectors.toSet());
+		return r.claimable().stream().filter(c -> !c.getDisplayName().equalsIgnoreCase(mine.getDisplayName()))
+			.map(c -> DataSnapshot.OldName.builder().file(c.getFile()).name(c.getDisplayName()).read(c.getOrders() != null).elsewhere(c.isElsewhere())
 				.offers(or0(c.getOrders())).firstYear(or0(c.getFirstYear())).lastYear(or0(c.getLastYear()))
-				.profit(c.getAllTimeProfit() == null ? 0 : c.getAllTimeProfit()).build())
-			.sorted(Comparator.comparing(DataSnapshot.OldName::getName, String.CASE_INSENSITIVE_ORDER))
+				.profit(c.getAllTimeProfit() == null ? 0 : c.getAllTimeProfit()).backup(c.getBackup())
+				.taken(others.contains(c.getDisplayName().toLowerCase(Locale.ROOT))).build())
+			.sorted(Comparator.comparing(DataSnapshot.OldName::isTaken).thenComparing(DataSnapshot.OldName::getName, String.CASE_INSENSITIVE_ORDER))
 			.collect(Collectors.toList());
 	}
 
