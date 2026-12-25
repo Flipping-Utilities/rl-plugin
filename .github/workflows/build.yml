@@ -62,9 +62,14 @@ jobs:
           retention-days: 14
 
   slow-tests:
-    name: Java 11 slow tests (no corpus)
+    name: Java 11 slow tests, ${{ matrix.part }} (no corpus)
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    # The parts are defined in build.gradle (slowTest). A failure in one doesn't hide the results of the others.
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [sync, claims, rest]
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -92,13 +97,13 @@ jobs:
           echo "::add-mask::$token"
           echo "::stop-commands::$token"
           trap 'echo "::$token::"' EXIT
-          ./gradlew slowTest --no-daemon --console=plain
+          ./gradlew slowTest -PslowPart=${{ matrix.part }} --no-daemon --console=plain
 
       - name: Upload slow test reports
         if: ${{ always() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: slow-test-reports
+          name: slow-test-reports-${{ matrix.part }}
           path: |
             build/reports/tests/slowTest/
             build/test-results/slowTest/*.xml
