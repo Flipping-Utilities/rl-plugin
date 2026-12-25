@@ -6690,6 +6690,59 @@ public class MultiPcSyncTest
 		}
 	}
 
+	/**
+	 * The account of {@link #withALatePurchase} takes over an old 1.x file. Its own late purchase stays as late as it was, on every PC, also
+	 * when that file has it too. What only the file has wasn't known before, so it counts from its own time.
+	 */
+	@Test
+	public void aLatePurchaseStaysLateInAClaim() throws Exception
+	{
+		int n = 0;
+		for (boolean inBoth : new boolean[]{false, true})
+		{
+			String when = inBoth ? "the old file has it too: " : "", x = h("804" + n);
+			Pc a = pc("A" + n), b = pc("B" + n);
+			String old = a.seedFuzz(95 + n, 25, h("805" + n)) + ".json";
+			Path f = a.root.resolve(old);
+			JsonObject o = new JsonParser().parse(new String(Files.readAllBytes(f), StandardCharsets.UTF_8)).getAsJsonObject();
+			o.remove("accountId");
+			Files.write(f, o.toString().getBytes(StandardCharsets.UTF_8));
+			String cheaper = java.util.UUID.randomUUID().toString();
+			addItemOffer(f, cheaper, true, 5, 1_200_000, site.now() - 9 * 86_400_000L - 43_200_000L);
+			String name = withALatePurchase(a, b, x, 88 + n++);
+			if (inBoth)
+			{
+				addItemOffer(f, latePurchase, true, 10, 1_500_000, site.now() - 9 * 86_400_000L);
+			}
+			assertFalse(when + "before", oldSaleUses(latePurchase));
+			a.rt.claim(old, x, name).join();
+			settle();
+			for (String then : new String[]{"claimed", "calculated again", "calculated again on B"})
+			{
+				if (!then.equals("claimed"))
+				{
+					assertTrue((then.endsWith("B") ? b : a).rt.rebuild(x, MigrationMode.RECALC, null, null).join());
+					settle();
+				}
+				check(when + then);
+				assertTrue(when + then + ": what the file had counts from its own time", oldSaleUses(cheaper));
+				assertFalse(when + then + ": its own purchase is as late as before", oldSaleUses(latePurchase));
+			}
+			sameOnANewPc(when + "a new PC", a, x);
+			for (Pc p : new Pc[]{b, a})
+			{
+				p.login(x, name);
+				p.flip(x, PROBE_ITEM, 1, 1_000_000, 1_000_000);
+				p.logout(x);
+				settle();
+				check(when + p + " played it");
+				assertFalse(when + p + " played it", oldSaleUses(latePurchase));
+			}
+			a.stop();
+			b.stop();
+		}
+	}
+
 	/** What the sale of {@link #withALatePurchase} makes more with the late purchase than with the dearer one after it. */
 	private static final long LATE_GAINS = 5_000_000;
 
@@ -6698,8 +6751,13 @@ public class MultiPcSyncTest
 
 	private boolean oldSaleUsesTheLatePurchase() throws Exception
 	{
+		return oldSaleUses(latePurchase);
+	}
+
+	private boolean oldSaleUses(String purchase) throws Exception
+	{
 		return siteState().live.values().stream().anyMatch(t -> t.getOutputs().stream().anyMatch(l -> l.getRef().contains(oldSale))
-			&& t.getInputs().stream().anyMatch(l -> l.getRef().contains(latePurchase)));
+			&& t.getInputs().stream().anyMatch(l -> l.getRef().contains(purchase)));
 	}
 
 	/** Ten bought at 1M, ten at 2M, twenty sold; then 1.x saves that ten were bought at 1.5M between those two. */

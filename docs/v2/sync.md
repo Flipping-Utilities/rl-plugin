@@ -541,7 +541,9 @@ has the account, the rebuild gives such an order the arrival it had (`V2Runtime.
 recalculate?" (Profit, To review) puts it in order, on every PC, also one that is offline then. An account that isn't on the site gets its
 late purchases in order by the rebuild itself. "Compare with 1.x" shows the total that Apply gives, and says when late trades wait.
 On a PC that never played the account an answer counts on every PC at once like any other choice, but the site's results follow when a PC
-that plays the account logs in. Tests: `aLatePurchaseStaysLateAfterARebuild`, `lateTradesAreRecalculatedOnEveryPc`.
+that plays the account logs in. An account that takes over an old 1.x file is rebuilt too: its own late purchases
+stay late, and what only that file has counts from its own time. Tests: `aLatePurchaseStaysLateAfterARebuild`,
+`aLatePurchaseStaysLateInAClaim`, `lateTradesAreRecalculatedOnEveryPc`.
 
 The other order: an account that came from the site first, then its 1.x file appears on this PC. The upgrade converts
 the file in a throwaway folder, appends the lines the journal lacks (by sync identity, derived lines left out) as this
