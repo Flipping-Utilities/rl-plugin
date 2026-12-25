@@ -10,6 +10,7 @@ import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -33,6 +34,8 @@ final class EngineStateCodec
 		final List<int[]> ties = new ArrayList<>();
 		/** The accounts here that the account was linked with when its state was saved. */
 		final Set<String> linked = new HashSet<>();
+		/** {@link EngineState#notApplied} of the account. */
+		final Map<String, EngineState.NotApplied> notApplied = new HashMap<>();
 		/** {@link SyncRoles#saveWaiting}, when there was something. */
 		JsonObject waits;
 	}
@@ -44,7 +47,8 @@ final class EngineStateCodec
 	 *
 	 * @param waits {@link SyncRoles#saveWaiting}, or null
 	 */
-	static String encode(Ledger l, Set<String> bookKeys, String account, List<int[]> ties, Set<String> linked, JsonObject waits)
+	static String encode(Ledger l, Set<String> bookKeys, String account, List<int[]> ties, Set<String> linked,
+		Map<String, EngineState.NotApplied> notApplied, JsonObject waits)
 	{
 		JsonObject o = new JsonObject();
 		o.addProperty("v", 1);
@@ -118,6 +122,18 @@ final class EngineStateCodec
 			ts.add(a);
 		}
 		o.add("ties", ts);
+		if (!notApplied.isEmpty())
+		{
+			JsonObject na = new JsonObject();
+			notApplied.forEach((id, n) ->
+			{
+				JsonArray a = new JsonArray();
+				a.add(n.item);
+				a.add(n.at);
+				na.add(id, a);
+			});
+			o.add("notApplied", na);
+		}
 		if (waits != null)
 		{
 			o.add("waits", waits);
@@ -158,8 +174,13 @@ final class EngineStateCodec
 		{
 			for (JsonElement e : o.getAsJsonArray("trades"))
 			{
-				l.restoreChoice(RecordCodec.fromJson(e.getAsJsonObject()));
+				l.restoreChoice(RecordCodec.fromJson(e.getAsJsonObject()), 0);
 			}
+		}
+		if (o.has("notApplied"))
+		{
+			o.getAsJsonObject("notApplied").entrySet().forEach(e -> out.notApplied.put(e.getKey(),
+				new EngineState.NotApplied(e.getValue().getAsJsonArray().get(0).getAsInt(), e.getValue().getAsJsonArray().get(1).getAsLong())));
 		}
 		if (o.has("ties"))
 		{

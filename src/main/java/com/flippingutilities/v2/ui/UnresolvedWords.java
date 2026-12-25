@@ -244,6 +244,10 @@ final class UnresolvedWords
 		String who = r.getAccountName() == null ? "" : r.getAccountName() + ", ";
 		List<String> asks = new ArrayList<>();
 		asks.add(what);
+		if (!r.isInEffect())
+		{
+			asks.add("Not counted now: its trades are used elsewhere or missing");
+		}
 		return ReviewRow.Model.builder()
 			.itemId(many ? 0 : r.getItemId())
 			.name(r.getItemName())

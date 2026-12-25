@@ -24,7 +24,7 @@ Renders: `./gradlew renderUnresolved -Pout=<dir>` (see Renders).
 | `SuggestionStore` | The published `View` (`publish`, `hide`, the dismissal `Filter`), suggestion lists by scope, the "new" badge |
 | `AnswerService` | One answer: `plan`, `preview`, `ruleEffect`, `accept`, `undo`, `undoResolved`; the all-or-nothing `runAll` (taken back, last first, on a failure) |
 | `BulkAnswers` | Many answers: sure batches (`checkSure`, `sureBatch` ahead of the click, `acceptSure`), `bulk`/`checkBulk`/`bulkAsync`, grouping by engine component, background progress |
-| `ResolvedHistory` | "Your answers": the answers of the last 30 days by key, described in words |
+| `ResolvedHistory` | "Your answers": the answers of the last 30 days by key, described in words; before them, however old, every choice that isn't in effect (`LedgerSnapshot.getNotApplied`: its trades are hidden, missing or used elsewhere), also edits made on an item's page |
 | `UnresolvedSidebar` (`v2.ui.unresolved`) | The W5 seams: `UnresolvedSource`, `actions(delegate)`, `ledger(delegate)` (Profit tile + History inline fix), `missingBuyHint()` |
 
 ### Threading
@@ -146,7 +146,7 @@ Every bulk answer is check-then-apply (review B5, N5):
 
 - **Sure guesses** ("Yes to N sure recipes" on the list, "Yes to the N sure guesses" on the page of many): `checkSure`, then `acceptSure`. Each engine
   component's guesses are previewed together; a guess that changes another's effect (two products drawing on the same
-  inputs) is left for "a look", greedily. A guess's own check is reused from the lazy-check cache while its items are
+  inputs) is left for "a look", greedily. So is one about a sale with a choice that isn't in effect at the moment. A guess's own check is reused from the lazy-check cache while its items are
   unchanged.
 - **Every other bulk** ("Yes to our guesses", leave, Investments, Kept, Used up, Sold or used elsewhere, and any `bulk` call):
   `checkBulk` plans every answer, groups them by engine component and previews each group. A group is written whole when

@@ -385,8 +385,8 @@ public class SidebarPanelTest
 		edt(() ->
 		{
 			UnresolvedResolvedScreen screen = new UnresolvedResolvedScreen(ctl, panel);
-			com.flippingutilities.v2.ui.model.ResolvedRow a = new com.flippingutilities.v2.ui.model.ResolvedRow("a", 4151, "Abyssal whip", "Made from parts", now, null, java.util.Collections.emptyList());
-			com.flippingutilities.v2.ui.model.ResolvedRow b = new com.flippingutilities.v2.ui.model.ResolvedRow("b", 11802, "Armadyl godsword", "Used Kept stock", now, null, java.util.Collections.emptyList());
+			com.flippingutilities.v2.ui.model.ResolvedRow a = new com.flippingutilities.v2.ui.model.ResolvedRow("a", 4151, "Abyssal whip", "Made from parts", now, null, java.util.Collections.emptyList(), true);
+			com.flippingutilities.v2.ui.model.ResolvedRow b = new com.flippingutilities.v2.ui.model.ResolvedRow("b", 11802, "Armadyl godsword", "Used Kept stock", now, null, java.util.Collections.emptyList(), true);
 			screen.bind(Arrays.asList(a, b));
 			java.awt.Container rows = (java.awt.Container) screen.body.getComponent(1);
 			java.awt.Component first = rows.getComponent(0);

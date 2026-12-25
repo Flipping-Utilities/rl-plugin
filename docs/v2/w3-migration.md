@@ -486,8 +486,11 @@ Each change is minimal and has a test:
 - **Recommended mode** (WP1): upgrades pick hybrid for a large history with a gap of 10% or more, but the setup
   window's own recommendation (`MigrationWizard.recommendRecalc`) still suggests recalculating for a large gap. Align
   the two (WP2).
-- **Hybrid cutover** is the upgrade time (`acct.fz`). Recipe decisions the engine refuses are counted (`skippedChoices`) but not
-  shown.
+- **Hybrid cutover** is the upgrade time (`acct.fz`). Recipe decisions the engine refuses are counted (`skippedChoices`), and
+  listed as not in effect under "Your answers".
+- **What the upgrade writes is older than what the player says in 2.0**, also when another PC upgrades its copy of the file weeks later: a
+  recipe is dated by its trades (the last of them), and an answer about old stock doesn't count on units with a choice of the
+  player's own (`Edits.yields`).
 - **Novitas recalc gap** (resolved, [recalc-gap.md](recalc-gap.md)): recalc gave 4.08B all time against v1's 25.5B
   because 1.x recipe flips were imported as decisions whose ingredients came from the oldest FIFO lots (the recipe part
   went from v1's +5.01B to −20.17B). Each flip is now imported on the buys v1 recorded: recalc gives 29.29B (recipes

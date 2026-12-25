@@ -90,7 +90,7 @@ final class RebuildAnswers
 			{
 				if (keep)
 				{
-					builder.restoreChoices(p.records);
+					builder.restoreChoices(p.records, p.at);
 					done.addAll(p.records);
 				}
 				else if (p.items != null)
@@ -124,6 +124,7 @@ final class RebuildAnswers
 	private static final class PendingAnswer
 	{
 		final String account;
+		final long at;
 		final List<StoredRecord> lines;
 		final List<LedgerRecord> records;
 		/** The component, when the answer changed its ledger (null for dismissals only). */
@@ -132,10 +133,11 @@ final class RebuildAnswers
 		/** Merchant progress the answer moved (taken back with it). */
 		final Map<String, Long> merchDelta;
 
-		PendingAnswer(String account, List<StoredRecord> lines, List<LedgerRecord> records, Set<String> accounts,
+		PendingAnswer(String account, long at, List<StoredRecord> lines, List<LedgerRecord> records, Set<String> accounts,
 			Set<Integer> items, Map<String, Long> merchDelta)
 		{
 			this.account = account;
+			this.at = at;
 			this.lines = lines;
 			this.records = records;
 			this.accounts = accounts;
@@ -168,6 +170,9 @@ final class RebuildAnswers
 	{
 		State before = null;
 		List<PendingAnswer> mine = new ArrayList<>();
+		// this component's lines, read only when an answer doesn't simply come next, and what was answered so far
+		List<ComponentBuilder.JournalLine> lines = null;
+		List<ComponentBuilder.JournalLine> answered = new ArrayList<>();
 		for (String a : new TreeSet<>(c.accounts))
 		{
 			List<LedgerPosition> positions = positionsOf(c.l, a);
@@ -176,6 +181,7 @@ final class RebuildAnswers
 			{
 				continue;
 			}
+			rs = new EditTimes(state).after(rs);
 			long at = state.now();
 			Set<Integer> tagged = new TreeSet<>();
 			for (LedgerRecord r : rs)
@@ -194,13 +200,13 @@ final class RebuildAnswers
 			if (new LedgerEngine.Group(a, rs).neutral())
 			{
 				// dismissals: journaled as a commit writes them ({@link PreparedGroups#commitNeutral}), nothing to apply
-				List<StoredRecord> lines = new ArrayList<>();
+				List<StoredRecord> notes = new ArrayList<>();
 				for (LedgerRecord r : rs)
 				{
 					int[] its = ItemTags.itemsOf(r, c.l, null);
-					lines.add(StoredRecord.of(at, its.length > 0 ? its : tag, r));
+					notes.add(StoredRecord.of(at, its.length > 0 ? its : tag, r));
 				}
-				mine.add(new PendingAnswer(a, lines, rs, null, null, null));
+				mine.add(new PendingAnswer(a, at, notes, rs, null, null, null));
 				continue;
 			}
 			State b = State.of(c.l);
@@ -208,10 +214,16 @@ final class RebuildAnswers
 			{
 				before = b;
 			}
-			List<LedgerRecord> out;
+			if (lines == null && !ComponentBuilder.next(c, Collections.emptyList(), rs, at))
+			{
+				lines = builder.gather(c.accounts, c.items, null).lines;
+			}
+			List<ComponentBuilder.JournalLine> all = new ArrayList<>(lines == null ? Collections.emptyList() : lines);
+			all.addAll(answered);
+			ComponentBuilder.Applied did;
 			try
 			{
-				out = c.l.applyAll(a, rs, at, null);
+				did = ComponentBuilder.apply(c, all, a, rs, at, state.opt);
 			}
 			catch (RuntimeException e)
 			{
@@ -229,8 +241,9 @@ final class RebuildAnswers
 				}
 				return;
 			}
-			Map<String, int[]> voided = ItemTags.voidedItems(c.l);
-			mine.add(new PendingAnswer(a, ComponentBuilder.runLines(c, b, out, voided, rs, tag, at), rs, c.accounts, c.items,
+			c = did.c;
+			answered.addAll(ComponentBuilder.linesOf(a, answered.size(), rs, at));
+			mine.add(new PendingAnswer(a, at, ComponentBuilder.runLines(c, b, did.out, did.voided, rs, tag, at), rs, c.accounts, c.items,
 				Collections.emptyMap()));
 		}
 		if (before == null)
@@ -256,12 +269,12 @@ final class RebuildAnswers
 			if (p.items != null && first)
 			{
 				// the component is taken back once: its first answer carries the merchant progress it moved
-				p = new PendingAnswer(p.account, p.lines, p.records, p.accounts, p.items, merch);
+				p = new PendingAnswer(p.account, p.at, p.lines, p.records, p.accounts, p.items, merch);
 				first = false;
 			}
 			else if (p.items != null)
 			{
-				p = new PendingAnswer(p.account, p.lines, p.records, null, null, null);
+				p = new PendingAnswer(p.account, p.at, p.lines, p.records, null, null, null);
 			}
 			pendingAnswers.add(p);
 		}

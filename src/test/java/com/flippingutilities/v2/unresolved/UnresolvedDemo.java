@@ -299,7 +299,7 @@ public final class UnresolvedDemo
 	private String trade(String account, int item, boolean buy, long qty, long unit, long at, boolean legacy)
 	{
 		String id = "t" + seq.incrementAndGet();
-		clock.set(Math.max(clock.get(), at));
+		clock.set(Math.max(clock.get() + 1, at)); // not at one moment: each arrives after the one before, whatever its own time
 		List<LedgerRecord> rs = Arrays.asList(
 			TradeRecord.builder().id(id).account(account).itemId(item).buy(buy).totalQty(qty).filledQty(qty).spent(qty * unit)
 				.state(TradeState.COMPLETE).createdAt(at - 60_000).updatedAt(at).slot(1).build(),
@@ -311,7 +311,7 @@ public final class UnresolvedDemo
 
 	private void move(String account, int item, String buyTrade, long qty, Pool pool, long at)
 	{
-		clock.set(Math.max(clock.get(), at));
+		clock.set(Math.max(clock.get() + 1, at)); // not at one moment: each arrives after the one before, whatever its own time
 		engine.apply(account, DecisionRecord.builder().id("mv" + seq.incrementAndGet()).account(account).type(DecisionType.EDIT)
 			.op(DecisionOp.MOVE).ref("f:" + buyTrade + ":0").from(0L).to(qty).pool(pool).itemId(item).madeAt(at)
 			.origin(Origin.USER).pinned(true).build(), item).join();

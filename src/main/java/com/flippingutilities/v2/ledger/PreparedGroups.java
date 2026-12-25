@@ -279,6 +279,7 @@ final class PreparedGroups
 			items.add(i);
 		}
 		g.accts = accts;
+		g.records = Collections.unmodifiableList(new EditTimes(state).after(g.records));
 		g.wide = items.isEmpty() || (anyWide && g.hint.length == 0 && g.records.size() > 1);
 		if (g.wide)
 		{
@@ -315,23 +316,25 @@ final class PreparedGroups
 	/** Any thread: replays a group's component, applies its choices and sums the preview, as {@link EngineCommands#doCommands} does. */
 	void prepareOne(LedgerEngine.Group g, Gathered ga, boolean keep)
 	{
+		// (the undo of a cost the player entered comes after that version of it, whatever this PC's clock says)
+		g.records = Collections.unmodifiableList(EditTimes.after(g.records, ga.lines));
 		long[] skipped = {0};
 		Comp c = ComponentBuilder.replay(ga, state.opt, skipped);
 		g.recalculations++;
 		long t0 = System.nanoTime();
 		State before = State.of(c.l);
-		List<LedgerRecord> out;
+		ComponentBuilder.Applied did;
 		try
 		{
-			out = c.l.applyAll(g.account, g.records, g.at, null);
+			did = ComponentBuilder.apply(c, ga.lines, g.account, g.records, g.at, state.opt);
 		}
 		catch (RuntimeException e)
 		{
 			g.error = e;
 			return;
 		}
-		Map<String, int[]> voided = ItemTags.voidedItems(c.l);
-		State after = State.of(c.l);
+		List<LedgerRecord> out = did.out;
+		State after = did.after;
 		List<LedgerRecord> records = new ArrayList<>(g.records);
 		records.addAll(out);
 		List<TransactionRecord> added = new ArrayList<>();
@@ -345,11 +348,12 @@ final class PreparedGroups
 		g.skipped = skipped[0];
 		if (keep)
 		{
-			g.c = c;
+			g.was = c;
+			g.c = did.c;
 			g.before = before;
 			g.after = after;
 			g.out = out;
-			g.voided = voided;
+			g.voided = did.voided;
 		}
 	}
 
@@ -397,10 +401,10 @@ final class PreparedGroups
 	{
 		assert state.onLedgerThread() : EngineState.LEDGER_THREAD_ONLY;
 		Comp c = g.c;
-		builder.repair(c);
+		builder.repair(g.was);
 		journal.journal(g.account, ComponentBuilder.runLines(c, g.before, g.out, g.voided, g.records, g.tag, g.at));
 		builder.adopt(c, g.before, g.after);
-		builder.restoreChoices(g.records);
+		builder.restoreChoices(g.records, g.at);
 		state.stats.skippedChoices += g.skipped;
 		g.committed = true;
 		g.release();
@@ -419,7 +423,7 @@ final class PreparedGroups
 			lines.add(StoredRecord.of(at, its.length > 0 ? its : g.hint, r));
 		}
 		journal.journal(g.account, lines);
-		builder.restoreChoices(g.records);
+		builder.restoreChoices(g.records, at);
 		g.committed = true;
 	}
 
