@@ -249,6 +249,18 @@ tasks.register('slowTest', Test) {
 	maxHeapSize = project.findProperty('testHeap') ?: '4g'
 	jvmArgs '-XX:+HeapDumpOnOutOfMemoryError', "-XX:HeapDumpPath=${layout.buildDirectory.get().asFile}/heap"
 	shouldRunAfter tasks.named('test')
+	// -PslowPart=sync|claims|rest runs one part (CI runs the three side by side); without it, everything. A new slow
+	// class is in 'rest' by itself.
+	def slowParts = [sync: '**/MultiPcSyncTest*', claims: '**/ClaimStepsTest*']
+	def slowPart = project.findProperty('slowPart')
+	if (slowPart == 'rest') {
+		exclude slowParts.values()
+	} else if (slowPart != null) {
+		if (!slowParts.containsKey(slowPart)) {
+			throw new GradleException("Unknown -PslowPart=${slowPart}, use sync, claims or rest")
+		}
+		include slowParts[slowPart]
+	}
 }
 // Release step, never part of a normal build (the Plugin Hub builds offline): replaces the compiled-in recipe catalog,
 // the first-run/offline fallback, with the one published in Flipping-Utilities/osrs-datasets. Commit the result.
