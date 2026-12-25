@@ -5995,7 +5995,15 @@ public final class V2Runtime implements AutoCloseable
 				}
 				if (claims == null || r.ownFile != null)
 				{
-					noteThen(a, r, file::has, dead); // (else no upgrade read any of its orders here)
+					Set<String> inFile = new HashSet<>();
+					ids.forEach((id, to) ->
+					{
+						if (file.has(id))
+						{
+							inFile.add(to);
+						}
+					});
+					noteThen(a, r, id -> file.has(id) || inFile.contains(id), ids, dead); // (else no upgrade read any of its orders here)
 				}
 				noteExact(a, r, file, dead);
 				if (claims != null && r.ownFile != null && modeOf(a) != MigrationMode.RECALC)
@@ -6339,8 +6347,12 @@ public final class V2Runtime implements AutoCloseable
 	/**
 	 * The lines the upgrade made of the orders that went on since ({@link Rebuild#then}), for those the file has; and the orders from before
 	 * the upgrade that 1.x only saved after it. A rebuild can give those their own time in the journal, so their ids are kept.
+	 *
+	 * @param has by the id the rebuild gives it
+	 * @param ids those that change with this rebuild ({@link OldOrders#ids})
 	 */
-	private static void noteThen(AccountRuntime a, Rebuild r, java.util.function.Predicate<String> has, Set<Long> dead) throws IOException
+	private static void noteThen(AccountRuntime a, Rebuild r, java.util.function.Predicate<String> has, Map<String, String> ids, Set<Long> dead)
+		throws IOException
 	{
 		noted(a, Migrator.CAME_LATER).forEach(id -> r.then.put(id, MigrationBuild.Then.NOT_YET));
 		Set<String> wentOn = new HashSet<>();
@@ -6378,13 +6390,14 @@ public final class V2Runtime implements AutoCloseable
 			{
 				return;
 			}
-			if (e.getRecord() instanceof TradeRecord && wentOn.contains(((TradeRecord) e.getRecord()).getId()))
+			LedgerRecord rec = OldOrders.renamed(e.getRecord(), ids);
+			if (rec instanceof TradeRecord && wentOn.contains(((TradeRecord) rec).getId()))
 			{
-				trades.put(((TradeRecord) e.getRecord()).getId(), (TradeRecord) e.getRecord());
+				trades.put(((TradeRecord) rec).getId(), (TradeRecord) rec);
 			}
-			else if (e.getRecord() instanceof FillRecord && ((FillRecord) e.getRecord()).getSeq() == 0 && wentOn.contains(((FillRecord) e.getRecord()).getTradeId()))
+			else if (rec instanceof FillRecord && ((FillRecord) rec).getSeq() == 0 && wentOn.contains(((FillRecord) rec).getTradeId()))
 			{
-				fills.put(((FillRecord) e.getRecord()).getTradeId(), (FillRecord) e.getRecord());
+				fills.put(((FillRecord) rec).getTradeId(), (FillRecord) rec);
 			}
 		});
 		trades.forEach((id, t) ->
