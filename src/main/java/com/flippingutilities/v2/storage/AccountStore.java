@@ -690,6 +690,14 @@ public final class AccountStore implements AutoCloseable
 		}
 	}
 
+	/** Deletes a whole file of this account (lease holder), if it is there. */
+	public void deleteFile(String name) throws IOException
+	{
+		ctx.requireLease();
+		requireNotManaged(name);
+		AtomicFiles.delete(ctx.dir.joinSegment(name));
+	}
+
 	/** Reads a whole file of this account, or null when it doesn't exist. */
 	public byte[] readFile(String name) throws IOException
 	{

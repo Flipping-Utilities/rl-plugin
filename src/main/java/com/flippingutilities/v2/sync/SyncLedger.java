@@ -216,6 +216,16 @@ public interface SyncLedger
 	 */
 	Set<String> needsWriter();
 
+	/** The site took these, and another PC had written there since this one last pulled. Called before {@link #acknowledged}. */
+	default void sentBehind(List<Outgoing> sent)
+	{
+	}
+
+	/** Whether another PC wrote to the site since this one last pulled, as far as is known when a round starts or has pulled. */
+	default void behind(boolean others)
+	{
+	}
+
 	/**
 	 * Another device writes {@code account}: its derived lines this client hasn't had accepted are dropped locally
 	 * (they never reached the site; the holder's results replace them). Called only after {@link #pulledAll}: a line the

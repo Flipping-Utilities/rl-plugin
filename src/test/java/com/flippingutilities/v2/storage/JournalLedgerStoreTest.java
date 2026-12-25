@@ -9,6 +9,7 @@ import com.flippingutilities.v2.model.PolicyType;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -98,6 +99,58 @@ public class JournalLedgerStoreTest
 				"not compressed".getBytes());
 			assertEquals(Optional.empty(), s.loadDerived(ACC));
 			assertEquals(2, p.account(ACC).health().get(StorageHealth.Event.LOTS_UNREADABLE));
+		}
+	}
+
+	/** Many dead lines are in a file of their own, the later ones in account.json until there are many again. */
+	@Test
+	public void manyDeadLinesGoToAFile() throws Exception
+	{
+		Filepath root = tempRoot("jls-dead");
+		Path dir = path(root).resolve("accounts").resolve(ACC);
+		java.util.Set<Long> all = new java.util.HashSet<>();
+		try (ProfileStore p = new ProfileStore(root, options(clock)))
+		{
+			JournalLedgerStore s = new JournalLedgerStore(p);
+			s.append(ACC, Collections.singletonList(StoredRecord.of(T0, null, trade("a", 4151, true, 1, 10, T0))));
+			assertTrue(p.account(ACC).tryAcquireLease());
+			for (int part = 0; part < 6; part++)
+			{
+				List<Long> many = new ArrayList<>();
+				for (long i = 0; i < JournalLedgerStore.DEAD_IN_STATE + 1; i++)
+				{
+					many.add(part * 100_000L + i);
+				}
+				s.markDead(ACC, many);
+				all.addAll(many);
+				for (String state : new String[]{"account.json", "account.json.bak"})
+				{
+					com.google.gson.JsonObject sync = new com.google.gson.Gson().fromJson(new String(Files.readAllBytes(dir.resolve(state))),
+						com.google.gson.JsonObject.class).getAsJsonObject("sync");
+					assertTrue(state + " after part " + part, sync == null || Files.exists(dir.resolve("dead-" + sync.get("deadFile").getAsInt() + ".json.gz")));
+				}
+			}
+			s.markDead(ACC, Collections.singleton(7_000_000L));
+			all.add(7_000_000L);
+			assertEquals(all, s.dead(ACC));
+			assertTrue("account.json stays small", Files.size(dir.resolve("account.json")) < 2_000);
+		}
+		int last;
+		try (ProfileStore p = new ProfileStore(root, options(clock)))
+		{
+			JournalLedgerStore s = new JournalLedgerStore(p);
+			assertEquals("survives a restart", all, s.dead(ACC));
+			last = p.account(ACC).state().section(JournalLedgerStore.SYNC_SECTION).get(JournalLedgerStore.DEAD_FILE).getAsInt();
+		}
+		Files.write(dir.resolve("dead-" + last + ".json.gz"), "not compressed".getBytes());
+		try (ProfileStore p = new ProfileStore(root, options(clock)))
+		{
+			assertTrue(p.account(ACC).tryAcquireLease());
+			com.google.gson.JsonObject sync = p.account(ACC).state().section(JournalLedgerStore.SYNC_SECTION);
+			sync.addProperty(JournalLedgerStore.PULL, "whole");
+			assertEquals("unreadable: those of account.json", Collections.singleton(7_000_000L), new JournalLedgerStore(p).dead(ACC));
+			assertTrue("and the history is compared with the site's again", !sync.has(JournalLedgerStore.PULL)
+				&& !sync.get(JournalLedgerStore.RECONCILED).getAsBoolean());
 		}
 	}
 

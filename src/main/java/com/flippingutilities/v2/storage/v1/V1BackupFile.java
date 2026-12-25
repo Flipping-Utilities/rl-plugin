@@ -167,7 +167,7 @@ public final class V1BackupFile
 					{
 						for (V1Offer o : offers)
 						{
-							f.rename(o);
+							f.rename(o, itemId);
 							known.put(LongIntMap.hash(V1Mapping.tradeId(o, itemId)), 1);
 							known.put(content(itemId, o.buy, o.time, o.filled, o.price), 1);
 							if (o.spentIsEstimate())

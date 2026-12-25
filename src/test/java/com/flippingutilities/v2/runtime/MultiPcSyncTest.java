@@ -22,11 +22,13 @@ import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.DecisionType;
 import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
+import com.flippingutilities.v2.model.Leg;
 import com.flippingutilities.v2.model.Method;
 import com.flippingutilities.v2.model.MovementRecord;
 import com.flippingutilities.v2.model.Origin;
 import com.flippingutilities.v2.model.Pool;
 import com.flippingutilities.v2.model.Quality;
+import com.flippingutilities.v2.model.Shares;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TradeState;
 import com.flippingutilities.v2.model.TransactionRecord;
@@ -8420,6 +8422,511 @@ public class MultiPcSyncTest
 		Files.write(f, o.toString().getBytes(StandardCharsets.UTF_8));
 	}
 
+	/** Calculated again, here or by a second PC with the same file, a history gives the same results: nothing is sent, the site's stay. */
+	@Test
+	public void theSameResultsArentSentAgain() throws Exception
+	{
+		int n = 0;
+		for (String how : new String[]{"a rebuild", "a second PC, later", "a second PC, upgraded offline"})
+		{
+			Pc a = pc("A"), b = pc("B");
+			String x = h(String.valueOf(8050 + n));
+			String name = a.seedFuzz(86 + n++, 100, x);
+			Files.copy(a.root.resolve(name + ".json"), b.root.resolve(name + ".json"));
+			if (how.endsWith("offline"))
+			{
+				b.net.offline = true;
+				b.start();
+				b.awaitUpgraded(name);
+			}
+			upgradedAs(a, x, name, MigrationMode.RECALC);
+			a.login(x, name);
+			a.flip(x, 561, 10, 119, 127);
+			a.logout(x);
+			rounds();
+			State was = siteState();
+			// several pages: the site's results come in before this PC's are compared with them
+			a.net.pageLimit = 200;
+			b.net.pageLimit = 200;
+			long sent = a.engine.counters()[1] + (b.engine == null ? 0 : b.engine.counters()[1]);
+			if (how.equals("a rebuild"))
+			{
+				assertTrue(a.rt.rebuild(x, MigrationMode.RECALC, null, null).join());
+			}
+			else if (how.endsWith("offline"))
+			{
+				b.net.offline = false;
+			}
+			else
+			{
+				b.start();
+				b.awaitUpgraded(name);
+			}
+			rounds();
+			check(how);
+			State is = siteState();
+			assertEquals(how + ": the same results, by their ids", was.liveJson, is.liveJson);
+			assertEquals(how + ": voided", was.voided, is.voided);
+			sent = a.engine.counters()[1] + (b.engine == null ? 0 : b.engine.counters()[1]) - sent;
+			assertTrue(how + ": sent " + sent + " lines", sent <= 20);
+			sameOnANewPc(how + ": a new PC", a, x);
+			startOver();
+		}
+	}
+
+	/** A rebuild is how a player corrects results that came out wrong: what differs is replaced on the site, and only that. */
+	@Test
+	public void aRebuildCorrectsAWrongResultOnTheSite() throws Exception
+	{
+		Pc a = pc("A");
+		String x = h("8060");
+		String name = a.seedFuzz(89, 100, x);
+		upgradedAs(a, x, name, MigrationMode.RECALC);
+		a.login(x, name);
+		a.flip(x, 561, 10, 119, 127);
+		a.logout(x);
+		rounds();
+		check("synced");
+		State right = siteState();
+		TransactionRecord t = right.live.values().stream().filter(f -> f.getMethod() == Method.V2 && f.getType() == TxKind.FLIP
+			&& f.getInputs().size() == 1 && f.getOutputs().size() == 1 && f.inputQty() > 1).findFirst().get();
+		// as an older plugin could have counted it: only half of what was sold
+		Leg in = half(t.getInputs().get(0)), out = half(t.getOutputs().get(0));
+		Map<String, StoredRecord> fills = new TreeMap<>();
+		a.rt.ledgerStore().loadAll(x, e ->
+		{
+			if (e.getRecord() instanceof FillRecord)
+			{
+				fills.put(((FillRecord) e.getRecord()).ref(), e);
+			}
+		});
+		FillRecord bought = (FillRecord) fills.get(in.getRef()).getRecord(), sold = (FillRecord) fills.get(out.getRef()).getRecord();
+		int[] item = fills.get(in.getRef()).getItems();
+		long cost = Shares.of(bought.getSpent(), bought.getQty(), in), proceeds = Shares.of(sold.getSpent(), sold.getQty(), out);
+		long tax = Shares.of(sold.tax(), sold.getQty(), out);
+		TransactionRecord wrong = t.toBuilder().id(UUID.randomUUID().toString()).clearInputs().input(in).clearOutputs().output(out)
+			.cost(cost).proceeds(proceeds).tax(tax).profit(proceeds - tax - cost).build();
+		a.net.offline = true;
+		site.advance(LEASE_OVER_MS);
+		SyncTransport older = site.transport(user);
+		assertTrue(older.lease("osrs", x, "older", false, true, false).isHeld());
+		VoidRecord v = VoidRecord.builder().transactionId(t.getId()).at(site.now()).reason("repair").build();
+		for (SyncResult r : older.push("osrs", "older", older.hello(null).getCursor(), null, Arrays.asList(
+			new SyncLedger.Outgoing(x, v, 1, site.now(), item), new SyncLedger.Outgoing(x, wrong, 2, site.now(), item))).getResults())
+		{
+			assertTrue(r.code(), r.isAccepted());
+		}
+		older.lease("osrs", x, "older", true, false, false);
+		assertTrue(siteState().live.containsKey(wrong.getId()));
+		assertFalse(siteState().live.containsKey(t.getId()));
+		assertTrue(a.rt.rebuild(x, MigrationMode.RECALC, null, null).join());
+		a.net.offline = false;
+		rounds();
+		check("rebuilt");
+		State is = siteState();
+		assertEquals("", mapDiff(right.liveJson, is.liveJson));
+		assertEquals("only the wrong one was replaced", new TreeSet<>(Arrays.asList(t.getId(), wrong.getId())), is.voided);
+		sameOnANewPc("a new PC", a, x);
+	}
+
+	private static Leg half(Leg l)
+	{
+		return Leg.of(l.getRef(), l.getFrom(), l.getFrom() + l.qty() / 2);
+	}
+
+	/** RuneLite closes in the middle of a second PC's first pull: what its own upgrade made still gives way to what the site has. */
+	@Test
+	public void closedDuringASecondPcsFirstPull() throws Exception
+	{
+		int n = 0;
+		for (int pages : new int[]{1, 4})
+		{
+			String msg = "closed after " + pages + " pages: ";
+			Pc a = pc("A"), b = pc("B");
+			String x = h(String.valueOf(8064 + n));
+			String name = a.seedFuzz(90 + n++, 100, x);
+			Files.copy(a.root.resolve(name + ".json"), b.root.resolve(name + ".json"));
+			upgradedAs(a, x, name, MigrationMode.RECALC);
+			a.login(x, name);
+			a.flip(x, 561, 10, 119, 127);
+			a.logout(x);
+			rounds();
+			check(msg + "synced");
+			State was = siteState();
+			b.net.offline = true;
+			b.start();
+			b.awaitUpgraded(name);
+			b.net.pageLimit = 20;
+			b.net.pullBudget = pages;
+			b.net.offline = false;
+			b.tick();
+			b.stop();
+			b.restart();
+			b.net.pageLimit = Integer.MAX_VALUE;
+			b.net.pullBudget = Integer.MAX_VALUE;
+			b.login(x, name);
+			rounds();
+			check(msg + "started again");
+			assertEquals(msg + "the site's results", was.liveJson, siteState().liveJson);
+			sameOnANewPc(msg + "a new PC", a, x);
+			startOver();
+		}
+	}
+
+	/**
+	 * Two PCs with a copy of one file from before 1.x gave its orders ids: 1.x gave them random ones on each, or 2.0 read them without. The
+	 * second PC finds its orders on the site and takes those ids; what its player had chosen goes along.
+	 */
+	@Test
+	public void ordersFromBefore1xGaveThemIdsAreTheSameOnTwoPcs() throws Exception
+	{
+		int n = 0;
+		for (String ids : new String[]{"none, 1.x's", "1.x's, none", "1.x's, 1.x's"})
+		{
+			for (MigrationMode mode : new MigrationMode[]{MigrationMode.HYBRID, MigrationMode.RECALC})
+			{
+				String msg = ids + ", " + mode + ": ";
+				Pc a = pc("A"), b = pc("B");
+				String x = h(String.valueOf(8080 + n));
+				String name = a.seedFuzz(120 + n++, 100, x);
+				beforeIds(a, name);
+				Files.copy(a.root.resolve(name + ".json"), b.root.resolve(name + ".json"));
+				if (ids.startsWith("1.x's"))
+				{
+					giveIds(a, name);
+				}
+				if (ids.endsWith("1.x's"))
+				{
+					giveIds(b, name);
+				}
+				upgradedAs(a, x, name, mode);
+				a.login(x, name);
+				a.flip(x, 561, 10, 119, 127);
+				a.logout(x);
+				rounds();
+				check(msg + "synced");
+				State was = siteState();
+				b.net.offline = true;
+				b.start();
+				b.awaitUpgraded(name);
+				if (b.rt.statusOf(x).getMode() != mode)
+				{
+					assertTrue(b.rt.rebuild(x, mode, null, null).join());
+				}
+				// one of them deleted here before this PC knows the site's
+				Set<String> there = was.fills.keySet();
+				TradeRecord own = trades(b, x).values().stream().filter(t -> !there.contains(t.getId()) && t.getFilledQty() > 0 && !t.isExcluded())
+					.findFirst().get();
+				b.rt.engine().apply(x, decision(x, DecisionOp.DELETE_TRADE).tradeId(own.getId()).build(), own.getItemId()).join();
+				b.net.offline = false;
+				renamed(b);
+				check(msg + "synced on both");
+				assertEquals(msg + "orders on the site", "", lineDiff(lines(was.fills), lines(siteState().fills)));
+				String gone = trades(a, x).values().stream().filter(t -> t.getUpdatedAt() == own.getUpdatedAt() && t.getItemId() == own.getItemId()
+					&& t.isBuy() == own.isBuy()).findFirst().get().getId();
+				assertTrue(msg + "deleted", siteState().live.values().stream().filter(t -> t.getMethod() == Method.V2).noneMatch(t -> java.util.stream.Stream
+					.concat(t.getInputs().stream(), t.getOutputs().stream()).anyMatch(l -> l.getRef().startsWith("f:" + gone + ":"))));
+				assertTrue(msg + "deleted on the first PC", decisions(a, x).stream().anyMatch(d -> d.getOp() == DecisionOp.DELETE_TRADE && gone.equals(d.getTradeId())));
+				b.login(x, name);
+				b.flip(x, 561, 10, 119, 127);
+				b.logout(x);
+				rounds();
+				was = siteState();
+				// the file has its own ids still: read again, rebuilt, saved by 1.x
+				assertTrue(b.rt.rebuild(x, mode, null, null).join());
+				rounds();
+				same(msg + "rebuilt", was);
+				sameOnANewPc(msg + "a new PC", a, x);
+				startOver();
+			}
+		}
+	}
+
+	/** The file two years older: from before 1.x gave orders ids. */
+	private static void beforeIds(Pc p, String name) throws IOException
+	{
+		Path f = p.root.resolve(name + ".json");
+		java.util.regex.Matcher m = java.util.regex.Pattern.compile("(?<=:)1[67][0-9]{8}([0-9]{3})?(?=[,}])").matcher(new String(Files.readAllBytes(f), StandardCharsets.UTF_8));
+		StringBuffer to = new StringBuffer();
+		while (m.find())
+		{
+			m.appendReplacement(to, String.valueOf(Long.parseLong(m.group()) - 730 * 24 * (m.group(1) == null ? 3_600L : 3_600_000L)));
+		}
+		Files.write(f, m.appendTail(to).toString().getBytes(StandardCharsets.UTF_8));
+	}
+
+	private static Map<String, TradeRecord> trades(Pc p, String x)
+	{
+		return p.rt.read(() ->
+		{
+			Map<String, TradeRecord> out = new TreeMap<>();
+			p.rt.ledgerStore().loadAll(x, e ->
+			{
+				if (e.getRecord() instanceof TradeRecord)
+				{
+					out.put(((TradeRecord) e.getRecord()).getId(), (TradeRecord) e.getRecord());
+				}
+			});
+			return out;
+		}).join();
+	}
+
+	private static String lines(Map<String, ?> of)
+	{
+		return of.entrySet().stream().map(Object::toString).collect(java.util.stream.Collectors.joining(NL));
+	}
+
+	private static List<DecisionRecord> decisions(Pc p, String x)
+	{
+		return p.rt.read(() ->
+		{
+			List<DecisionRecord> out = new ArrayList<>();
+			p.rt.ledgerStore().loadAll(x, e ->
+			{
+				if (e.getRecord() instanceof DecisionRecord)
+				{
+					out.add((DecisionRecord) e.getRecord());
+				}
+			});
+			return out;
+		}).join();
+	}
+
+	/** Until these PCs have made their accounts again with the site's ids, and synced. */
+	private void renamed(Pc... on) throws Exception
+	{
+		for (int i = 0; i < 3; i++)
+		{
+			settle();
+			for (Pc p : on)
+			{
+				long until = System.currentTimeMillis() + 60_000;
+				while (p.rt.statuses().values().stream().anyMatch(s -> s.getState() == MigrationStatus.State.RUNNING))
+				{
+					assertTrue("still running", System.currentTimeMillis() < until);
+					Thread.sleep(20);
+				}
+			}
+			rounds();
+		}
+	}
+
+	/** Both find nothing on the site and send the account at once, or one goes away halfway: one set of orders is left, whoever was first. */
+	@Test
+	public void twoPcsSendOldOrdersForTheFirstTimeAtOnce() throws Exception
+	{
+		int n = 0;
+		for (String when : new String[]{"at once", "halfway", "halfway, back while the other sends"})
+		{
+			Pc a = pc("A"), b = pc("B");
+			String x = h(String.valueOf(8090 + n));
+			String name = a.seedFuzz(130 + n++, 100, x);
+			beforeIds(a, name);
+			Files.copy(a.root.resolve(name + ".json"), b.root.resolve(name + ".json"));
+			giveIds(a, name);
+			giveIds(b, name);
+			for (Pc p : Arrays.asList(a, b))
+			{
+				p.net.offline = true;
+				p.start();
+				p.awaitUpgraded(name);
+			}
+			Map<String, Long> orders = new TreeMap<>();
+			trades(a, x).values().stream().filter(t -> t.getFilledQty() > 0).forEach(t -> orders.put(t.getId(), t.getFilledQty()));
+			a.net.offline = false;
+			if (when.equals("at once"))
+			{
+				b.net.offline = false;
+				a.net.beforePush = b::tick;
+				a.tick();
+				b.tick();
+				a.tick();
+			}
+			else
+			{
+				a.net.cutPush = 60;
+				for (int i = 0; i < 3; i++)
+				{
+					a.tick();
+				}
+				assertTrue(when, a.net.offline);
+				int part = siteState().fills.size();
+				assertTrue(when + ": " + part, part > 5 && part < orders.size());
+				b.net.offline = false;
+				if (when.endsWith("sends"))
+				{
+					b.tick();
+					a.net.offline = false;
+				}
+			}
+			renamed(a, b);
+			a.net.offline = false;
+			renamed(a, b);
+			check(when);
+			Map<String, Long> is = siteState().fills;
+			assertEquals(when + ": orders on the site", orders.size(), is.size());
+			assertEquals(when + ": units", orders.values().stream().mapToLong(q -> q).sum(), is.values().stream().mapToLong(q -> q).sum());
+			b.login(x, name);
+			b.flip(x, 561, 10, 119, 127);
+			rounds();
+			check(when + ", played");
+			sameOnANewPc(when + ": a new PC", a, x);
+			startOver();
+		}
+	}
+
+	/** The client dies while it makes the account again with the site's ids: the next start does. */
+	@Test
+	public void playedWhileOldOrdersGetTheSitesIds() throws Exception
+	{
+		Pc a = pc("A"), b = pc("B");
+		String x = h("8094");
+		String name = a.seedFuzz(134, 100, x);
+		beforeIds(a, name);
+		Files.copy(a.root.resolve(name + ".json"), b.root.resolve(name + ".json"));
+		giveIds(b, name);
+		upgradedAs(a, x, name, MigrationMode.RECALC);
+		rounds();
+		int before = siteState().fills.size();
+		b.net.offline = true;
+		b.start();
+		b.awaitUpgraded(name);
+		b.login(x, name);
+		boolean[] played = {false};
+		b.rt.beforeRebuildDoneForTest = hash ->
+		{
+			Thread player = new Thread(() ->
+			{
+				b.flip(x, 561, 10, 119, 127);
+				played[0] = true;
+			});
+			player.start();
+			try
+			{
+				player.join(2_000);
+			}
+			catch (InterruptedException e)
+			{
+				Thread.currentThread().interrupt();
+			}
+		};
+		b.net.offline = false;
+		b.tick();
+		renamed(b);
+		awaitTrue("played", () -> played[0]);
+		settle();
+		check("played meanwhile");
+		assertEquals("one buy and one sale more", before + 2, siteState().fills.size());
+		sameOnANewPc("a new PC", a, x);
+	}
+
+	@Test
+	public void aCrashWhileOldOrdersGetTheSitesIds() throws Exception
+	{
+		Pc a = pc("A"), b = pc("B"), c = pc("C");
+		String x = h("8095");
+		String name = a.seedFuzz(135, 100, x);
+		beforeIds(a, name);
+		Files.copy(a.root.resolve(name + ".json"), b.root.resolve(name + ".json"));
+		giveIds(b, name);
+		upgradedAs(a, x, name, MigrationMode.RECALC);
+		a.login(x, name);
+		a.flip(x, 561, 10, 119, 127);
+		a.logout(x);
+		rounds();
+		check("synced");
+		State was = siteState();
+		b.net.offline = true;
+		b.start();
+		b.awaitUpgraded(name);
+		boolean[] copied = {false};
+		b.rt.beforeRebuildDoneForTest = hash ->
+		{
+			// what the disk has at that moment
+			try (java.util.stream.Stream<Path> files = Files.walk(b.root))
+			{
+				for (Path f : (Iterable<Path>) files::iterator)
+				{
+					Path to = c.root.resolve(b.root.relativize(f).toString());
+					if (Files.isDirectory(f))
+					{
+						Files.createDirectories(to);
+					}
+					else if (!f.toString().endsWith(".lock"))
+					{
+						Files.copy(f, to, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+					}
+				}
+				copied[0] = true;
+			}
+			catch (IOException e)
+			{
+				throw new java.io.UncheckedIOException(e);
+			}
+		};
+		b.net.offline = false;
+		b.tick();
+		renamed(b);
+		assertTrue(copied[0]);
+		check("the one that didn't die");
+		assertEquals("", lineDiff(lines(was.fills), lines(siteState().fills)));
+		b.stop();
+		c.start();
+		renamed(c);
+		check("the one that did");
+		assertEquals("", lineDiff(lines(was.fills), lines(siteState().fills)));
+		sameOnANewPc("a new PC", a, x);
+	}
+
+	/** Not when it isn't certain: another number of equal orders on the two sides, or a time from when 1.x gave ids. */
+	@Test
+	public void onlyCertainOrdersGetTheSitesIds() throws Exception
+	{
+		Pc a = pc("A"), b = pc("B");
+		String x = h("8096"), name = "Certain";
+		a.seedEmpty(name, x);
+		b.seedEmpty(name, x);
+		long old = 1_600_000_000_000L, later = 1_700_000_000_000L;
+		String[] of = {"one", "twice", "twice again", "later"};
+		String[] here = new String[4], there = new String[4];
+		for (Pc p : Arrays.asList(a, b))
+		{
+			Path f = p.root.resolve(name + ".json");
+			JsonObject file = new JsonParser().parse(new String(Files.readAllBytes(f), StandardCharsets.UTF_8)).getAsJsonObject();
+			for (int i = 0; i < of.length; i++)
+			{
+				if (p == b && i == 2)
+				{
+					continue;
+				}
+				String id = UUID.randomUUID().toString();
+				(p == a ? here : there)[i] = id;
+				int item = i == 2 ? 20_001 : 20_000 + i;
+				String offer = "{\"uuid\":\"" + id + "\",\"b\":true,\"id\":" + item + ",\"cQIT\":3,\"tQIT\":3,\"p\":500,\"t\":" + (i == 3 ? later : old)
+					+ ",\"s\":1,\"st\":\"BOUGHT\",\"tAA\":9,\"tSFO\":9}";
+				JsonObject last = i == 2 ? file.getAsJsonArray("trades").get(1).getAsJsonObject() : null;
+				if (last != null)
+				{
+					last.getAsJsonObject("h").getAsJsonArray("sO").add(new JsonParser().parse(offer));
+					continue;
+				}
+				file.getAsJsonArray("trades").add(new JsonParser().parse("{\"id\":" + item + ",\"name\":\"" + of[i] + "\",\"tGL\":100,\"h\":{\"sO\":[" + offer + "]}}"));
+			}
+			Files.write(f, file.toString().getBytes(StandardCharsets.UTF_8));
+		}
+		upgradedAs(a, x, name, MigrationMode.RECALC);
+		rounds();
+		check("the first");
+		assertEquals(new TreeSet<>(Arrays.asList(here)), siteState().fills.keySet());
+		upgradedAs(b, x, name, MigrationMode.RECALC);
+		renamed(b);
+		check("both");
+		Set<String> all = new TreeSet<>(Arrays.asList(here));
+		all.add(there[1]);
+		all.add(there[3]);
+		assertEquals(all, siteState().fills.keySet());
+	}
+
 	/** Old trades deleted, one of them brought back, one kept: a rebuild changes nothing of that, here or on the site. */
 	@Test
 	public void choicesStayAfterARebuild() throws Exception
@@ -9730,6 +10237,8 @@ public class MultiPcSyncTest
 		volatile int pullBudget = Integer.MAX_VALUE;
 		/** Pushes holding a derived line fail like the network (facts and choices go through). */
 		volatile boolean failDerivedPushes;
+		/** Of the next push with more lines than this the site gets so many; then the line is down, without an answer. 0: no such cut. */
+		volatile int cutPush;
 		/** Runs once, before the next push. */
 		volatile Runnable beforePush;
 		/** Runs before every push; what it throws, the push does. */
@@ -9808,6 +10317,13 @@ public class MultiPcSyncTest
 		{
 			check();
 			routes.merge("push", 1, Integer::sum);
+			if (cutPush > 0 && records.size() > cutPush)
+			{
+				inner.push(game, deviceId, since, seen, records.subList(0, cutPush));
+				cutPush = 0;
+				offline = true;
+				throw new IOException("cut (test)");
+			}
 			if (failPushes || pushBudget-- <= 0)
 			{
 				throw new IOException("push failed (test)");

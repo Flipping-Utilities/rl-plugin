@@ -828,6 +828,7 @@ public class SyncV2Engine
 			if (h.isSeen() && h.getCursor() != null)
 			{
 				learned(h.getCursor());
+				ledger.behind(latest > known);
 			}
 			if (h.getMaxPushRecords() > 0)
 			{
@@ -953,6 +954,7 @@ public class SyncV2Engine
 			{
 				latest = known;
 				pullAnyway = false;
+				ledger.behind(false);
 			}
 		}
 		else
@@ -1494,6 +1496,10 @@ public class SyncV2Engine
 					counts.pushed++;
 					pullAnyway |= SyncResult.MERGED.equals(r.getStatus());
 				}
+			}
+			if (behind)
+			{
+				ledger.sentBehind(batch);
 			}
 			ledger.acknowledged(batch, results);
 			pushedTotal += batch.size();

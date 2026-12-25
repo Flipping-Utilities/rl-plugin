@@ -183,7 +183,7 @@ public final class AtomicFiles
 	}
 
 	/** Compresses a whole file ({@code .gz}). */
-	static byte[] gzip(byte[] data)
+	public static byte[] gzip(byte[] data)
 	{
 		ByteArrayOutputStream out = new ByteArrayOutputStream(data.length / 4 + 64);
 		try (GZIPOutputStream gz = new GZIPOutputStream(out, 1 << 13))
@@ -198,7 +198,7 @@ public final class AtomicFiles
 	}
 
 	/** @throws IOException when it isn't whole */
-	static byte[] gunzip(byte[] data) throws IOException
+	public static byte[] gunzip(byte[] data) throws IOException
 	{
 		try (InputStream in = new GZIPInputStream(new ByteArrayInputStream(data), 1 << 13))
 		{
