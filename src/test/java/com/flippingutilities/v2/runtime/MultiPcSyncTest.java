@@ -2449,6 +2449,8 @@ public class MultiPcSyncTest
 
 	/** The account it is given to has a 1.x file of its own. */
 	private boolean ownFileToo;
+	/** So has the other one. */
+	private boolean otherFileToo;
 
 	/** A PC with the 1.x file of a name nobody logs in under any more, and two accounts, one of which it is. */
 	private Pc withAnOldName(long seed, boolean signedIn) throws Exception
@@ -2462,6 +2464,10 @@ public class MultiPcSyncTest
 		if (ownFileToo)
 		{
 			a.seedEmpty("Wrong", wrong);
+		}
+		if (otherFileToo)
+		{
+			a.seedEmpty("Right", right);
 		}
 		a.start();
 		readsTheFile(a);
@@ -2945,6 +2951,7 @@ public class MultiPcSyncTest
 		for (boolean own : new boolean[]{false, true})
 		{
 			ownFileToo = own;
+			otherFileToo = true;
 			String what = own ? "with a file of its own" : "no file of its own";
 			Pc a = withAnOldName(seed++, true);
 			Pc b = pc("B");
