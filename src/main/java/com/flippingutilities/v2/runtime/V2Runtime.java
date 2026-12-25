@@ -7963,7 +7963,7 @@ public final class V2Runtime implements AutoCloseable
 			if (back != null)
 			{
 				// (files it took in: whose they are says its state again, and one it took over has to be found once that is taken back)
-				back.store.state().tookIn().keySet().forEach(this::unskipV1);
+				back.store.state().tookIn().keySet().stream().filter(f -> isStillIts(back, f)).forEach(this::unskipV1);
 			}
 			log.info("account {} is back from {}", hash, d.getKey());
 			return null;
@@ -8079,6 +8079,25 @@ public final class V2Runtime implements AutoCloseable
 		{
 			log.warn("couldn't read {}", V1_SKIP_FILE, e);
 			return new JsonObject();
+		}
+	}
+
+	/** A file of a name the account took one in under isn't one of another account by now, which can be deleted too. */
+	private boolean isStillIts(AccountRuntime a, String file)
+	{
+		JsonObject claim = a.store.state().claim();
+		if (claim != null && file.equals(claim.get("file").getAsString()) || !profile.gameRoot().joinSegment(file).exists())
+		{
+			return true;
+		}
+		try
+		{
+			return a.v1.hasSomeOf(V1Source.file(profile, file));
+		}
+		catch (IOException | RuntimeException e)
+		{
+			log.debug("{} can't be read now", file, e);
+			return true; // (whose it is is asked again when it is looked at)
 		}
 	}
 

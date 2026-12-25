@@ -320,6 +320,25 @@ public class ImportedFileTest extends ClaimFixture
 		assertIts("back, and saved again", w);
 	}
 
+	/** Two accounts had the name, one after the other, and both are deleted. The file there now is the second one's. */
+	@Test
+	public void bothHoldersAreDeleted() throws Exception
+	{
+		Client w = imported();
+		Files.delete(root.resolve(FILE));
+		String theirs = trade(true, 7);
+		looksAgain(w);
+		login(w, B, NEW);
+		assertEquals(Collections.singletonMap(theirs, 7L), filled(w.rt, B));
+		String second = w.rt.deleteAccount(B, false).join();
+		String first = w.rt.deleteAccount(A, false).join();
+		w.rt.bringBack(first).join();
+		assertIts("the first one is back: the file isn't its own, and its account is deleted", w);
+		w.rt.bringBack(second).join();
+		assertIts("both are back", w);
+		assertEquals(Collections.singletonMap(theirs, 7L), filled(w.rt, B));
+	}
+
 	/** account.json is from before the import (its backup copy was read): the file waits for a login once more, and is in once. */
 	@Test
 	public void theNoteIsLost() throws Exception
