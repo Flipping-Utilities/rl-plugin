@@ -194,8 +194,18 @@ public final class SettingsRenders
 			SettingsPagesTest.button(r.panel.<DataScreen>screen(SidebarPanel.DATA).oldNameCard(), "Mammoth Womb").doClick()), ALL, NARROW));
 		m.put("44-old-name-taken", new Shot(waiting, oldName.andThen(r ->
 			SettingsPagesTest.button(r.panel.<DataScreen>screen(SidebarPanel.DATA).oldNameCard(), "Pak hem").doClick()), ALL, NARROW));
-		m.put("45-old-name-refused", new Shot(waiting, oldName.andThen(r -> r.ctl.act(() -> ActionResult.failed(
-			"Mammoth Womb.json is gone, and the profit 1.x showed is in it. Put it back into .runelite/flipping first"))), NARROW, FOLD));
+		String[] refused = {
+			"Mammoth Womb.json is gone, and what you bought before 2.0 is in it. Put it back into .runelite/flipping first",
+			"Mammoth Womb.json lacks 12345 trades 2.0 has from it, and there is no readable copy with them; nothing changed. \"Add my 2.0 trades to it\""
+				+ " (Settings, Backup and data, Go back to 1.x) puts them back",
+			"Mammoth Womb.json lacks 12345 trades 2.0 has from it, and there is no readable copy with them; nothing changed. First say whether to keep"
+				+ " the trades that were removed outside 2.0 (the notice in the sidebar)",
+			"Mammoth Womb.json couldn't be copied, so nothing changed. Is the disk full, or does another program have the file open?"};
+		for (int i = 0; i < refused.length; i++)
+		{
+			String why = refused[i];
+			m.put("45-old-name-refused-" + (char) ('a' + i), new Shot(waiting, oldName.andThen(r -> r.ctl.act(() -> ActionResult.failed(why))), NARROW, FOLD));
+		}
 		m.put("32-no-account", new Shot(r -> r.data.withoutAccounts(), data));
 		m.put("33-not-set-up", new Shot(r -> r.data.recorded = false, data));
 		m.put("34-loading", new Shot(r -> r.data.running = false, data));
