@@ -375,7 +375,7 @@ public class RandomPlayTest extends RecordingFixture
 		{
 			Order o = game.slots[i];
 			unfilledIn1x[i] = null;
-			if (o != null && o.active() && x.sawOpen(i))
+			if (o != null && o.active() && x.sawOpen(i, o.placedAt))
 			{
 				o.known = true;
 				unfilledIn1x[i] = o.filled == 0 ? o : null;

@@ -173,7 +173,11 @@ final class V1ClientSim
 	private void load(String account)
 	{
 		int h = contentHash(account);
-		loaded.put(account, In1x.load(root, account, gson));
+		AccountData d = In1x.load(root, account, gson);
+		// a file from before offers had ids: random ones at every load, and in the file at the next save
+		d.getTrades().forEach(i -> i.getHistory().getCompressedOfferEvents().stream().filter(o -> o.getUuid() == null)
+			.forEach(o -> o.setUuid(new UUID(0x1B00_0000_0000_0000L, UUIDS.incrementAndGet()).toString())));
+		loaded.put(account, d);
 		seen.put(account, h);
 		loadedFrom.put(account, h);
 	}
@@ -255,11 +259,14 @@ final class V1ClientSim
 		return true;
 	}
 
-	/** The file has the slot's offer as an open one, recorded or only as the last it saw there: 2.0 knows that somebody saw it run. */
-	boolean sawOpen(int slot)
+	/**
+	 * The file has the slot's offer as an open one, recorded or only as the last it saw there: 2.0 knows that somebody saw it run. Not
+	 * when 1.x last noted an equal one there with nothing filled, before this one was placed: it drops the second (seed 5844).
+	 */
+	boolean sawOpen(int slot, long placedAt)
 	{
 		OfferEvent last = loaded.get(loggedIn).getLastOffers().get(slot);
-		return last != null && !last.isComplete();
+		return last != null && !last.isComplete() && last.getTime().toEpochMilli() >= placedAt;
 	}
 
 	private OfferEvent event(int slot, int itemId, boolean buy, int filled, int total, long price, GrandExchangeOfferState state, long now)
