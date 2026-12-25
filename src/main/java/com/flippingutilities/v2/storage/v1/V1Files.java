@@ -122,7 +122,8 @@ public final class V1Files
 		return out;
 	}
 
-	private static boolean isAsTaken(Filepath f, JsonObject was) throws IOException
+	/** The file is as it was when an account took it in ({@link AccountState#tookIn}). */
+	public static boolean isAsTaken(Filepath f, JsonObject was) throws IOException
 	{
 		return was.has("size") && f.size() == was.get("size").getAsLong() && f.getLastModifiedTime().toMillis() == was.get("mtime").getAsLong();
 	}
