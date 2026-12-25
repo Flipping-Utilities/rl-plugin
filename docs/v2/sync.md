@@ -347,7 +347,9 @@ the same 1.x file sent that result first) replaces it: this PC's line dies, the 
 same result never counts twice. `dropDerived` (lease held by
 another device) never drops a line that is acknowledged, kept, in flight, or the site's: only lines the site never
 took. B1 was a lost answer, then the lease moving: the PC dropped its own accepted results and recalculated them, and
-the site and every PC lost them.
+the site and every PC lost them. It does drop those the site refused, which the cursor has passed. One of them can be the result of a
+linked account that was removed on the site (a choice made without sync puts it in this journal): when another PC writes this account by
+the time the site has the other one again, only that one's writer can still send it.
 
 Slices: `pending`, the hash refresh of a pull, `dropDerived` and a reconcile read the journal on the ledger thread in
 slices of 40 ms (`SLICE_NS`), resuming where the last one stopped, so a live trade waits at most one slice. Months are
