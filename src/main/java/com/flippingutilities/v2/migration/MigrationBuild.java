@@ -193,10 +193,11 @@ public final class MigrationBuild implements V1Converter.Extra
 	private final Summary summary = new Summary();
 	private String account;
 	private Map<String, Then> then = Collections.emptyMap();
-	/** Those of them a recipe flip has more units of than it had then: all of its fills are converted, as osrs.cloud has them. */
+	/** {@link #setExact}. */
 	private Map<String, Then> exact = Collections.emptyMap();
 	/** Those of {@link #exact} that stood in for the file's. */
 	private final java.util.Set<String> taken = new java.util.HashSet<>();
+	/** Those of {@link #then} a recipe flip has more units of than it had then: all of its fills are converted, as osrs.cloud has them. */
 	private final java.util.Set<String> whole = new java.util.HashSet<>();
 	/** The later fills of those. */
 	private final Map<String, List<Fill>> laterFills = new HashMap<>();
