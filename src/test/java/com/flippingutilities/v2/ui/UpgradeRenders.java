@@ -52,6 +52,8 @@ public final class UpgradeRenders
 		String tab = SidebarViewState.TAB_TRADE;
 		boolean all;
 		String account;
+		/** What a button started and isn't done yet. */
+		String busy;
 		Consumer<SidebarPanel> after = p -> { };
 
 		Shot(Setup setup)
@@ -158,7 +160,42 @@ public final class UpgradeRenders
 			s.until("Old name", MigrationStatus.State.WAITING);
 			s.login(HASH, ME);
 			await(() -> s.runtime().upgraded(HASH));
-		}).with(x -> x.playing = true));
+		}).sizes(FOLD, NARROW).with(x -> x.playing = true));
+		m.put("19-old-name", new Shot(s ->
+		{
+			s.file("Old name", 3_200, 4, 1).file("Pak hem", 240, 2, 0).start();
+			s.until("Old name", MigrationStatus.State.WAITING);
+			s.until("Pak hem", MigrationStatus.State.WAITING);
+			s.seen = true;
+			s.login(HASH, ME);
+			await(() -> s.runtime().upgraded(HASH));
+			s.claim("Old name", HASH, ME);
+		}).sizes(FOLD, NARROW).with(x -> x.offers = true));
+		m.put("20-loaded-one-waits", new Shot(s ->
+		{
+			s.file("Old name", 240, 2, 0);
+			s.seen = true;
+			loaded(s);
+			s.until("Old name", MigrationStatus.State.WAITING);
+		}).sizes(FOLD, NARROW).with(x -> x.offers = true));
+		m.put("21-old-name-all", new Shot(s ->
+		{
+			ten(s);
+			upgrade(s);
+			s.claim("Pak hem", "7702", "A new name");
+			s.claim("Takina", "7703", "Twelve chars");
+		}).sizes(FOLD, NARROW).with(x -> x.all = x.offers = true));
+		m.put("22-adding-old-name", new Shot(s ->
+		{
+			s.file("Old name", 3_200, 4, 1).start();
+			s.until("Old name", MigrationStatus.State.WAITING);
+			s.login(HASH, ME);
+			await(() -> s.runtime().upgraded(HASH));
+		}).sizes(FOLD, NARROW).with(x ->
+		{
+			x.playing = true;
+			x.busy = DataScreen.ADDING;
+		}));
 		m.put("12-second-client", new Shot(s ->
 		{
 			found(s);
@@ -300,8 +337,12 @@ public final class UpgradeRenders
 		{
 			state.setWhatsNewSeen(SidebarViewState.WHATS_NEW_VERSION);
 		}
-		SidebarController ctl = new SidebarController(sources, state, null, Runnable::run, Runnable::run, Runnable::run);
+		SidebarController ctl = new SidebarController(sources, state, null, shot.busy != null ? r -> { } : Runnable::run, Runnable::run, Runnable::run);
 		SidebarPanel panel = new SidebarPanel(ctl, null);
+		if (shot.busy != null)
+		{
+			ctl.act(shot.busy, () -> null);
+		}
 		panel.refreshAll();
 		shot.after.accept(panel);
 		return panel;
