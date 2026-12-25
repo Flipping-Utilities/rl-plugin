@@ -9629,6 +9629,7 @@ public class MultiPcSyncTest
 				}
 			};
 			rt = new V2Runtime(host, scheduler, StoreOptions.builder().fsync(false).clock(this::now).build());
+			rt.folderOpWaitMs = 0; // (no other client on this PC has to leave a folder)
 			if (signedIn)
 			{
 				// as V2Integration: follow mode from the start only when sync is on then
