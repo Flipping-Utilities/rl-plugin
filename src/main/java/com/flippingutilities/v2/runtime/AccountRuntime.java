@@ -548,6 +548,14 @@ final class AccountRuntime
 						recentBuys.handedOn(f, store.options().now());
 					}
 				}
+
+				@Override
+				public void goesOnAs(String id, String as) throws IOException
+				{
+					aliases().replaceAll((seen, trade) -> trade.equals(id) ? as : trade);
+					replaced.replaceAll((seen, r) -> r.getId().equals(id) ? new RecordedAs(as, r.getAnotherSince()) : r);
+					remember(id, as);
+				}
 			});
 		}
 

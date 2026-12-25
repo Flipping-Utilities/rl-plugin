@@ -68,7 +68,7 @@ public final class FillCoalescer
 	/** A record that couldn't be written is tried again after this. */
 	static final long RETRY = 60_000;
 	/** Extra key on a trade closed because the login snapshot showed its slot holding something else. */
-	public static final String UNOBSERVED = "unobs";
+	public static final String UNOBSERVED = SameOrder.UNOBSERVED;
 
 	private final FactLog store;
 	private final long flushIntervalMs;
@@ -92,6 +92,11 @@ public final class FillCoalescer
 
 		/** Units announced before go to the journal, or to the inbox of the client that writes it, now. */
 		default void handedOn(FillRecord fill)
+		{
+		}
+
+		/** The order recorded under this id goes on under another one: another PC had recorded it before ({@link TradeRecord#copyOf}). */
+		default void goesOnAs(String id, String as) throws IOException
 		{
 		}
 	}
@@ -948,7 +953,7 @@ public final class FillCoalescer
 		{
 			try
 			{
-				Journaled covered = journaled(p.trade.getId(), p.trade.getItemId());
+				Journaled covered = goOnAsTheFirst(p);
 				if (p.trade.getState() == TradeState.ACTIVE && covered.trade != null && covered.trade.getState() != TradeState.ACTIVE
 					&& covered.qty >= p.trade.getFilledQty())
 				{
@@ -982,6 +987,43 @@ public final class FillCoalescer
 		persist();
 		failures.rethrow();
 		return out;
+	}
+
+	/** A line of the journal that this player's open orders have to know of: it didn't write it. */
+	public boolean isNews(LedgerRecord r)
+	{
+		if (r instanceof TradeRecord)
+		{
+			return ((TradeRecord) r).copyOf() != null && pending.containsKey(((TradeRecord) r).getId());
+		}
+		Pending p = r instanceof FillRecord ? pending.get(((FillRecord) r).getTradeId()) : null;
+		return p != null && ((FillRecord) r).getSeq() >= p.nextSeq;
+	}
+
+	/** What the journal has of an open order. Two PCs can have recorded it: then it goes on as the trade that has its units. */
+	private Journaled goOnAsTheFirst(Pending p) throws IOException
+	{
+		Journaled j = journaled(p.trade.getId(), p.trade.getItemId());
+		for (int i = 0; i < 16 && j.trade != null && j.trade.copyOf() != null; i++)
+		{
+			Journaled first = journaled(j.trade.copyOf(), p.trade.getItemId());
+			if (first.trade == null)
+			{
+				break;
+			}
+			String id = p.trade.getId(), as = first.trade.getId();
+			log.info("account {}: trade {} goes on as {}: another PC had recorded the order before", store.accountHash(), id, as);
+			if (listener != null)
+			{
+				listener.goesOnAs(id, as);
+			}
+			pending.remove(id);
+			p.trade = p.trade.toBuilder().id(as).createdAt(first.trade.getCreatedAt()).ticksToFirstFill(first.trade.getTicksToFirstFill()).build();
+			pending.put(as, p);
+			watched.add(as);
+			j = first;
+		}
+		return j;
 	}
 
 	/** What the journal holds of one trade: its fills' Σq, Σsp and next seq, and its last trade line. */
@@ -1147,7 +1189,7 @@ public final class FillCoalescer
 
 	private static boolean unobserved(TradeRecord t)
 	{
-		return t.getExtra() != null && t.getExtra().contains("\"" + UNOBSERVED + "\"");
+		return SameOrder.guessed(t);
 	}
 
 	private static String freshId(TradeRecord s, Set<String> taken)

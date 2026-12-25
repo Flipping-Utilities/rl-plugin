@@ -143,10 +143,13 @@ final class TradeEdits
 			}
 		}
 
-		/** Not one that repeats another trade (1.x added it twice from the GE history): that never counted, and would count twice. */
+		/**
+		 * Not one that repeats another trade (1.x added it twice from the GE history): that never counted, and would count twice. Nor the
+		 * second record of an order two PCs recorded: nobody deleted it, the first one has its units.
+		 */
 		private boolean canComeBack(TradeRecord t)
 		{
-			return deleted(t) && !(t.isExcluded() && V1Mapping.repeats(t));
+			return deleted(t) && t.copyOf() == null && !(t.isExcluded() && V1Mapping.repeats(t));
 		}
 
 		private boolean deleted(TradeRecord t)

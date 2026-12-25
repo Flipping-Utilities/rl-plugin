@@ -102,6 +102,7 @@ The sync contract's trade, short keys. `f`/`sp` are cumulative and never decreas
 | `n`, `x`, `del` | note, excluded, deleted | an excluded/deleted trade's fills are ignored (voids what used them) |
 | `pl` | pool | per-trade pool tag (beats every policy), null = default |
 | `mt` | modifiedAt | |
+| `sa` | sameAs | with `del`: this is a second record of that trade's order, made by a PC that didn't know of the first. That trade has its units (sync.md, "One order, two PCs") |
 
 A trade line is written **with every fill flush** (same write batch), so every journal file that holds a fill also
 holds its trade, and a month can be read without the month the order was placed in.

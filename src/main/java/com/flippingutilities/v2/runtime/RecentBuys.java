@@ -4,12 +4,15 @@ import com.flippingutilities.v2.live.BuyWindow.Buy;
 import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.Quality;
 import com.flippingutilities.v2.model.Refs;
+import com.flippingutilities.v2.model.TradeRecord;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * What one account bought lately, per item: the facts behind its GE buy limits (ledger thread; {@link #view} is
@@ -33,6 +36,8 @@ final class RecentBuys
 	/** item → fill reference → its units, oldest first. */
 	private final Map<Integer, Map<String, List<Buy>>> byItem = new HashMap<>();
 	private Map<Integer, List<Buy>> view = Collections.emptyMap();
+	/** Trades that are a copy of another one ({@link TradeRecord#copyOf}): that one has their units. */
+	private final Set<String> copies = new HashSet<>();
 	/** Fill lines on their way to the journal, by reference: item and when they left. */
 	private final Map<String, long[]> handedOn = new HashMap<>();
 
@@ -81,7 +86,7 @@ final class RecentBuys
 	void journaled(FillRecord f, long now)
 	{
 		handedOn.remove(f.ref());
-		if (!f.isBuy() || f.getAtMax() < now - KEEP_MS)
+		if (!f.isBuy() || f.getAtMax() < now - KEEP_MS || copies.contains(f.getTradeId()))
 		{
 			return;
 		}
@@ -94,6 +99,19 @@ final class RecentBuys
 		fills.put(f.ref(), new ArrayList<>(Collections.singletonList(
 			new Buy(f.getQty(), f.getAtMin(), f.getAtMax(), f.getQuality() == Quality.LIVE))));
 		publish(f.getItemId(), now);
+	}
+
+	/** A trade line of the account's journal: the units of an order that two PCs recorded count once. */
+	void trade(TradeRecord t, long now)
+	{
+		if (!t.isBuy() || !(t.copyOf() != null ? copies.add(t.getId()) : copies.remove(t.getId())) || !byItem.containsKey(t.getItemId()))
+		{
+			return;
+		}
+		if (byItem.get(t.getItemId()).keySet().removeIf(ref -> copies.contains(Refs.id(ref))))
+		{
+			publish(t.getItemId(), now);
+		}
 	}
 
 	private void publish(int itemId, long now)

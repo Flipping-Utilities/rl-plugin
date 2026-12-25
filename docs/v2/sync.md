@@ -91,7 +91,8 @@ here until that PC's lines come, and then count twice. So:
   journal itself: it doesn't read the pulled lines any more (`V2Runtime.leavesThemWaiting`).
 - The GE history can't be added from meanwhile ("Still syncing"): what waits looks untracked there.
 
-**What remains**, where an order placed on another PC and recorded here before its lines come counts twice:
+Where an order placed on another PC is recorded here before its lines come, it counts twice until both PCs have synced ("One order, two
+PCs"):
 
 - the other PC was offline, crashed or was signed out before it pushed, or the site refused its version as too old (so the
   osrs.cloud page asks to restart RuneLite on every PC before signing in);
@@ -118,7 +119,8 @@ from rev 0, as a repair does (`held`), and until it has all of it nothing of it 
 - **What was recorded without the site's lines is put right after the pull.** Missing purchases: the results are recalculated. An
   order that went on: this PC numbered its next fill as if the ones the site has weren't there. The site's fills stand, this PC's
   under those numbers are dropped, and what it saw beyond them becomes one more fill (`LedgerSync.overtaken`: 100 before the backup,
-  300 on the site since, 1,000 seen here: a fill of 600). The same holds for two PCs that recorded one order without
+  300 on the site since, 1,000 seen here: a fill of 600). A fill of this PC that the site did take, after
+  refusing the one before it, stays. The same holds for two PCs that recorded one order without
   knowing of each other's fills, when it has one id on both. And for an order 1.x saved more of after the upgrade, once its account
   is rebuilt: the file has as one fill what the site has as two. `firstParts` keeps how many units its first fill had when it was
   sent; when the site's fill with those units comes, the site's fills stand.
@@ -187,6 +189,32 @@ the sales of those stay here (`later`): counted, not sent, no retries or repairs
 plugin had sent cut. The format isn't known before the first hello of a start, so lines wait in `later` then too, and go up right
 after it. An answer of an old site after a hello of a new one (a deploy) puts them back, and another hello is asked for after 30 s,
 then twice as long each time. They are never refused for good. A new PC has the site's cut version until then.
+
+## One order, two PCs
+
+A PC that was offline or signed out goes on with an order another PC had recorded, and can't know: it records it as an order of its own,
+from its first unit. Once the account's writer has every line of the site, it makes one of the two (`SameOrders`). The result is what the
+second PC would have recorded, had it had the first one's lines:
+
+- **Which ones.** `SameOrder.recordedTwice`: nothing the GE keeps of an order differs, no other order was seen in the slot between
+  them, the first one wasn't over yet when the second PC saw it, and what that PC found there holds at least the units and gp the first
+  one had by then. One that went on after the other's certain end is another order. An order from a 1.x file or without a listed price is
+  never matched.
+- **The first record stays.** It gets the units the second one has beyond it as fills of its own, with the times and the arrival the
+  second PC gave them, and the end one of them saw.
+- **The second one is a copy**: deleted, with `sa` naming the first. It isn't among the "Deleted trades", nor in the buy limits, nor in
+  the exported tables, and there is no undo. The log says how many were found.
+- **Marks and choices** made on the copy go to the same units of the first. A choice about units that are in several fills there is one
+  for each: the first part keeps its id, the others are `<id>.s1`, `<id>.s2`... So are the lots of a transfer or a recipe, and
+  the choices about those. If both were marked, or units of both were written off or moved, the last edit counts.
+- **The writer does it** after each pull that brought orders, before its results are calculated, and once for the whole history of a folder
+  (`same`). Everything follows from the last versions of the lines, ids and times too: two PCs that both do it, apart, write the same,
+  and doing it again changes nothing. When a PC that didn't know lets the copy grow, marks it or chooses about it, the first one follows.
+- **The PC that plays it** goes on under the first one's id as soon as it reads that (`FillCoalescer.goOnAsTheFirst`).
+
+Still two: clocks further apart than the time between two orders that are alike; and an order cancelled on one PC and placed again just the
+same, while the other PC goes on with the first one's id. Taking back a choice that is in parts takes back that part.
+Tests: `SameOrdersTest`, `anOrderTwoPcsRecordedApart*`, `randomOrdersOnPcsThatWereOffline`.
 
 ## Who writes an account
 

@@ -367,7 +367,7 @@ public final class V2Runtime implements AutoCloseable
 		this.engine.onSettled(this::recordHeld);
 		this.olderPrices = new OlderPrices(engine::snapshot, (account, item) -> engine.itemHistory(account, item)
 			.thenApply(h -> com.flippingutilities.v2.ledger.LastPrices.of(account, item, h)));
-		this.store.onJournaled(this::noteBuys);
+		this.store.onJournaled(this::journaled);
 		this.store.setAway(this::folderAway);
 		this.store.setFoldersMade();
 		this.buyWaits = new BuyWaits(scheduler, this::changed);
@@ -1900,9 +1900,7 @@ public final class V2Runtime implements AutoCloseable
 					}
 					round.put(a.hash, stored);
 					noteBuys(a.hash, stored);
-					java.util.Set<String> open = openOrders(a);
-					if (!open.isEmpty() && lines.stream().anyMatch(e -> e.isRemote() && e.getRecord() instanceof FillRecord
-						&& open.contains(((FillRecord) e.getRecord()).getTradeId())))
+					if (a.player != null && a.player.leased && lines.stream().anyMatch(e -> a.player.coalescer.isNews(e.getRecord())))
 					{
 						wentOn = a;
 					}
@@ -2331,6 +2329,10 @@ public final class V2Runtime implements AutoCloseable
 					{
 						buys.journaled((FillRecord) s.getRecord(), now);
 					}
+					else if (s.getRecord() instanceof TradeRecord)
+					{
+						buys.trade((TradeRecord) s.getRecord(), now);
+					}
 				});
 		}
 		catch (IOException | RuntimeException e)
@@ -2340,6 +2342,24 @@ public final class V2Runtime implements AutoCloseable
 		}
 		a.recentBuys = buys;
 		publishBuys(a);
+	}
+
+	private volatile java.util.function.BiConsumer<String, List<StoredRecord>> linesListener;
+
+	/** Sync v2 looks at every line that is journaled here. On the ledger thread. */
+	void onLines(java.util.function.BiConsumer<String, List<StoredRecord>> listener)
+	{
+		linesListener = listener;
+	}
+
+	private void journaled(String hash, List<StoredRecord> lines)
+	{
+		noteBuys(hash, lines);
+		java.util.function.BiConsumer<String, List<StoredRecord>> l = linesListener;
+		if (l != null)
+		{
+			l.accept(hash, lines);
+		}
 	}
 
 	/** Lines written to an account's journal here, or followed from another client's writes. Ledger thread. */
@@ -2356,6 +2376,10 @@ public final class V2Runtime implements AutoCloseable
 			if (s.getRecord() instanceof FillRecord)
 			{
 				a.recentBuys.journaled((FillRecord) s.getRecord(), options.now());
+			}
+			else if (s.getRecord() instanceof TradeRecord)
+			{
+				a.recentBuys.trade((TradeRecord) s.getRecord(), options.now());
 			}
 		}
 		// the engine publishes its snapshot after these lines, and that tells the readers

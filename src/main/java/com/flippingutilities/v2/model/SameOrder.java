@@ -1,5 +1,6 @@
 package com.flippingutilities.v2.model;
 
+import java.util.List;
 import lombok.Builder;
 import lombok.Value;
 
@@ -77,6 +78,68 @@ public final class SameOrder
 	public static boolean placedAfter(Long placedAt, long otherFilledAt)
 	{
 		return placedAt != null && placedAt > otherFilledAt;
+	}
+
+	/**
+	 * Two records of one order: another PC went on with it before the first one's lines reached it, so it recorded it as an order of its
+	 * own, from its first unit. Had it had them, it would have found this very order open in the slot. It says nothing about the orders
+	 * between them: {@code first} is the last one seen in the slot before {@code second}.
+	 *
+	 * @param firstFills by number, as {@code secondFills}
+	 */
+	public static boolean recordedTwice(TradeRecord first, List<FillRecord> firstFills, TradeRecord second, List<FillRecord> secondFills)
+	{
+		if (!alike(first, second) || firstFills.isEmpty() || secondFills.isEmpty())
+		{
+			return false;
+		}
+		long seen = second.getCreatedAt();
+		if (first.getState() != TradeState.ACTIVE && first.getUpdatedAt() <= seen)
+		{
+			return false; // it was over, or its slot had been found without it
+		}
+		long had = 0, paid = 0, a = 0, b = 0;
+		for (FillRecord f : firstFills)
+		{
+			a += f.getQty();
+			if (f.getAtMax() <= seen)
+			{
+				had += f.getQty();
+				paid += f.getSpent();
+			}
+		}
+		for (FillRecord f : secondFills)
+		{
+			b += f.getQty();
+		}
+		if (ended(first) && b > a || ended(second) && a > b)
+		{
+			return false; // one went on after the other's end
+		}
+		// (what an order already had when it was first seen is in its first fill, from before that moment)
+		FillRecord start = secondFills.get(0);
+		return had == 0 || start.getQuality() == Quality.OFFLINE && start.getAtMin() <= seen && start.getQty() >= had && start.getSpent() >= paid;
+	}
+
+	/** Nothing the GE keeps of an order tells them apart. False when the listed price of one isn't known. */
+	public static boolean alike(TradeRecord a, TradeRecord b)
+	{
+		return a.getSlot() != null && a.getSlot() >= 0 && a.getSlot().equals(b.getSlot()) && a.getItemId() == b.getItemId() && a.isBuy() == b.isBuy()
+			&& a.getTotalQty() == b.getTotalQty() && a.getOfferPrice() != null && a.getOfferPrice() > 0 && a.getOfferPrice().equals(b.getOfferPrice());
+	}
+
+	/** Its end was seen: not guessed because the slot showed something else once. */
+	public static boolean ended(TradeRecord t)
+	{
+		return t.getState() == TradeState.COMPLETE || t.getState() != TradeState.ACTIVE && !guessed(t);
+	}
+
+	/** Extra key on a trade that was closed because its slot showed something else. */
+	public static final String UNOBSERVED = "unobs";
+
+	public static boolean guessed(TradeRecord t)
+	{
+		return t.getExtra() != null && t.getExtra().contains("\"" + UNOBSERVED + "\"");
 	}
 
 	/** What a sight under the id of a recorded order is. */

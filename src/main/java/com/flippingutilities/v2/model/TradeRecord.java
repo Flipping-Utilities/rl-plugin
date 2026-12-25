@@ -37,7 +37,18 @@ public class TradeRecord implements LedgerRecord
 	/** Pool tag for this trade's units (null = the account/item default). */
 	Pool pool;
 	Long modifiedAt;
+	/**
+	 * This record is a second copy of that trade: two PCs recorded the same order, and its units are in that one. Set together with
+	 * {@link #deleted}, and like a mark it goes by {@link #modifiedAt}.
+	 */
+	String sameAs;
 	String extra;
+
+	/** The trade that has this copy's units, or null: it counts by itself, or the player deleted it. */
+	public String copyOf()
+	{
+		return deleted ? sameAs : null;
+	}
 
 	@Override
 	public String kind()

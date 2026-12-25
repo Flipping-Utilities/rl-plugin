@@ -190,6 +190,26 @@ public final class LedgerEngine implements AutoCloseable
 		return out;
 	}
 
+	/** A trade as last journaled, or null: none, or it closed before {@link #hotStart}. Ledger thread. */
+	public TradeRecord hotTrade(String id)
+	{
+		return state.hot.trades().get(id);
+	}
+
+	/** The account's trades in memory that are a copy of another one ({@link TradeRecord#copyOf}). Ledger thread. */
+	public List<TradeRecord> copies(String account)
+	{
+		List<TradeRecord> out = new ArrayList<>();
+		for (TradeRecord t : state.hot.trades().values())
+		{
+			if (t.copyOf() != null && account.equals(t.getAccount()))
+			{
+				out.add(t);
+			}
+		}
+		return out;
+	}
+
 	/** From when on trades and transactions are in memory (the start of last month, at the last open). Ledger thread. */
 	public long hotStart()
 	{
