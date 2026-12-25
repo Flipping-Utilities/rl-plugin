@@ -3,6 +3,7 @@ package com.flippingutilities.v2.runtime;
 import com.flippingutilities.v2.migration.MigrationStatus;
 import com.flippingutilities.v2.storage.v1.V1Archive;
 import com.flippingutilities.v2.storage.v1.V1Source;
+import com.flippingutilities.v2.storage.v1.V1Sync;
 import com.google.gson.JsonObject;
 import java.io.IOException;
 import java.time.Instant;
@@ -105,7 +106,7 @@ public final class Claims
 		}
 		if (copy)
 		{
-			c.addProperty("copy", true);
+			c.addProperty(V1Sync.CLAIMED_COPY, true);
 		}
 		if (own != null)
 		{

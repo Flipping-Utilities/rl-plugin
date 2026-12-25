@@ -5664,8 +5664,11 @@ public final class V2Runtime implements AutoCloseable
 		JsonObject state = a.store.state().json();
 		r.sync = syncSection(state);
 		catchUp(a);
-		V1BackupFile.Content file = new V1BackupFile.Content(claims != null ? V1Source.file(profile, claims)
-			: Claims.history(profile.gameRoot(), hash, r.file, a.v1.orderIds(), a.store.state().claim()));
+		// (what the rebuild will read: of an account that takes a file over, that one and its own)
+		V1Source source = claims == null ? Claims.history(profile.gameRoot(), hash, r.file, a.v1.orderIds(), a.store.state().claim())
+			: r.ownFile == null ? V1Source.file(profile, claims)
+			: V1Source.file(profile, claims).withOwn(new V1Source(r.file, r.ownFile).withOrderIds(a.v1.orderIds()));
+		V1BackupFile.Content file = new V1BackupFile.Content(source);
 		// a history the site has too comes back from there (and holds trades that never were in this file)
 		// (nor does an account that took its file over hold only what came from it)
 		r.claimed = a.store.state().claim();

@@ -170,6 +170,8 @@ public class ClaimTest extends ClaimFixture
 				s.runtime().claim("Old name.json", A).join();
 				MigrationMode mode = picked == null ? MigrationMode.HYBRID : picked;
 				assertEquals(mode, s.runtime().statusOf(A).getMode());
+				// (both files have the same time of their last change: what the own one lacks still wasn't removed from it)
+				assertEquals(Collections.emptyList(), s.runtime().notices());
 				long recalculated = profit(s);
 				// the card about it shows what the old file brought
 				MigrationStatus shown = s.runtime().statusOf(A);
