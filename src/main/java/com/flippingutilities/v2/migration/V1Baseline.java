@@ -134,6 +134,9 @@ public final class V1Baseline
 		}
 	}
 
+	/** Up to when: everything the file has. */
+	static final long ALL = Long.MAX_VALUE;
+
 	private V1Baseline()
 	{
 	}
@@ -329,7 +332,7 @@ public final class V1Baseline
 
 	public static Result compute(AccountData data)
 	{
-		return compute(data, Long.MAX_VALUE, Collections.emptyMap());
+		return compute(data, ALL, Collections.emptyMap());
 	}
 
 	/**
@@ -348,6 +351,7 @@ public final class V1Baseline
 			}
 		});
 		List<RecipeFlipGroup> groups = new ArrayList<>();
+		Map<RecipeFlip, RecipeFlip> inFile = new java.util.IdentityHashMap<>();
 		for (RecipeFlipGroup g : groups(data))
 		{
 			List<RecipeFlip> before = new ArrayList<>();
@@ -356,7 +360,9 @@ public final class V1Baseline
 				if ((f.getTimeOfCreation() == null || f.getTimeOfCreation().toEpochMilli() < until)
 					&& (notYet.isEmpty() || f.getPartialOffers().stream().noneMatch(p -> notYet.contains(p.getOfferUuid()))))
 				{
-					before.add(f);
+					RecipeFlip was = asItWas(f, until, then);
+					inFile.put(was, f);
+					before.add(was);
 				}
 			}
 			groups.add(new RecipeFlipGroup(g.getRecipeKey(), before));
@@ -368,9 +374,12 @@ public final class V1Baseline
 		Map<Integer, Long> byItem = new LinkedHashMap<>();
 		List<Slice> slices = new ArrayList<>();
 		Map<Integer, List<Part>> unsold = new LinkedHashMap<>();
-		for (FlippingItem item : data.getTrades())
+		Map<Integer, List<OfferEvent>> dropped = new LinkedHashMap<>();
+		then.values().stream().filter(MigrationBuild.Then::isDropped).map(t -> then(t.getTrade()))
+			.forEach(o -> dropped.computeIfAbsent(o.getItemId(), k -> new ArrayList<>()).add(o));
+		for (FlippingItem item : withThose(data.getTrades(), dropped))
 		{
-			List<OfferEvent> history = item.getHistory().getCompressedOfferEvents();
+			List<OfferEvent> history = item.getHistory() == null ? Collections.emptyList() : item.getHistory().getCompressedOfferEvents();
 			orders += history.size();
 			Map<String, Integer> partials = byRecipes.getOrDefault(item.getItemId(), Collections.emptyMap());
 			List<OfferEvent> offers = new ArrayList<>();
@@ -382,17 +391,22 @@ public final class V1Baseline
 				{
 					continue;
 				}
-				if (o.getTime().toEpochMilli() < until)
+				com.flippingutilities.v2.model.TradeRecord was = wentOn(o, until, then);
+				if (was == null && (o.getTime().toEpochMilli() < until || then.get(o.getUuid()) == MigrationBuild.Then.AHEAD))
 				{
 					offers.add(o);
 					ids.add(o.getUuid());
 				}
-				else if (then.containsKey(o.getUuid()) && then.get(o.getUuid()) != MigrationBuild.Then.NOT_YET && ids.add(o.getUuid()))
+				else if (was != null && ids.add(o.getUuid()))
 				{
-					ran.add(then(o, then.get(o.getUuid()).getTrade()));
+					ran.add(then(was));
 					offers.add(ran.get(ran.size() - 1));
 				}
 			}
+			List<OfferEvent> gone = dropped.getOrDefault(item.getItemId(), Collections.emptyList());
+			dropped.remove(item.getItemId()); // (two files can have a list of the item)
+			ran.addAll(gone);
+			offers.addAll(gone);
 			backInPlace(offers, ran);
 			if (offers.isEmpty())
 			{
@@ -411,7 +425,7 @@ public final class V1Baseline
 			n = both != null && i == both.ownGroups ? 0 : n;
 			for (RecipeFlip f : groups.get(i).getRecipeFlips())
 			{
-				RecipeSlice s = recipeSlice(n++ + (both == null ? 0 : both.skipped.getOrDefault(f, 0)), f);
+				RecipeSlice s = recipeSlice(n++ + (both == null ? 0 : both.skipped.getOrDefault(inFile.get(f), 0)), f);
 				recipe += s.profit;
 				recipes.add(s);
 			}
@@ -466,13 +480,54 @@ public final class V1Baseline
 		}
 	}
 
+	/** What the upgrade read of an order that 1.x saved more of since; null: it is as it was, or came later. */
+	private static com.flippingutilities.v2.model.TradeRecord wentOn(OfferEvent o, long until, Map<String, MigrationBuild.Then> then)
+	{
+		com.flippingutilities.v2.model.TradeRecord was = then.containsKey(o.getUuid()) ? then.get(o.getUuid()).getTrade() : null;
+		return was == null || o.getTime() != null && o.getTime().toEpochMilli() < until && o.getCurrentQuantityInTrade() == was.getFilledQty() ? null : was;
+	}
+
+	/** A recipe flip with its orders as they were: what 1.x saved more of one moved its price, and so what the flip made. */
+	private static RecipeFlip asItWas(RecipeFlip f, long until, Map<String, MigrationBuild.Then> then)
+	{
+		boolean[] any = {false};
+		List<Map<Integer, Map<String, PartialOffer>>> sides = new ArrayList<>();
+		for (Map<Integer, Map<String, PartialOffer>> side : java.util.Arrays.asList(f.getOutputs(), f.getInputs()))
+		{
+			Map<Integer, Map<String, PartialOffer>> out = new LinkedHashMap<>();
+			side.forEach((item, offers) ->
+			{
+				Map<String, PartialOffer> parts = new LinkedHashMap<>();
+				offers.forEach((key, p) ->
+				{
+					MigrationBuild.Then t = then.get(p.getOfferUuid());
+					com.flippingutilities.v2.model.TradeRecord was = t == null ? null : p.getOffer() == null ? t.getTrade() : wentOn(p.getOffer(), until, then);
+					any[0] |= was != null;
+					parts.put(key, was == null ? p : new PartialOffer(then(was), p.amountConsumed));
+				});
+				out.put(item, parts);
+			});
+			sides.add(out);
+		}
+		return any[0] ? new RecipeFlip(f.getTimeOfCreation(), sides.get(0), sides.get(1), f.getCoinCost()) : f;
+	}
+
+	/** The items of the file, and those that only orders are of that 1.x dropped from it since. */
+	private static List<FlippingItem> withThose(List<FlippingItem> items, Map<Integer, List<OfferEvent>> dropped)
+	{
+		java.util.Set<Integer> there = items.stream().map(FlippingItem::getItemId).collect(java.util.stream.Collectors.toSet());
+		List<FlippingItem> all = new ArrayList<>(items);
+		dropped.keySet().stream().filter(id -> !there.contains(id)).forEach(id -> all.add(new FlippingItem(id, "", 0, "")));
+		return all;
+	}
+
 	/** An offer as it was when 2.0 read it at the upgrade. */
-	private static OfferEvent then(OfferEvent now, com.flippingutilities.v2.model.TradeRecord was)
+	private static OfferEvent then(com.flippingutilities.v2.model.TradeRecord was)
 	{
 		OfferEvent o = new OfferEvent();
-		o.setUuid(now.getUuid());
-		o.setBuy(now.isBuy());
-		o.setItemId(now.getItemId());
+		o.setUuid(was.getId());
+		o.setBuy(was.isBuy());
+		o.setItemId(was.getItemId());
 		o.setCurrentQuantityInTrade((int) was.getFilledQty());
 		o.setPrice(was.getFilledQty() == 0 ? 0 : was.getSpent() / was.getFilledQty());
 		o.setTime(Instant.ofEpochMilli(was.getUpdatedAt()));

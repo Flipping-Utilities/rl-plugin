@@ -5564,6 +5564,8 @@ public final class V2Runtime implements AutoCloseable
 		long cutover;
 		/** The orders of the file that went on since, as the upgrade read them. */
 		final Map<String, MigrationBuild.Then> then = new HashMap<>();
+		/** {@link Migrator.Baseline#exact}. */
+		final Map<String, MigrationBuild.Then> exact = new HashMap<>();
 		boolean wasPlaying;
 		/** The accounts whose journals hold something of this one, or the other way round, before its folder went. */
 		Set<String> linked = Collections.emptySet();
@@ -5770,6 +5772,8 @@ public final class V2Runtime implements AutoCloseable
 		V1BackupFile.Content file = r.file == null ? null : new V1BackupFile.Content(claims != null ? ofFile(claims)
 			: back != null ? back.source(profile).withOrderIds(a.v1.orderIds())
 			: Claims.history(profile.gameRoot(), hash, r.file, a.v1.orderIds(), a.store.state().claim(), r.leftOut));
+		V1BackupFile.Content own = claims == null || r.ownFile == null ? file
+			: new V1BackupFile.Content(new V1Source(r.file, r.ownFile).withOrderIds(a.v1.orderIds()));
 		// a history the site has too comes back from there (and holds trades that never were in this file)
 		// (nor does an account that took its file over hold only what came from it)
 		r.claimed = back != null ? null : a.store.state().claim();
@@ -5826,6 +5830,7 @@ public final class V2Runtime implements AutoCloseable
 				r.firstParts.clear();
 				r.then.clear();
 				r.late.clear();
+				r.exact.clear();
 				JsonObject v1 = a.store.state().v1() == null || back != null && r.file == null ? new JsonObject() : a.store.state().v1();
 				r.orderIds = v1.get(V1Sync.ALIASES);
 				r.orderIdsByFile = a.v1.orderIds();
@@ -5883,8 +5888,9 @@ public final class V2Runtime implements AutoCloseable
 				}
 				if (claims == null || r.ownFile != null)
 				{
-					noteThen(a, r, dead); // (else no upgrade read any of its orders here)
+					noteThen(a, r, id -> file.has(id) || own.has(id), dead); // (else no upgrade read any of its orders here)
 				}
+				noteExact(a, r, file, dead);
 				noteFirstParts(a, r, dead);
 				noteLate(a, r.sync, dead, r.late);
 				if (!backedUp.equals(journalEnds(a)))
@@ -6104,17 +6110,34 @@ public final class V2Runtime implements AutoCloseable
 		log.info("account {}: {} orders were open in {} and went on in 2.0", r.hash, same.size(), r.claims);
 	}
 
+	private static void note(JsonObject migration, String key, Rebuild r, MigrationBuild.Then as)
+	{
+		com.google.gson.JsonArray ids = new com.google.gson.JsonArray();
+		r.then.entrySet().stream().filter(e -> e.getValue() == as).map(Map.Entry::getKey).sorted().forEach(id -> ids.add(id));
+		if (ids.size() > 0)
+		{
+			migration.add(key, ids);
+		}
+	}
+
+	private static List<String> noted(AccountRuntime a, String key)
+	{
+		JsonElement ids = a.store.state().section("migration").get(key);
+		List<String> out = new ArrayList<>();
+		if (ids != null && ids.isJsonArray())
+		{
+			ids.getAsJsonArray().forEach(id -> out.add(id.getAsString()));
+		}
+		return out;
+	}
+
 	/**
 	 * The lines the upgrade made of the orders that went on since ({@link Rebuild#then}), for those the file has; and the orders from before
 	 * the upgrade that 1.x only saved after it. A rebuild can give those their own time in the journal, so their ids are kept.
 	 */
-	private static void noteThen(AccountRuntime a, Rebuild r, Set<Long> dead) throws IOException
+	private static void noteThen(AccountRuntime a, Rebuild r, java.util.function.Predicate<String> has, Set<Long> dead) throws IOException
 	{
-		JsonElement before = a.store.state().section("migration").get(Migrator.CAME_LATER);
-		if (before != null && before.isJsonArray())
-		{
-			before.getAsJsonArray().forEach(id -> r.then.put(id.getAsString(), MigrationBuild.Then.NOT_YET));
-		}
+		noted(a, Migrator.CAME_LATER).forEach(id -> r.then.put(id, MigrationBuild.Then.NOT_YET));
 		Set<String> wentOn = new HashSet<>();
 		for (StoredRecord s : r.facts)
 		{
@@ -6167,7 +6190,8 @@ public final class V2Runtime implements AutoCloseable
 				List<StoredRecord> since = new ArrayList<>(parts.getOrDefault(id, Collections.emptyMap()).values());
 				since.removeIf(s -> f != null && ((FillRecord) s.getRecord()).getSeq() == 0);
 				since.add(last.get(id));
-				r.then.put(id, new MigrationBuild.Then(t, f, since));
+				r.then.put(id, new MigrationBuild.Then(t, f, since, f != null && f.getQuality() == Quality.LEGACY && t.getState() == TradeState.ACTIVE
+					&& !has.test(id) && !((TradeRecord) last.get(id).getRecord()).isDeleted()));
 			}
 		});
 		for (StoredRecord s : r.facts)
@@ -6179,6 +6203,48 @@ public final class V2Runtime implements AutoCloseable
 				r.then.put(f.getTradeId(), MigrationBuild.Then.NOT_YET);
 			}
 		}
+		// (one that went on counts from after the upgrade: what it had then isn't known)
+		noted(a, Migrator.AHEAD).stream().filter(id -> parts.getOrDefault(id, Collections.emptyMap()).size() < 2)
+			.forEach(id -> r.then.put(id, MigrationBuild.Then.AHEAD));
+	}
+
+	/**
+	 * The orders this journal has the exact price of, and the file only an estimate ({@link Rebuild#exact}). A released 1.x saves an average
+	 * without its fraction, also of the trades 2.0 had written into the file. The site has the exact fills, and refuses others.
+	 */
+	private static void noteExact(AccountRuntime a, Rebuild r, V1BackupFile.Content file, Set<Long> dead) throws IOException
+	{
+		Map<String, TradeRecord> trades = new HashMap<>();
+		a.store.loadAll(e ->
+		{
+			if (e.getRecord() instanceof TradeRecord && !dead.contains(e.getPosition()) && file.onlyEstimates((TradeRecord) e.getRecord()))
+			{
+				trades.put(((TradeRecord) e.getRecord()).getId(), (TradeRecord) e.getRecord());
+			}
+		});
+		if (trades.isEmpty())
+		{
+			return;
+		}
+		Map<String, Map<Integer, StoredRecord>> fills = new HashMap<>();
+		a.store.loadAll(e ->
+		{
+			if (e.getRecord() instanceof FillRecord && !dead.contains(e.getPosition()) && trades.containsKey(((FillRecord) e.getRecord()).getTradeId()))
+			{
+				FillRecord f = (FillRecord) e.getRecord();
+				fills.computeIfAbsent(f.getTradeId(), k -> new java.util.TreeMap<>()).putIfAbsent(f.getSeq(), StoredRecord.of(e.getArrivedAt(), e.getItems(), f));
+			}
+		});
+		trades.forEach((id, t) ->
+		{
+			List<StoredRecord> parts = new ArrayList<>(fills.getOrDefault(id, Collections.emptyMap()).values());
+			long units = parts.stream().mapToLong(s -> ((FillRecord) s.getRecord()).getQty()).sum();
+			long spent = parts.stream().mapToLong(s -> ((FillRecord) s.getRecord()).getSpent()).sum();
+			if (units == t.getFilledQty() && spent == t.getSpent() && ((FillRecord) parts.get(0).getRecord()).getSeq() == 0)
+			{
+				r.exact.put(id, new MigrationBuild.Then(t, (FillRecord) parts.get(0).getRecord(), new ArrayList<>(parts.subList(1, parts.size())), false));
+			}
+		});
 	}
 
 	/** The units of the first fill of every order 2.0 or a later import added to, in a folder the site has all of. */
@@ -6324,7 +6390,7 @@ public final class V2Runtime implements AutoCloseable
 			// cleanups run on this thread too: whichever of the two is read here stays while it is
 			V1Source source = (r.back != null ? r.back.source(profile).without(r.back.going()).withOrderIds(r.orderIdsByFile)
 				: Claims.history(profile.gameRoot(), r.hash, r.file, r.orderIdsByFile, r.claimed, r.leftOut)).withArrivals(r.late);
-			Migrator.Baseline base = Migrator.baselineAt(profile, source, host.gson(), r.cutover, r.then);
+			Migrator.Baseline base = Migrator.baselineAt(profile, source, host.gson(), r.cutover, r.then, r.exact);
 			int orders = base.getResult().getOrders();
 			MigrationPreview p = r.preview;
 			MigrationMode m = mode != null ? mode : r.stays;
@@ -6454,13 +6520,8 @@ public final class V2Runtime implements AutoCloseable
 		// then puts the history aside back at the next start (recoverRebuilds)
 		m.addProperty(Migrator.LARGE, base != null && !MigrationPolicy.small(base.getResult().getOrders()));
 		m.addProperty("rebuiltAt", options.now());
-		com.google.gson.JsonArray later = new com.google.gson.JsonArray();
-		r.then.entrySet().stream().filter(e -> e.getValue() == MigrationBuild.Then.NOT_YET).map(Map.Entry::getKey).sorted()
-			.forEach(id -> later.add(id));
-		if (later.size() > 0)
-		{
-			m.add(Migrator.CAME_LATER, later);
-		}
+		note(m, Migrator.CAME_LATER, r, MigrationBuild.Then.NOT_YET);
+		note(m, Migrator.AHEAD, r, MigrationBuild.Then.AHEAD);
 		if (r.sync != null)
 		{
 			// the rebuilt history waits for a complete pull to be reconciled with the site's before anything goes up

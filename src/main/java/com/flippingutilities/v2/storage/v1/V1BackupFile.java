@@ -1,5 +1,6 @@
 package com.flippingutilities.v2.storage.v1;
 
+import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.storage.LongIntMap;
 import com.flippingutilities.v2.storage.ProfileStore;
 import com.flippingutilities.v2.storage.export.RollingBackups;
@@ -168,6 +169,10 @@ public final class V1BackupFile
 						{
 							known.put(LongIntMap.hash(V1Mapping.tradeId(o, itemId)), 1);
 							known.put(content(itemId, o.buy, o.time, o.filled, o.price), 1);
+							if (o.spentIsEstimate())
+							{
+								known.put(estimate(V1Mapping.tradeId(o, itemId), o.filled, o.price), 1);
+							}
 						}
 					});
 				}
@@ -178,6 +183,13 @@ public final class V1BackupFile
 		public boolean has(String tradeId)
 		{
 			return known.get(LongIntMap.hash(tradeId), 0) != 0;
+		}
+
+		/** The file has this order with as many units, and an average price without the fraction this one has. */
+		public boolean onlyEstimates(TradeRecord exact)
+		{
+			return exact.getFilledQty() > 0 && !V1Mapping.isEstimate(exact.getExtra())
+				&& known.get(estimate(exact.getId(), exact.getFilledQty(), exact.getSpent() / exact.getFilledQty()), 0) != 0;
 		}
 
 		boolean has(String tradeId, int itemId, boolean buy, Long time, long filled, long price)
@@ -275,6 +287,11 @@ public final class V1BackupFile
 			log.debug("{} can't be read", backup.getFileName(), e);
 			return true;
 		}
+	}
+
+	private static long estimate(String tradeId, long filled, long price)
+	{
+		return LongIntMap.hash("estimate|" + tradeId + "|" + filled + "|" + price);
 	}
 
 	/** The same order under another id: versions from before ids gave one at each load. */

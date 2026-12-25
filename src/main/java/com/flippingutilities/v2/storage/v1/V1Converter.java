@@ -79,6 +79,21 @@ public final class V1Converter
 			return null;
 		}
 
+		/**
+		 * An order that didn't change, but that the file has with an estimated price only: as it is known exactly, or null. {@link #fillThen} and
+		 * {@link #since} go with it.
+		 */
+		default TradeRecord exact(String id, long units, long price)
+		{
+			return null;
+		}
+
+		/** Orders that are {@link #tradeThen} only: the file lacks them now. */
+		default List<String> dropped()
+		{
+			return Collections.emptyList();
+		}
+
 		/** What came of that order since: its later fills, and its last trade. Empty: whoever converts adds that itself. */
 		default List<StoredRecord> since(String id)
 		{
@@ -173,6 +188,18 @@ public final class V1Converter
 			if (!sha1.equals(sha2) || file.size() != report.fileBytes)
 			{
 				throw new IOException("the v1 file changed during the conversion; try again");
+			}
+			for (String id : extra == null ? Collections.<String>emptyList() : extra.dropped())
+			{
+				TradeRecord t = extra.tradeThen(id);
+				FillRecord f = extra.fillThen(id);
+				builder.add(t, Math.min(t.getUpdatedAt(), now), null);
+				extra.fact(t, Math.min(t.getUpdatedAt(), now));
+				if (f != null)
+				{
+					builder.add(f, Math.min(f.getAtMax(), now), null);
+					extra.fact(f, Math.min(f.getAtMax(), now));
+				}
 			}
 			report.sha256 = sha1;
 			report.offersRead = global[0];
@@ -276,6 +303,11 @@ public final class V1Converter
 			if (extra != null && extra.tradeThen(id) != null)
 			{
 				t = extra.tradeThen(id);
+				f = extra.fillThen(id);
+			}
+			else if (extra != null && o.spentIsEstimate() && extra.exact(id, o.filled, o.price) != null)
+			{
+				t = extra.exact(id, o.filled, o.price);
 				f = extra.fillThen(id);
 			}
 			// (what an earlier conversion read was there then: only what came of it since can be late)

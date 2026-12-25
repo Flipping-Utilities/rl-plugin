@@ -193,7 +193,11 @@ public final class MigrationBuild implements V1Converter.Extra
 	private final Summary summary = new Summary();
 	private String account;
 	private Map<String, Then> then = Collections.emptyMap();
-	/** Those of them a recipe flip has more units of than it had then: all of its fills are converted, as osrs.cloud has them. */
+	/** {@link #setExact}. */
+	private Map<String, Then> exact = Collections.emptyMap();
+	/** Those of {@link #exact} that stood in for the file's. */
+	private final java.util.Set<String> taken = new java.util.HashSet<>();
+	/** Those of {@link #then} a recipe flip has more units of than it had then: all of its fills are converted, as osrs.cloud has them. */
 	private final java.util.Set<String> whole = new java.util.HashSet<>();
 	/** The later fills of those. */
 	private final Map<String, List<Fill>> laterFills = new HashMap<>();
@@ -212,14 +216,18 @@ public final class MigrationBuild implements V1Converter.Extra
 	public static class Then
 	{
 		/** One that is older than the upgrade, but that 1.x only saved afterwards: what 1.x had shown doesn't change by it. */
-		public static final Then NOT_YET = new Then(null, null, Collections.emptyList());
+		public static final Then NOT_YET = new Then(null, null, Collections.emptyList(), false);
+		/** One the upgrade read, but dated after it, as the clock was ahead: 1.x's results have it. */
+		public static final Then AHEAD = new Then(null, null, Collections.emptyList(), false);
 
-		/** Null: {@link #NOT_YET}. */
+		/** Null: {@link #NOT_YET}, {@link #AHEAD}. */
 		TradeRecord trade;
 		/** Null when nothing had filled. */
 		FillRecord fill;
 		/** What came since: its later fills by number, then its last trade. */
 		List<StoredRecord> since;
+		/** 1.x took it out of the file: it drops an order that runs once the next one is in its slot. */
+		boolean dropped;
 	}
 
 	/** @param then by offer id; what came after it is carried over by the rebuild, like all 2.0 recorded since */
@@ -251,10 +259,46 @@ public final class MigrationBuild implements V1Converter.Extra
 		}
 	}
 
+	/** Orders as 2.0 has them, by offer id, for those the file has with an estimated price only: a released 1.x drops the fraction of an average. */
+	void setExact(Map<String, Then> exact)
+	{
+		this.exact = exact;
+	}
+
+	@Override
+	public TradeRecord exact(String id, long units, long price)
+	{
+		Then t = exact.get(id);
+		if (t == null || t.getTrade().getFilledQty() != units || t.getTrade().getSpent() / units != price)
+		{
+			return null;
+		}
+		taken.add(id);
+		return t.getTrade();
+	}
+
 	@Override
 	public List<StoredRecord> since(String id)
 	{
+		if (taken.contains(id))
+		{
+			return exact.get(id).getSince();
+		}
 		return then.containsKey(id) && whole.contains(id) ? then.get(id).getSince() : Collections.emptyList();
+	}
+
+	/** (recalculated, such an order comes with what 2.0 recorded) */
+	@Override
+	public List<String> dropped()
+	{
+		return mode == MigrationMode.RECALC ? Collections.emptyList()
+			: then.entrySet().stream().filter(e -> e.getValue().isDropped()).map(Map.Entry::getKey).sorted().collect(java.util.stream.Collectors.toList());
+	}
+
+	/** The orders of the file that are dated after now. */
+	List<String> ahead()
+	{
+		return trades.values().stream().filter(t -> t.getUpdatedAt() >= cutover).map(TradeRecord::getId).sorted().collect(java.util.stream.Collectors.toList());
 	}
 
 	@Override
@@ -266,7 +310,7 @@ public final class MigrationBuild implements V1Converter.Extra
 	@Override
 	public FillRecord fillThen(String id)
 	{
-		return then.get(id).getFill();
+		return (taken.contains(id) ? exact : then).get(id).getFill();
 	}
 
 	/** @param baseline the file's numbers at the cutover; recalculated, all of them */
