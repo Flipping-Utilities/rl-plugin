@@ -114,9 +114,18 @@ stale and refused their choices.
   with what is in stock from before them, and "To review" asks about the rest. The same goes for the other sales of that item that 1.x had
   no purchase for.
 - **A deleted trade that is brought back.** Its 1.x flips don't return: the sales are matched the 2.0 way, which gives what 1.x had unless the
-  item had other purchases then. A recipe flip does, as 1.x had it, once none of its trades is deleted or excluded any more: nothing else says
-  what was made of what. So does stock the upgrade had closed as older than 2.0 (`LastVersions.backAgain`). When 2.0 sold the
-  ingredient meanwhile, the recipe takes it back, and "To review" asks about that sale.
+  item had other purchases then. For a recipe flip nothing would say what was made of what. So "Bring it back" also makes a choice, as if the
+  player had said it in 2.0: this sale was made from these purchases (`Recipes1x`, from the ended result's units; a cost in coins is kept).
+  The profit is what 1.x had.
+  - When several trades of a flip were deleted, the last one that comes back makes the choice. When its units have a recipe choice already,
+    none is made.
+  - The choice takes its units, also those 2.0 sold meanwhile: "To review" asks about that sale.
+  - Stock the upgrade had closed as older than 2.0 gets a choice that closes it again, for the units nobody used since. A rebuild in "The
+    2.0 way" leaves that one out, as it closes nothing of 1.x's.
+  - Undo takes the choices back with the trade. "Not a recipe" takes a recipe apart like any other.
+  - The choice needs the ended result. A PC that never had it (new, or without this account until then) only brings the trade back, and so
+    does taking the mark off in the site's editor. The trades are matched as usual then.
+  - A rebuild makes the 1.x result again from the file, and it ends at once: its trade is still deleted, or the choice stands for it.
 - **Review and rebuild.** "Compare with 1.x" (or the Backup and data page's) recomputes the wizard's numbers from the
   frozen file (`V2Runtime.review`, status `REVIEW`); Apply calls `rebuild(hash, mode, carry, oldStock)`, which replaces
   1.x-era Redo: a backup, the folder moved aside (`<hash>.rebuild-<ms>`, gone once the rebuild finished and that backup

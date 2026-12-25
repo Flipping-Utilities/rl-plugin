@@ -223,7 +223,7 @@ final class SyncRoles
 	/** What the engine derives (never input from a journal line, except legacy results). */
 	static boolean derived(LedgerRecord r)
 	{
-		return (r instanceof TransactionRecord && (!ItemTags.isLegacy(r) || ((TransactionRecord) r).isMadeAgain())) || r instanceof VoidRecord
+		return (r instanceof TransactionRecord && !ItemTags.isLegacy(r)) || r instanceof VoidRecord
 			|| (r instanceof MovementRecord && ((MovementRecord) r).getOrigin() == Origin.ENGINE);
 	}
 }
