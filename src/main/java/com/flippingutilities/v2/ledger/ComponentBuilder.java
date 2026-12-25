@@ -595,7 +595,18 @@ final class ComponentBuilder
 		long t1 = System.nanoTime();
 		Set<String> accts = g.accounts;
 		Set<Integer> items = g.items;
-		List<JournalLine> lines = withoutGivenBack(g.lines, accts);
+		// a void ends its transaction whatever the order: the replay goes by arrival time, and a void journaled after its
+		// transaction can carry an earlier arrival (the late fact that caused it), or sit in another account's journal
+		Set<String> voided = new HashSet<>();
+		for (JournalLine o : g.lines)
+		{
+			LedgerRecord r = o.line.getRecord();
+			if (r instanceof VoidRecord)
+			{
+				voided.add(((VoidRecord) r).getTransactionId());
+			}
+		}
+		List<JournalLine> lines = withoutVoidedLegacy(withoutGivenBack(g.lines, accts), voided);
 		Ledger l = EngineState.newLedger(opt);
 		for (GroupRecord gr : g.groups)
 		{
@@ -628,17 +639,6 @@ final class ComponentBuilder
 		}
 		legacy.sort(ComponentBuilder::compareFacts);
 		l.claimLegacy(legacy.stream().map(o -> LedgerEngine.withAccount((TransactionRecord) o.line.getRecord(), o.account)).collect(java.util.stream.Collectors.toList()));
-		// a void ends its transaction whatever the order: the replay goes by arrival time, and a void journaled after its
-		// transaction can carry an earlier arrival (the late fact that caused it), or sit in another account's journal
-		Set<String> voided = new HashSet<>();
-		for (JournalLine o : lines)
-		{
-			LedgerRecord r = o.line.getRecord();
-			if (r instanceof VoidRecord)
-			{
-				voided.add(((VoidRecord) r).getTransactionId());
-			}
-		}
 		for (JournalLine o : lines)
 		{
 			LedgerRecord r = o.line.getRecord();
@@ -1019,6 +1019,13 @@ final class ComponentBuilder
 			String trade = r instanceof TradeRecord ? ((TradeRecord) r).getId() : r instanceof FillRecord ? ((FillRecord) r).getTradeId() : null;
 			return trade == null || !givenBack.getOrDefault(trade, Collections.emptyMap()).getOrDefault(o.account, false);
 		}).collect(Collectors.toList());
+	}
+
+	/** The lines without the results of 1.x that were voided, as those of a 1.x file the account gave back: they are facts here. */
+	private static List<JournalLine> withoutVoidedLegacy(List<JournalLine> lines, Set<String> voided)
+	{
+		return voided.isEmpty() ? lines : lines.stream().filter(o -> !(ItemTags.isLegacy(o.line.getRecord())
+			&& voided.contains(((TransactionRecord) o.line.getRecord()).getId()))).collect(Collectors.toList());
 	}
 
 	/**

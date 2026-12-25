@@ -2703,8 +2703,8 @@ public final class LedgerSync implements SyncLedger
 			items = h.itemsOf(rec);
 		}
 		// (the lines after it in this page can name it)
-		h.items.resolve(rec);
-		if (rec instanceof TransactionRecord && items.length > 1)
+		int item = h.items.resolve(rec);
+		if (rec instanceof TransactionRecord && (items.length > 1 || items.length == 1 && items[0] != item))
 		{
 			h.severalItems.put(idHash(((TransactionRecord) rec).getId()), items);
 		}
@@ -4040,7 +4040,7 @@ public final class LedgerSync implements SyncLedger
 		/** The trades the account gave back (hashes of their ids). */
 		final LongSet givenBack = new LongSet();
 		final LatestEdits edits = new LatestEdits();
-		/** The item of every trade, movement and result, and those of results on several. */
+		/** The item of every trade, movement and result, and those of results on several, or on trades that aren't the account's any more. */
 		final com.flippingutilities.v2.storage.ItemResolver items = new com.flippingutilities.v2.storage.ItemResolver();
 		final Map<Long, int[]> severalItems = new HashMap<>();
 		/** Voids the site made, until they were looked at ({@link #keepLatestEdits}). */
