@@ -638,7 +638,7 @@ final class ComponentBuilder
 			}
 		}
 		legacy.sort(ComponentBuilder::compareFacts);
-		l.claimLegacy(legacy.stream().map(o -> LedgerEngine.withAccount((TransactionRecord) o.line.getRecord(), o.account)).collect(java.util.stream.Collectors.toList()));
+		l.claimLegacy(legacy.stream().map(o -> LedgerEngine.withAccount((TransactionRecord) o.line.getRecord(), o.account)).collect(Collectors.toList()));
 		for (JournalLine o : lines)
 		{
 			LedgerRecord r = o.line.getRecord();
@@ -991,6 +991,13 @@ final class ComponentBuilder
 		return out;
 	}
 
+	/** The lines without the results of 1.x that were voided. They are facts here, so nothing else would leave them out. */
+	private static List<JournalLine> withoutVoidedLegacy(List<JournalLine> lines, Set<String> voided)
+	{
+		return voided.isEmpty() ? lines : lines.stream().filter(o -> !(ItemTags.isLegacy(o.line.getRecord())
+			&& voided.contains(((TransactionRecord) o.line.getRecord()).getId()))).collect(Collectors.toList());
+	}
+
 	/**
 	 * The lines without the trades one of these accounts gave back and another one has now (a claimed 1.x file, taken by the wrong account
 	 * first): a trade is there once, and it is the other's. Accounts stay linked after a choice between them is taken back.
@@ -1019,13 +1026,6 @@ final class ComponentBuilder
 			String trade = r instanceof TradeRecord ? ((TradeRecord) r).getId() : r instanceof FillRecord ? ((FillRecord) r).getTradeId() : null;
 			return trade == null || !givenBack.getOrDefault(trade, Collections.emptyMap()).getOrDefault(o.account, false);
 		}).collect(Collectors.toList());
-	}
-
-	/** The lines without the results of 1.x that were voided, as those of a 1.x file the account gave back: they are facts here. */
-	private static List<JournalLine> withoutVoidedLegacy(List<JournalLine> lines, Set<String> voided)
-	{
-		return voided.isEmpty() ? lines : lines.stream().filter(o -> !(ItemTags.isLegacy(o.line.getRecord())
-			&& voided.contains(((TransactionRecord) o.line.getRecord()).getId()))).collect(Collectors.toList());
 	}
 
 	/**

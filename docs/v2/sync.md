@@ -199,7 +199,7 @@ of the account's site lease (`POST lease`) once its pull reached the lease's `ac
   (`setSyncWriter`), what waited is settled and repaired at once, and the same round pushes it. The items are saved with
   the derived state (`waits`): that has the results already and the journal hasn't, so after a restart nothing else would tell.
 - Remote lines (`appendRemote`) are journaled verbatim, marked `@s` (pulled: never pushed back), at their original
-  arrival time. Legacy v1 results are kept (L2). `settleRemote` then recalculates the components they touch. So a
+  arrival time. Legacy v1 results are kept (L2), unless the site voided them: a trade of theirs was deleted. `settleRemote` then recalculates the components they touch. So a
   follower's book equals a clean open of the same journal, and equals the writer's.
 - **Linked accounts.** After a transfer ("Bought on another account") the results of each account are written by the PC that writes
   *that* account, in that account's journal. A transfer gives the receiver a lot of its own, so no automatic result uses
