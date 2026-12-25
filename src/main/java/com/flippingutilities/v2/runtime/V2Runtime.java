@@ -5928,6 +5928,11 @@ public final class V2Runtime implements AutoCloseable
 				r.remirror = v1.get(V1Sync.REMIRROR);
 				r.lastOffers = v1.get(V1LastOffers.KEY);
 				r.lastOffersOf = v1.get(V1LastOffers.OF);
+				if (back != null && (r.lastOffersOf == null || r.lastOffersOf.equals(back.claim.get("file"))))
+				{
+					// those the slots of the file that goes had: the account's own file says what it had
+					r.lastOffers = r.lastOffersOf = null;
+				}
 				Map<String, StoredRecord> marks = new HashMap<>();
 				Set<String> gone = new HashSet<>();
 				collect(a, r, dead, (rec, e) ->
@@ -6734,7 +6739,7 @@ public final class V2Runtime implements AutoCloseable
 		{
 			a.store.state().v1().add(V1LastOffers.KEY, r.lastOffers);
 		}
-		else if (r.claims == null && r.file != null)
+		else if (r.claims == null && r.back == null && r.file != null)
 		{
 			a.store.state().v1().remove(V1LastOffers.KEY);
 		}
