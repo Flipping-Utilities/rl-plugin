@@ -244,6 +244,12 @@ public class ClaimTest extends ClaimFixture
 					assertEquals(mode, s.runtime().statusOf(A).getMode());
 					long shown = profit(s);
 					assertTrue(mode == MigrationMode.RECALC || shown == both);
+					if (!backup)
+					{
+						String said = refused(s.runtime().rebuild(A, MigrationMode.HYBRID, null, null));
+						assertTrue(said, said.startsWith("What 1.x showed for ") && said.contains("\"The 2.0 way\" still works"));
+						assertEquals(shown, profit(s));
+					}
 					if (backup)
 					{
 						assertTrue(s.runtime().rebuild(A, MigrationMode.HYBRID, null, null).join());
@@ -440,6 +446,119 @@ public class ClaimTest extends ClaimFixture
 				{
 					s.close();
 				}
+			}
+		}
+	}
+
+	/**
+	 * What a claim kept of the account's own file is lost later. The file itself, or 2.0's copy of it from the upgrade, says the same.
+	 * Without either only the 2.0 way is left, and the sidebar says so.
+	 */
+	@Test
+	public void theCopyOfItsOwnFileIsLostLater() throws Exception
+	{
+		for (String how : new String[]{"deleted", "damaged", "deleted, and the file", "all of them"})
+		{
+			UpgradeScenes s = new UpgradeScenes(now.get(), java.time.ZoneOffset.UTC);
+			try
+			{
+				s.file("Novitas", 400, 1, 0).file("Old name", 400, 4, 10).start();
+				long both = in1x(s, "Novitas") + in1x(s, "Old name");
+				s.await(() -> s.runtime().claimable().stream().anyMatch(x -> x.getFile().startsWith("Old") && x.getOrders() != null));
+				s.login(A, "Novitas");
+				s.await(() -> s.runtime().upgraded(A));
+				assertTrue(s.runtime().rebuild(A, MigrationMode.HYBRID, null, null).join());
+				s.runtime().claim("Old name.json", A).join();
+				assertEquals(how, both, profit(s));
+				assertEquals(Collections.emptyList(), s.runtime().notices());
+				assertTrue(s.runtime().rebuild(A, MigrationMode.RECALC, null, null).join());
+				long recalculated = profit(s);
+				assertTrue(s.runtime().rebuild(A, MigrationMode.HYBRID, null, null).join());
+				Path copy;
+				try (java.util.stream.Stream<Path> f = Files.list(s.root.resolve("accounts").resolve(".1x")))
+				{
+					copy = f.filter(p -> p.getFileName().toString().startsWith("own-")).findFirst().get();
+				}
+				if (how.equals("damaged"))
+				{
+					Files.write(copy, Arrays.copyOf(Files.readAllBytes(copy), 200));
+				}
+				else
+				{
+					Files.delete(copy);
+				}
+				if (how.endsWith("the file") || how.equals("all of them"))
+				{
+					Files.delete(s.root.resolve("Novitas.json"));
+				}
+				if (how.equals("all of them"))
+				{
+					com.google.common.io.MoreFiles.deleteRecursively(s.root.resolve("accounts").resolve(".backups"),
+						com.google.common.io.RecursiveDeleteOption.ALLOW_INSECURE);
+					String said = refused(s.runtime().rebuild(A, MigrationMode.HYBRID, null, null));
+					assertTrue(said, said.startsWith("What 1.x showed for Novitas before it took over Old name isn't known any more"));
+					assertEquals(both, profit(s));
+					// (asked for in the window, nobody waits for the answer)
+					String file = s.runtime().statusOf(A).getV1File();
+					s.runtime().review(A).join();
+					s.await(() -> s.runtime().statusOf(A).getState() == MigrationStatus.State.REVIEW);
+					s.runtime().apply(file, MigrationMode.HYBRID, null);
+					s.await(() -> s.runtime().notices().stream().anyMatch(n -> n.getKind() == V2Runtime.Notice.Kind.NOT_CALCULATED && said.equals(n.getDetail())));
+					assertEquals("another way can be picked", MigrationStatus.State.REVIEW, s.runtime().statusOf(A).getState());
+					s.runtime().cancelReview(A).join();
+					s.runtime().dismissV1Notice(A).join();
+					assertEquals(Collections.emptyList(), s.runtime().notices());
+				}
+				else
+				{
+					s.runtime().review(A).join();
+					s.await(() -> s.runtime().statusOf(A).getState() == MigrationStatus.State.REVIEW);
+					assertEquals(how, both, s.runtime().statusOf(A).getPreview().getV1AllTime());
+					s.runtime().cancelReview(A).join();
+					for (int i = 0; i < 2; i++)
+					{
+						assertTrue(s.runtime().rebuild(A, MigrationMode.HYBRID, null, null).join());
+						assertEquals(how, both, profit(s));
+						Files.deleteIfExists(s.root.resolve("Novitas.json")); // (it has a copy again)
+					}
+				}
+				assertTrue(s.runtime().rebuild(A, MigrationMode.RECALC, null, null).join());
+				assertEquals(how, recalculated, profit(s));
+			}
+			finally
+			{
+				s.close();
+			}
+		}
+	}
+
+	/** The account's own file stopped when 4 of 10 were bought, the one it takes over has the whole order, under the same id. */
+	@Test
+	public void anOrderTheClaimedFileKnowsMoreOf() throws Exception
+	{
+		for (MigrationMode mode : new MigrationMode[]{MigrationMode.HYBRID, MigrationMode.RECALC})
+		{
+			UpgradeScenes s = new UpgradeScenes(now.get(), java.time.ZoneOffset.UTC);
+			try
+			{
+				long t = now.get() - 100 * 86_400_000L;
+				String file = "{'trades':[{'id':4151,'name':'Whip','tGL':70,'h':{'sO':[{'uuid':'x','b':true,'id':4151,'cQIT':%d,'tQIT':10,'p':1000,'t':%d,'s':1,"
+					+ "'st':'%s','tradeStartedAt':" + (t - 1_000) + "}]}}],'lastOffers':{},'recipeFlipGroups':[],'lastModifiedAt':%d}";
+				s.raw("Novitas", String.format(file, 4, t, "BUYING", t).replace((char) 39, '"'));
+				s.raw("Old name", String.format(file, 10, t + 5_000, "BOUGHT", t + 9_000).replace((char) 39, '"')).start();
+				s.await(() -> s.runtime().claimable().stream().anyMatch(x -> x.getFile().startsWith("Old") && x.getOrders() != null));
+				s.login(A, "Novitas");
+				s.await(() -> s.runtime().upgraded(A));
+				assertTrue(s.runtime().rebuild(A, mode, null, null).join());
+				assertEquals(Collections.singletonMap("x", 4L), filled(s.runtime(), A));
+				s.runtime().claim("Old name.json", A).join();
+				assertEquals(mode.toString(), Collections.singletonMap("x", 10L), filled(s.runtime(), A));
+				assertTrue(s.runtime().rebuild(A, mode, null, null).join());
+				assertEquals(mode.toString(), Collections.singletonMap("x", 10L), filled(s.runtime(), A));
+			}
+			finally
+			{
+				s.close();
 			}
 		}
 	}

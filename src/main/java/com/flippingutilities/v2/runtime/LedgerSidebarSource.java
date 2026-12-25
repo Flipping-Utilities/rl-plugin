@@ -888,6 +888,9 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 				case CHOICES_LOST:
 					kind = FirstRunState.Notice.Kind.CHOICES_LOST;
 					break;
+				case NOT_CALCULATED:
+					kind = FirstRunState.Notice.Kind.NOT_CALCULATED;
+					break;
 				default:
 					kind = FirstRunState.Notice.Kind.DELETIONS_PENDING;
 					break;

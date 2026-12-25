@@ -321,14 +321,22 @@ read). Files that belong to another account, `accountwide.json`, backups and "(e
   - Without a copy that has them all, 1.x's results can't be made again, and the claim is refused before anything changed. For a file
     that lacks trades it says how many, and what helps ("Add my 2.0 trades to it", or first the question about removed trades). For
     one that is gone or damaged it says where it has to be put back. An account that is recalculated doesn't need a file that is gone
-    or damaged, and stays so (counted as 1.x showed it later, it has the results of the old file only). An account osrs.cloud has
+    or damaged, and stays so: the claim remembers it (`withoutOwn`), and another way is refused while nothing says what 1.x made of
+    the own file. An account osrs.cloud has
     gets its results back from there.
+  - The copy a claim kept can be lost later. Then the account's file, 2.0's other copies of it or 1.x's `.backup.json` are read, if they
+    have every trade that came from it (`historySince`), and a new copy is kept. Else only the 2.0 way is left.
+  - An order that both files have under different ids, with 4 of 10 units in the own file and all 10 in the other, counts 4 of them
+    twice: a purchase only shows as 4 more units held, 1.x's results are right. It takes a file that was copied to the new name
+    while the order ran, and 1.x going on with the old one.
 - **What the player still had** (ticked in the window after the account's own upgrade) stays open: `StillHeld` finds the units in the
   journal, purchase by purchase, as what no 1.x result and no close has. Nothing of the claimed file stays open: nobody was asked.
 - **Its file.** An account without a 1.x file gets this one, renamed to the account's name when no other file has it. An account
   with a file of its own keeps it: a compressed copy of the claimed one stands in (`.1x/`), as if 1.x had started its file since,
   and the claimed file stays where it is. While the claim stands, an offer the user removes in 1.x isn't asked about then: what the
   account's file lacks isn't taken for removed when a copy stands in.
+- **A rebuild or a review that can't be done** says why in the sidebar (`Notice.Kind.NOT_CALCULATED`), until it is dismissed or the
+  next one works. The review stays open, so another way can be picked.
 - **One step decides.** Before it, everything is prepared beside the account: the compressed copy is made and compared with the
   file, a backup is written and read back (`before-claim`; without one the claim is refused), the account's folder is moved aside
   (`<hash>.before-claim-<ms>`) and the new one is built. The step is saving the new folder's state without `Migrator.PENDING`. Any
