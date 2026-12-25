@@ -4964,7 +4964,11 @@ public final class V2Runtime implements AutoCloseable
 				throw new IllegalStateException("Another RuneLite client writes this profile; the upgrade runs there");
 			}
 			merge = accounts.containsKey(hash);
-			if (!merge && converting.contains(hash))
+			if (merge && claim != null)
+			{
+				throw new IllegalStateException(name + " was opened meanwhile, so nothing changed. Try again");
+			}
+			if (!merge && claim == null && converting.contains(hash)) // (claimStart puts it there itself)
 			{
 				// it is made anew just now: upgraded from this file it would lose its place. Its login is seen again in a moment
 				waitForLogin(file, name);
@@ -6715,6 +6719,11 @@ public final class V2Runtime implements AutoCloseable
 			int orders = base.getResult().getOrders();
 			MigrationMode mode = MigrationPolicy.defaultMode(orders, MigrationPolicy.small(orders) ? null : preview(file, base));
 			convert(file, hash, as, mode, Collections.emptyMap(), OldStock.Plan.of(OldStock.Answer.LATER), base, true, claim);
+			if (!Dirs.hasState(profile.accountsDir().joinSegment(hash)))
+			{
+				// whatever the reason: "it worked" is only said of a history that is there
+				throw new IllegalStateException(withoutJson(file) + " couldn't be added, so nothing changed. Try again in a moment");
+			}
 		}
 		catch (Throwable e)
 		{
