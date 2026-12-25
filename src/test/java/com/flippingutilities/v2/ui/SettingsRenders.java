@@ -4,6 +4,7 @@ import com.flippingutilities.v2.ui.components.Theme;
 import com.flippingutilities.v2.ui.model.CloudSnapshot;
 import com.flippingutilities.v2.ui.model.ActionResult;
 import com.flippingutilities.v2.ui.model.DataSnapshot;
+import com.flippingutilities.v2.ui.model.OldNameBack;
 import com.flippingutilities.v2.ui.model.RestoreCheck;
 import com.flippingutilities.v2.ui.sample.SampleCloud;
 import com.flippingutilities.v2.ui.sample.SampleData;
@@ -180,7 +181,8 @@ public final class SettingsRenders
 		Consumer<Run> waiting = r -> r.data.oldNames = Arrays.asList(SampleData.oldName("Zulrah alt", 3_200, 2021, 2026, 1_204_600_000L),
 			SampleData.oldName("Iron no more", 214, 2024, 2024, -1_310_000L),
 			SampleData.oldName("Mammoth Womb", 124_000, 2021, 2026, 86_000_000L).toBuilder().backup("Mammoth Womb.backup.json").build(),
-			SampleData.oldName("Pak hem", 96, 2023, 2024, 420_000).toBuilder().taken(true).build());
+			SampleData.oldName("Pak hem", 96, 2023, 2024, 420_000).toBuilder().taken(true).build(),
+			SampleData.oldName("Mule one", 96, 2023, 2024, 0).toBuilder().takenOut(true).build());
 		Consumer<Run> oldName = r ->
 		{
 			r.data();
@@ -192,6 +194,10 @@ public final class SettingsRenders
 			SettingsPagesTest.button(r.panel.<DataScreen>screen(SidebarPanel.DATA).oldNameCard(), "Zulrah alt").doClick()), ALL, NARROW));
 		m.put("43-old-name-damaged", new Shot(waiting, oldName.andThen(r ->
 			SettingsPagesTest.button(r.panel.<DataScreen>screen(SidebarPanel.DATA).oldNameCard(), "Mammoth Womb").doClick()), ALL, NARROW));
+		Consumer<Run> back = r -> r.data.oldName = "Zulrah alt";
+		m.put("46-old-name-back", new Shot(back, oldName, ALL, NARROW));
+		m.put("47-old-name-back-ask", new Shot(back.andThen(r -> r.data.back = new OldNameBack(null, 12_345, 678, 9)), oldName.andThen(r ->
+			SettingsPagesTest.button(r.panel.<DataScreen>screen(SidebarPanel.DATA).oldNameCard(), "Take it out…").doClick()), ALL, NARROW));
 		m.put("44-old-name-taken", new Shot(waiting, oldName.andThen(r ->
 			SettingsPagesTest.button(r.panel.<DataScreen>screen(SidebarPanel.DATA).oldNameCard(), "Pak hem").doClick()), ALL, NARROW));
 		String[] refused = {

@@ -299,7 +299,7 @@ public class FirstStartTest
 		return scenes.runtime().takenOver(HASH).join();
 	}
 
-	/** The player's name changed: the card leads to the question, and the history is there after two answers. */
+	/** The player's name changed: the card leads to the question, and the history is there after two answers; undone, it waits again. */
 	@Test
 	public void aRenamedAccountGetsItsHistory() throws Exception
 	{
@@ -309,7 +309,7 @@ public class FirstStartTest
 		String t = shown();
 		has(t, "Which of these was " + ME + " before?", "[Old name]", "100 offers since", "[Pak hem]");
 		press("Old name");
-		has(shown(), "Is Old name the old name of " + ME + "?", "Old name.json", "100, 2024 to 2026", "Profit in 1.x", "Be sure: it can't be taken out again.");
+		has(shown(), "Is Old name the old name of " + ME + "?", "Old name.json", "100, 2024 to 2026", "Profit in 1.x", "If it's the wrong one, you can take it out again here.");
 		assertNull("asked first", taken());
 		press("No");
 		has(shown(), "Which of these was");
@@ -319,11 +319,28 @@ public class FirstStartTest
 		assertEquals("Old name", taken().getOldName());
 		assertEquals(100, scenes.trades(HASH));
 
+		// the card says whose it was, and the page has the way back
 		has(open(), "Your 1.x history is here", "Old name: Old name", "Pak hem loads when it logs in.");
-		// one each: the page doesn't ask again
 		openOldName(null);
-		has(shown(), "Backup and data");
-		hasNot(shown(), "old name");
+		has(shown(), "The 1.x history of Old name was added to " + ME + ". Not the same account?");
+		press("Take it out…");
+		has(shown(), "Take the 1.x history of Old name out of " + ME + "?", "Trades that go\n100", "Trades that stay\n0", "It then waits for Old name to log in.");
+		hasNot(shown(), "answers");
+		assertNotNull("counted first", taken());
+		press("Cancel");
+		openOldName(null);
+		has(shown(), "Not the same account?");
+		press("Take it out…");
+		press("Take it out");
+		scenes.runtime().read(() -> null).join();
+		assertNull(taken());
+		assertEquals(0, scenes.trades(HASH));
+		scenes.until("Old name", State.WAITING);
+		open();
+		press("I was renamed");
+		t = shown();
+		assertTrue("the one taken out comes last:\n" + t, t.indexOf("[Pak hem]") < t.indexOf("[Old name]"));
+		has(t, "Taken out before");
 	}
 
 	private void openOldName(String id) throws Exception
@@ -503,6 +520,13 @@ public class FirstStartTest
 		scenes.claim("Pak hem", "7709", "Alt");
 		state.setAllAccounts(true);
 		has(open(), "Alt, old name: Pak hem", "Its profit");
+		openOldName("7709");
+		has(shown(), "The 1.x history of Pak hem was added to Alt.");
+		assertEquals("7709", state.getAccountId());
+		assertFalse(state.isAllAccounts());
+		press("Take it out…");
+		press("Take it out");
+		assertNull(scenes.runtime().takenOver("7709").join());
 	}
 
 	/** A link from a history nobody has an idea about: the account being played, whose page asks. */
