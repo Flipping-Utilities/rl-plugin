@@ -234,6 +234,7 @@ final class Facts
 		Book b = sources.book(state.scopeOf(s.account), s.item);
 		s.book = b;
 		b.srcs.add(s);
+		state.newLot(s);
 		if (s.inflow)
 		{
 			s.basePool = policies.resolvePool(s);

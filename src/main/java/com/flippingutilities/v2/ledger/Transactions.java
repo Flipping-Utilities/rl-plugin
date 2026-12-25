@@ -76,6 +76,10 @@ final class Transactions
 		{
 			t.openedAt = opened;
 		}
+		if ((t.kind == TxKind.WRITEOFF || t.kind == TxKind.TRANSFER) && opened != null && t.closedAt < opened)
+		{
+			t.closedAt = opened; // chosen while the clock was behind: a result that ends before it begins can't be stored
+		}
 		t.tax = tax;
 		switch (t.kind)
 		{
@@ -185,6 +189,7 @@ final class Transactions
 		}
 		for (Tx.L l : t.in)
 		{
+			state.touch(l.src);
 			for (Seg g : l.src.cut(l.from, l.to))
 			{
 				if (g.owner == t)
@@ -198,6 +203,7 @@ final class Transactions
 		}
 		for (Tx.L l : t.out)
 		{
+			state.touch(l.src);
 			for (Seg g : l.src.cut(l.from, l.to))
 			{
 				if (g.owner == t)

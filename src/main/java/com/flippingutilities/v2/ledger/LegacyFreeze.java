@@ -32,6 +32,8 @@ final class LegacyFreeze
 	 * the accounts of a group (review L1).
 	 */
 	private final Map<String, List<Object[]>> legacyClaims = new HashMap<>();
+	/** The same for the units they sold: such a sale can come before its result, and isn't frozen on every PC. */
+	private final Map<String, List<Object[]>> soldClaims = new HashMap<>();
 	static final String CLAIM = "legacy:";
 
 	LegacyFreeze(LedgerState state, LotIndex lots, Sources sources)
@@ -142,6 +144,10 @@ final class LegacyFreeze
 	{
 		for (TransactionRecord x : legacy)
 		{
+			for (com.flippingutilities.v2.model.Leg leg : x.getOutputs())
+			{
+				soldClaims.computeIfAbsent(leg.getRef(), k -> new ArrayList<>()).add(new Object[]{x.getId(), leg.getFrom(), leg.getTo()});
+			}
 			for (com.flippingutilities.v2.model.Leg leg : x.getInputs())
 			{
 				legacyClaims.computeIfAbsent(leg.getRef(), k -> new ArrayList<>())
@@ -155,9 +161,49 @@ final class LegacyFreeze
 		}
 	}
 
+	/** {@code ranges} of a sale without the units that a result still to be applied sold. */
+	List<long[]> unclaimed(Src sale, List<long[]> ranges)
+	{
+		List<Object[]> claims = soldClaims.isEmpty() ? null : soldClaims.get(sale.ref);
+		if (claims == null)
+		{
+			return ranges;
+		}
+		List<long[]> out = ranges;
+		for (Object[] c : claims)
+		{
+			if (state.active.containsKey((String) c[0]))
+			{
+				continue;
+			}
+			List<long[]> rest = new ArrayList<>();
+			for (long[] r : out)
+			{
+				long from = Math.max(r[0], (Long) c[1]);
+				long to = Math.min(r[1], (Long) c[2]);
+				if (from >= to)
+				{
+					rest.add(r);
+					continue;
+				}
+				if (r[0] < from)
+				{
+					rest.add(new long[]{r[0], from});
+				}
+				if (to < r[1])
+				{
+					rest.add(new long[]{to, r[1]});
+				}
+			}
+			out = rest;
+		}
+		return out;
+	}
+
 	/** Drops claims of legacy results never applied (their units are free again). */
 	void releaseClaims()
 	{
+		soldClaims.clear();
 		List<String> refs = new ArrayList<>(legacyClaims.keySet());
 		legacyClaims.clear();
 		for (String ref : refs)

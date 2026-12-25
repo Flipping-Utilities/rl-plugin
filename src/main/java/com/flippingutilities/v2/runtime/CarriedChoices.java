@@ -25,16 +25,14 @@ import lombok.extern.slf4j.Slf4j;
 
 /**
  * What the player chose, in force again in a history that was made anew: deleted trades, answers, moves, rules. The lines go into its
- * journal as they were, with their own times: which of two choices came last decides a result. Each goes with the items of what it
- * names, as a line can lack them, and only the items a line has are recalculated.
+ * journal as they were, with their own times: which of two choices came last decides a result, here as on every other PC. Each goes with
+ * the items of what it names, as a line can lack them, and only the items a line has are recalculated.
  */
 @Slf4j
 final class CarriedChoices
 {
 	/** Of what the choices name ({@link #names}): its item. */
 	private final Map<String, Integer> items = new HashMap<>();
-	/** When the first fill of an order came into the journal. */
-	private final Map<String, Long> firstFills = new HashMap<>();
 	/** The recipes and pools this history got from the 1.x file: what they say, and their ids. */
 	private final Map<String, String> made = new HashMap<>();
 
@@ -51,12 +49,7 @@ final class CarriedChoices
 			}
 			else if (r instanceof FillRecord)
 			{
-				FillRecord f = (FillRecord) r;
-				note(named, f.ref(), f.getItemId());
-				if (f.getSeq() == 0 && named.contains(f.ref()))
-				{
-					firstFills.putIfAbsent(f.ref(), e.getArrivedAt());
-				}
+				note(named, "f:" + ((FillRecord) r).getTradeId() + ':' + ((FillRecord) r).getSeq(), ((FillRecord) r).getItemId());
 			}
 			else if (r instanceof MovementRecord)
 			{
@@ -160,18 +153,14 @@ final class CarriedChoices
 		{
 			its.add(i);
 		}
-		long at = c.getArrivedAt();
 		for (String name : names(c.getRecord()))
 		{
 			if (items.containsKey(name))
 			{
 				its.add(items.get(name));
-				// what 1.x has of an order is one fill, there since 1.x's last save of it: a choice about its first units can be older.
-				// (The parts 2.0 recorded come as they were; a choice older than a part is about another one that had its number.)
-				at = Math.max(at, firstFills.getOrDefault(name, at));
 			}
 		}
-		return StoredRecord.of(at, its.stream().mapToInt(Integer::intValue).toArray(), c.getRecord());
+		return StoredRecord.of(c.getArrivedAt(), its.stream().mapToInt(Integer::intValue).toArray(), c.getRecord());
 	}
 
 	private void note(Set<String> named, String name, int item)

@@ -2,6 +2,7 @@ package com.flippingutilities.v2.runtime;
 
 import com.flippingutilities.utilities.Safely;
 import com.flippingutilities.v2.storage.Dirs;
+import com.flippingutilities.v2.ledger.Edits;
 import com.flippingutilities.v2.ledger.LedgerEngine;
 import com.flippingutilities.v2.ledger.LedgerSnapshot;
 import com.flippingutilities.v2.ledger.PeriodTotals;
@@ -13,6 +14,7 @@ import com.flippingutilities.v2.migration.MigrationStatus;
 import com.flippingutilities.v2.migration.Migrator;
 import com.flippingutilities.v2.migration.OldStock;
 import com.flippingutilities.v2.model.AccountRecord;
+import com.flippingutilities.v2.model.DecisionOp;
 import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.GroupRecord;
@@ -5598,6 +5600,11 @@ public final class V2Runtime implements AutoCloseable
 		if (claims == null && back == null && r.claimed == null && !m.has("merged") && !(r.sync != null && r.sync.has(LedgerSync.RECONCILED) && r.sync.get(LedgerSync.RECONCILED).getAsBoolean()))
 		{
 			int missing = a.v1.missingFrom(file, r.cutover);
+			if (missing > 0 && r.sync != null && r.sync.has(LedgerSync.RECONCILED))
+			{
+				// made again already, and what came from the site before isn't back yet
+				throw new IllegalStateException(STILL_COMING);
+			}
 			if (missing > 0)
 			{
 				throw new IllegalStateException(r.file + " lacks " + missing + " trades 2.0 has from it, and there is no readable copy"
@@ -5646,10 +5653,10 @@ public final class V2Runtime implements AutoCloseable
 				Set<String> gone = new HashSet<>();
 				collect(a, r, dead, (rec, e) ->
 				{
-					if (!all && back == null && rec instanceof TradeRecord && LatestEdits.markedAt((TradeRecord) rec) > 0)
+					if (!all && back == null && rec instanceof TradeRecord && Edits.markedAt((TradeRecord) rec) > 0)
 					{
 						marks.merge(((TradeRecord) rec).getId(), StoredRecord.of(e.getArrivedAt(), e.getItems(), rec),
-							(x, y) -> LatestEdits.markedAt((TradeRecord) x.getRecord()) > LatestEdits.markedAt((TradeRecord) y.getRecord()) ? x : y);
+							(x, y) -> Edits.markedAt((TradeRecord) x.getRecord()) > Edits.markedAt((TradeRecord) y.getRecord()) ? x : y);
 						if (((TradeRecord) rec).isGivenBack())
 						{
 							gone.add(((TradeRecord) rec).getId());
@@ -5775,7 +5782,7 @@ public final class V2Runtime implements AutoCloseable
 			if (s.getRecord() instanceof TradeRecord && file.has(((TradeRecord) s.getRecord()).getId()))
 			{
 				latest.merge(((TradeRecord) s.getRecord()).getId(), s,
-					(x, y) -> LatestEdits.markedAt((TradeRecord) x.getRecord()) > LatestEdits.markedAt((TradeRecord) y.getRecord()) ? x : y);
+					(x, y) -> Edits.markedAt((TradeRecord) x.getRecord()) > Edits.markedAt((TradeRecord) y.getRecord()) ? x : y);
 			}
 		}
 		latest.values().removeIf(s -> !((TradeRecord) s.getRecord()).isGivenBack());
@@ -5787,7 +5794,7 @@ public final class V2Runtime implements AutoCloseable
 		for (StoredRecord s : latest.values())
 		{
 			TradeRecord t = (TradeRecord) s.getRecord();
-			r.facts.add(StoredRecord.of(s.getArrivedAt(), s.getItems(), t.taken(Math.max(options.now(), LatestEdits.markedAt(t) + 1))));
+			r.facts.add(StoredRecord.of(s.getArrivedAt(), s.getItems(), t.taken(Math.max(options.now(), Edits.markedAt(t) + 1))));
 		}
 	}
 
@@ -6844,9 +6851,9 @@ public final class V2Runtime implements AutoCloseable
 		void add(TradeRecord t)
 		{
 			long[] m = marks.computeIfAbsent(t.getId(), k -> new long[]{-1, 0});
-			if (LatestEdits.markedAt(t) >= m[0])
+			if (Edits.markedAt(t) >= m[0])
 			{
-				m[0] = LatestEdits.markedAt(t);
+				m[0] = Edits.markedAt(t);
 				m[1] = t.isDeleted() ? 1 : 0;
 			}
 		}
@@ -7936,6 +7943,7 @@ public final class V2Runtime implements AutoCloseable
 	/** 1.x files whose account was deleted but which the user kept: never upgraded again while unchanged. */
 	static final String V1_SKIP_FILE = "v1-skip.json";
 	/** Its last offers wait for the other PCs' lines: they look untracked until they are recorded. */
+	static final String STILL_COMING = "This account's history isn't back from osrs.cloud yet; nothing changed. Try again after the next sync";
 	static final String STILL_SYNCING = "Still syncing, try again in a moment";
 	/** Source of trades written from the GE history tab. */
 	public static final String SOURCE_IMPORT = "import";

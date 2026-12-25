@@ -1,5 +1,6 @@
 package com.flippingutilities.v2.runtime;
 
+import com.flippingutilities.v2.ledger.Edits;
 import com.flippingutilities.v2.migration.MigrationMode;
 import com.flippingutilities.v2.migration.Migrator;
 import com.flippingutilities.v2.model.AccountRecord;
@@ -236,12 +237,12 @@ final class GivenBack
 						b[1] = t.getFilledQty();
 						b[2] = t.getUpdatedAt();
 					}
-					b[3] = Math.max(b[3], LatestEdits.markedAt(t));
+					b[3] = Math.max(b[3], Edits.markedAt(t));
 				}
 				else if (e.getRecord() instanceof DecisionRecord && isAbout(e.getRecord()))
 				{
 					choices.merge(((DecisionRecord) e.getRecord()).getId(), e,
-						(x, y) -> LatestEdits.changedAt(x.getRecord()) > LatestEdits.changedAt(y.getRecord()) ? x : y);
+						(x, y) -> Edits.changedAt(x.getRecord()) > Edits.changedAt(y.getRecord()) ? x : y);
 				}
 				else if (e.getRecord() instanceof VoidRecord)
 				{
@@ -270,7 +271,7 @@ final class GivenBack
 				if (d.isActive())
 				{
 					// they are the account's word on trades another one can have now
-					to.add(d.toBuilder().revertedAt(now).modifiedAt(Math.max(now, LatestEdits.changedAt(d) + 1)).build(), c.getArrivedAt() + 1, c.getItems());
+					to.add(d.toBuilder().revertedAt(now).modifiedAt(Math.max(now, Edits.changedAt(d) + 1)).build(), c.getArrivedAt() + 1, c.getItems());
 				}
 			}
 			for (Map.Entry<String, JournalEntry> n : numbers.entrySet())
