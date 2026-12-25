@@ -13,6 +13,7 @@ import com.flippingutilities.v2.migration.MigrationStatus;
 import com.flippingutilities.v2.migration.Migrator;
 import com.flippingutilities.v2.migration.OldStock;
 import com.flippingutilities.v2.model.AccountRecord;
+import com.flippingutilities.v2.model.DecisionOp;
 import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.GroupRecord;
@@ -5305,6 +5306,11 @@ public final class V2Runtime implements AutoCloseable
 		if (!m.has("merged") && !(r.sync != null && r.sync.has(LedgerSync.RECONCILED) && r.sync.get(LedgerSync.RECONCILED).getAsBoolean()))
 		{
 			int missing = a.v1.missingFrom(file, r.cutover);
+			if (missing > 0 && r.sync != null && r.sync.has(LedgerSync.RECONCILED))
+			{
+				// made again already, and what came from the site before isn't back yet
+				throw new IllegalStateException(STILL_COMING);
+			}
 			if (missing > 0)
 			{
 				throw new IllegalStateException(r.file + " lacks " + missing + " trades 2.0 has from it, and there is no readable copy"
@@ -6805,6 +6811,7 @@ public final class V2Runtime implements AutoCloseable
 	/** 1.x files whose account was deleted but which the user kept: never upgraded again while unchanged. */
 	static final String V1_SKIP_FILE = "v1-skip.json";
 	/** Its last offers wait for the other PCs' lines: they look untracked until they are recorded. */
+	static final String STILL_COMING = "This account's history isn't back from osrs.cloud yet; nothing changed. Try again after the next sync";
 	static final String STILL_SYNCING = "Still syncing, try again in a moment";
 	/** Source of trades written from the GE history tab. */
 	public static final String SOURCE_IMPORT = "import";

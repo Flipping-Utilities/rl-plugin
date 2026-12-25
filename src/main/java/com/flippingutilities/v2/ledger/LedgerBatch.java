@@ -78,6 +78,7 @@ final class LedgerBatch
 	List<LedgerRecord> applyAll(String journalAccount, List<? extends LedgerRecord> rs, long arrivedAt,
 		java.util.function.BiConsumer<LedgerRecord, LedgerException> refused)
 	{
+		state.now = arrivedAt; // the arrival of every choice stored here, also before its recalculation begins
 		Batch b = new Batch(journalAccount, arrivedAt, refused);
 		for (LedgerRecord r : rs)
 		{
@@ -110,6 +111,7 @@ final class LedgerBatch
 				continue;
 			}
 			Choices.Change c;
+			long prevArrived = state.arrivalOf(d.getId());
 			try
 			{
 				c = choices.prepare(d);
@@ -121,7 +123,7 @@ final class LedgerBatch
 				b.alone(d);
 				continue;
 			}
-			b.add(m, prev, d, c);
+			b.add(m, prev, prevArrived, d, c);
 		}
 		b.flush();
 		state.lastAdded.clear();
@@ -199,6 +201,8 @@ final class LedgerBatch
 		Mode mode = Mode.NEUTRAL;
 		/** {previous version, line} in batch order. */
 		final List<DecisionRecord[]> lines = new ArrayList<>();
+		/** The arrival each previous version's line carries. */
+		final List<Long> arrived = new ArrayList<>();
 		/** Ids of {@link #lines}' decisions. */
 		final Set<String> ids = new HashSet<>();
 		final List<Choices.Change> changes = new ArrayList<>();
@@ -304,7 +308,7 @@ final class LedgerBatch
 			this.refused = refused;
 		}
 
-		void add(Mode m, DecisionRecord prev, DecisionRecord d, Choices.Change c)
+		void add(Mode m, DecisionRecord prev, long prevArrived, DecisionRecord d, Choices.Change c)
 		{
 			if (run == null)
 			{
@@ -316,6 +320,7 @@ final class LedgerBatch
 				run.trade = m == Mode.RECIPE ? Refs.id(d.getRef()) : null;
 			}
 			run.lines.add(new DecisionRecord[]{prev, d});
+			run.arrived.add(prevArrived);
 			run.ids.add(d.getId());
 			if (c != null)
 			{
@@ -345,6 +350,13 @@ final class LedgerBatch
 					throw e;
 				}
 				refused.accept(r, e);
+			}
+			finally
+			{
+				if (r instanceof DecisionRecord)
+				{
+					state.arrivalOf.remove(((DecisionRecord) r).getId()); // (refused before it was stored)
+				}
 			}
 		}
 
@@ -428,7 +440,9 @@ final class LedgerBatch
 		{
 			DecisionRecord prev = x.lines.get(i)[0];
 			DecisionRecord d = x.lines.get(i)[1];
-			decisionIndex.decisionChanged(prev == null ? state.decisions.remove(d.getId()) : state.putDecision(prev), prev);
+			long arrived = state.arrivalOf(d.getId());
+			choices.putBack(prev, x.arrived.get(i), d);
+			state.arrivalOf.put(d.getId(), arrived); // applied again right after this: the arrival its line carries is still that one
 		}
 	}
 

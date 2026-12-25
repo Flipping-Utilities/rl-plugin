@@ -911,11 +911,11 @@ public final class UnresolvedSidebar implements UnresolvedSource
 			for (UnresolvedService.Resolved r : l)
 			{
 				rows.add(new ResolvedRow(r.getKey(), r.getItemId(), r.getItemName(), r.getWhat(), r.getAt(),
-					scope.isAll() ? opt.getAccountNames().apply(r.getAccount()) : null, Collections.emptyList()));
+					scope.isAll() ? opt.getAccountNames().apply(r.getAccount()) : null, Collections.emptyList(), r.isInEffect()));
 			}
 			ResolvedRow first = rows.get(0);
 			out.add(rows.size() == 1 ? first : new ResolvedRow(BULK + first.getAtMs(), first.getItemId(),
-				UiFormat.exact(rows.size()) + " answers at once", null, first.getAtMs(), null, rows));
+				UiFormat.exact(rows.size()) + " answers at once", null, first.getAtMs(), null, rows, true));
 		}
 		return out;
 	}

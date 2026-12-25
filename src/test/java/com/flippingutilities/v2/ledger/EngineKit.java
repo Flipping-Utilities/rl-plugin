@@ -114,6 +114,21 @@ final class EngineKit
 				return s.accounts();
 			}
 
+			public boolean isHere(String account)
+			{
+				return s.isHere(account);
+			}
+
+			public boolean isAway(String account)
+			{
+				return s.isAway(account);
+			}
+
+			public boolean takesChoices(String account)
+			{
+				return s.takesChoices(account);
+			}
+
 			public List<StoredRecord> append(String account, List<StoredRecord> batch) throws IOException
 			{
 				return s.append(account, batch);

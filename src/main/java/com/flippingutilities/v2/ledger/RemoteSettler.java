@@ -318,6 +318,12 @@ final class RemoteSettler
 		{
 			state.settle = null;
 		}
+		if (notWritten(e))
+		{
+			// the disk was full, say, while its accounts were half calculated: the next settle calculates them whole
+			sync.remoteWide.addAll(state.settling);
+			sync.pulledFacts.addAll(j.facts);
+		}
 		state.settling.clear();
 		try
 		{
@@ -346,6 +352,18 @@ final class RemoteSettler
 		{
 			j.done.complete(j.journaled);
 		}
+	}
+
+	private static boolean notWritten(Throwable e)
+	{
+		for (Throwable c = e; c != null; c = c.getCause())
+		{
+			if (c instanceof IOException)
+			{
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/** Advances the job until the deadline; false when it is done. Ledger thread. */
