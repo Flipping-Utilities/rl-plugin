@@ -7,6 +7,7 @@ import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -29,40 +30,58 @@ public class V1Source
 	Set<String> leftOut;
 	/** When 2.0 heard of an order (its id there), where that was later than the order itself ({@link #withArrivals}). */
 	Map<String, Long> arrivals;
+	/** The account's own file, when this one is one it took over since ({@code V2Runtime.claim}); null otherwise. */
+	V1Source own;
 
 	public V1Source(String name, Filepath file)
 	{
-		this(name, file, Collections.emptyMap(), Collections.emptySet(), Collections.emptyMap());
+		this(name, file, Collections.emptyMap(), Collections.emptySet(), Collections.emptyMap(), null);
 	}
 
-	private V1Source(String name, Filepath file, Map<String, String> orderIds, Set<String> leftOut, Map<String, Long> arrivals)
+	private V1Source(String name, Filepath file, Map<String, String> orderIds, Set<String> leftOut, Map<String, Long> arrivals, V1Source own)
 	{
 		this.name = name;
 		this.file = file;
 		this.orderIds = orderIds;
 		this.leftOut = leftOut;
 		this.arrivals = arrivals;
+		this.own = own;
 	}
 
 	public V1Source withOrderIds(Map<String, String> ids)
 	{
-		return new V1Source(name, file, ids, leftOut, arrivals);
+		return new V1Source(name, file, ids, leftOut, arrivals, own);
 	}
 
+	/** Those of the account's own file too. */
 	public V1Source withArrivals(Map<String, Long> at)
 	{
-		return new V1Source(name, file, orderIds, leftOut, at);
+		return new V1Source(name, file, orderIds, leftOut, at, own == null ? null : own.withArrivals(at));
 	}
 
-	long arrival(String id, long own)
+	long arrival(String id, long itself)
 	{
-		return Math.max(own, arrivals.getOrDefault(id, own));
+		return Math.max(itself, arrivals.getOrDefault(id, itself));
+	}
+
+	/** Both files are the account's history then. Reads both: an offer can have another id in each (old versions wrote none). */
+	public V1Source withOwn(V1Source own) throws IOException
+	{
+		Map<String, String> ids = new HashMap<>(orderIds);
+		V1BackupFile.sameOrders(this, own).forEach((id, there) -> ids.put(id, own.orderIds.getOrDefault(there, there)));
+		return new V1Source(name, file, ids, leftOut, arrivals, own);
+	}
+
+	/** The files to read, the account's own one first. */
+	List<V1Source> files()
+	{
+		return own == null ? Collections.singletonList(this) : Arrays.asList(own, this);
 	}
 
 	/** @param ids see {@link LeftOut} */
 	public V1Source without(Set<String> ids)
 	{
-		return ids.isEmpty() ? this : new V1Source(name, file, orderIds, ids, arrivals);
+		return ids.isEmpty() ? this : new V1Source(name, file, orderIds, ids, arrivals, own);
 	}
 
 	/** The offers of an item that are read, with the ids they are read under. */

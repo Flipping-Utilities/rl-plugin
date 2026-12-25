@@ -34,6 +34,13 @@ public final class LeftOut
 	/** Reads the files given back, so only when there is something to import or to read. */
 	public static Set<String> of(AccountState state, Filepath gameRoot) throws IOException
 	{
+		JsonObject claim = state.claim();
+		return of(state, gameRoot, claim == null ? null : claim.get("file").getAsString());
+	}
+
+	/** @param has the file the account took over, or takes over now; null: none */
+	public static Set<String> of(AccountState state, Filepath gameRoot, String has) throws IOException
+	{
 		Set<String> out = new HashSet<>();
 		JsonObject claim = state.claim();
 		if (claim != null && claim.has(IDS))
@@ -43,7 +50,7 @@ public final class LeftOut
 		for (JsonElement e : state.gaveBack())
 		{
 			JsonObject g = e.getAsJsonObject();
-			if (claim != null && claim.get("file").equals(g.get("file")))
+			if (g.get("file").getAsString().equals(has))
 			{
 				continue; // it has the file again
 			}

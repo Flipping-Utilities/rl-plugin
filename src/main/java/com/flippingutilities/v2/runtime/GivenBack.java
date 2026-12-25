@@ -61,6 +61,8 @@ final class GivenBack
 	private final Set<String> under2;
 	/** The account's own 1.x file, null: it has none. It is read without the trades that go. */
 	private String own;
+	/** That one is gone, and the claim kept this copy of it. Else null. */
+	private Filepath ownCopy;
 	private long size;
 	private long mtime;
 	/** The name the claim gave the file, while it lies there as it was: null otherwise. */
@@ -140,6 +142,13 @@ final class GivenBack
 						b.resultsBefore.add(unmoved(((TransactionRecord) e.getRecord()).getId()));
 					}
 				});
+				JsonObject link1 = s.state().v1();
+				if (b.own == null && claim.has(Claims.OWN) && link1 != null && link1.has("file"))
+				{
+					Filepath kept = V1Archive.ownCopy(root, claim.get(Claims.OWN).getAsString());
+					b.own = kept.exists() ? link1.get("file").getAsString() : null;
+					b.ownCopy = kept.exists() ? kept : null;
+				}
 				JsonObject m = s.state().section("migration");
 				b.mode = m.has(Migrator.MODE) ? MigrationMode.fromWire(m.get(Migrator.MODE).getAsString()) : MigrationMode.RECALC;
 				b.auto = m.has(Migrator.AUTO) && m.get(Migrator.AUTO).getAsBoolean();
@@ -155,6 +164,12 @@ final class GivenBack
 	String own()
 	{
 		return own;
+	}
+
+	/** The history the account goes back to, with the trades that go still in it. */
+	V1Source source(ProfileStore profile)
+	{
+		return ownCopy == null ? V1Source.file(profile, own) : new V1Source(own, ownCopy);
 	}
 
 	MigrationMode mode()
@@ -185,7 +200,7 @@ final class GivenBack
 	/** 1.x saved the account's own file since it was read here. */
 	boolean isStale(ProfileStore profile) throws IOException
 	{
-		if (own == null)
+		if (own == null || ownCopy != null)
 		{
 			return false;
 		}
@@ -325,6 +340,10 @@ final class GivenBack
 		{
 			g.add(COPY, claim.get(COPY));
 		}
+		if (claim.has(Claims.OWN))
+		{
+			g.add(Claims.OWN, claim.get(Claims.OWN));
+		}
 		if (named != null)
 		{
 			g.addProperty(LeftOut.NAMED, named);
@@ -409,6 +428,10 @@ final class GivenBack
 			{
 				V1Archive.standNoMore(root, account.accountHash(), profile.options());
 			}
+			if (g.has(Claims.OWN))
+			{
+				keepOwn(profile, g);
+			}
 			String file = g.get("file").getAsString();
 			String named = g.has(LeftOut.NAMED) ? g.get(LeftOut.NAMED).getAsString() : null;
 			boolean move = named != null && !named.equals(file) && V1Archive.isOriginal(root, original, root.joinSegment(named));
@@ -441,7 +464,24 @@ final class GivenBack
 			g.remove(LeftOut.OPEN);
 			g.remove(COPY);
 			g.remove(LeftOut.NAMED);
+			g.remove(Claims.OWN);
 			account.saveState();
+		}
+	}
+
+	/** The claim's copy of the account's own file belongs to the claim: it goes into the folder that has that ({@link #WAS}). */
+	private static void keepOwn(ProfileStore profile, JsonObject g) throws IOException
+	{
+		String name = g.get(Claims.OWN).getAsString();
+		Filepath copy = V1Archive.ownCopy(profile.gameRoot(), name);
+		Filepath folder = profile.accountsDir().joinSegment(g.get(WAS).getAsString());
+		if (copy.exists() && folder.exists())
+		{
+			Dirs.move(copy, folder.joinSegment(name));
+		}
+		else
+		{
+			copy.deleteIfExists();
 		}
 	}
 

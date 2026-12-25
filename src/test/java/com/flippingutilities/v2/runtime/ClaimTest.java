@@ -2,6 +2,7 @@ package com.flippingutilities.v2.runtime;
 
 import com.flippingutilities.v2.migration.MigrationMode;
 import com.flippingutilities.v2.migration.MigrationStatus;
+import com.flippingutilities.v2.migration.V1Baseline;
 import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.Quality;
 import com.flippingutilities.v2.model.TradeRecord;
@@ -132,6 +133,139 @@ public class ClaimTest extends ClaimFixture
 		assertArrayEquals(was, Files.readAllBytes(f));
 		assertStays("after a restart", next, all);
 		assertOriginalKept(was);
+	}
+
+	/** What 1.x made of the two files adds up, after the claim, a restart and each way to calculate the account. Only the user changes the way. */
+	@Test
+	public void bothFilesBringTheir1xProfit() throws Exception
+	{
+		long oldAlone;
+		UpgradeScenes alone = new UpgradeScenes(now.get(), java.time.ZoneOffset.UTC);
+		try
+		{
+			alone.file("Old name", 12_000, 4, 10).start();
+			alone.login(A, "Old name");
+			alone.await(() -> alone.runtime().upgraded(A));
+			assertTrue(alone.runtime().rebuild(A, MigrationMode.RECALC, null, null).join());
+			oldAlone = profit(alone);
+		}
+		finally
+		{
+			alone.close();
+		}
+		for (MigrationMode picked : new MigrationMode[]{null, MigrationMode.RECALC, MigrationMode.HYBRID, MigrationMode.FRESH})
+		{
+			UpgradeScenes s = new UpgradeScenes(now.get(), java.time.ZoneOffset.UTC);
+			try
+			{
+				s.file("Novitas", 400, 1, 0).file("Old name", 12_000, 4, 10).start();
+				long old = in1x(s, "Old name");
+				long both = in1x(s, "Novitas") + old;
+				s.await(() -> s.runtime().claimable().stream().anyMatch(x -> x.getFile().startsWith("Old") && x.getOrders() != null));
+				s.login(A, "Novitas");
+				s.await(() -> s.runtime().upgraded(A));
+				assertTrue(picked == null || s.runtime().rebuild(A, picked, null, null).join());
+				s.runtime().claim("Old name.json", A).join();
+				MigrationMode mode = picked == null ? MigrationMode.HYBRID : picked;
+				assertEquals(mode, s.runtime().statusOf(A).getMode());
+				long recalculated = profit(s);
+				// the card about it shows what the old file brought
+				MigrationStatus shown = s.runtime().statusOf(A);
+				assertEquals(new MigrationStatus.Both(both, recalculated), shown.getBoth());
+				assertEquals(old, shown.getV1AllTime());
+				assertEquals(mode == MigrationMode.HYBRID ? old : mode == MigrationMode.FRESH ? 0 : oldAlone, shown.getV2AllTime());
+				if (mode != MigrationMode.RECALC)
+				{
+					assertEquals(mode == MigrationMode.HYBRID ? both : 0, recalculated);
+					assertTrue(s.runtime().rebuild(A, MigrationMode.RECALC, null, null).join());
+					recalculated = profit(s);
+				}
+				assertTrue(s.runtime().rebuild(A, MigrationMode.HYBRID, null, null).join());
+				assertEquals(both, profit(s));
+				s.closeFirst();
+				s.start();
+				s.await(() -> s.runtime().upgraded(A));
+				assertEquals(both, profit(s));
+				// its own file isn't needed any more
+				Files.delete(s.root.resolve("Novitas.json"));
+				for (int i = 0; i < 2; i++)
+				{
+					assertTrue(s.runtime().rebuild(A, MigrationMode.RECALC, null, null).join());
+					assertEquals(recalculated, profit(s));
+					assertTrue(s.runtime().rebuild(A, MigrationMode.HYBRID, null, null).join());
+					assertEquals(both, profit(s));
+				}
+			}
+			finally
+			{
+				s.close();
+			}
+		}
+	}
+
+	/** The account's own 1.x file was deleted since the upgrade: 2.0 has a copy of it. Without that the claim is refused, and changes nothing. */
+	@Test
+	public void itsOwnFileIsGone() throws Exception
+	{
+		for (boolean backup : new boolean[]{true, false})
+		{
+			for (MigrationMode mode : new MigrationMode[]{MigrationMode.HYBRID, MigrationMode.RECALC})
+			{
+				UpgradeScenes s = new UpgradeScenes(now.get(), java.time.ZoneOffset.UTC);
+				try
+				{
+					s.file("Novitas", 400, 1, 0).file("Old name", 400, 4, 10).start();
+					long own = in1x(s, "Novitas"), both = own + in1x(s, "Old name");
+					s.await(() -> s.runtime().claimable().stream().anyMatch(x -> x.getFile().startsWith("Old") && x.getOrders() != null));
+					s.login(A, "Novitas");
+					s.await(() -> s.runtime().upgraded(A));
+					assertTrue(s.runtime().rebuild(A, mode, null, null).join());
+					Files.delete(s.root.resolve("Novitas.json"));
+					if (!backup)
+					{
+						com.google.common.io.MoreFiles.deleteRecursively(s.root.resolve("accounts").resolve(".backups"),
+							com.google.common.io.RecursiveDeleteOption.ALLOW_INSECURE);
+					}
+					if (!backup && mode == MigrationMode.HYBRID)
+					{
+						Map<String, Long> was = filled(s.runtime(), A);
+						String said = refused(s.runtime().claim("Old name.json", A));
+						assertTrue(said, said.startsWith("Novitas.json is gone, and the profit 1.x showed is in it. Put it back into ")
+							&& said.contains(s.root.getFileName().toString()));
+						assertEquals(own, profit(s));
+						assertEquals(was, filled(s.runtime(), A));
+						assertTrue(s.runtime().claimable().stream().anyMatch(x -> x.getFile().startsWith("Old")));
+						assertFalse(Files.exists(s.root.resolve("accounts").resolve(".1x")));
+						continue;
+					}
+					s.runtime().claim("Old name.json", A).join();
+					assertEquals(mode, s.runtime().statusOf(A).getMode());
+					long shown = profit(s);
+					assertTrue(mode == MigrationMode.RECALC || shown == both);
+					if (backup)
+					{
+						assertTrue(s.runtime().rebuild(A, MigrationMode.HYBRID, null, null).join());
+						assertEquals(both, profit(s));
+					}
+					assertTrue(s.runtime().rebuild(A, mode, null, null).join());
+					assertEquals(shown, profit(s));
+				}
+				finally
+				{
+					s.close();
+				}
+			}
+		}
+	}
+
+	private static long in1x(UpgradeScenes s, String name) throws Exception
+	{
+		return V1Baseline.compute(V1Baseline.load(Filepath.Unchecked.getRooted(s.root.resolve(name + ".json")), GSON)).getAllTime();
+	}
+
+	private static long profit(UpgradeScenes s)
+	{
+		return s.runtime().engine().totals(0, Long.MAX_VALUE, Collections.singleton(A)).join().getTotal().getProfit();
 	}
 
 	/** Sync pulled the account's history here first: another PC upgraded the same 1.x file, and traded since. */

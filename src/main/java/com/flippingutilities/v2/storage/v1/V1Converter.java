@@ -62,6 +62,11 @@ public final class V1Converter
 		{
 		}
 
+		/** What {@link #fact} gets from now on is of this file ({@link V1Source#files}). */
+		default void of(V1Source file)
+		{
+		}
+
 		/** An order of the file as an earlier conversion read it, when it went on since; null: as the file has it. */
 		default TradeRecord tradeThen(String id)
 		{
@@ -118,41 +123,52 @@ public final class V1Converter
 		long mtime = file.getLastModifiedTime().toMillis();
 
 		Scan scan = new Scan();
-		String sha1;
-		Long stamp;
-		java.util.Map<Integer, V1Offer> last;
-		try (InputStream in = digest(source.open()))
+		String sha1 = null;
+		Long stamp = null;
+		java.util.Map<Integer, V1Offer> last = null;
+		for (V1Source from : source.files())
 		{
-			V1Reader.Summary s = V1Reader.read(in, (itemId, name, by, offers) ->
+			try (InputStream in = digest(from.open()))
 			{
-				for (V1Offer o : source.read(itemId, offers))
+				V1Reader.Summary s = V1Reader.read(in, (itemId, name, by, offers) ->
 				{
-					scan.add(o, itemId);
-				}
-			});
-			sha1 = hex(((DigestInputStream) in).getMessageDigest().digest());
-			report.fileVersion = s.version;
-			report.fileAccountId = s.accountId;
-			report.recipeFlipGroups = s.recipeFlipGroups;
-			report.encodings = s.encodings;
-			stamp = s.lastModifiedAt;
-			last = s.lastOffers;
+					for (V1Offer o : from.read(itemId, offers))
+					{
+						scan.add(o, itemId);
+					}
+				});
+				// (the account's link is about the source itself, the last one)
+				sha1 = hex(((DigestInputStream) in).getMessageDigest().digest());
+				report.fileVersion = s.version;
+				report.fileAccountId = s.accountId;
+				report.recipeFlipGroups += s.recipeFlipGroups;
+				report.encodings = s.encodings;
+				stamp = s.lastModifiedAt;
+				last = s.lastOffers;
+			}
 		}
 		scan.findStuck();
 
 		long now = options.now();
-		String sha2;
+		String sha2 = null;
 		try (JournalBuilder builder = new JournalBuilder(profile.accountsDir(), accountHash, options, true))
 		{
 			int[] global = {0};
-			try (InputStream in = digest(source.open()))
+			for (V1Source from : source.files())
 			{
-				V1Reader.read(in, (itemId, name, by, offers) ->
+				if (extra != null)
 				{
-					report.items++;
-					convertItem(itemId, source.read(itemId, offers), source, global, scan, report, builder, extra, now);
-				});
-				sha2 = hex(((DigestInputStream) in).getMessageDigest().digest());
+					extra.of(from);
+				}
+				try (InputStream in = digest(from.open()))
+				{
+					V1Reader.read(in, (itemId, name, by, offers) ->
+					{
+						report.items++;
+						convertItem(itemId, from.read(itemId, offers), from, global, scan, report, builder, extra, now);
+					});
+					sha2 = hex(((DigestInputStream) in).getMessageDigest().digest());
+				}
 			}
 			if (!sha1.equals(sha2) || file.size() != report.fileBytes)
 			{

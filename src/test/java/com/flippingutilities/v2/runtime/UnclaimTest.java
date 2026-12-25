@@ -59,7 +59,7 @@ public class UnclaimTest extends ClaimFixture
 		return v.substring(from, v.indexOf("\n==", from));
 	}
 
-	private void looksAgain(Client w) throws Exception
+	void looksAgain(Client w) throws Exception
 	{
 		now.addAndGet(120_000);
 		w.rt.tickNow().join();
