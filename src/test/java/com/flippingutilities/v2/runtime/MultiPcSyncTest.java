@@ -7651,6 +7651,80 @@ public class MultiPcSyncTest
 		}
 	}
 
+	/** An old name's 1.x file with a recipe flip made two minutes after {@code at}. Its profit is 2 * (9,000 - 180 - 1,000). */
+	private void laterRecipe(Pc p, long at) throws Exception
+	{
+		file(p, "Old Name", "none", recipeOf(at + 120_000, "p1", 4161, "m1", 4163), 4161, offerOf("p1", 4161, true, 5, 5, 1_000, at, 3),
+			4163, offerOf("m1", 4163, false, 2, 2, 9_000, at + 60_000, 4));
+		Path f = p.root.resolve("Old Name.json");
+		Files.write(f, new String(Files.readAllBytes(f), StandardCharsets.UTF_8).replace("'accountId':'none',".replace('\'', '"'), "").getBytes(StandardCharsets.UTF_8));
+		oldFile = "Old Name.json";
+	}
+
+	/** The claimed file has a recipe flip 1.x made after the account's own upgrade: a choice here ({@code recipesOf1x}), which comes and goes with the file. */
+	@Test
+	public void aLaterRecipeGoesWithItsFile() throws Exception
+	{
+		String suffix = folderSuffix;
+		long day = 86_400_000L, made = 2 * (9_000 - 180 - 1_000);
+		for (MigrationMode mode : new MigrationMode[]{MigrationMode.RECALC, MigrationMode.HYBRID})
+		{
+			folderSuffix = String.valueOf(folderRun++);
+			String msg = "own file " + mode, x = h(NEW_FOLDER), name = "Mine" + folderSuffix;
+			Pc a = pc("A"), b = pc("B");
+			a.waitsForOthers = true;
+			long t = site.now() - 3 * day;
+			file(a, name, x, "", 4151, offerOf("b1", 4151, true, 10, 10, 1_000, t, 1) + "," + offerOf("s1", 4151, false, 4, 4, 2_000, t + day, 1));
+			upgradedAs(a, x, name, mode);
+			b.start();
+			site.advance(day);
+			laterRecipe(a, site.now());
+			site.advance(180_000);
+			a.rt.checkV1Soon();
+			readsTheFile(a);
+			rounds();
+			long before = totalOf(a, x), stock = held(a, x);
+			for (int i = 0; i < 2; i++)
+			{
+				a.rt.claim(oldFile, x, name).join();
+				rounds();
+				rounds();
+				for (Pc p : pcs)
+				{
+					assertEquals(msg + ", claimed " + i + p, before + made, totalOf(p, x));
+					assertEquals(msg + ", claimed " + i + p, stock + 3, held(p, x));
+				}
+				check(msg + ", claimed " + i);
+				assertTrue(a.rt.rebuild(x, mode, null, null).join());
+				rounds();
+				assertEquals(msg + ", rebuilt " + i, before + made, totalOf(a, x));
+				check(msg + ", rebuilt " + i);
+				assertEquals("not an answer of the player's", 0, a.rt.unclaimPreview(x).join().getChoices());
+				a.rt.unclaim(x).join();
+				rounds();
+				rounds();
+				assertTrue(a.rt.rebuild(x, mode, null, null).join());
+				rounds();
+				for (Pc p : pcs)
+				{
+					assertEquals(msg + ", given back " + i + p, before, totalOf(p, x));
+					assertEquals(msg + ", given back " + i + p, stock, held(p, x));
+				}
+				check(msg + ", given back " + i);
+			}
+			String y = h("981" + mode.ordinal());
+			a.rt.claim(oldFile, y, "Right").join();
+			rounds();
+			rounds();
+			assertEquals(msg, made, totalOf(a, y));
+			assertEquals(msg, before, totalOf(a, x));
+			check(msg + ", the right one");
+			sameOnANewPc(msg + ", a new PC", a, y);
+			startOver();
+		}
+		folderSuffix = suffix;
+	}
+
 	/** A backup from before the claim is restored before the site has heard that the file was given back: it hears it all the same. */
 	@Test
 	public void aFileIsGivenBackAndABackupRestored() throws Exception

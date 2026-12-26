@@ -5,6 +5,7 @@ import com.flippingutilities.v2.migration.MigrationMode;
 import com.flippingutilities.v2.model.Quality;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TradeState;
+import com.flippingutilities.v2.storage.v1.LeftOut;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -16,6 +17,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 import net.runelite.client.util.Filepath;
 import org.junit.Test;
@@ -328,7 +330,7 @@ public class UnclaimTest extends ClaimFixture
 		Files.write(f, was);
 		v1MayChange(f);
 		Client w = client();
-		await("read", () -> w.rt.claimable().stream().filter(x -> x.getOrders() != null).count() == 2);
+		await("read", () -> w.rt.claimable().stream().filter(x -> x.getOrders() != null).count() == 3);
 		trade2(w, "before", NEW);
 		assertTrue(w.rt.rebuild(A, MigrationMode.HYBRID, null, null).join());
 		settle();
@@ -340,6 +342,10 @@ public class UnclaimTest extends ClaimFixture
 		looksAgain(w);
 		assertEquals(own, filled(w.rt, A));
 		assertEquals(figures, figures(w, A));
+		// what both files have stays its own
+		Set<String> leftOut = LeftOut.of(w.rt.accountRuntime(A).store.state(), w.rt.profile().gameRoot());
+		assertTrue(leftOut.size() > 20);
+		assertTrue(Collections.disjoint(leftOut, own.keySet()));
 		w.rt.claim("Third.json", A, NEW).join();
 		settle();
 		Map<String, Long> both = filled(w.rt, A);
