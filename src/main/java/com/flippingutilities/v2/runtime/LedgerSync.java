@@ -3402,23 +3402,25 @@ public final class LedgerSync implements SyncLedger
 	}
 
 	/**
-	 * What this PC saw under the id can't be the order the site has there ({@link TwoUnderOneId}): the lines that make it one of its own,
-	 * none when they are written already. Null: it is that order. Ledger thread.
+	 * What this PC saw under the id can't be the order the site has there ({@link TwoUnderOneId}): the one it is. Null: it is that order.
+	 * Ledger thread.
+	 *
+	 * @param out gets the lines that make it an order of its own, unless they are written already
 	 */
-	private List<StoredRecord> anotherOrder(AccountRuntime a, String trade, int item, JsonObject seen, List<Long> replaced) throws IOException
+	private TradeRecord anotherOrder(AccountRuntime a, String trade, int item, JsonObject seen, List<StoredRecord> out, List<Long> replaced) throws IOException
 	{
 		Set<Long> dead = runtime.ledgerStore().dead(a.hash);
 		Acct s = acct(a.hash, a);
 		JsonObject sent = cursors(a.store.state().section(SECTION), PUSHED);
 		List<Long> unsent = new ArrayList<>();
 		List<JournalEntry> lines = new ArrayList<>(), decisions = new ArrayList<>();
-		Set<String> ids = new HashSet<>();
+		Map<String, TradeRecord> trades = new HashMap<>();
 		a.store.loadItem(item, e ->
 		{
 			LedgerRecord r = e.getRecord();
 			if (r instanceof TradeRecord)
 			{
-				ids.add(((TradeRecord) r).getId());
+				trades.put(((TradeRecord) r).getId(), (TradeRecord) r);
 			}
 			if (r instanceof DecisionRecord)
 			{
@@ -3440,16 +3442,14 @@ public final class LedgerSync implements SyncLedger
 			return null;
 		}
 		log.info("sync v2: {}: this PC saw another order under the id of trade {}: it is {}", a.hash, trade, id);
-		List<StoredRecord> out = ids.contains(id) ? new ArrayList<>() : TwoUnderOneId.split(seen, id, lines, decisions, runtime.options().now());
-		if (a.player != null && !out.isEmpty())
+		if (trades.containsKey(id))
 		{
-			a.player.coalescer.goesOnAs(trade, (TradeRecord) out.get(0).getRecord());
+			return trades.get(id);
 		}
-		if (!out.isEmpty())
-		{
-			replaced.addAll(unsent);
-		}
-		return out;
+		List<StoredRecord> split = TwoUnderOneId.split(seen, id, lines, decisions, runtime.options().now());
+		out.addAll(split);
+		replaced.addAll(unsent);
+		return (TradeRecord) split.get(0).getRecord();
 	}
 
 	/** Every fill the site has of the {@link #OVERTAKEN} orders is here: what this PC saw beyond them is a fill of its own. */
@@ -3470,14 +3470,15 @@ public final class LedgerSync implements SyncLedger
 			}
 			List<StoredRecord> lines = new ArrayList<>();
 			List<Long> replaced = new ArrayList<>();
+			Map<String, TradeRecord> others = new LinkedHashMap<>();
 			for (Map.Entry<String, JsonElement> e : section.getAsJsonObject(OVERTAKEN).entrySet())
 			{
 				JsonObject o = e.getValue().getAsJsonObject();
 				int item = o.get("it").getAsInt();
-				List<StoredRecord> another = anotherOrder(a, e.getKey(), item, o, replaced);
+				TradeRecord another = anotherOrder(a, e.getKey(), item, o, lines, replaced);
 				if (another != null)
 				{
-					lines.addAll(another);
+					others.put(e.getKey(), another);
 					continue;
 				}
 				long[] have = {0, 0, 0, o.get("a0").getAsLong()};
@@ -3511,6 +3512,11 @@ public final class LedgerSync implements SyncLedger
 			if (!lines.isEmpty())
 			{
 				runtime.engine().appendImported(hash, lines).join();
+			}
+			// (before anything is recorded of what waited, and once more when RuneLite is killed in between)
+			for (Map.Entry<String, TradeRecord> e : others.entrySet())
+			{
+				a.goesOnAs(e.getKey(), e.getValue());
 			}
 			if (!replaced.isEmpty())
 			{
