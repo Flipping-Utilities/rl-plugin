@@ -350,9 +350,11 @@ final class SharedTrades
 	private void mark(String account, String trade, int as)
 	{
 		Has h = accounts.get(account);
-		if (h != null)
+		long id = LongIntMap.hash(trade);
+		// (a rebuild sends the lines of a trade that was given back once more: that doesn't make it the account's again)
+		if (h != null && (h.gaveBack == null || h.gaveBack.get(id) == LedgerSync.LongLongMap.MISSING || h.ids.get(id, NONE) != NONE))
 		{
-			put(h, LongIntMap.hash(trade), as);
+			put(h, id, as);
 		}
 	}
 
