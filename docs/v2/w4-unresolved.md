@@ -65,7 +65,8 @@ Each sale is claimed by the first detector that explains it, so later detectors 
    a tracked order within 7 days. Guess: `delete_trade` the extra one (likely).
    It also asks about two records of orders just alike in one slot, from two PCs, that one order explains and that nothing proves to be
    one (`RecordedTwice`, sync.md "One order, two PCs"). The extra one is the one with fewer units: the other has them all. Nothing is
-   asked about records that contradict each other, nor about those that get joined. "Both orders are real" ends the question for good.
+   asked about records that contradict each other, nor about those that get joined. An order that was running in two PCs' 1.x files is always
+   asked about, once one of them saw it end. "Both orders are real" ends the question for good.
    An item with such a row is scanned again at every change: another item's order in between makes them two.
 2. **recipe / decant** (`MADE_FROM_PARTS`): a missing buy of a product whose inputs were bought in the 7 days before. It
    checks decants first (other doses covering at least half the doses sold), then the best coverage recipe (coverage at
