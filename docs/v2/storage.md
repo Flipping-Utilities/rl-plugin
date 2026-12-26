@@ -27,6 +27,7 @@ every file access, Gson tree API only (no `new Gson()`).
     <hash>.building-<ms>/          a conversion or restore being built (swapped in atomically)
     <hash>.before-restore-<ms>/    what a restore replaced; <hash>.replaced-<ms>/ what stood in the account's place during a swap
     <hash>.before-claim-<ms>/      what the account had before it took over a 1.x file (w3-migration.md, "A file under an old name")
+    <hash>.before-unclaim-<ms>/    what it had before it gave that file back ("Giving a claimed file back" there)
     <hash>.rebuild-<ms>[-n]/       the history a rebuild moved aside, until its backup is read back (Copies 2.0 removes)
     stars.json, stars.lock         starred items per account (`StarStore`: read, changed and replaced under the lock)
     <hash>.old-format-<ms>/        a history of a 2.0 test build whose closed months nothing reads any more (never deleted)
@@ -501,9 +502,9 @@ alone.
 |---|---|
 | `<name>.backup.json` (1.x's own backup; 2.0 never writes it) | the account is upgraded, the v1 file is as 2.0 last read it (SHA-256), and a compressed copy of it in `.backups` reads back the same (one is made when 1.x saved the file since the upgrade). A backup holding a finished order or recipe flips the v1 file lacks (1.x never backs an emptied file up) is kept compressed first, as `<hash>-v1-1x-backup-<ms>.json.gz`, which nothing prunes. A 1.x client that writes the backup again is left alone for 30 days |
 | `<hash>.rebuild-<ms>` | the rebuild finished and an automatic backup holds every journal line of the folder (compared month by month). It stays while it holds bytes 2.0 couldn't read (`.torn-`, `.damaged-`, `.unreadable-`), up to 30 days |
-| `<hash>.before-restore-<ms>` | 30 days, and an automatic backup holds all of it, or two newer ones took that backup's place |
+| `<hash>.before-restore-<ms>`, `<hash>.before-unclaim-<ms>` | 30 days, and an automatic backup holds all of it, or two newer ones took that backup's place |
 | `<hash>.failed-<ms>`, `.stale-<ms>`, `.replaced-<ms>` | 30 days (made from the v1 file, which stays) |
-| `<hash>.before-claim-<ms>` | never: a later version needs it to take the claim back ([w3-migration.md](w3-migration.md), "A file under an old name") |
+| `<hash>.before-claim-<ms>` | never: the claim can be taken back at any time ([w3-migration.md](w3-migration.md), "Giving a claimed file back") |
 | automatic backups | the newest 2 per account and reason that read back in full stay |
 
 A folder with offers in its inbox that were never journaled always stays. What a `.replaced-` folder has was carried over; it goes

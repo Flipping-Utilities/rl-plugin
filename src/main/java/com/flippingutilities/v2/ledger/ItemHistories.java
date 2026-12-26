@@ -180,7 +180,18 @@ final class ItemHistories
 			o.lines.forEach(s -> old.add(null, s.getRecord()));
 			Set<String> there = new HashSet<>();
 			live.forEach(x -> there.add(x.getId()));
-			o.of1x.stream().map(s -> (TransactionRecord) s.getRecord()).filter(x -> !there.contains(x.getId())).forEach(old::ended);
+			for (StoredRecord s : o.of1x)
+			{
+				TransactionRecord x = (TransactionRecord) s.getRecord();
+				if (there.contains(x.getId()))
+				{
+					old.stands(x);
+				}
+				else
+				{
+					old.ended(x);
+				}
+			}
 			out.put(item, new LedgerEngine.ItemHistory(o.lines, live, old.kept(), o.of1x));
 		});
 		return out;

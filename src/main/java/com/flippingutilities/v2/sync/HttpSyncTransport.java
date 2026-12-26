@@ -130,6 +130,7 @@ public class HttpSyncTransport implements SyncTransport
 			.leaseTtlMs(number(lease, "ttlMs", 120_000))
 			.leaseRenewMs(number(lease, "renewMs", 30_000))
 			.seen(has(o, "features", "seen"))
+			.tradeMoves(has(o, "features", "trade-moves"))
 			.cursor(rev(o, "cursor"))
 			// "resync": null is false (has() is true for a JSON null)
 			.resync(bool(o, "resync"))

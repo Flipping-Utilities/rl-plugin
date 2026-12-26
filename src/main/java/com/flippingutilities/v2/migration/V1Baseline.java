@@ -281,9 +281,27 @@ public final class V1Baseline
 		{
 			log.warn("{} reads differently twice: what 1.x made of offers without an id isn't tied to their trades", source.getName());
 		}
+		leaveOut(data, source.getLeftOut());
 		V1Sync.renameAliases(data, source.getOrderIds());
 		hydrate(data);
 		return data;
+	}
+
+	/** Without the orders that aren't this account's, and the recipe flips that used one. */
+	private static void leaveOut(AccountData data, java.util.Set<String> ids)
+	{
+		if (ids.isEmpty())
+		{
+			return;
+		}
+		for (FlippingItem item : data.getTrades())
+		{
+			item.getHistory().getCompressedOfferEvents().removeIf(o -> ids.contains(o.getUuid()));
+		}
+		for (RecipeFlipGroup g : data.getRecipeFlipGroups())
+		{
+			g.getRecipeFlips().removeIf(f -> f.getPartialOffers().stream().anyMatch(p -> ids.contains(p.getOfferUuid())));
+		}
 	}
 
 	/** When the first offer of the file was, epoch ms; 0 when it has none. */
