@@ -465,6 +465,39 @@ public class UnclaimTest extends ClaimFixture
 			.createdAt(placed).state(state).build();
 	}
 
+	/** The account that gave the file back has the file's name, or takes it later: that alone doesn't bring the file in again. */
+	@Test
+	public void itLogsInUnderTheFilesName() throws Exception
+	{
+		for (String how : ACCOUNTS)
+		{
+			Client w = ready(how, 9009);
+			w.rt.claim(old + ".json", A, NEW).join();
+			w.rt.unclaim(A).join();
+			settle();
+			trade2(w, "renamed", old);
+			own = plus(own, "renamed");
+			looksAgain(w);
+			assertEquals(how, own, filled(w.rt, A));
+			close(w);
+			w = client();
+			looksAgain(w);
+			trade2(w, "again", old);
+			own = plus(own, "again");
+			looksAgain(w);
+			assertEquals(how + ", started again", own, filled(w.rt, A));
+			w.rt.onLogin(B, old, now.addAndGet(60_000));
+			Client open = w;
+			await(how + ": the right one logs in", () -> open.rt.upgraded(B));
+			looksAgain(w);
+			assertEquals(how + ", the right one logs in", fromFile, filled(w.rt, B));
+			assertEquals(how + ", the right one logs in", own, filled(w.rt, A));
+			w.rt.onLogout(B);
+			settle();
+			again();
+		}
+	}
+
 	/** 1.x's file was saved on, deleted or taken by somebody else's meanwhile. */
 	@Test
 	public void theFileChangedMeanwhile() throws Exception

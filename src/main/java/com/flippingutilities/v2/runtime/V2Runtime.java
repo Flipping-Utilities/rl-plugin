@@ -3674,6 +3674,10 @@ public final class V2Runtime implements AutoCloseable
 	{
 		String name = displayName == null ? null : displayName.toLowerCase(java.util.Locale.ROOT);
 		String file = name == null || !primary || closed ? null : waiting.get(name);
+		if (file != null && GivenBack.has(a.store.state(), file))
+		{
+			return; // that one stays for the account it is of
+		}
 		MigrationStatus s = file == null ? null : statuses.get(file);
 		boolean failed = s != null && s.getState() == MigrationStatus.State.FAILED; // when 2.0 looked into it, at its start
 		if (failed && isDamaged(file) && a.v1.fileName() != null)
@@ -3689,7 +3693,6 @@ public final class V2Runtime implements AutoCloseable
 		{
 			file = name == null || !primary || closed ? null : savedSince(a, displayName + ".json");
 		}
-		// (one it gave back stays for the account it is of)
 		if (file == null || a.v1.fileName() == null || a.player != null || GivenBack.has(a.store.state(), file)
 			|| converting.contains(a.hash) || suspended.containsKey(a.hash) || a.store.isReadOnly() || !a.store.holdsLease())
 		{
