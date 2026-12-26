@@ -135,6 +135,12 @@ public final class FakeSyncServer
 		store(d, "t:" + t.getId(), t);
 	}
 
+	/** The account is another user's from now on (it was deleted there, and that user synced it). What this one sent stays. */
+	public synchronized void give(String account, String user)
+	{
+		owners.put(account, user);
+	}
+
 	/** Its database went back to a backup from before the user's first push. */
 	public synchronized void forget(String user)
 	{

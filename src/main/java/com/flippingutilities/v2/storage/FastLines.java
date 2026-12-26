@@ -50,7 +50,7 @@ final class FastLines
 		CO = 'c' << 7 | 'o', CR = 'c' << 7 | 'r', IN = 'i' << 7 | 'n', IT = 'i' << 7 | 't', LO = 'l' << 7 | 'o',
 		MK = 'm' << 7 | 'k', MT = 'm' << 7 | 't', OA = 'o' << 7 | 'a', OC = 'o' << 7 | 'c', OP = 'o' << 7 | 'p',
 		PF = 'p' << 7 | 'f', PL = 'p' << 7 | 'l', PM = 'p' << 7 | 'm', PR = 'p' << 7 | 'r', PV = 'p' << 7 | 'v',
-		QL = 'q' << 7 | 'l', RT = 'r' << 7 | 't', RV = 'r' << 7 | 'v', SL = 's' << 7 | 'l', SN = 's' << 7 | 'n',
+		QL = 'q' << 7 | 'l', RT = 'r' << 7 | 't', RV = 'r' << 7 | 'v', SA = 's' << 7 | 'a', SL = 's' << 7 | 'l', SN = 's' << 7 | 'n',
 		SP = 's' << 7 | 'p', ST = 's' << 7 | 't', TK = 't' << 7 | 'k', TX = 't' << 7 | 'x', TY = 't' << 7 | 'y',
 		U0 = 'u' << 7 | '0', U1 = 'u' << 7 | '1', UV = 'u' << 7 | 'v', WM = 'w' << 7 | 'm',
 		CAS = ('c' << 7 | 'a') << 7 | 's', DEL = ('d' << 7 | 'e') << 7 | 'l', EST = ('e' << 7 | 's') << 7 | 't',
@@ -194,6 +194,7 @@ final class FastLines
 				case PL: once(17); b.pool(c.en(POOLS)); break;
 				case MT: once(18); b.modifiedAt(c.num()); break;
 				case EST: once(19); b.extra(estimated()); break;
+				case SA: once(20); b.sameAs(c.str()); break;
 				default: meta(key);
 			}
 		}

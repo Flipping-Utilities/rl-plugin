@@ -123,6 +123,8 @@ stale and refused their choices.
   - Stock the upgrade had closed as older than 2.0 gets a choice that closes it again, for the units nobody used since. A rebuild in "The
     2.0 way" leaves that one out, as it closes nothing of 1.x's.
   - Undo takes the choices back with the trade.
+  - Two PCs that upgraded signed out both closed that stock. When a trade of it was deleted before the site got either line, the second
+    PC keeps its own, ended (`LedgerSync.reconcile`), and can say it too.
   - The choice needs the ended result. A PC that never had it (new, or without this account until then) only brings the trade back, and so
     does taking the mark off in the site's editor. The trades are matched as usual then.
   - A rebuild makes the 1.x result again from the file, and it ends at once: its trade is still deleted, or the choice stands for it.
@@ -338,15 +340,18 @@ read). Files that belong to another account, `accountwide.json`, backups and "(e
   - The own file can lack trades 2.0 has from it (1.x started it anew, or offers were removed there and 2.0 still asks about them, or
     keeps them), be damaged, open in another program, or gone. Then the copy with most of those trades is used (`ownHistory`): 2.0's
     own ones, which the upgrade made, and 1.x's `.backup.json`. What 1.x added to the file after such a copy is in the journal and is
-    carried over. Trades that were removed in 2.0 too aren't missing.
+    carried over. Trades that were removed in 2.0 too aren't missing, nor is one that was removed in 1.x and brought back in 2.0.
   - Without a copy that has them all, 1.x's results can't be made again, and the claim is refused before anything changed. For a file
     that lacks trades it says how many, and what helps ("Add my 2.0 trades to it", or first the question about removed trades). For
     one that is gone or damaged it says where it has to be put back. An account that is recalculated doesn't need a file that is gone
     or damaged, and stays so: the claim remembers it (`withoutOwn`), and another way is refused while nothing says what 1.x made of
     the own file. An account osrs.cloud has
     gets its results back from there.
-  - The copy a claim kept can be lost later. Then the account's file, 2.0's other copies of it or 1.x's `.backup.json` are read, if they
-    have every trade that came from it (`historySince`), and a new copy is kept. Else only the 2.0 way is left.
+  - The copy a claim kept can be lost later. Then the account's file, 2.0's other copies of it or 1.x's `.backup.json` are read
+    (`historySince`), and a new copy is kept. Only one that is surely this account's own and as complete (`V1Sync.isOwnCopy`): with the
+    claimed file it has every trade that came from the two, none with fewer units than recorded; one of these the claimed file doesn't
+    have; and it doesn't name another account, as another one can have the name by now. Else only the 2.0 way and "Start at zero" are
+    left (for an account osrs.cloud has, its results come back from there).
     That copy can be older than the file was: a recipe flip made in 1.x after the upgrade is missing from it, and is left out in "The 2.0
     way". Its trades are there, from 2.0.
   - An order that both files have under different ids, with 4 of 10 units in the own file and all 10 in the other, counts 4 of them

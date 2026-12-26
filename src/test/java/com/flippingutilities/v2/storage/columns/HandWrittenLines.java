@@ -191,7 +191,7 @@ public final class HandWrittenLines
 				opt(o, "sl", small()); opt(o, "p", num()); req(o, "q", num()); req(o, "f", small()); req(o, "sp", num());
 				req(o, "st", en(STATES)); req(o, "c", time()); req(o, "u", time()); opt(o, "tk", small());
 				opt(o, "src", q(r.nextBoolean() ? "plugin" : str())); rare(o, "n", q(str())); rare(o, "x", bool()); rare(o, "del", bool());
-				rare(o, "pl", en("flip", "personal")); rare(o, "mt", time()); rare(o, "est", small());
+				rare(o, "pl", en("flip", "personal")); rare(o, "mt", time()); rare(o, "sa", q(id())); rare(o, "est", small());
 				meta(o);
 				break;
 			case 3: case 4: case 5: case 6:

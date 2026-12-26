@@ -33,12 +33,17 @@ abstract class RecordingFixture extends MultiClientFixture
 
 	static GeRecorder.Records over(Client on)
 	{
+		return over(() -> on.rt);
+	}
+
+	static GeRecorder.Records over(java.util.function.Supplier<V2Runtime> rt)
+	{
 		return new GeRecorder.Records()
 		{
 			@Override
 			public V2Runtime runtime()
 			{
-				return on.rt;
+				return rt.get();
 			}
 
 			@Override

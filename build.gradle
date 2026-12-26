@@ -251,15 +251,21 @@ tasks.register('slowTest', Test) {
 	shouldRunAfter tasks.named('test')
 	// -PslowPart=sync|claims|rest runs one part (CI runs the three side by side); without it, everything. A new slow
 	// class is in 'rest' by itself.
-	def slowParts = [sync: '**/MultiPcSyncTest*', claims: '**/ClaimStepsTest*']
+	def sync = '*.MultiPcSyncTest', claims = '*.ClaimStepsTest'
+	// (the longest test of the sync class, a claim cut off at every step, goes with the claims)
+	def claimWithSync = sync + '.whateverFailsInAClaim*'
 	def slowPart = project.findProperty('slowPart')
-	if (slowPart == 'rest') {
-		exclude slowParts.values()
+	if (slowPart == 'sync') {
+		filter.includeTestsMatching sync
+		filter.excludeTestsMatching claimWithSync
+	} else if (slowPart == 'claims') {
+		filter.includeTestsMatching claims
+		filter.includeTestsMatching claimWithSync
+	} else if (slowPart == 'rest') {
+		filter.excludeTestsMatching sync
+		filter.excludeTestsMatching claims
 	} else if (slowPart != null) {
-		if (!slowParts.containsKey(slowPart)) {
-			throw new GradleException("Unknown -PslowPart=${slowPart}, use sync, claims or rest")
-		}
-		include slowParts[slowPart]
+		throw new GradleException("Unknown -PslowPart=${slowPart}, use sync, claims or rest")
 	}
 }
 // Release step, never part of a normal build (the Plugin Hub builds offline): replaces the compiled-in recipe catalog,

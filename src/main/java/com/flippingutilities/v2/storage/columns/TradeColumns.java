@@ -21,7 +21,8 @@ final class TradeColumns
 	/** Trades with a rare field, or a value version 1 doesn't have, stay text. */
 	static boolean fits(TradeRecord t)
 	{
-		return t.getNote() == null && t.getPool() == null && t.getModifiedAt() == null && ColumnValues.holdsExtra(t.getExtra())
+		return t.getNote() == null && t.getPool() == null && t.getModifiedAt() == null && t.getSameAs() == null
+			&& ColumnValues.holdsExtra(t.getExtra())
 			&& ColumnValues.holds(ColumnValues.TRADE_STATES, t.getState());
 	}
 
