@@ -705,7 +705,11 @@ public final class LedgerSync implements SyncLedger
 		return section.has(key) && section.get(key).getAsBoolean();
 	}
 
-	/** The account took over a 1.x file that another one here gives back: the site has to hear that first. Ledger thread. */
+	/**
+	 * The account took over a 1.x file that another one here gives back: the site has to hear that first. Not when it hears nothing of that
+	 * one for now (it was removed or deleted there, or is another user's): this one goes up then, and the file's trades follow
+	 * ({@link #isElsewhere}). Ledger thread.
+	 */
 	private boolean isGivenBackFirst(String hash, AccountRuntime a) throws IOException
 	{
 		JsonObject claim = a.store.state().claim();
@@ -715,7 +719,8 @@ public final class LedgerSync implements SyncLedger
 		}
 		for (String other : runtime.upgradedAccounts())
 		{
-			AccountRuntime o = other.equals(hash) || foreign.contains(other) ? null : writable(other);
+			AccountRuntime o = other.equals(hash) || foreign.contains(other) || removed.contains(other) || vanished.contains(other) ? null
+				: writable(other);
 			if (o != null && flag(o.store.state().section(SECTION), GIVES_BACK) && GivenBack.has(o.store.state(), claim.get("file").getAsString()))
 			{
 				return true;
@@ -1147,7 +1152,13 @@ public final class LedgerSync implements SyncLedger
 		return registered(state.section(SECTION));
 	}
 
-	static boolean registered(JsonObject section)
+	/** The site has the account, or had it until the player removed it there: it comes back the way it was. */
+	static boolean hadIt(JsonObject section)
+	{
+		return registered(section) || section.has(REMOVED);
+	}
+
+	private static boolean registered(JsonObject section)
 	{
 		return section.has(REGISTERED) && section.get(REGISTERED).getAsBoolean();
 	}

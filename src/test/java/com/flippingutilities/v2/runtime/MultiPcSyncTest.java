@@ -4506,6 +4506,102 @@ public class MultiPcSyncTest
 			.map(s -> s.getMode() + ", 1.x " + s.getV1AllTime() + ", 2.0 " + s.getV2AllTime()).findFirst().orElse("none");
 	}
 
+	/**
+	 * The wrong account is removed on the site when the file goes, so the site can't hear that it did. The right one syncs all the same, the
+	 * file's trades once the wrong one is allowed there again.
+	 */
+	@Test
+	public void theWrongAccountIsRemovedOnTheSite() throws Exception
+	{
+		for (MigrationMode as : new MigrationMode[]{null, MigrationMode.HYBRID, MigrationMode.RECALC})
+		{
+			for (boolean before : new boolean[]{true, false})
+			{
+				ownFileToo = as != null;
+				ownFileAs = as;
+				String what = "removed " + (before ? "before" : "after") + " the undo, own file " + as;
+				Pc a = withAnOldName(as == null ? 241 : 251, true);
+				claimsWrongly(a);
+				later();
+				if (before)
+				{
+					a.net.removed.add(wrong);
+					plays(a, wrong);
+					a.offer(wrong, LOGS, true, 3, 100);
+					leaves(a, wrong);
+					wrongHad.put(a.lastTrade, 3L);
+					later();
+					assertEquals(what, com.flippingutilities.v2.sync.SyncV2Status.AccountState.REMOVED, a.engine.status().getAccounts().get(wrong));
+					wrongView = null;
+				}
+				a.net.offline = !before;
+				a.rt.unclaim(wrong).join();
+				later();
+				a.net.removed.add(wrong);
+				a.net.offline = false;
+				a.rt.claim(oldFile, right, "Right").join();
+				later();
+				plays(a, right);
+				a.offer(right, LOGS, true, 4, 100);
+				leaves(a, right);
+				rightHad.put(a.lastTrade, 4L);
+				later();
+				assertTrue(what + ": it syncs what it trades", siteState().fills.keySet().stream().anyMatch(f -> f.startsWith(a.lastTrade)));
+				a.stop();
+				a.restart();
+				days(1);
+				assertEquals(what, plus(rightHad, true), counted(a.rt, right));
+				a.net.removed.remove(wrong);
+				days(2);
+				synchronized (refusals)
+				{
+					refusals.clear(); // (the file's trades were the wrong one's there until now)
+				}
+				later();
+				hasTheFile(what + ", allowed again", right);
+				if (wrongView != null)
+				{
+					assertEquals(what, "", lineDiff(wrongView, a.view(Collections.singleton(wrong))));
+				}
+				playsBoth(a);
+				brandNew();
+				hasTheFile(what + ", a new PC", right);
+				anotherUser();
+			}
+		}
+		ownFileAs = null;
+		ownFileToo = false;
+	}
+
+	/** The claim made the site count the wrong account's past as 1.x did. Undone while the account is removed there, that goes too. */
+	@Test
+	public void theWayAClaimCountedGoesFromARemovedAccount() throws Exception
+	{
+		ownFileToo = false;
+		Pc a = withAnOldName(241, false);
+		claimsWrongly(a);
+		assertTrue(a.rt.rebuild(wrong, MigrationMode.HYBRID, null, null).join());
+		a.signedIn = true;
+		later();
+		later();
+		assertTrue(a.rt.engine().frozenBefore(wrong).join() > 0);
+		a.net.removed.add(wrong);
+		a.engine.sendAgain(wrong);
+		later();
+		assertEquals(com.flippingutilities.v2.sync.SyncV2Status.AccountState.REMOVED, a.engine.status().getAccounts().get(wrong));
+		a.rt.unclaim(wrong).join();
+		later();
+		a.net.removed.remove(wrong);
+		days(2);
+		later();
+		hasTheFile("allowed again", null);
+		assertEquals("", lineDiff(wrongView, a.view(Collections.singleton(wrong))));
+		assertEquals(MigrationMode.RECALC, a.rt.statusOf(wrong) == null ? MigrationMode.RECALC : a.rt.statusOf(wrong).getMode());
+		playsBoth(a);
+		brandNew();
+		hasTheFile("a new PC", null);
+	}
+
 	/** The right account gets it on another PC, before or after the site heard that the wrong one gave it back; and the wrong one again. */
 	@Test
 	public void aFileIsGivenBackAndTakenOnAnotherPc() throws Exception
