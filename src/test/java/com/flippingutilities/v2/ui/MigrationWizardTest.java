@@ -306,14 +306,19 @@ public class MigrationWizardTest
 				w.tick(11802, Pool.FLIP);
 				w.applyNow();
 				assertEquals(now, m.appliedMode);
-				assertEquals(new java.util.HashSet<>(Arrays.asList(4151, 11802)), m.appliedCarry.keySet());
-				assertEquals(Pool.MERCH, m.appliedCarry.get(4151).pool);
+				assertEquals("only what was changed", Collections.singleton(11802), m.appliedCarry.keySet());
+
+				w.open(FILE);
+				w.tick(4151, Pool.FLIP);
+				w.applyNow();
+				assertEquals(Collections.singleton(4151), m.appliedCarry.keySet());
+				assertEquals(Pool.FLIP, m.appliedCarry.get(4151).pool);
 
 				w.open(FILE);
 				w.tick(4151, null);
 				assertTrue("not there any more", canApply(w));
 				w.applyNow();
-				assertTrue(m.appliedCarry.isEmpty());
+				assertEquals(Collections.singletonMap(4151, MigrationBuild.CarryIn.NONE), m.appliedCarry);
 			}
 		}
 	}

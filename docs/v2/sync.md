@@ -738,6 +738,10 @@ the engine match a sale after the cutover themselves.
   order's average, and with it what the recipe made. 1.x drops an order that runs from its file once the next one is in its slot: what the
   upgrade read of it comes from the journal too (`Then.dropped`). An order the clock had dated after the upgrade was in the file and counts;
   its id is in account.json (`migration.ahead`). Test: `ordersThat1xChangedSinceKeepTheirResults`.
+  An order that came from another PC isn't one of those, though the file lacks it and it is older than the upgrade: 1.x's result of it is
+  the site's. account.json has how far the lines read from the file go in each month (`migration.ofFile`), and which of those a rebuild
+  didn't find in the file any more (`migration.dropped`). Before that, a rebuild made 1.x results of the other PC's orders too, paired in
+  another order now and then: the site had one result too many (`aRebuildMakesNo1xResultsOfAnotherPcsOrders`).
 - A released 1.x saves an average price without its fraction, for every order of the file: also those 2.0 wrote into it, and those 1.x found
   finished in their GE slots at a login. Where the journal has the exact price of an order and the file as many units for the estimate, a
   rebuild takes the order from the journal, with its parts (`V2Runtime.noteExact`). The site refuses a fill that has other gp than the one it
@@ -865,13 +869,17 @@ changes nothing.
   takes its place under the next id (`lc-….1`). The account's writer does that. Another PC asks for the lease as long as there is something
   to open (`heldClosed`, part of `needsWriter`), also when the results are those of an account it shares units with.
 - It is looked for when a note was pulled, and after the first comparison (bit `HELD_UNITS` of `look` in account.json), not at every pull.
-- A tick taken back on a PC whose upgrade was later than the site's: its closings don't count, except for units that were opened that way.
-  Those it closes again, at the site's cutover (`closedAgain`).
+- **An answer is about the items that were ticked or unticked in the window**, not about the others: the other PC's file can have items this
+  one's lacks, or the player answered there while the window was open here. `V2Runtime.rebuild` leaves the notes of every other item alone.
+- A tick taken back on a PC whose upgrade was later than the site's: its closings don't count, except for units that were opened that way,
+  or ticked before the first sync and so never closed on the site. Those it closes, at the site's cutover (`closedAgain`), also where the
+  past starts at zero.
 - A push can be cut between the void and the closing of the rest. The site then has more units open until the next round.
 - One order that both PCs recorded: the note goes to the same units of the first record. It wins over a closing there too, and yields to
   the units a recipe flip has (`MovedChoices.lastWord`). When both PCs were asked and the later upgrade closed units the earlier answer
   names, the later answer is about the whole order and the earlier one ends (`heldAsSaidLater`): the same six aren't there twice.
-- Tests: `whatOnePcStillHadStaysOpen`, `tickedAfterTheFirstSync`, `aRecipeOf1xAndTheOtherPcsOldStock`.
+- Tests: `whatOnePcStillHadStaysOpen`, `tickedAfterTheFirstSync`, `aRecipeOf1xAndTheOtherPcsOldStock`, `whatIsStillThereIsAnsweredByItem`,
+  `notThereAnyMoreIsSaidOnEitherPc`.
 
 The other order: an account that came from the site first, then its 1.x file appears on this PC. The upgrade converts
 the file in a throwaway folder, appends the lines the journal lacks (by sync identity, derived lines left out) as this

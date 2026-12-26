@@ -64,6 +64,9 @@ public final class MigrationBuild implements V1Converter.Extra
 	/** What the user carries into 2.0 for one item. */
 	public static final class CarryIn
 	{
+		/** The player doesn't have the item any more, and said before that they did. */
+		public static final CarryIn NONE = new CarryIn(0, null);
+
 		public final long qty;
 		public final Pool pool;
 		/** The units, by the purchase they are of. Null: the newest ones. */

@@ -56,6 +56,27 @@ final class StillHeld
 		return out;
 	}
 
+	/** The units the player said to have still and doesn't have any more, by what was said last. By ref. */
+	static Map<String, List<long[]>> takenBack(Collection<? extends LedgerRecord> choices)
+	{
+		Map<String, DecisionRecord> last = last(choices);
+		Map<String, List<long[]>> held = units(notes(choices)), out = new HashMap<>();
+		last.values().removeIf(DecisionRecord::isActive);
+		units(last.values()).forEach((ref, of) ->
+		{
+			List<long[]> left = of;
+			for (long[] u : held.getOrDefault(ref, Collections.emptyList()))
+			{
+				left = without(left, u[0], u[1]);
+			}
+			if (!left.isEmpty())
+			{
+				out.put(ref, left);
+			}
+		});
+		return out;
+	}
+
 	/** The units, by the ref of the purchase they are of. */
 	static Map<String, List<long[]>> units(Collection<DecisionRecord> notes)
 	{
@@ -93,11 +114,12 @@ final class StillHeld
 	}
 
 	/**
-	 * The player answers again. What was ticked and still is keeps its date. What isn't any more is closed again, but for the units that
-	 * something used since: those stay noted. What is ticked now is there from now on.
+	 * The player answers again. An item without an answer stays as it was noted: another PC can have said so, whose 1.x file has items this
+	 * one's lacks, or since the window was drawn here. What isn't ticked any more ({@link MigrationBuild.CarryIn#NONE}) is closed again, but
+	 * for the units that something used since: those stay noted. What is ticked now is there from now on.
 	 *
 	 * @param choices the account's choices; the notes among them become what they are after this answer
-	 * @param ticked  the new answer, for every item
+	 * @param ticked  what the player changed, by item
 	 * @param used    the noted units that results use ({@link #used})
 	 * @return what the upgrade that is made again carries in
 	 */
@@ -118,15 +140,21 @@ final class StillHeld
 		});
 		Map<Integer, List<DecisionRecord>> noted = byItem(notes);
 		Map<Integer, MigrationBuild.CarryIn> out = of(notes);
-		ticked.forEach((item, in) -> out.put(item, new MigrationBuild.CarryIn(in.qty, in.pool, null, noted(noted.getOrDefault(item, Collections.emptyList())), now)));
+		ticked.forEach((item, in) ->
+		{
+			if (in.qty > 0)
+			{
+				out.put(item, new MigrationBuild.CarryIn(in.qty, in.pool, null, noted(noted.getOrDefault(item, Collections.emptyList())), now));
+			}
+		});
 		return out;
 	}
 
 	private static List<DecisionRecord> answered(DecisionRecord d, MigrationBuild.CarryIn ticked, Map<String, List<long[]>> used, long at)
 	{
-		if (ticked != null)
+		if (ticked == null || ticked.qty > 0)
 		{
-			return Collections.singletonList(ticked.pool == d.getPool() ? d : d.toBuilder().pool(ticked.pool).modifiedAt(at).build());
+			return Collections.singletonList(ticked == null || ticked.pool == d.getPool() ? d : d.toBuilder().pool(ticked.pool).modifiedAt(at).build());
 		}
 		List<long[]> free = Collections.singletonList(new long[]{d.getFrom(), d.getTo()}), left = free;
 		for (long[] u : used.getOrDefault(d.getRefs().get(0), Collections.emptyList()))
