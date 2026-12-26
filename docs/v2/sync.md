@@ -979,12 +979,10 @@ trade id under one account, so it has to hear of that before another account can
   (`ownPast`, next to `givesBack`). Only when the site had the account by then: a PC that claimed and gave back before its first sync
   takes the site's way, as at any first sync (`calculatedOnceMoreWithoutTheFileGivenBack`).
 
-Two accounts of a PC with the same trades both show the units that aren't sold yet (w2-engine.md, "Two accounts with the same trades"); after
-the undo only the one that keeps them does (`theSitesWordForTheWrongOneEndsWithTheUndo`).
-
-Known limits: when two PCs both sent the file's trades for the same account, giving it back on one takes them out on both, unless the
-trades on the site came from the other one's claim: then that one has to give them back, and the card says so. A trade the player deleted
-on the site before can't move to another account.
+Known limits: while two accounts of a PC have the same trades, only one of them shows the units that aren't sold yet; after an undo without
+sync, the other one shows them from the next start on. When two PCs both sent the file's trades for the same account, giving it back on
+one takes them out on both, unless the trades on the site came from the other one's claim: then that one has to give them back. A trade
+the player deleted on the site before can't move to another account.
 
 ## Stop
 

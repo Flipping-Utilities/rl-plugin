@@ -266,8 +266,6 @@ public final class V2Runtime implements AutoCloseable
 	private final Set<String> byName = ConcurrentHashMap.newKeySet();
 	/** Of those, the ones whose trades another account has already ({@link #whoHas}): the name says nothing then. */
 	private final Set<String> othersAlready = ConcurrentHashMap.newKeySet();
-	/** 1.x files that wait for a login under their name, and the account that has all of their trades ({@link #whoseHistory}). */
-	private final Map<String, String> othersHistory = new ConcurrentHashMap<>();
 	/** The accounts the player keeps on this computer. */
 	private final LeftOut leftOut;
 	/** Accounts whose history came from osrs.cloud alone: nothing of them is this computer's to send. */
@@ -376,9 +374,7 @@ public final class V2Runtime implements AutoCloseable
 			/** Until it is dismissed: {@code count} of the user's choices don't fit the history a rebuild made. */
 			CHOICES_LOST,
 			/** Until it is dismissed: a review or a rebuild the player asked for couldn't be done. {@code detail} says why. */
-			NOT_CALCULATED,
-			/** The account {@code detail} has the history 1.x saved under this one's name: it took that file over. */
-			HISTORY_ELSEWHERE
+			NOT_CALCULATED
 		}
 
 		String accountHash;
@@ -2878,10 +2874,6 @@ public final class V2Runtime implements AutoCloseable
 			{
 				n = new Notice(a.hash, name, Notice.Kind.ONE_X_SAVED, 0, a.v1.fileName());
 			}
-			else if (!othersHistory.isEmpty() && hasItsHistory(a) != null)
-			{
-				n = new Notice(a.hash, name, Notice.Kind.HISTORY_ELSEWHERE, 0, hasItsHistory(a));
-			}
 		}
 		Notice before = n == null ? notices.remove(a.hash) : notices.put(a.hash, n);
 		if (!java.util.Objects.equals(before, n))
@@ -3994,9 +3986,9 @@ public final class V2Runtime implements AutoCloseable
 	{
 		String name = displayName == null ? null : displayName.toLowerCase(java.util.Locale.ROOT);
 		String file = name == null || !primary || closed ? null : waiting.get(name);
-		if (file != null && (GivenBack.has(a.store.state(), file) || isOthersHistory(file, a.hash)))
+		if (file != null && GivenBack.has(a.store.state(), file))
 		{
-			return; // that one stays for the account it is of, or whose trades they are
+			return; // that one stays for the account it is of
 		}
 		MigrationStatus s = file == null ? null : statuses.get(file);
 		boolean failed = s != null && s.getState() == MigrationStatus.State.FAILED; // when 2.0 looked into it, at its start
@@ -4072,8 +4064,7 @@ public final class V2Runtime implements AutoCloseable
 		String under = displayName == null ? null : waiting.get(displayName.toLowerCase(java.util.Locale.ROOT));
 		// (one it gave back stays for the account it is of; one that is being made anew gets it once that is over: playAtLogin, or this
 		// again in a minute)
-		boolean others = under != null && isOthersHistory(under, hash);
-		String file = under == null || others || converting.contains(hash)
+		String file = under == null || converting.contains(hash)
 			|| known != null && (under.equals(known.fileAtLogin) || GivenBack.has(known.store.state(), under)) ? null
 			: waiting.remove(displayName.toLowerCase(java.util.Locale.ROOT));
 		if (file != null && offByName.remove(file))
@@ -4099,10 +4090,6 @@ public final class V2Runtime implements AutoCloseable
 		if (open != null)
 		{
 			named(open, login == Login.CRASHED ? null : displayName, at, login == Login.NOW);
-			if (others)
-			{
-				notice(open);
-			}
 		}
 		if (accounts.containsKey(hash) || converting.contains(hash) || suspended.containsKey(hash))
 		{
@@ -4111,8 +4098,8 @@ public final class V2Runtime implements AutoCloseable
 		for (Map.Entry<String, MigrationStatus> e : statuses.entrySet())
 		{
 			MigrationStatus s = e.getValue();
-			boolean mine = !(others && e.getKey().equals(under)) && hash.equals(s.getAccountHash())
-				|| (s.getAccountHash() == null && displayName != null && !others && displayName.equalsIgnoreCase(s.getDisplayName()));
+			boolean mine = hash.equals(s.getAccountHash())
+				|| (s.getAccountHash() == null && displayName != null && displayName.equalsIgnoreCase(s.getDisplayName()));
 			if (mine)
 			{
 				if (s.getState() == MigrationStatus.State.FAILED && !s.isOpen())
@@ -4136,11 +4123,6 @@ public final class V2Runtime implements AutoCloseable
 		}
 		upgradesFirst.add(() ->
 		{
-			if (staysWithTheOther(file, hash, displayName))
-			{
-				already.run();
-				return;
-			}
 			Object[] choice = pendingChoices.remove(file);
 			if (choice == null)
 			{
@@ -4164,58 +4146,6 @@ public final class V2Runtime implements AutoCloseable
 			}
 		});
 		migrationThread.execute(this::nextUpgrade);
-	}
-
-	/**
-	 * The file isn't upgraded for the account that logged in under its name, as another one has all of it: it goes on waiting, and the
-	 * account starts with its own history. Migration thread.
-	 */
-	private boolean staysWithTheOther(String file, String hash, String displayName)
-	{
-		MigrationStatus s = statuses.get(file);
-		if (s == null || s.isUpgraded() || s.getState() == MigrationStatus.State.FAILED || accounts.isEmpty())
-		{
-			return false;
-		}
-		try
-		{
-			String has = whoseHistory(file, hash);
-			if (has == null)
-			{
-				return false;
-			}
-			log.info("{}: account {} logged in under its name, but account {} has all of its trades: it isn't added", file, hash, has);
-			othersHistory.put(file, has);
-			publish(file, s.ofNobody());
-			waitForLogin(file, displayName);
-			return true;
-		}
-		catch (Exception e)
-		{
-			log.debug("whose trades {} has can't be told now", file, e); // (its upgrade says what is wrong with it)
-			return false;
-		}
-	}
-
-	/** A login under the file's name doesn't bring it in: another account here has its trades. */
-	private boolean isOthersHistory(String file, String hash)
-	{
-		String has = othersHistory.get(file);
-		return has != null && !has.equals(hash) && accounts.containsKey(has);
-	}
-
-	/** The 1.x file waits for its name, but another account has its history. Any thread. */
-	boolean isOthersHistory(String file)
-	{
-		return file != null && othersHistory.containsKey(file);
-	}
-
-	/** The name of the account that has the history 1.x saved under this account's name, or null. Ledger thread. */
-	private String hasItsHistory(AccountRuntime a)
-	{
-		String name = a.hash.equals(loggedIn) && loggedInName != null ? loggedInName : a.displayName();
-		String file = name == null ? null : waiting.get(name.toLowerCase(java.util.Locale.ROOT));
-		return file == null || !isOthersHistory(file, a.hash) ? null : V1Files.withoutEarlier(accounts.get(othersHistory.get(file)).displayName());
 	}
 
 	/** The player switched this name off, whoever's it is. An account that is synced already keeps its own switch. Ledger thread. */
@@ -5540,70 +5470,6 @@ public final class V2Runtime implements AutoCloseable
 	}
 
 	/**
-	 * The account that has every trade of a 1.x file, from osrs.cloud: it took the file over on another PC ({@link #claim}). Null: nobody
-	 * has all of them, or it is an account with a copy of the file here ({@link SharedTrades} looks at those trades one by one). A trade
-	 * it deleted is one it has. Migration thread.
-	 */
-	private String whoseHistory(String file, String hash) throws Exception
-	{
-		if (accounts.keySet().stream().allMatch(hash::equals))
-		{
-			return null;
-		}
-		V1Source source = sourceOf(file);
-		Map<String, Integer> some = source.someTrades(SAME_TRADES);
-		String has = onLedger(() -> whoHas(some, hash)); // (most files are nobody's: a few trades tell)
-		if (has == null)
-		{
-			return null;
-		}
-		Set<String> orders = source.orders().keySet();
-		Map<String, String> ids = idsAt(has);
-		Map<String, TradeRecord> latest = new HashMap<>();
-		orders.forEach(id -> latest.put(ids.getOrDefault(id, id), null));
-		eachMonth(has, e ->
-		{
-			if (e.getRecord() instanceof TradeRecord && latest.containsKey(((TradeRecord) e.getRecord()).getId()))
-			{
-				latest.merge(((TradeRecord) e.getRecord()).getId(), (TradeRecord) e.getRecord(), (x, y) -> Edits.markedAt(x) > Edits.markedAt(y) ? x : y);
-			}
-		});
-		if (latest.values().stream().anyMatch(t -> t == null || t.isGivenBack()))
-		{
-			return null;
-		}
-		String[] own = {null};
-		JsonObject claim = onLedger(() ->
-		{
-			AccountRuntime a = accounts.get(has);
-			own[0] = a == null ? null : a.v1.fileName();
-			return a == null || a.store.state().claim() == null ? null : a.store.state().claim().deepCopy();
-		});
-		V1Source its = claim != null && claim.has(Claims.OWN) ? new V1Source(own[0], V1Archive.ownCopy(profile.gameRoot(), claim.get(Claims.OWN).getAsString()))
-			: claim != null || own[0] == null ? null : V1Archive.fullSource(profile.gameRoot(), has, own[0]);
-		return its != null && !Collections.disjoint(its.orders().keySet(), orders) ? null : has;
-	}
-
-	/** The ids an account's orders have, by the ones their file has: those it took from osrs.cloud, also before it gave a file back. */
-	private Map<String, String> idsAt(String hash) throws Exception
-	{
-		return onLedger(() ->
-		{
-			AccountRuntime a = accounts.get(hash);
-			Map<String, String> out = a == null ? new HashMap<>() : a.v1.takenIds();
-			for (com.google.gson.JsonElement g : a == null ? new com.google.gson.JsonArray() : a.store.state().gaveBack())
-			{
-				com.google.gson.JsonElement under = g.getAsJsonObject().get(LeftOutTrades.UNDER);
-				if (under != null)
-				{
-					under.getAsJsonObject().entrySet().forEach(t -> out.put(t.getKey(), t.getValue().getAsString()));
-				}
-			}
-			return out;
-		});
-	}
-
-	/**
 	 * Trades were given back: a file may be the account's its name says after all ({@link #isOthersAlready}), and one that was switched off
 	 * as another account had them ({@link #isItsOwn}) goes to osrs.cloud. Ledger thread.
 	 *
@@ -5613,11 +5479,6 @@ public final class V2Runtime implements AutoCloseable
 	{
 		boolean loads = false;
 		othersAlready.clear();
-		if (!othersHistory.isEmpty())
-		{
-			othersHistory.clear(); // (a login is looked at again every other second: scanClientLogins)
-			new ArrayList<>(accounts.values()).forEach(this::notice);
-		}
 		for (AccountRuntime a : accounts.values())
 		{
 			if (AccountState.OTHERS_TOO.equals(a.store.state().own()) && leftOut.contains(a.hash) && !a.store.isReadOnly() && whoHas(byName(a), a.hash) == null)
@@ -8853,9 +8714,17 @@ public final class V2Runtime implements AutoCloseable
 			}
 			LiveTrades live = new LiveTrades();
 			Set<String> there = new HashSet<>();
-			Map<String, String> taken = idsAt(other);
+			Map<String, String> taken = onLedger(() -> accounts.containsKey(other) ? accounts.get(other).v1.takenIds() : new HashMap<>());
 			com.google.gson.JsonArray gave = onLedger(() -> accounts.containsKey(other) ? accounts.get(other).store.state().gaveBack().deepCopy()
 				: new com.google.gson.JsonArray());
+			for (com.google.gson.JsonElement g : gave)
+			{
+				com.google.gson.JsonElement under = g.getAsJsonObject().get(LeftOutTrades.UNDER);
+				if (under != null)
+				{
+					under.getAsJsonObject().entrySet().forEach(t -> taken.put(t.getKey(), t.getValue().getAsString()));
+				}
+			}
 			Map<String, List<String>> as = new HashMap<>(); // the ids the other one can have them under
 			orders.forEach(id ->
 			{

@@ -140,13 +140,6 @@ public class MigrationStatus
 			progress, done, total, mode, v1AllTime, v2AllTime, large, auto, cutover, preview, error, details, open, found, elsewhere, takenFrom, onSite, goesUp, backupAt, both);
 	}
 
-	/** The file isn't the account's that logged in under its name. */
-	public MigrationStatus ofNobody()
-	{
-		return new MigrationStatus(null, displayName, v1File, state,
-			progress, done, total, mode, v1AllTime, v2AllTime, large, auto, cutover, preview, error, details, open, found, elsewhere, takenFrom, onSite, goesUp, backupAt, both);
-	}
-
 	/** The wizard's choice, kept while it is applied. */
 	public MigrationStatus chose(MigrationMode m)
 	{
