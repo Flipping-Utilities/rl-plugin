@@ -13360,7 +13360,8 @@ public class MultiPcSyncTest
 
 	/**
 	 * Both PCs were upgraded, each with a 1.x file of its own, while one order ran: one's 1.x knew what became of two of the units, the other
-	 * one's counts them as used up. The flip stays, and every other unit is closed once.
+	 * one's counts them as used up. The flip stays, and every other unit is closed once, but for those the player still had on one of them:
+	 * these are open, and never those the flip was made of.
 	 */
 	@Test
 	public void aRecipeOf1xAndTheOtherPcsOldStock() throws Exception
@@ -13368,12 +13369,12 @@ public class MultiPcSyncTest
 		String suffix = folderSuffix;
 		long hour = 3_600_000L;
 		StringBuilder bad = new StringBuilder();
-		for (int has : new int[]{0, 6})
+		for (int[] has : new int[][]{{0, 0}, {6, 6}, {0, 298}, {100, 0}})
 		{
 			for (boolean bFirst : new boolean[]{true, false})
 			{
 				folderSuffix = String.valueOf(folderRun++);
-				String msg = (bFirst ? "B" : "A") + " is on the site first, " + has + " are there: ";
+				String msg = (bFirst ? "B" : "A") + " is on the site first, " + has[0] + " and " + has[1] + " are there: ";
 				try
 				{
 					String x = h(NEW_FOLDER), name = "Both" + folderSuffix;
@@ -13381,14 +13382,14 @@ public class MultiPcSyncTest
 					long t = site.now();
 					file(b, name, x, "", 560, offerOf(x + "-b", 560, true, 100, 1_000, 100, t, 3));
 					site.advance(hour);
-					upgradedWith(b, x, name, has);
+					upgradedWith(b, x, name, has[0]);
 					b.login(x, name);
 					shows(b, x, x + "-b", 300, true);
 					b.logout(x);
 					site.advance(hour);
 					file(a, name, x, recipeOf(t + 602_000, x + "-a", 560, x + "-m", 4163), 560, offerOf(x + "-a", 560, true, 300, 1_000, 100, t + 600_000, 3),
 						4163, offerOf(x + "-m", 4163, false, 2, 2, 9_000, t + 601_000, 4));
-					upgradedWith(a, x, name, has);
+					upgradedWith(a, x, name, has[1]);
 					long all = totalOf(a, x);
 					assertEquals(msg, 2 * (9_000 - 180) - 2 * 100, all);
 					a.login(x, name);
@@ -13401,8 +13402,9 @@ public class MultiPcSyncTest
 					a.net.offline = b.net.offline = false;
 					rounds();
 					rounds();
-					// (the old stock of a PC that comes later, closed after the first one's upgrade, doesn't count: LedgerSync.reconcile)
-					long stock = has + (bFirst ? 900 : 700);
+					// (the old stock of a PC that comes later, closed after the first one's upgrade, doesn't count: LedgerSync.reconcile. When it
+					// does, its answer about the order comes after the other one's)
+					long stock = has[1] == 298 ? 998 : has[0] == 100 ? (bFirst ? 998 : 798) : has[0] + (bFirst ? 900 : 700);
 					for (MigrationMode mode : new MigrationMode[]{null, MigrationMode.HYBRID})
 					{
 						for (Pc p : new Pc[]{a, b})
@@ -13595,6 +13597,376 @@ public class MultiPcSyncTest
 			startOver();
 		}
 		folderSuffix = suffix;
+	}
+
+	/** What the player ticks in the upgrade's window after the account was synced: open again on the site and on the other PC. */
+	@Test
+	public void tickedAfterTheFirstSync() throws Exception
+	{
+		String suffix = folderSuffix;
+		long day = 86_400_000L, t = 1_690_000_000_000L;
+		for (String who : System.getProperty("who", "who plays,the other PC,without sync").split(","))
+		{
+			folderSuffix = String.valueOf(folderRun++);
+			String x = h(NEW_FOLDER), name = "Ticked" + folderSuffix;
+			Pc a = pc("A"), b = pc("B");
+			boolean alone = who.equals("without sync");
+			a.signedIn = b.signedIn = !alone;
+			file(a, name, x, "", 4151, offerOf("b1", 4151, true, 10, 10, 1_000, t, 1) + "," + offerOf("s1", 4151, false, 4, 4, 2_000, t + day, 1));
+			Files.copy(a.root.resolve(name + ".json"), b.root.resolve(name + ".json"));
+			upgradedAs(a, x, name, MigrationMode.HYBRID);
+			rounds();
+			List<Pc> all = alone ? Collections.singletonList(a) : Arrays.asList(a, b);
+			if (!alone)
+			{
+				b.start();
+				b.awaitUpgraded(name);
+			}
+			rounds();
+			Pc answers = who.equals("the other PC") ? b : a;
+			long profit = 4 * (2_000 - 20 - 1_000), each = 3_000 - 60 - 1_000;
+			long held = 0, none = 0;
+			String[] steps = {"sells 3", "ticks", "sells 2", "unticks", "sells 1", "ticks", "unticks"};
+			for (String step : steps)
+			{
+				String msg = who + ": " + step + ", " + profit;
+				if (step.startsWith("sells"))
+				{
+					int units = Integer.parseInt(step.substring(6));
+					a.login(x, name);
+					a.offer(x, 4151, false, units, 3_000);
+					a.logout(x);
+					long has = Math.min(units, held);
+					held -= has;
+					none += units - has;
+					profit += has * each;
+				}
+				else
+				{
+					boolean ticks = step.equals("ticks");
+					assertTrue(answers.rt.rebuild(x, MigrationMode.HYBRID, ticks
+						? Collections.singletonMap(4151, new com.flippingutilities.v2.migration.MigrationBuild.CarryIn(6, Pool.FLIP))
+						: Collections.singletonMap(4151, com.flippingutilities.v2.migration.MigrationBuild.CarryIn.NONE), null).join());
+					if (ticks)
+					{
+						held = 6 - (profit - 4 * (2_000 - 20 - 1_000)) / each;
+						long takes = Math.min(held, none);
+						held -= takes;
+						none -= takes;
+						profit += takes * each;
+					}
+					else
+					{
+						held = 0;
+					}
+				}
+				for (int i = 0; i < 3; i++)
+				{
+					rounds();
+					rounds();
+					for (Pc p : all)
+					{
+						String when = msg + ", " + p + (i == 0 ? "" : ", rebuilt") + NL;
+						assertEquals(when + p.dumpItem(x, 4151), held, held(p, x));
+						assertEquals(when + p.dumpItem(x, 4151), profit, totalOf(p, x));
+						long[] missing = p.rt.snapshot().getUnresolved().get(x);
+						assertEquals(when + "without a purchase", none, missing == null ? 0 : missing[0]);
+					}
+					if (!alone)
+					{
+						check(msg);
+						sameOnANewPc(msg, a, x);
+					}
+					if (i < 2)
+					{
+						assertTrue(all.get(i % all.size()).rt.rebuild(x, MigrationMode.HYBRID, null, null).join());
+					}
+				}
+			}
+			startOver();
+		}
+		folderSuffix = suffix;
+	}
+
+	/**
+	 * Two PCs upgraded the same file signed out, and only on one the player said to have the six units still that 1.x hadn't sold. They
+	 * stay open on both, whichever synced first, and also when their purchase was deleted before that and is brought back.
+	 */
+	@Test
+	public void whatOnePcStillHadStaysOpen() throws Exception
+	{
+		String suffix = folderSuffix;
+		long day = 86_400_000L, t = 1_690_000_000_000L;
+		StringBuilder bad = new StringBuilder();
+		for (String who : System.getProperty("who", "A,B,both").split(","))
+		{
+			for (String back : System.getProperty("back", "A,B,never deleted,never deleted; B synced first").split(","))
+			{
+				folderSuffix = String.valueOf(folderRun++);
+				String x = h(NEW_FOLDER), name = "Still" + folderSuffix, msg = who + " still had it, back on " + back;
+				try
+				{
+					Pc a = pc("A"), b = pc("B");
+					a.signedIn = b.signedIn = false;
+					file(a, name, x, "", 4151, offerOf("b1", 4151, true, 10, 10, 1_000, t, 1) + "," + offerOf("s1", 4151, false, 4, 4, 2_000, t + day, 1));
+					Files.copy(a.root.resolve(name + ".json"), b.root.resolve(name + ".json"));
+					for (Pc p : Arrays.asList(a, b))
+					{
+						upgradedAs(p, x, name, MigrationMode.HYBRID);
+						if (who.equals(p == a ? "A" : "B") || who.equals("both"))
+						{
+							assertTrue(p.rt.rebuild(x, MigrationMode.HYBRID, Collections.singletonMap(4151, new com.flippingutilities.v2.migration.MigrationBuild.CarryIn(6, Pool.FLIP)), null).join());
+							assertEquals(6, held(p, x));
+						}
+						site.advance(60_000);
+					}
+					boolean deleted = !back.startsWith("never");
+					if (deleted)
+					{
+						marked(a, x, "b1", true);
+					}
+					for (Pc p : back.endsWith("B synced first") ? Arrays.asList(b, a) : Arrays.asList(a, b))
+					{
+						p.stop();
+						p.signedIn = true;
+						p.restart();
+						rounds();
+						rounds();
+					}
+					if (deleted)
+					{
+						assertEquals(0, totalOf(b, x));
+						back(back.equals("A") ? a : b, x, "b1");
+						rounds();
+						rounds();
+					}
+					// (when the site had it closed already, the account is calculated once more by itself)
+					for (long until = System.nanoTime() + 20_000_000_000L; (held(a, x) != 6 || held(b, x) != 6) && System.nanoTime() < until; Thread.sleep(50))
+					{
+						site.advance(60_000);
+						rounds();
+					}
+					long all = 4 * (2_000 - 20 - 1_000);
+					for (int i = 0; i < 4; i++)
+					{
+						String when = i == 0 ? "" : ", rebuilt " + i;
+						for (Pc p : Arrays.asList(a, b))
+						{
+							assertEquals(when + ", " + p + NL + p.dumpItem(x, 4151), 6, held(p, x));
+							assertEquals(when + ", " + p, all, totalOf(p, x));
+						}
+						assertEquals(when, all, siteState().profit);
+						check(msg + when);
+						sameOnANewPc(msg + when, a, x);
+						if (i < 3)
+						{
+							assertTrue((i == 1 ? b : a).rt.rebuild(x, MigrationMode.HYBRID, null, null).join());
+							rounds();
+							rounds();
+						}
+					}
+				}
+				catch (AssertionError | Exception e)
+				{
+					bad.append(msg).append(": ").append(e).append(NL);
+				}
+				startOver();
+			}
+		}
+		folderSuffix = suffix;
+		assertEquals("", bad.toString());
+	}
+
+	/** The wizard's answer about some items. @param has so many are still there; 0: not any more */
+	private static void says(Pc p, String x, MigrationMode mode, int has, int... items)
+	{
+		Map<Integer, com.flippingutilities.v2.migration.MigrationBuild.CarryIn> answer = new TreeMap<>();
+		for (int item : items)
+		{
+			answer.put(item, has == 0 ? com.flippingutilities.v2.migration.MigrationBuild.CarryIn.NONE
+				: new com.flippingutilities.v2.migration.MigrationBuild.CarryIn(has, Pool.FLIP));
+		}
+		assertTrue(p.rt.rebuild(x, mode, answer, null).join());
+	}
+
+	/**
+	 * What the player says on one PC to have still says nothing of the other items: the other PC's 1.x file can have some that this one's
+	 * lacks, or the player answered there while the window was open here.
+	 */
+	@Test
+	public void whatIsStillThereIsAnsweredByItem() throws Exception
+	{
+		String suffix = folderSuffix;
+		long day = 86_400_000L, t = 1_690_000_000_000L;
+		for (boolean same : new boolean[]{false, true})
+		{
+			folderSuffix = String.valueOf(folderRun++);
+			String x = h(NEW_FOLDER), name = "Items" + folderSuffix, msg = (same ? "equal files" : "a file without the whip") + ": ";
+			Pc a = pc("A"), b = pc("B");
+			String whip = offerOf("b1", 4151, true, 10, 10, 1_000, t, 1) + "," + offerOf("s1", 4151, false, 4, 4, 2_000, t + day, 1),
+				sword = offerOf("b2", 1333, true, 5, 5, 700, t, 2) + "," + offerOf("s2", 1333, false, 2, 2, 900, t + day, 2);
+			file(a, name, x, "", 4151, whip, 1333, sword);
+			if (same)
+			{
+				file(b, name, x, "", 4151, whip, 1333, sword);
+			}
+			else
+			{
+				file(b, name, x, "", 1333, sword);
+			}
+			upgradedAs(a, x, name, MigrationMode.HYBRID);
+			rounds();
+			upgradedAs(b, x, name, MigrationMode.HYBRID);
+			rounds();
+			says(a, x, MigrationMode.HYBRID, 6, 4151);
+			answeredIs(msg + "the whips on A", 6, x, a, b);
+			b.rt.review(x).join();
+			b.await(name + ".json", s -> s.getPreview() != null);
+			assertEquals("what the window has ticked", Collections.singletonMap(4151, Pool.FLIP), b.rt.statusOf(x).getPreview().getHeld());
+			b.rt.cancelReview(x).join();
+			says(b, x, MigrationMode.HYBRID, 3, 1333);
+			answeredIs(msg + "the swords on B", 9, x, a, b);
+			says(b, x, MigrationMode.HYBRID, 0, 1333);
+			answeredIs(msg + "no swords any more", 6, x, a, b);
+			says(a, x, MigrationMode.HYBRID, 3, 1333);
+			answeredIs(msg + "the swords on A", 9, x, a, b);
+			says(a, x, MigrationMode.HYBRID, 0, 4151, 1333);
+			answeredIs(msg + "nothing any more", 0, x, a, b);
+			startOver();
+		}
+		folderSuffix = suffix;
+	}
+
+	/** So much is in stock on every PC and by the site, also after each PC made the account again. */
+	private void answeredIs(String msg, long held, String x, Pc... on) throws Exception
+	{
+		for (int i = 0; i <= on.length; i++)
+		{
+			rounds();
+			rounds();
+			for (Pc p : on)
+			{
+				assertEquals(msg + ", " + p + (i == 0 ? "" : ", rebuilt " + i) + NL + p.dumpItem(x, 4151), held, held(p, x));
+			}
+			check(msg);
+			if (i < on.length)
+			{
+				assertTrue(on[i].rt.rebuild(x, null, null, null).join());
+			}
+			else
+			{
+				sameOnANewPc(msg, on[0], x);
+			}
+		}
+	}
+
+	/**
+	 * What is still there was said before anything of the account went up, so the site never had it closed, or afterwards. Taken back on
+	 * either PC it is closed on both, also by the one whose upgrade was later than the one the site has.
+	 */
+	@Test
+	public void notThereAnyMoreIsSaidOnEitherPc() throws Exception
+	{
+		String suffix = folderSuffix;
+		long day = 86_400_000L, t = 1_690_000_000_000L;
+		StringBuilder bad = new StringBuilder();
+		for (MigrationMode mode : new MigrationMode[]{MigrationMode.HYBRID, MigrationMode.FRESH})
+		{
+			for (String when : System.getProperty("when", mode == MigrationMode.HYBRID ? "A before the first sync,B before the first sync" : "A before the first sync,A").split(","))
+			{
+				for (boolean later : Boolean.getBoolean("both") ? new boolean[]{true, false} : new boolean[]{true})
+				{
+					folderSuffix = String.valueOf(folderRun++);
+					String x = h(NEW_FOLDER), name = "Back" + folderSuffix, msg = mode + ", said on " + when + ", taken back on " + (later ? "B" : "A") + ": ";
+					try
+					{
+						Pc a = pc("A"), b = pc("B");
+						file(a, name, x, "", 4151, offerOf("b1", 4151, true, 10, 10, 1_000, t, 1) + "," + offerOf("s1", 4151, false, 4, 4, 2_000, t + day, 1));
+						Files.copy(a.root.resolve(name + ".json"), b.root.resolve(name + ".json"));
+						Pc says = when.startsWith("A") ? a : b;
+						a.signedIn = b.signedIn = false;
+						for (Pc p : Arrays.asList(a, b))
+						{
+							upgradedAs(p, x, name, mode);
+							if (p == says && when.length() > 1)
+							{
+								says(p, x, mode, 6, 4151);
+							}
+							site.advance(60_000);
+						}
+						for (Pc p : Arrays.asList(a, b))
+						{
+							p.stop();
+							p.signedIn = true;
+							p.restart();
+							rounds();
+							rounds();
+						}
+						if (when.length() == 1)
+						{
+							says(says, x, mode, 6, 4151);
+						}
+						for (long until = System.nanoTime() + 20_000_000_000L; (held(a, x) != 6 || held(b, x) != 6) && System.nanoTime() < until; Thread.sleep(50))
+						{
+							site.advance(60_000);
+							rounds();
+						}
+						answeredIs(msg + "there", 6, x, a, b);
+						says(later ? b : a, x, mode, 0, 4151);
+						answeredIs(msg + "not there", 0, x, a, b);
+						says(later ? b : a, x, mode, 6, 4151);
+						answeredIs(msg + "there again", 6, x, a, b);
+						says(later ? a : b, x, mode, 0, 4151);
+						answeredIs(msg + "not there again", 0, x, a, b);
+					}
+					catch (AssertionError e)
+					{
+						bad.append(msg).append(e.getMessage(), 0, Math.min(Integer.getInteger("chars", 300), e.getMessage().length())).append(NL);
+						refusals.clear();
+					}
+					startOver();
+				}
+			}
+		}
+		folderSuffix = suffix;
+		assertEquals("", bad.toString());
+	}
+
+	/** The upgrade had closed six units of a purchase that is deleted now: a rebuild closes them again, and nothing of that goes up each time. */
+	@Test
+	public void aClosingThatEndedIsOnTheSiteOnce() throws Exception
+	{
+		long day = 86_400_000L, t = 1_690_000_000_000L;
+		String x = h(NEW_FOLDER), name = "Once";
+		Pc a = pc("A");
+		file(a, name, x, "", 4151, offerOf("b1", 4151, true, 10, 10, 1_000, t, 1) + "," + offerOf("s1", 4151, false, 4, 4, 2_000, t + day, 1));
+		upgradedAs(a, x, name, MigrationMode.HYBRID);
+		rounds();
+		long all = totalOf(a, x);
+		marked(a, x, "b1", true);
+		rounds();
+		int results = siteState().live.size() + siteState().voided.size();
+		for (int i = 1; i <= 3; i++)
+		{
+			assertTrue(a.rt.rebuild(x, MigrationMode.HYBRID, null, null).join());
+			rounds();
+			rounds();
+			check("rebuilt " + i);
+			assertEquals("rebuilt " + i, results, siteState().live.size() + siteState().voided.size());
+			assertEquals(0, totalOf(a, x));
+		}
+		back(a, x, "b1");
+		for (int i = 1; i <= 2; i++)
+		{
+			rounds();
+			rounds();
+			check("back " + i);
+			assertEquals(all, totalOf(a, x));
+			assertEquals(all, siteState().profit);
+			assertEquals(a.dumpItem(x, 4151), 0, held(a, x));
+			sameOnANewPc("back " + i, a, x);
+			assertTrue(a.rt.rebuild(x, MigrationMode.HYBRID, null, null).join());
+		}
 	}
 
 	/**
