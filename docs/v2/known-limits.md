@@ -28,6 +28,8 @@ comes along. With a copied file the PCs can show different profits for good, or 
   "To review" then asks whether it was one order or two. In some cases 2.0 doesn't ask, and the units stay double: it ended while neither PC
   saw it (on mobile), it was finished but not collected at the next login, one of the files is older than that offer or has its end already,
   or three PCs had it (only two are asked about). Delete the extra order.
+- **An offer placed on one PC, nothing filled yet, and that PC crashed or was closed while offline**: when it finishes and you collect it on
+  the other PC, it isn't recorded. Add it from the History tab.
 - **Both PCs played, and the second one logs in before the first one's trades are on osrs.cloud**, or before it has them all (it waits 15
   seconds; a new PC with a large history can need longer): the order can count twice, or some of its units go to the order before it or are
   missing. Let the first PC sync before you log in on the other, and on a new PC, wait until your history is in before you
