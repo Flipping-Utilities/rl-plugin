@@ -77,14 +77,17 @@ comes along. With a copied file the PCs can show different profits for good, or 
 
 ## Upgrade
 
+- **"As 1.x showed it", and an offer that was running when you upgraded**: what it had bought by then is closed as old stock, so fewer
+  units are held than you have, and their sale shows without a purchase. After "one order" in "To review" the number held can change once.
+  Tick them under "Which of these do you still have?" ("Compare with 1.x…").
 - **"Start at zero"**: a purchase from before the upgrade that is deleted and brought back shows its old profit until the account is
   recalculated. With an order removed in 1.x between the upgrade and the first sync, old stock can come back.
 - **The second PC was upgraded "The 2.0 way", the first one wasn't, and the second PC's 1.x file is gone**: older sales that only that file
   had count nowhere.
 - **A trade brought back in 2.0 that isn't in the 1.x file any more**, and the account counted another way and back: its 1.x profit can be
   missing.
-- **Very large histories.** "I still have these" opens in 25 to 33 seconds with 125,000 trades. The first start after an update that
-  recalculates took 22 seconds with 179,000 orders.
+- **Very large histories.** The list "Which of these do you still have?" opens in 25 to 33 seconds with 125,000 trades. The first
+  start after an update that recalculates took 22 seconds with 179,000 orders.
 
 ## Two accounts with the same 1.x trades (a copied file)
 
