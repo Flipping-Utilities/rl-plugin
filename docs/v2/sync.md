@@ -862,9 +862,14 @@ changes nothing.
 - It is looked for when a note was pulled, and after the first comparison (bit `HELD_UNITS` of `look` in account.json), not at every pull.
 - **An answer is about the items that were ticked or unticked in the window**, not about the others: the other PC's file can have items this
   one's lacks, or the player answered there while the window was open here. `V2Runtime.rebuild` leaves the notes of every other item alone.
-- A tick taken back on a PC whose upgrade was later than the site's: its closings don't count, except for units that were opened that way,
-  or ticked before the first sync and so never closed on the site. Those it closes, at the site's cutover (`closedAgain`), also where the
-  past starts at zero.
+- **A tick taken back closes what it opened**, whichever PC it is said on and whatever that one's 1.x file has. A rebuild only closes what
+  its own file has, and a later upgrade's closings don't count. So the closing is made from the note (`StillHeld.closings`, called by
+  `openHeld`): the units of notes taken back that no result uses, no closing has, and that weren't opened for another reason. The writer
+  makes it, at the site's cutover. Its id is that of the purchase, so two PCs that both make it make the same one. A note that only gets
+  shorter leaves notes of their own for the units that are gone (`StillHeld.answered`), or the other PC wouldn't see which those are.
+- **Sold here, opened elsewhere.** One PC sells units offline that count as closed, and the player ticks them on the other one. The PC that
+  opened them doesn't know the sale, and may not write the account any more when it does. So the PC that made the sale asks for the lease
+  when it pulls the note, or nobody would write what the sale made.
 - **What was used was there.** One PC, offline, uses some of these units (a sale, a recipe flip, a loss, a move to another account), and the
   player says on the other PC that none are there. When the first one pulls that, it notes the used units again (`StillHeld.usedHere`), so
   the closing yields to them as above, and the rest is closed. Units used after the untick count too.
@@ -874,7 +879,7 @@ changes nothing.
   the units a recipe flip has (`MovedChoices.lastWord`). When both PCs were asked and the later upgrade closed units the earlier answer
   names, the later answer is about the whole order and the earlier one ends (`heldAsSaidLater`): the same six aren't there twice.
 - Tests: `whatOnePcStillHadStaysOpen`, `tickedAfterTheFirstSync`, `aRecipeOf1xAndTheOtherPcsOldStock`, `whatIsStillThereIsAnsweredByItem`,
-  `notThereAnyMoreIsSaidOnEitherPc`, `whatWasUsedWhileTheOtherPcClosedIt`.
+  `notThereAnyMoreIsSaidOnEitherPc`, `whatWasUsedWhileTheOtherPcClosedIt`, `whatIsThereIsSaidOnBothPcs`.
 
 The other order: an account that came from the site first, then its 1.x file appears on this PC. The upgrade converts
 the file in a throwaway folder, appends the lines the journal lacks (by sync identity, derived lines left out) as this
