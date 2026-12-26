@@ -12,6 +12,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.zip.ZipException;
 import lombok.Value;
 import net.runelite.client.util.Filepath;
@@ -25,6 +26,8 @@ public class V1Source
 	Filepath file;
 	/** 1.x's ids of orders that 2.0 has under another one ({@link V1Sync#orderIds}): read as that. */
 	Map<String, String> orderIds;
+	/** Orders of the file that aren't this account's ({@link LeftOutTrades}), by the id the file has or 2.0's: read as if they weren't there. */
+	Set<String> leftOut;
 	/** When 2.0 heard of an order (its id there), where that was later than the order itself ({@link #withArrivals}). */
 	Map<String, Long> arrivals;
 	/** The account's own file, when this one is one it took over since ({@code V2Runtime.claim}); null otherwise. */
@@ -32,27 +35,28 @@ public class V1Source
 
 	public V1Source(String name, Filepath file)
 	{
-		this(name, file, Collections.emptyMap(), Collections.emptyMap(), null);
+		this(name, file, Collections.emptyMap(), Collections.emptySet(), Collections.emptyMap(), null);
 	}
 
-	private V1Source(String name, Filepath file, Map<String, String> orderIds, Map<String, Long> arrivals, V1Source own)
+	private V1Source(String name, Filepath file, Map<String, String> orderIds, Set<String> leftOut, Map<String, Long> arrivals, V1Source own)
 	{
 		this.name = name;
 		this.file = file;
 		this.orderIds = orderIds;
+		this.leftOut = leftOut;
 		this.arrivals = arrivals;
 		this.own = own;
 	}
 
 	public V1Source withOrderIds(Map<String, String> ids)
 	{
-		return new V1Source(name, file, ids, arrivals, own);
+		return new V1Source(name, file, ids, leftOut, arrivals, own);
 	}
 
 	/** Those of the account's own file too. */
 	public V1Source withArrivals(Map<String, Long> at)
 	{
-		return new V1Source(name, file, orderIds, at, own == null ? null : own.withArrivals(at));
+		return new V1Source(name, file, orderIds, leftOut, at, own == null ? null : own.withArrivals(at));
 	}
 
 	long arrival(String id, long itself)
@@ -65,7 +69,7 @@ public class V1Source
 	{
 		Map<String, String> ids = new HashMap<>(orderIds);
 		V1BackupFile.sameOrders(this, own).forEach((id, there) -> ids.put(id, own.orderIds.getOrDefault(there, there)));
-		return new V1Source(name, file, ids, arrivals, own);
+		return new V1Source(name, file, ids, leftOut, arrivals, own);
 	}
 
 	/** The files to read, the account's own one first. */
@@ -121,6 +125,29 @@ public class V1Source
 		return out;
 	}
 
+	/** @param ids see {@link LeftOutTrades} */
+	public V1Source without(Set<String> ids)
+	{
+		return ids.isEmpty() ? this : new V1Source(name, file, orderIds, ids, arrivals, own);
+	}
+
+	/** The offers of an item that are read, with the ids they are read under. */
+	List<V1Offer> read(int itemId, List<V1Offer> offers)
+	{
+		List<V1Offer> out = offers;
+		if (!leftOut.isEmpty())
+		{
+			out = new ArrayList<>(offers);
+			out.removeIf(o ->
+			{
+				String id = V1Mapping.tradeId(o, o.itemId != 0 ? o.itemId : itemId);
+				return leftOut.contains(id) || leftOut.contains(orderIds.getOrDefault(id, id));
+			});
+		}
+		out.forEach(o -> rename(o, itemId));
+		return out;
+	}
+
 	void rename(V1Offer o, int itemId)
 	{
 		String id = orderIds.isEmpty() ? null : orderIds.get(V1Mapping.tradeId(o, itemId));
@@ -128,6 +155,27 @@ public class V1Source
 		{
 			o.uuid = id;
 		}
+	}
+
+	/** Its orders under the ids the file has, and how many units of each it knows. */
+	public Map<String, Long> orders() throws IOException
+	{
+		Map<String, Long> out = new HashMap<>();
+		try (InputStream in = open())
+		{
+			V1Reader.read(in, (itemId, by, flipper, offers) ->
+			{
+				for (V1Offer o : offers)
+				{
+					out.merge(V1Mapping.tradeId(o, o.itemId != 0 ? o.itemId : itemId), o.filled, Math::max);
+				}
+			});
+		}
+		catch (RuntimeException e)
+		{
+			throw new IOException(name + " can't be read", e);
+		}
+		return out;
 	}
 
 	/** The file as it is at the game root. */

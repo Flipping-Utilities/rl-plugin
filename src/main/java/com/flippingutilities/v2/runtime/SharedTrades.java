@@ -1,7 +1,9 @@
 package com.flippingutilities.v2.runtime;
 
+import com.flippingutilities.v2.ledger.Edits;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TransactionRecord;
+import com.flippingutilities.v2.model.VoidRecord;
 import com.flippingutilities.v2.storage.AccountState;
 import com.flippingutilities.v2.storage.AccountStore;
 import com.flippingutilities.v2.storage.JournalLines;
@@ -13,6 +15,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -23,8 +26,9 @@ import java.util.function.Predicate;
  * Trades that two accounts of this computer both have, as one's 1.x file was made by copying the other's. A 1.x order has the same id in
  * both, and osrs.cloud keeps it as the account's that sends it first, for good. So it goes as one account's only, whether that one is on
  * the site, waits to go up, is still being upgraded or is switched off: the one the site has it of, else the one whose id its file named,
- * else the one with more trades from 1.x. An order that took the id the site has it under counts under its old one too. When they are equal in all of that, neither sends it until the player deletes one of them or
- * switches it off. Ledger thread.
+ * else the one with more trades from 1.x. An order that took the id the site has it under counts under its old one too. When they are
+ * equal in all of that, neither sends it until the player deletes one of them or switches it off. A trade that an account gave back
+ * ({@link V2Runtime#unclaim}) isn't its own any more, whatever the site had. Ledger thread.
  */
 final class SharedTrades
 {
@@ -73,6 +77,7 @@ final class SharedTrades
 	private static final int REFUSED = 2;
 	/** From before 2.0. */
 	private static final int OLD = 4;
+	private static final long VOIDED = LedgerSync.LongLongMap.MISSING + 1;
 
 	/** An account, or a 1.x file that is still to be upgraded for one. */
 	private static final class Has
@@ -88,11 +93,57 @@ final class SharedTrades
 		boolean named;
 		/** How many trades it gets isn't known yet: the file is to be upgraded. */
 		boolean waits;
+		/**
+		 * Trades it gave back with their 1.x file ({@link V2Runtime#unclaim}), here or on another PC, and when: whatever its journal and the
+		 * site had of them before, they aren't its own. Null: none.
+		 */
+		LedgerSync.LongLongMap gaveBack;
+		/** Of those, what {@link SharedTrades#freedBy} wasn't asked about yet. */
+		final List<Long> freed = new ArrayList<>();
+		/** 1.x's results that name no trades: what stands for each in {@link #ids}, or {@link #VOIDED}. By the hash of its id. Null: none. */
+		LedgerSync.LongLongMap numbers;
 
 		Has(String account, AccountStore store)
 		{
 			this.account = account;
 			this.store = store;
+		}
+
+		/** Returns what the result had. */
+		long number(long result, long is)
+		{
+			numbers = numbers == null ? new LedgerSync.LongLongMap() : numbers;
+			long was = numbers.get(result);
+			numbers.put(result, is);
+			return was;
+		}
+
+		/** Whether the trade was given back later than this line of it was marked. */
+		boolean gave(long id, TradeRecord t)
+		{
+			long at = gaveBack == null ? LedgerSync.LongLongMap.MISSING : gaveBack.get(id);
+			return at != LedgerSync.LongLongMap.MISSING && Edits.markedAt(t) <= at;
+		}
+
+		/** Under the ids it had before too. */
+		void gives(TradeRecord t)
+		{
+			List<String> earlier = before.getOrDefault(t.getId(), Collections.emptyList());
+			int was = ids.get(LongIntMap.hash(t.getId()), NONE);
+			old -= was != NONE && (was & OLD) != 0 ? Math.max(1, earlier.size()) : 0;
+			gives(LongIntMap.hash(t.getId()), t);
+			earlier.forEach(id -> gives(LongIntMap.hash(id), t));
+		}
+
+		private void gives(long id, TradeRecord t)
+		{
+			if (ids.get(id, NONE) != NONE)
+			{
+				ids.put(id, NONE);
+			}
+			gaveBack = gaveBack == null ? new LedgerSync.LongLongMap() : gaveBack;
+			gaveBack.put(id, Edits.markedAt(t));
+			freed.add(id);
 		}
 	}
 
@@ -196,8 +247,25 @@ final class SharedTrades
 					if (en.getRecord() instanceof TransactionRecord && LedgerSync.legacy(en.getRecord()))
 					{
 						// (both have it with other ids)
-						put(has, LongIntMap.hash(numbersOf((TransactionRecord) en.getRecord())), OLD | (en.isRemote() || lines.isResultSent(p) ? REMOTE : 0)
+						TransactionRecord x = (TransactionRecord) en.getRecord();
+						long numbers = LongIntMap.hash(numbersOf(x)), of = LongIntMap.hash(x.getId());
+						if (x.getInputs().isEmpty() && x.getOutputs().isEmpty() && has.number(of, numbers) == VOIDED)
+						{
+							has.number(of, VOIDED);
+							return;
+						}
+						put(has, numbers, OLD | (en.isRemote() || lines.isResultSent(p) ? REMOTE : 0)
 							| (lines.isRefused(p) ? REFUSED : 0));
+						return;
+					}
+					if (en.getRecord() instanceof VoidRecord && ((VoidRecord) en.getRecord()).getTransactionId().startsWith("l"))
+					{
+						// (those of a file that was given back, above all: the account that has it now sends its own)
+						long numbers = has.number(LongIntMap.hash(((VoidRecord) en.getRecord()).getTransactionId()), VOIDED);
+						if (numbers != VOIDED && numbers != LedgerSync.LongLongMap.MISSING)
+						{
+							has.ids.put(numbers, NONE);
+						}
 						return;
 					}
 					if (!(en.getRecord() instanceof TradeRecord))
@@ -206,6 +274,15 @@ final class SharedTrades
 					}
 					TradeRecord t = (TradeRecord) en.getRecord();
 					long id = LongIntMap.hash(t.getId());
+					if (t.isGivenBack())
+					{
+						has.gives(t);
+						return;
+					}
+					if (has.gave(id, t))
+					{
+						return; // the site's line from before, pulled since
+					}
 					int was = has.ids.get(id, NONE);
 					boolean old = !en.isRemote() && t.getCreatedAt() < converted;
 					List<String> before = has.before.getOrDefault(t.getId(), Collections.emptyList());
@@ -224,6 +301,34 @@ final class SharedTrades
 			}
 		}
 		return true;
+	}
+
+	/** The accounts that gave trades back since {@link #allFreed} which this one has too, and which the site doesn't have as this one's yet. */
+	Set<String> freedBy(String account)
+	{
+		Has a = accounts.get(account);
+		Set<String> out = new HashSet<>();
+		for (Has b : a == null ? Collections.<Has>emptySet() : accounts.values())
+		{
+			if (b != a && b.freed.stream().filter(id -> b.ids.get(id, NONE) == NONE).map(id -> a.ids.get(id, NONE))
+				.anyMatch(is -> is != NONE && (is & REMOTE) == 0))
+			{
+				out.add(b.account);
+			}
+		}
+		return out;
+	}
+
+	/** Every account was asked about. Returns whether any trade was given back. */
+	boolean allFreed()
+	{
+		boolean any = false;
+		for (Has h : accounts.values())
+		{
+			any |= !h.freed.isEmpty();
+			h.freed.clear();
+		}
+		return any;
 	}
 
 	/** The account's lines go again from the start: what was refused isn't any more. */
@@ -253,15 +358,25 @@ final class SharedTrades
 	private void mark(String account, String trade, int as)
 	{
 		Has h = accounts.get(account);
-		if (h != null)
+		long id = LongIntMap.hash(trade);
+		// (a rebuild sends the lines of a trade that was given back once more: that doesn't make it the account's again)
+		if (h != null && (h.gaveBack == null || h.gaveBack.get(id) == LedgerSync.LongLongMap.MISSING || h.ids.get(id, NONE) != NONE))
 		{
-			put(h, LongIntMap.hash(trade), as);
+			put(h, id, as);
 		}
 	}
 
 	private static void put(Has h, long id, int flags)
 	{
 		h.ids.put(id, Math.max(0, h.ids.get(id, NONE)) | flags);
+	}
+
+	/** Whether an account of this computer gave the trade back: when the site has it still, it hasn't heard so yet. */
+	boolean isGivenBack(String trade)
+	{
+		long id = LongIntMap.hash(trade);
+		return accounts.values().stream().anyMatch(b -> b.gaveBack != null && b.gaveBack.get(id) != LedgerSync.LongLongMap.MISSING
+			&& b.ids.get(id, NONE) == NONE);
 	}
 
 	/** Stands for a result of 1.x that names no trades, in place of a trade's id. */

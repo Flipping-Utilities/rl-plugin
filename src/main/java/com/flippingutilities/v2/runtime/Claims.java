@@ -2,6 +2,7 @@ package com.flippingutilities.v2.runtime;
 
 import com.flippingutilities.v2.migration.MigrationStatus;
 import com.flippingutilities.v2.storage.AccountState;
+import com.flippingutilities.v2.storage.v1.LeftOutTrades;
 import com.flippingutilities.v2.storage.v1.V1Archive;
 import com.flippingutilities.v2.storage.v1.V1BackupFile;
 import com.flippingutilities.v2.storage.v1.V1Files;
@@ -14,8 +15,10 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import lombok.Value;
 import net.runelite.client.util.Filepath;
 
@@ -44,6 +47,22 @@ public final class Claims
 		boolean elsewhere;
 		/** The file is damaged: 1.x's backup of it, which has to take its place before it can be claimed. Else null. */
 		String backup;
+		/** The accounts (hashes) that took it over and gave it back: it isn't theirs. */
+		Set<String> notOf;
+	}
+
+	/** What an account loses when it gives back what it took over ({@link V2Runtime#unclaimPreview}). */
+	@Value
+	public static class Back
+	{
+		/** The name 1.x saved it under. */
+		String displayName;
+		/** Trades that leave the account. */
+		int trades;
+		/** Trades it keeps. */
+		int staying;
+		/** The player's own choices about trades that leave: they are lost with it. */
+		int choices;
 	}
 
 	/** The history an account took over ({@link V2Runtime#takenOver}). */
@@ -74,13 +93,28 @@ public final class Claims
 	 * Where a review or a rebuild reads the account's 1.x history: {@link V1Archive#fullSource}, and with it the file the account had
 	 * already when it took that one over. 1.x's results from before the upgrade are those of both.
 	 *
-	 * @param claim what the account has of that ({@link #claim}), or null
+	 * @param claim   what the account has of that ({@link #claim}), or null
+	 * @param leftOut orders of either that aren't the account's ({@link LeftOutTrades#of})
 	 */
-	static V1Source history(Filepath gameRoot, String hash, String file, Map<String, String> orderIds, JsonObject claim) throws IOException
+	static V1Source history(Filepath gameRoot, String hash, String file, Map<String, String> orderIds, JsonObject claim, Set<String> leftOut)
+		throws IOException
 	{
-		V1Source s = V1Archive.fullSource(gameRoot, hash, file).withOrderIds(orderIds);
+		V1Source s = V1Archive.fullSource(gameRoot, hash, file).withOrderIds(orderIds).without(leftOut);
 		return claim == null || !claim.has(OWN) ? s
-			: s.withOwn(new V1Source(file, V1Archive.ownCopy(gameRoot, claim.get(OWN).getAsString())).withOrderIds(orderIds));
+			: s.withOwn(new V1Source(file, V1Archive.ownCopy(gameRoot, claim.get(OWN).getAsString())).withOrderIds(orderIds).without(leftOut));
+	}
+
+	/** The ids {@link #history}'s orders have in those files, and the ones they have here. */
+	static Set<String> orders(Filepath gameRoot, String hash, String file, Map<String, String> orderIds, JsonObject claim) throws IOException
+	{
+		Set<String> in = new HashSet<>(V1Archive.fullSource(gameRoot, hash, file).orders().keySet());
+		if (claim.has(OWN))
+		{
+			in.addAll(new V1Source(file, V1Archive.ownCopy(gameRoot, claim.get(OWN).getAsString())).orders().keySet());
+		}
+		Set<String> out = new HashSet<>(in);
+		in.forEach(id -> out.add(orderIds.getOrDefault(id, id)));
+		return out;
 	}
 
 	/** The same claim, with another copy of the account's own file. Null: there is none ({@link #WITHOUT_OWN}). */
@@ -105,7 +139,7 @@ public final class Claims
 	}
 
 	/** Of the 1.x files known here, those that say nothing about whose they are and that no login has taken. */
-	static List<Claimable> of(Collection<MigrationStatus> statuses)
+	static List<Claimable> of(Collection<MigrationStatus> statuses, Map<String, Set<String>> notOf)
 	{
 		List<Claimable> out = new ArrayList<>();
 		for (MigrationStatus s : statuses)
@@ -118,7 +152,8 @@ public final class Claims
 			out.add(new Claimable(s.getV1File(), s.getDisplayName(), f == null ? null : (Integer) f.getOffers(),
 				f == null ? null : year(f.getSince()), f == null ? null : year(f.getUntil()),
 				f == null ? null : (Long) f.getV1AllTime(), s.isElsewhere(),
-				s.getBackupAt() > 0 ? V1BackupFile.nameOf(s.getV1File()) : null));
+				s.getBackupAt() > 0 ? V1BackupFile.nameOf(s.getV1File()) : null,
+				notOf.getOrDefault(s.getV1File(), Collections.emptySet())));
 		}
 		return Collections.unmodifiableList(out);
 	}
@@ -144,8 +179,10 @@ public final class Claims
 	 * @param before   the folder, or null: the account had nothing here
 	 * @param copy     the file stays under its name, and a compressed copy of it is the account's ({@code V1Archive.standFor})
 	 * @param own      the account had a 1.x file of its own: a compressed copy of that ({@code V1Archive.own}), or null
+	 * @param leftOut  its orders that another account has ({@link LeftOutTrades})
 	 */
-	static JsonObject claim(Filepath file, long now, String original, Filepath before, boolean copy, String own) throws IOException
+	static JsonObject claim(Filepath file, long now, String original, Filepath before, boolean copy, String own, Set<String> leftOut)
+		throws IOException
 	{
 		JsonObject c = new JsonObject();
 		c.addProperty("file", file.getFileName());
@@ -162,6 +199,10 @@ public final class Claims
 		if (own != null)
 		{
 			c.addProperty(OWN, own);
+		}
+		if (!leftOut.isEmpty())
+		{
+			c.add(LeftOutTrades.IDS, LeftOutTrades.json(leftOut));
 		}
 		read(c, file);
 		return c;

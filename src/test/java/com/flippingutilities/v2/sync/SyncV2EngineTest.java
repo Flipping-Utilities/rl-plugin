@@ -393,6 +393,11 @@ public class SyncV2EngineTest
 		}
 
 		@Override
+		public void tradeMoves(boolean can)
+		{
+		}
+
+		@Override
 		public void siteSchema(int schema)
 		{
 		}

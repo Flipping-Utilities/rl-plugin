@@ -380,9 +380,24 @@ public class ClaimTest extends ClaimFixture
 						assertEquals(1, w.rt.writeV1Copy(A).join().getWritten());
 						v1MayChange(root.resolve(NEW + ".json"));
 					}
+					int asked = w.rt.pendingDeletions(A).join().getTrades().size();
 					w.rt.claim("Old Name.json", A).join();
 					settle();
 					assertEquals(what, own + old, profit(w));
+					// the file is given back: as before, also when the account's own file is looked at again
+					w.rt.unclaim(A).join();
+					for (int look = 0; look < 2; look++)
+					{
+						settle();
+						assertEquals(what + ", given back", own, profit(w));
+						assertEquals(what + ", given back", units, filled(w.rt, A));
+						assertEquals(what + ", given back", mode, w.rt.statusOf(A).getMode());
+						assertEquals(what + ", given back", asked, w.rt.pendingDeletions(A).join().getTrades().size());
+						looksAgain(w);
+					}
+					w.rt.claim("Old Name.json", A).join();
+					settle();
+					assertEquals(what + ", again", own + old, profit(w));
 					units.putAll(oldUnits);
 					for (MigrationMode m : new MigrationMode[]{MigrationMode.RECALC, MigrationMode.HYBRID})
 					{
@@ -700,6 +715,26 @@ public class ClaimTest extends ClaimFixture
 				assertEquals(what, mode, w.rt.statusOf(A).getMode());
 				assertEquals(what, held, held(w));
 				assertEquals(what, profit, profit(w));
+				// now of the file's too: that answer goes with it, the one about the account's own stock stays
+				Map<Integer, Map<Pool, Long>> both = new HashMap<>(held);
+				both.put(2434, Collections.singletonMap(pool, 5L));
+				assertTrue(w.rt.rebuild(A, mode, Collections.singletonMap(2434, new MigrationBuild.CarryIn(5, pool)), null).join());
+				settle();
+				assertEquals(what, both, held(w));
+				w.rt.unclaim(A).join();
+				settle();
+				assertEquals(what + ", given back", mode, w.rt.statusOf(A).getMode());
+				assertEquals(what + ", given back", held, held(w));
+				assertEquals(what + ", given back", profit, profit(w));
+				assertTrue(w.rt.rebuild(A, mode, null, null).join());
+				settle();
+				assertEquals(what + ", rebuilt", held, held(w));
+				w.rt.claim("Old Name.json", A).join();
+				settle();
+				assertEquals(what + ", taken again", held, held(w));
+				assertTrue(w.rt.rebuild(A, mode, Collections.singletonMap(2434, new MigrationBuild.CarryIn(5, pool)), null).join());
+				settle();
+				assertEquals(what + ", taken again and said again", both, held(w));
 			}
 		}
 	}

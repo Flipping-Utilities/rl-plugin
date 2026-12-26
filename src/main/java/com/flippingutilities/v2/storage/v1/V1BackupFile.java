@@ -165,9 +165,8 @@ public final class V1BackupFile
 				{
 					last = V1Reader.read(in, (itemId, name, by, offers) ->
 					{
-						for (V1Offer o : offers)
+						for (V1Offer o : f.read(itemId, offers))
 						{
-							f.rename(o, itemId);
 							long id = LongIntMap.hash(V1Mapping.tradeId(o, itemId));
 							known.put(id, (int) Math.max(known.get(id, 0), 1 + Math.min(Math.max(o.filled, 0), Integer.MAX_VALUE - 1)));
 							known.put(content(itemId, o.buy, o.time, o.filled, o.price), 1);

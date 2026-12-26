@@ -461,6 +461,19 @@ public final class MigrationBuild implements V1Converter.Extra
 		return summary;
 	}
 
+	/** Lines the history gets with it that aren't of the file. */
+	public interface Also
+	{
+		void write(JournalBuilder builder) throws IOException;
+	}
+
+	private Also also;
+
+	public void setAlso(Also also)
+	{
+		this.also = also;
+	}
+
 	/** Everything this build journaled after the facts (tests). */
 	public List<LedgerRecord> emitted()
 	{
@@ -522,6 +535,10 @@ public final class MigrationBuild implements V1Converter.Extra
 			long last = Math.max(cutover, acct.getModifiedAt() == null ? cutover : acct.getModifiedAt());
 			add(builder, acct.toBuilder().frozenBefore(cutover).modifiedAt(first - 1).build(), first - 1, null);
 			add(builder, acct.toBuilder().frozenBefore(cutover).modifiedAt(last).build(), last, null);
+		}
+		if (also != null)
+		{
+			also.write(builder);
 		}
 		switch (mode)
 		{

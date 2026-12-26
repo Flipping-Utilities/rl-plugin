@@ -1,5 +1,6 @@
 package com.flippingutilities.v2.runtime;
 
+import com.flippingutilities.v2.ledger.Edits;
 import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
@@ -47,20 +48,29 @@ final class OldOrders
 	private final Map<String, List<String>> ours = new TreeMap<>();
 	private final Map<String, List<String>> theirs = new HashMap<>();
 	private final List<Long> idsThere = new ArrayList<>();
+	/** Trades that were marked as given back, or taken again since: when that was, and whether it is given back now ({@link GivenBack}). */
+	private final Map<String, TradeRecord> moved = new HashMap<>();
 	/** Those of this PC that never go up as this account's. */
 	private final Set<String> others = new HashSet<>();
 	/** The site has orders this PC doesn't: otherwise there is nothing to compare, only to count. */
 	private boolean compared;
 	private boolean allMonths;
+	/** The orders of the 1.x files of an account that took one over, or null. */
+	private final Set<String> ofFiles;
 	private int unmatched;
 	private boolean second;
 	private int month;
 	private long resume = -1;
 
-	/** @param allMonths the site has old orders that came after that time ({@link #isLate}) */
-	OldOrders(boolean allMonths)
+	/**
+	 * @param allMonths the site has old orders that came after that time ({@link #isLate})
+	 * @param ofFiles   for an account that took over a 1.x file, the ids of its files' orders ({@link Claims#orders}), else null. Another PC
+	 *                  can have sent the account's copy of that file before: what this PC had pulled of it went along as its own lines
+	 */
+	OldOrders(boolean allMonths, Set<String> ofFiles)
 	{
 		this.allMonths = allMonths;
+		this.ofFiles = ofFiles;
 	}
 
 	static boolean isLate(long arrivedAt)
@@ -109,9 +119,14 @@ final class OldOrders
 	private void note(TradeRecord t, JournalEntry en, Predicate<JournalEntry> sent, Predicate<TradeRecord> never)
 	{
 		long id = LongIntMap.hash(t.getId());
+		boolean theirs = en.isRemote() || ofFiles != null && !ofFiles.contains(t.getId()) && sent.test(en);
+		if (t.wasGivenBack())
+		{
+			moved.merge(t.getId(), t, (x, y) -> Edits.markedAt(x) > Edits.markedAt(y) ? x : y);
+		}
 		if (!second)
 		{
-			if (en.isRemote())
+			if (theirs)
 			{
 				there.put(id, KNOWN);
 				idsThere.add(id);
@@ -122,10 +137,10 @@ final class OldOrders
 			}
 			return;
 		}
-		if (en.isRemote() ? here.get(id, 0) == 0 : here.get(id, 0) == KNOWN && there.get(id, 0) == 0)
+		if (theirs ? here.get(id, 0) == 0 : here.get(id, 0) == KNOWN && there.get(id, 0) == 0)
 		{
 			// (compared all the same: the site can have it as this account's under another id, and then it isn't the other account's)
-			boolean goes = en.isRemote() || !never.test(t);
+			boolean goes = theirs || !never.test(t);
 			if (!compared)
 			{
 				unmatched += goes ? 1 : 0;
@@ -136,7 +151,7 @@ final class OldOrders
 				others.add(t.getId());
 			}
 			String says = t.getItemId() + "|" + t.isBuy() + "|" + t.getSlot() + "|" + t.getUpdatedAt() + "|" + t.getFilledQty() + "|" + t.getSpent();
-			List<String> ids = (en.isRemote() ? theirs : ours).computeIfAbsent(says, k -> new ArrayList<>(1));
+			List<String> ids = (theirs ? this.theirs : ours).computeIfAbsent(says, k -> new ArrayList<>(1));
 			if (!ids.contains(t.getId())) // an order has a line for each change of it
 			{
 				ids.add(t.getId());
@@ -167,9 +182,9 @@ final class OldOrders
 	Map<String, String> ids()
 	{
 		Map<String, String> out = new TreeMap<>();
-		ours.forEach((says, ids) ->
+		ours.forEach((says, all) ->
 		{
-			List<String> to = theirs.getOrDefault(says, Collections.emptyList());
+			List<String> ids = its(all), to = its(theirs.getOrDefault(says, Collections.emptyList()));
 			Collections.sort(ids);
 			Collections.sort(to);
 			int same = to.isEmpty() ? 0 : isAll(ids) || isAll(to) ? ids.size() : Math.min(ids.size(), to.size());
@@ -179,6 +194,12 @@ final class OldOrders
 			}
 		});
 		return out;
+	}
+
+	/** Without those the account gave back: they aren't its own, on either side. */
+	private List<String> its(List<String> ids)
+	{
+		return ids.stream().filter(id -> !moved.containsKey(id) || !moved.get(id).isGivenBack()).collect(Collectors.toList());
 	}
 
 	/** One id made of what the order says ({@link com.flippingutilities.v2.storage.v1.V1Mapping#madeId}): every copy of it in the file has that. */
@@ -191,7 +212,7 @@ final class OldOrders
 	boolean unmatched()
 	{
 		Map<String, String> same = ids();
-		return unmatched > 0 || ours.values().stream().flatMap(List::stream).anyMatch(id -> !same.containsKey(id) && !others.contains(id));
+		return unmatched > 0 || ours.values().stream().map(this::its).flatMap(List::stream).anyMatch(id -> !same.containsKey(id) && !others.contains(id));
 	}
 
 	/** The ids an account's orders took, with those they take now: an order that goes back to an id it had before keeps that one. */

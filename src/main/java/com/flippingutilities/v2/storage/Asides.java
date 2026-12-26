@@ -22,10 +22,12 @@ public final class Asides
 	public static final String RESTORE = "before-restore";
 	/** From before the account took over a 1.x file: stays as long as it has that. */
 	public static final String CLAIM = "before-claim";
+	/** From before the account gave that file back: stays for a while, like {@link #RESTORE}. */
+	public static final String UNCLAIM = "before-unclaim";
 	/** What a rebuild or a restore made that didn't finish: nothing opens it again. */
 	public static final String FAILED = "failed";
 
-	private static final Pattern NAME = Pattern.compile("([A-Za-z0-9_-]{1,64})\\.(rebuild|before-restore|before-claim|failed)-(\\d{1,18})(?:-(\\d{1,9}))?");
+	private static final Pattern NAME = Pattern.compile("([A-Za-z0-9_-]{1,64})\\.(rebuild|before-restore|before-claim|before-unclaim|failed)-(\\d{1,18})(?:-(\\d{1,9}))?");
 	private static final Comparator<Aside> ORDER = Comparator.comparingLong(Aside::getAt).thenComparingLong(Aside::getN);
 
 	private Asides()

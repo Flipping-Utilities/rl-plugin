@@ -115,11 +115,12 @@ public class HttpSyncTransportTest
 		HttpSyncTransport t = transport(client(r ->
 		{
 			String path = r.url().encodedPath();
-			return path.endsWith("hello") ? "{\"protocol\":2,\"features\":[\"ledger\",\"seen\"]}"
+			return path.endsWith("hello") ? "{\"protocol\":2,\"features\":[\"ledger\",\"seen\",\"trade-moves\"]}"
 				: path.endsWith("lease") ? "{\"held\":false,\"heldByOther\":true,\"ttlMs\":180000,\"expiresInMs\":70000,\"renewMs\":120000,\"rev\":12}"
 				: "{\"results\":[],\"sideVoids\":[{\"i\":\"x\"}],\"base\":7,\"cursor\":9}";
 		}), null);
 		assertTrue(t.hello(null).isSeen());
+		assertTrue(t.hello(null).isTradeMoves());
 		SyncWire.Lease l = t.lease("osrs", "1", "pc", false, true, true);
 		assertEquals(180_000, l.getTtlMs());
 		assertEquals(70_000, l.getExpiresInMs());
@@ -129,16 +130,17 @@ public class HttpSyncTransportTest
 		assertEquals(Long.valueOf(7), p.getBase());
 		assertEquals(Long.valueOf(9), p.getCursor());
 		assertEquals(1, p.getSideVoids());
-		assertTrue(body(requests.get(1)).get("idle").getAsBoolean());
-		assertEquals(7, body(requests.get(2)).get("seen").getAsLong());
+		assertTrue(body(requests.get(2)).get("idle").getAsBoolean());
+		assertEquals(7, body(requests.get(3)).get("seen").getAsLong());
 
 		requests.clear();
 		HttpSyncTransport old = transport(client(r -> "{\"held\":true,\"ttlMs\":120000,\"results\":[],\"cursor\":9}"), null);
 		assertFalse(old.hello(null).isSeen());
+		assertFalse(old.hello(null).isTradeMoves());
 		assertEquals(null, old.lease("osrs", "1", "pc", false, true, false).getRev());
 		assertEquals(null, old.push("osrs", "pc", 3, null, batch).getBase());
-		assertFalse(body(requests.get(1)).has("idle"));
-		assertFalse(body(requests.get(2)).has("seen"));
+		assertFalse(body(requests.get(2)).has("idle"));
+		assertFalse(body(requests.get(3)).has("seen"));
 	}
 
 	private static com.google.gson.JsonObject body(Request r) throws IOException

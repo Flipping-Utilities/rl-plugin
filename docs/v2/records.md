@@ -100,6 +100,8 @@ The sync contract's trade, short keys. `f`/`sp` are cumulative and never decreas
 | `tk` | ticksToFirstFill | null when unknown (offline first fill) |
 | `src` | source | `plugin` `site` `import` |
 | `n`, `x`, `del` | note, excluded, deleted | an excluded/deleted trade's fills are ignored (voids what used them) |
+| `gb` | givenBack | always with `del`: the trade came with a 1.x file this account gave back. No choice brings it back here, and another account can have it ([sync.md](sync.md), "Trades given back") |
+| `ta` | taken | equals `mt`: the account claimed that file again. Nobody edited the trade then |
 | `pl` | pool | per-trade pool tag (beats every policy), null = default |
 | `mt` | modifiedAt | |
 | `sa` | sameAs | with `del`: this is a second record of that trade's order, made by a PC that didn't know of the first. That trade has its units (sync.md, "One order, two PCs") |
@@ -427,6 +429,8 @@ locked transactions keep their stored tax.
 | `rule`, `ap` | standing rule and its scope (`future` / `future+past`) |
 | `pin` | pinned: survives and is replayed by a rematch |
 | `rv` | revertedAt: set = undone |
+| `gb` | with `rv`: it went with a 1.x file this account gave back, the player didn't take it back. It counts for nothing when the account claims the file again |
+| `ta` | equals `mt`: the upgrade made this recipe or pool again when the account claimed that file again |
 | `a`, `src`, `mt` | made at (wall clock), origin, modifiedAt |
 
 | `op` | required arguments | effect |

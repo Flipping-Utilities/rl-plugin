@@ -33,6 +33,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.stream.Collectors;
 import lombok.extern.slf4j.Slf4j;
 
 /**
@@ -643,7 +644,7 @@ final class ComponentBuilder
 		long t1 = System.nanoTime();
 		Set<String> accts = g.accounts;
 		Set<Integer> items = g.items;
-		List<JournalLine> lines = g.lines;
+		List<JournalLine> lines = withoutGivenBack(g.lines, accts);
 		Ledger l = EngineState.newLedger(opt);
 		for (GroupRecord gr : g.groups)
 		{
@@ -689,10 +690,14 @@ final class ComponentBuilder
 			{
 				old.ended((TransactionRecord) r);
 			}
+			else if (ItemTags.isLegacy(r))
+			{
+				old.stands((TransactionRecord) r);
+			}
 		}
 		l.state.lostPurchase = old.lost();
 		legacy.sort(ComponentBuilder::compareFacts);
-		l.claimLegacy(legacy.stream().map(o -> LedgerEngine.withAccount((TransactionRecord) o.line.getRecord(), o.account)).collect(java.util.stream.Collectors.toList()));
+		l.claimLegacy(legacy.stream().map(o -> LedgerEngine.withAccount((TransactionRecord) o.line.getRecord(), o.account)).collect(Collectors.toList()));
 		List<DecisionRecord> held = new ArrayList<>();
 		for (JournalLine o : v.choiceLines.values())
 		{
@@ -1093,6 +1098,36 @@ final class ComponentBuilder
 			out.add(new JournalLine(account, order, new StoredRecord(Long.MAX_VALUE - rs.size() + out.size(), at, new int[0], r)));
 		}
 		return out;
+	}
+
+	/**
+	 * The lines without the trades one of these accounts gave back and another one has now (a claimed 1.x file, taken by the wrong account
+	 * first): a trade is there once, and it is the other's. Accounts stay linked after a choice between them is taken back.
+	 */
+	private static List<JournalLine> withoutGivenBack(List<JournalLine> lines, Set<String> accts)
+	{
+		if (accts.size() < 2 || lines.stream().noneMatch(o -> o.line.getRecord() instanceof TradeRecord && ((TradeRecord) o.line.getRecord()).isGivenBack()))
+		{
+			return lines;
+		}
+		Map<String, Map<String, TradeRecord>> marked = new HashMap<>(); // trade -> account -> with its last marks
+		for (JournalLine o : lines)
+		{
+			if (o.line.getRecord() instanceof TradeRecord)
+			{
+				TradeRecord t = (TradeRecord) o.line.getRecord();
+				marked.computeIfAbsent(t.getId(), k -> new HashMap<>()).merge(o.account, t, Edits::latest);
+			}
+		}
+		Map<String, Map<String, Boolean>> givenBack = new HashMap<>();
+		marked.forEach((id, by) -> by.forEach((account, t) -> givenBack.computeIfAbsent(id, k -> new HashMap<>()).put(account, t.isGivenBack())));
+		givenBack.values().removeIf(by -> !by.containsValue(true) || !by.containsValue(false));
+		return givenBack.isEmpty() ? lines : lines.stream().filter(o ->
+		{
+			LedgerRecord r = o.line.getRecord();
+			String trade = r instanceof TradeRecord ? ((TradeRecord) r).getId() : r instanceof FillRecord ? ((FillRecord) r).getTradeId() : null;
+			return trade == null || !givenBack.getOrDefault(trade, Collections.emptyMap()).getOrDefault(o.account, false);
+		}).collect(Collectors.toList());
 	}
 
 	/**

@@ -7,6 +7,7 @@ import com.flippingutilities.v2.ui.components.WrapText;
 import com.flippingutilities.v2.ui.components.Txt;
 import com.flippingutilities.v2.ui.model.CloudSnapshot;
 import com.flippingutilities.v2.ui.model.DataSnapshot;
+import com.flippingutilities.v2.ui.model.OldNameBack;
 import com.flippingutilities.v2.ui.model.RestoreCheck;
 import com.flippingutilities.v2.ui.sample.SampleData;
 import com.flippingutilities.v2.ui.sample.SampleSidebarData;
@@ -399,7 +400,7 @@ public class SettingsPagesTest
 				assertTrue(fact + " in the question that stayed open:\n" + text(s.oldNameCard()), text(s.oldNameCard()).contains(fact));
 			}
 			assertTrue(button(s.oldNameCard(), "Yes, add it").isEnabled());
-			assertTrue(text(s.oldNameCard()), text(s.oldNameCard()).contains("Be sure: it can't be taken out again."));
+			assertTrue(text(s.oldNameCard()), text(s.oldNameCard()).contains("you can take it out again here."));
 			button(s.oldNameCard(), "No").doClick();
 			button(s.oldNameCard(), "Old name").doClick();
 			s.oldNameRow().press();
@@ -410,14 +411,25 @@ public class SettingsPagesTest
 			button(s.oldNameCard(), "Yes, add it").doClick();
 			assertEquals("takeOver " + SampleSidebarData.NOVITAS + " Old name.json", r.data.calls.get(0));
 
-			assertFalse("for good", r.panel.toastView().undoButton().isVisible());
 			s.refresh();
-			assertFalse("one each", s.oldNameRow().getParent().isVisible());
-
-			r.data.oldNames = Collections.singletonList(SampleData.oldName("Old name", 1_234, 2021, 2025, 0));
+			assertEquals("From Old name", s.oldNameRow().state());
 			r.panel.openOldName(SampleSidebarData.PAK_HEM);
 			assertEquals("the page goes to that account", SampleSidebarData.PAK_HEM, r.state.getAccountId());
-			assertTrue(text(s.oldNameCard()), text(s.oldNameCard()).contains("Which of these was Pak hem before?"));
+			r.data.back = OldNameBack.refused("Log out of Pak hem in the other RuneLite client first");
+			button(s.oldNameCard(), "Take it out…").doClick();
+			assertTrue(text(s.oldNameCard()), text(s.oldNameCard()).contains("Log out of Pak hem in the other RuneLite client first."));
+			assertNull(button(s.oldNameCard(), "Take it out"));
+			button(s.oldNameCard(), "Close").doClick();
+			r.data.back = new OldNameBack(null, 1_234, 56, 3);
+			s.oldNameRow().press();
+			button(s.oldNameCard(), "Take it out…").doClick();
+			// a backup is made meanwhile: the question stays
+			r.data.backups = !r.data.backups;
+			s.refresh();
+			String t = text(s.oldNameCard());
+			assertTrue(t, t.contains("Trades taken out") && t.contains("1,234") && t.contains("Trades that stay") && t.contains("Your answers taken out with them"));
+			button(s.oldNameCard(), "Take it out").doClick();
+			assertEquals("giveBack " + SampleSidebarData.PAK_HEM, r.data.calls.get(r.data.calls.size() - 1));
 		});
 	}
 
@@ -447,7 +459,7 @@ public class SettingsPagesTest
 			assertEquals("Adding the history…", s.oldNameRow().state());
 			assertFalse("nothing to pick", s.oldNameCard().isVisible());
 			waiting.poll().run();
-			assertFalse(s.oldNameRow().getParent().isVisible());
+			assertEquals("From Old name", s.oldNameRow().state());
 		});
 	}
 

@@ -1636,6 +1636,7 @@ public final class V1Sync
 		Map<String, String> named = new LinkedHashMap<>();
 		Map<String, V1Offer> offers = new LinkedHashMap<>();
 		Set<String> tombstones = new HashSet<>();
+		Set<String> leftOut = LeftOutTrades.of(store.state(), gameRoot);
 		Long[] stamp = {null};
 		// newest snapshot time in each GE slot: an order 1.x dropped from a slot a newer order took ended there
 		long[] slotNewest = new long[8];
@@ -1664,6 +1665,10 @@ public final class V1Sync
 					}
 					String fileId = V1Mapping.tradeId(o, o.itemId);
 					fileIds.add(fileId);
+					if (leftOut.contains(fileId))
+					{
+						continue;
+					}
 					String id = aliases.getOrDefault(fileId, fileId);
 					if (!known.containsKey(id))
 					{

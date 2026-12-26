@@ -36,6 +36,8 @@ final class LatestEdits
 		LedgerRecord last;
 		long lastArrived;
 		long lastPosition;
+		/** This PC's upgrade made it from a 1.x file: as it did. */
+		DecisionRecord made;
 	}
 
 	/** One line to write again. */
@@ -106,6 +108,10 @@ final class LatestEdits
 			return;
 		}
 		Versions e = all.computeIfAbsent(key, k -> new Versions());
+		if (own && r instanceof DecisionRecord && !CarriedChoices.isPlayers((DecisionRecord) r) && CarriedChoices.ofTheFile((DecisionRecord) r))
+		{
+			e.made = (DecisionRecord) r;
+		}
 		if (e.best != null && at == e.bestAt && r.equals(e.best))
 		{
 			e.own |= own;
@@ -151,6 +157,13 @@ final class LatestEdits
 		RecipeNode.RecipeNodeBuilder out = n.toBuilder().clearCoProducts().weight(0).clearChildren();
 		n.getChildren().forEach(c -> out.child(cut(c)));
 		return out.build();
+	}
+
+	/** The account gave the trade back later than this line of it was marked. */
+	boolean gaveBack(TradeRecord t)
+	{
+		Versions e = all.get("t:" + t.getId());
+		return e != null && ((TradeRecord) e.best).isGivenBack() && Edits.markedAt(t) < e.bestAt;
 	}
 
 	/** How a result of 1.x ended with what the player said of its trades and units; {@code NO}: it didn't. */
@@ -203,6 +216,34 @@ final class LatestEdits
 			else if (!RecordCodec.toJson(e.best).equals(RecordCodec.toJson(e.last)))
 			{
 				out.add(new Again(e.best, e.items, e.own && Edits.changedAt(e.last) == e.bestAt, e.lastArrived));
+			}
+		}
+		return out;
+	}
+
+	/** The trades given back up to {@code until}, by that edit. */
+	List<Again> givenBack(long until)
+	{
+		List<Again> out = new ArrayList<>();
+		for (Versions e : all.values())
+		{
+			if (e.bestAt <= until && e.best instanceof TradeRecord && ((TradeRecord) e.best).isGivenBack())
+			{
+				out.add(new Again(e.best, e.items, false, e.lastArrived));
+			}
+		}
+		return out;
+	}
+
+	/** The recipes and pools of a 1.x file given back up to {@code until}, that an upgrade here made: later than that. */
+	List<Again> choicesTakenAgain(long until)
+	{
+		List<Again> out = new ArrayList<>();
+		for (Versions e : all.values())
+		{
+			if (e.made != null && e.bestAt <= until && ((DecisionRecord) e.best).isGivenBack())
+			{
+				out.add(new Again(e.made.taken(e.bestAt + 1), e.items, false, e.lastArrived));
 			}
 		}
 		return out;
