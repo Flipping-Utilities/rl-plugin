@@ -11042,6 +11042,78 @@ public class MultiPcSyncTest
 		}
 	}
 
+	/**
+	 * Recorded once more under another id, while A's tracker still has the first one: whatever A sees of the order later goes to the
+	 * second one, also when it is over by then and A hasn't B's lines.
+	 */
+	@Test
+	public void anOrderRecordedOnceMoreIsStillOne() throws Exception
+	{
+		int n = 6985;
+		for (String then : new String[]{"A plays on", "A plays on at once", "A comes back offline", "A comes back offline, restarted", "A had 4", "A had 4, restarted",
+			"A had 4, offline", "A had 4, offline, restarted"})
+		{
+			Turns t = new Turns(String.valueOf(n++));
+			t.in(t.a);
+			t.game.place(3, 561, true, 20, 100); // (an empty GE ends nothing)
+			t.game.fill(3, 1);
+			t.others = 1;
+			t.game.place(0, 560, true, 10, 100);
+			t.out();
+			t.in(t.a, false, true);
+			t.settled();
+			assertEquals(then, "[cancelled]", t.unfilled(t.a));
+			if (then.equals("A plays on at once"))
+			{
+				t.a.rt.beforeLastPush();
+				t.game.fill(0, 4);
+			}
+			t.out();
+			if (then.equals("A plays on") || then.startsWith("A had 4"))
+			{
+				t.in(t.a);
+				t.a.net.offline = then.contains("offline");
+				t.game.fill(0, 4);
+				t.out();
+			}
+			t.game.fill(0, 10);
+			if (then.startsWith("A plays on"))
+			{
+				t.in(t.a);
+				t.game.collect(0);
+				t.out();
+			}
+			else
+			{
+				t.a.net.offline = true;
+				t.in(t.b);
+				t.out();
+				if (then.contains("restarted"))
+				{
+					t.game.close();
+					t.a.stop();
+					t.a.restart();
+					t.plugIn(t.a, "a2-");
+				}
+				t.in(t.a);
+				t.settled();
+				assertEquals(then + t.a.dumpItem(t.x, 560), 10, bought(t.a, t.x));
+				t.game.collect(0);
+				t.out();
+				t.a.net.offline = false;
+				t.a.engine.clearBackoff();
+				settle();
+			}
+			t.in(t.b);
+			t.out();
+			t.counts(then, 10, 1);
+			List<String> ends = pcs.stream().map(p -> fillsOf(p, t.x).toString()).distinct().collect(java.util.stream.Collectors.toList());
+			assertEquals(then + ends, 1, ends.size());
+			System.out.println("## " + then + ": " + ends + t.unfilled(t.a));
+			startOver();
+		}
+	}
+
 	/** Both PCs write the end of the order, under its one id: A is offline when it shows it, and B did before. */
 	@Test
 	public void bothPcsRecordTheEnd() throws Exception
