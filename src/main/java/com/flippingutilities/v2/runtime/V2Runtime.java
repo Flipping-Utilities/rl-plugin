@@ -6655,6 +6655,7 @@ public final class V2Runtime implements AutoCloseable
 			}
 		}
 		wentOn.removeAll(r.takenAgain); // (the file is read as at the first claim)
+		wentOn.removeAll(r.leftOut); // (those are another file's)
 		if (wentOn.isEmpty())
 		{
 			return;
