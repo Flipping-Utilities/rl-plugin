@@ -84,6 +84,22 @@ public final class LongIntMap
 		return size;
 	}
 
+	public interface Each
+	{
+		void is(long key, int value);
+	}
+
+	public void forEach(Each each)
+	{
+		for (int i = 0; i < keys.length; i++)
+		{
+			if (keys[i] != EMPTY)
+			{
+				each.is(keys[i], values[i]);
+			}
+		}
+	}
+
 	private void grow()
 	{
 		long[] ok = keys;
