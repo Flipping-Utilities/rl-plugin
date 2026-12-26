@@ -85,6 +85,8 @@ public final class MigrationWizard extends JPanel
 	private String file;
 	private MigrationMode mode;
 	private final Map<Integer, Pool> ticked = new LinkedHashMap<>();
+	/** What was ticked before: without a change there is nothing to apply. */
+	private Map<Integer, Pool> before = new LinkedHashMap<>();
 	/** "Why?" under a "Used up" that isn't offered (folded: one quiet line until asked). */
 	private Disclosure usedUpWhy;
 	/** The answer for items bought over a year ago never sold (recalculate; {@link OldStock}): decide later by default. */
@@ -309,6 +311,9 @@ public final class MigrationWizard extends JPanel
 		if (mode == null)
 		{
 			mode = now != null ? now : MigrationPolicy.defaultMode(p.getOrders(), p);
+			before = new LinkedHashMap<>(p.getHeld());
+			ticked.clear();
+			ticked.putAll(before);
 		}
 		if (oldStock == OldStock.Answer.USED && p.getOldStock() != null && p.getOldStock().usedUpOutOfScale(p.getV2AllTime()))
 		{
@@ -339,11 +344,12 @@ public final class MigrationWizard extends JPanel
 		{
 			nextTo(p);
 		}
-		if (!fixed && mode != MigrationMode.RECALC && !p.getUnsold().isEmpty())
+		boolean asks = mode != MigrationMode.RECALC && !p.getUnsold().isEmpty();
+		if (asks)
 		{
 			stillOwned(p.getUnsold());
 		}
-		if (fixed && (now != MigrationMode.RECALC || p.getOldStock() == null))
+		if (fixed && !asks && (now != MigrationMode.RECALC || p.getOldStock() == null))
 		{
 			footer(FlatButton.primary("Close", () ->
 			{
@@ -352,7 +358,7 @@ public final class MigrationWizard extends JPanel
 			}), null);
 			return;
 		}
-		boolean same = mode == now && ticked.isEmpty() && oldStock == OldStock.Answer.LATER;
+		boolean same = mode == now && ticked.equals(before) && oldStock == OldStock.Answer.LATER;
 		footer(FlatButton.ghost("Leave it as it is", () ->
 		{
 			model.keep(file);
@@ -451,7 +457,7 @@ public final class MigrationWizard extends JPanel
 	private void stillOwned(List<MigrationPreview.Unsold> unsold)
 	{
 		body.add(new SectionHeader("Which of these do you still have?"));
-		body.add(WrapText.small("Tick them to keep them in stock. The others wait in Profit, To review.", Theme.MUTED));
+		body.add(WrapText.small("Tick them to keep them in stock. The others wait in Profit, To review. You can change this here at any time.", Theme.MUTED));
 		for (MigrationPreview.Unsold u : unsold.subList(0, Math.min(shown, unsold.size())))
 		{
 			boolean on = ticked.containsKey(u.getItemId());

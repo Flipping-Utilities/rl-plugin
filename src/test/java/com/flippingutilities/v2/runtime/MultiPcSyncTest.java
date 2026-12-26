@@ -9968,6 +9968,183 @@ public class MultiPcSyncTest
 		folderSuffix = suffix;
 	}
 
+	/** What the player ticks in the upgrade's window after the account was synced: open again on the site and on the other PC. */
+	@Test
+	public void tickedAfterTheFirstSync() throws Exception
+	{
+		String suffix = folderSuffix;
+		long day = 86_400_000L, t = 1_690_000_000_000L;
+		for (String who : System.getProperty("who", "who plays,the other PC,without sync").split(","))
+		{
+			folderSuffix = String.valueOf(folderRun++);
+			String x = h(NEW_FOLDER), name = "Ticked" + folderSuffix;
+			Pc a = pc("A"), b = pc("B");
+			boolean alone = who.equals("without sync");
+			a.signedIn = b.signedIn = !alone;
+			file(a, name, x, "", 4151, offerOf("b1", 4151, true, 10, 10, 1_000, t, 1) + "," + offerOf("s1", 4151, false, 4, 4, 2_000, t + day, 1));
+			Files.copy(a.root.resolve(name + ".json"), b.root.resolve(name + ".json"));
+			upgradedAs(a, x, name, MigrationMode.HYBRID);
+			rounds();
+			List<Pc> all = alone ? Collections.singletonList(a) : Arrays.asList(a, b);
+			if (!alone)
+			{
+				b.start();
+				b.awaitUpgraded(name);
+			}
+			rounds();
+			Pc answers = who.equals("the other PC") ? b : a;
+			long profit = 4 * (2_000 - 20 - 1_000), each = 3_000 - 60 - 1_000;
+			long held = 0, none = 0;
+			String[] steps = {"sells 3", "ticks", "sells 2", "unticks", "sells 1", "ticks", "unticks"};
+			for (String step : steps)
+			{
+				String msg = who + ": " + step + ", " + profit;
+				if (step.startsWith("sells"))
+				{
+					int units = Integer.parseInt(step.substring(6));
+					a.login(x, name);
+					a.offer(x, 4151, false, units, 3_000);
+					a.logout(x);
+					long has = Math.min(units, held);
+					held -= has;
+					none += units - has;
+					profit += has * each;
+				}
+				else
+				{
+					boolean ticks = step.equals("ticks");
+					assertTrue(answers.rt.rebuild(x, MigrationMode.HYBRID, ticks
+						? Collections.singletonMap(4151, new com.flippingutilities.v2.migration.MigrationBuild.CarryIn(6, Pool.FLIP)) : Collections.emptyMap(), null).join());
+					if (ticks)
+					{
+						held = 6 - (profit - 4 * (2_000 - 20 - 1_000)) / each;
+						long takes = Math.min(held, none);
+						held -= takes;
+						none -= takes;
+						profit += takes * each;
+					}
+					else
+					{
+						held = 0;
+					}
+				}
+				for (int i = 0; i < 3; i++)
+				{
+					rounds();
+					rounds();
+					for (Pc p : all)
+					{
+						String when = msg + ", " + p + (i == 0 ? "" : ", rebuilt") + NL;
+						assertEquals(when + p.dumpItem(x, 4151), held, held(p, x));
+						assertEquals(when + p.dumpItem(x, 4151), profit, totalOf(p, x));
+						long[] missing = p.rt.snapshot().getUnresolved().get(x);
+						assertEquals(when + "without a purchase", none, missing == null ? 0 : missing[0]);
+					}
+					if (!alone)
+					{
+						check(msg);
+						sameOnANewPc(msg, a, x);
+					}
+					if (i < 2)
+					{
+						assertTrue(all.get(i % all.size()).rt.rebuild(x, MigrationMode.HYBRID, null, null).join());
+					}
+				}
+			}
+			startOver();
+		}
+		folderSuffix = suffix;
+	}
+
+	/**
+	 * Two PCs upgraded the same file signed out, and only on one the player said to have the six units still that 1.x hadn't sold. They
+	 * stay open on both, whichever synced first, and also when their purchase was deleted before that and is brought back.
+	 */
+	@Test
+	public void whatOnePcStillHadStaysOpen() throws Exception
+	{
+		String suffix = folderSuffix;
+		long day = 86_400_000L, t = 1_690_000_000_000L;
+		StringBuilder bad = new StringBuilder();
+		for (String who : System.getProperty("who", "A,B,both").split(","))
+		{
+			for (String back : System.getProperty("back", "A,B,never deleted,never deleted; B synced first").split(","))
+			{
+				folderSuffix = String.valueOf(folderRun++);
+				String x = h(NEW_FOLDER), name = "Still" + folderSuffix, msg = who + " still had it, back on " + back;
+				try
+				{
+					Pc a = pc("A"), b = pc("B");
+					a.signedIn = b.signedIn = false;
+					file(a, name, x, "", 4151, offerOf("b1", 4151, true, 10, 10, 1_000, t, 1) + "," + offerOf("s1", 4151, false, 4, 4, 2_000, t + day, 1));
+					Files.copy(a.root.resolve(name + ".json"), b.root.resolve(name + ".json"));
+					for (Pc p : Arrays.asList(a, b))
+					{
+						upgradedAs(p, x, name, MigrationMode.HYBRID);
+						if (who.equals(p == a ? "A" : "B") || who.equals("both"))
+						{
+							assertTrue(p.rt.rebuild(x, MigrationMode.HYBRID, Collections.singletonMap(4151, new com.flippingutilities.v2.migration.MigrationBuild.CarryIn(6, Pool.FLIP)), null).join());
+							assertEquals(6, held(p, x));
+						}
+						site.advance(60_000);
+					}
+					boolean deleted = !back.startsWith("never");
+					if (deleted)
+					{
+						marked(a, x, "b1", true);
+					}
+					for (Pc p : back.endsWith("B synced first") ? Arrays.asList(b, a) : Arrays.asList(a, b))
+					{
+						p.stop();
+						p.signedIn = true;
+						p.restart();
+						rounds();
+						rounds();
+					}
+					if (deleted)
+					{
+						assertEquals(0, totalOf(b, x));
+						back(back.equals("A") ? a : b, x, "b1");
+						rounds();
+						rounds();
+					}
+					// (when the site had it closed already, the account is calculated once more by itself)
+					for (long until = System.nanoTime() + 20_000_000_000L; (held(a, x) != 6 || held(b, x) != 6) && System.nanoTime() < until; Thread.sleep(50))
+					{
+						site.advance(60_000);
+						rounds();
+					}
+					long all = 4 * (2_000 - 20 - 1_000);
+					for (int i = 0; i < 4; i++)
+					{
+						String when = i == 0 ? "" : ", rebuilt " + i;
+						for (Pc p : Arrays.asList(a, b))
+						{
+							assertEquals(when + ", " + p + NL + p.dumpItem(x, 4151), 6, held(p, x));
+							assertEquals(when + ", " + p, all, totalOf(p, x));
+						}
+						assertEquals(when, all, siteState().profit);
+						check(msg + when);
+						sameOnANewPc(msg + when, a, x);
+						if (i < 3)
+						{
+							assertTrue((i == 1 ? b : a).rt.rebuild(x, MigrationMode.HYBRID, null, null).join());
+							rounds();
+							rounds();
+						}
+					}
+				}
+				catch (AssertionError | Exception e)
+				{
+					bad.append(msg).append(": ").append(e).append(NL);
+				}
+				startOver();
+			}
+		}
+		folderSuffix = suffix;
+		assertEquals("", bad.toString());
+	}
+
 	/**
 	 * The same, and the ingredient is sold in 2.0 while the recipe's sale is gone, or before that. The recipe takes its units back, and the
 	 * later sale is asked about. On the site the other result is gone first: it refuses a recipe whose units are taken.

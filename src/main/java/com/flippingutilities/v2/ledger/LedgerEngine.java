@@ -465,6 +465,21 @@ public final class LedgerEngine implements AutoCloseable
 		});
 	}
 
+	/**
+	 * Whether results of the account that end are written by this PC. If not, these items wait for the leases that miss: its own, or that of
+	 * an account it shares units with. Ledger thread.
+	 */
+	public boolean writesResults(String account, int[] items)
+	{
+		assert state.onLedgerThread() : EngineState.LEDGER_THREAD_ONLY;
+		boolean writes = sync.writesResults(account);
+		if (!writes)
+		{
+			sync.resultsWait(account, items, true);
+		}
+		return writes;
+	}
+
 	/** Recalculates and repairs what waited for a writer in the account's cluster, of the accounts whose results this PC writes. */
 	private List<StoredRecord> settleWaiting(String account) throws IOException
 	{

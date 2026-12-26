@@ -5755,7 +5755,17 @@ public final class V2Runtime implements AutoCloseable
 						AccountRuntime b = accounts.get(hash);
 						if (reviewing.remove(hash, asked) && b != null && !converting.contains(hash))
 						{
-							reviews.put(hash, p);
+							List<LedgerRecord> choices = new ArrayList<>();
+							b.store.loadAll(e ->
+							{
+								if (com.flippingutilities.v2.ledger.Edits.isStillHeld(e.getRecord()))
+								{
+									choices.add(e.getRecord());
+								}
+							});
+							Map<Integer, com.flippingutilities.v2.model.Pool> held = new HashMap<>();
+							StillHeld.of(StillHeld.notes(choices)).forEach((item, in) -> held.put(item, in.pool));
+							reviews.put(hash, p.withHeld(held));
 							publishUpgraded(b);
 						}
 						return null;
@@ -5859,8 +5869,10 @@ public final class V2Runtime implements AutoCloseable
 		boolean withoutOwn;
 		/** What the claim kept of its own file can't be read any more: this has all of it too. */
 		Filepath ownAgain;
-		/** What the player said to have still, at the account's own upgrade ({@link StillHeld}). Null: that isn't known, or all is open. */
-		Map<Integer, MigrationBuild.CarryIn> stillHeld;
+		/** The units of old stock the player still has ({@link StillHeld}) that results use, and the pools the upgrade put them in. */
+		Map<String, List<long[]>> heldUsed = Collections.emptyMap();
+		final List<StoredRecord> heldMoves = new ArrayList<>();
+		MigrationBuild.Closings closings;
 
 		List<String> kept()
 		{
@@ -6069,6 +6081,8 @@ public final class V2Runtime implements AutoCloseable
 			{
 				r.facts.clear();
 				r.choices.clear();
+				r.heldMoves.clear();
+				r.closings = new MigrationBuild.Closings();
 				r.firstParts.clear();
 				r.then.clear();
 				r.late.clear();
@@ -6087,11 +6101,16 @@ public final class V2Runtime implements AutoCloseable
 					{
 						return;
 					}
+					r.closings.add(rec);
 					if ((rec instanceof DecisionRecord && CarriedChoices.isPlayers((DecisionRecord) rec))
 						|| rec instanceof PolicyRecord
 						|| (rec instanceof GroupRecord && com.flippingutilities.v2.sync.LatentFeatures.GROUPS_READY))
 					{
 						r.choices.add(StoredRecord.of(e.getArrivedAt(), e.getItems(), rec));
+					}
+					else if (StillHeld.isMove(rec))
+					{
+						r.heldMoves.add(StoredRecord.of(e.getArrivedAt(), e.getItems(), rec));
 					}
 					// the first login's offers can come in the millisecond of the upgrade; and 1.x drops an order it had open once the
 					// next one of the item comes: all of it is 2.0's then, what the upgrade read of it too
@@ -6113,10 +6132,7 @@ public final class V2Runtime implements AutoCloseable
 					noteThen(a, r, file::has, dead); // (else no upgrade read any of its orders here)
 				}
 				noteExact(a, r, file, dead);
-				if (claims != null && r.ownFile != null && modeOf(a) != MigrationMode.RECALC)
-				{
-					r.stillHeld = StillHeld.of(a.store, r.cutover, r.then, dead);
-				}
+				r.heldUsed = StillHeld.used(a.store, dead, StillHeld.notes(StillHeld.records(r.choices)));
 				noteFirstParts(a, r, dead);
 				noteLate(a, r.sync, dead, r.late);
 				if (!backedUp.equals(journalEnds(a)))
@@ -6699,7 +6715,7 @@ public final class V2Runtime implements AutoCloseable
 		{
 			// cleanups run on this thread too: whichever of the two is read here stays while it is
 			V1Source source = Claims.history(profile.gameRoot(), r.hash, r.file, r.orderIdsByFile, r.claimed).withArrivals(r.late);
-			Migrator.Baseline base = Migrator.baselineAt(profile, source, host.gson(), r.cutover, r.then, r.exact);
+			Migrator.Baseline base = Migrator.baselineAt(profile, source, host.gson(), r.cutover, r.then, r.exact).withClosings(r.closings);
 			int orders = base.getResult().getOrders();
 			MigrationPreview p = r.preview;
 			MigrationMode m = mode != null ? mode : r.stays;
@@ -6726,8 +6742,10 @@ public final class V2Runtime implements AutoCloseable
 			}
 			MigrationMode chosen = m;
 			// (the player wasn't asked about the stock of a file the account takes over: none of that stays open)
-			Map<Integer, MigrationBuild.CarryIn> held = carry != null ? new HashMap<>(carry)
-				: r.stillHeld != null && m != MigrationMode.RECALC ? r.stillHeld : Collections.emptyMap();
+			// ("The 2.0 way" closes nothing, and the window doesn't ask: what was ticked stays noted for the other two)
+			Map<Integer, MigrationBuild.CarryIn> held = m == MigrationMode.RECALC ? Collections.emptyMap()
+				: carry != null ? StillHeld.answered(r.choices, carry, r.heldUsed, options.now())
+				: StillHeld.of(StillHeld.notes(StillHeld.records(r.choices)));
 			if (m == MigrationMode.RECALC && base.getClaimedAllTime() != null && !r.claimed.has(Claims.RECALCULATED))
 			{
 				V1Source alone = Claims.history(profile.gameRoot(), r.hash, r.file, r.orderIdsByFile, null);
@@ -6847,6 +6865,7 @@ public final class V2Runtime implements AutoCloseable
 		}
 		a.v1.fileHoldsWhatIsHere();
 		int facts = carryFacts(a, r.facts);
+		r.choices.addAll(StillHeld.takenBack(a.store, r.heldMoves, options.now()));
 		Set<String> lost = CarriedChoices.apply(engine, a.store, r.hash, r.choices);
 		recipesOf1x(a, base.getResult());
 		if (!lost.isEmpty())

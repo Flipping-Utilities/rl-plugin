@@ -145,7 +145,7 @@ stale and refused their choices.
   results used, once those are kept) stays in the journal without effect, and counts again after a rebuild it does fit. The log
   has a warning for each, and the player gets their number as a notice until it is dismissed; the same ones aren't told again
   (`choicesLostAre`). An error other than that, such as a full disk, stops the rebuild and puts the old history back.
-  What the upgrade decided by itself (1.x's recipes, ticked units) is made again from the file, unless the player changed it
+  What the upgrade decided by itself (1.x's recipes, the pool of ticked units) is made again from the file, unless the player changed it
   since: a recipe taken apart stays apart, found by its sale, as ids follow the file's order. The answer about old stock given in
   the wizard stays too, unless this rebuild has another one. The
   sync section is kept, to be reconciled again, and the PC asks for the account's lease (`LedgerEngine.askForWriter`): what it
@@ -357,8 +357,8 @@ read). Files that belong to another account, `accountwide.json`, backups and "(e
   - An order that both files have under different ids, with 4 of 10 units in the own file and all 10 in the other, counts 4 of them
     twice: a purchase only shows as 4 more units held, 1.x's results are right. It takes a file that was copied to the new name
     while the order ran, and 1.x going on with the old one.
-- **What the player still had** (ticked in the window after the account's own upgrade) stays open: `StillHeld` finds the units in the
-  journal, purchase by purchase, as what no 1.x result and no close has. Nothing of the claimed file stays open: nobody was asked.
+- **What the player still had** (ticked in the window after the account's own upgrade) stays open, see below. Nothing of the claimed file
+  stays open: nobody was asked.
 - **Its file.** An account without a 1.x file gets this one, renamed to the account's name when no other file has it. An account
   with a file of its own keeps it: a compressed copy of the claimed one stands in (`.1x/`), as if 1.x had started its file since,
   and the claimed file stays where it is. While the claim stands, an offer the user removes in 1.x isn't asked about then: what the
