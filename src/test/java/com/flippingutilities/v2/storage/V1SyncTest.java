@@ -50,6 +50,17 @@ public class V1SyncTest
 	private static final String NAME = "Some Name";
 	private static final String HASH = "777";
 
+	/** What is noted about the file follows orders that take another id, whether it is a list or says when, too. */
+	@Test
+	public void theNotesFollowAnotherId()
+	{
+		com.google.gson.JsonParser p = new com.google.gson.JsonParser();
+		Map<String, String> ids = java.util.Collections.singletonMap("mine", "sites");
+		assertEquals(p.parse("[\"sites\",\"x\"]"), V1Sync.renamed(p.parse("[\"mine\",\"x\"]"), ids));
+		assertEquals(p.parse("{\"sites\":5,\"x\":6}"), V1Sync.renamed(p.parse("{\"mine\":5,\"x\":6}"), ids));
+		assertEquals(null, V1Sync.renamed(null, ids));
+	}
+
 	/** A 1.x-style file (no exact averages, no notes): 12 complete buy/sell pairs plus one active buy in slot 2. */
 	private static AccountData v1Account()
 	{
