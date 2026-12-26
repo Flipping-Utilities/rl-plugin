@@ -7010,6 +7010,145 @@ public class MultiPcSyncTest
 		hasTheFile("a new PC", null);
 	}
 
+	/** What the site has of the wrong account and the right one: the file's trades are one's only ({@code of}). */
+	private void goUpAs(String what, String of) throws Exception
+	{
+		synchronized (refusals)
+		{
+			assertEquals(what, Collections.emptyList(), refusals);
+		}
+		assertEquals(what, plus(wrongHad, wrong.equals(of)).size(), fillsOf(wrong, right));
+		assertEquals(what, plus(rightHad, right.equals(of)).size(), fillsOf(right, wrong));
+	}
+
+	/** The right account has the trades in a 1.x file of its own, a copy of the old name's from before that one was taken over. */
+	private void rightHasACopy(Pc p, boolean byName) throws Exception
+	{
+		if (!p.down)
+		{
+			p.stop();
+		}
+		copiedFile(p, oldFile.replace(".json", ""), "Right", right, 1_000);
+		if (!byName)
+		{
+			p.characters.clear();
+		}
+		p.restart();
+		if (!byName)
+		{
+			p.login(right, "Right");
+		}
+		awaitTrue("upgraded", () -> p.rt.upgraded(right));
+		if (!byName)
+		{
+			p.logout(right);
+		}
+	}
+
+	/** An old name's file is the wrong account's. The right one has never been here. */
+	private Pc onlyTheWrongOne(long seed, boolean signedIn) throws Exception
+	{
+		wrong = h("9811");
+		right = h("9812");
+		Pc a = pc("A");
+		a.waitsForOthers = true;
+		a.signedIn = signedIn;
+		oldName(a, seed);
+		a.start();
+		readsTheFile(a);
+		plays(a, wrong);
+		a.flip(wrong, LOGS, 10, 100, 130);
+		leaves(a, wrong);
+		wrongHad = counted(a.rt, wrong);
+		rightHad = new TreeMap<>();
+		claimsWrongly(a);
+		later();
+		return a;
+	}
+
+	/** What the wrong account's journal still has of a file it gave back holds nothing of the right one back, whatever the site knows. */
+	@Test
+	public void whatIsLeftOfTheWrongOneHoldsNothingBack() throws Exception
+	{
+		for (String when : new String[]{"synced", "synced, off meanwhile", "never synced"})
+		{
+			for (boolean again : when.equals("synced") ? new boolean[]{false, true} : new boolean[]{true})
+			{
+				String what = when + (again ? ", started again" : "");
+				boolean never = when.equals("never synced");
+				Pc a = onlyTheWrongOne(281, !never);
+				a.net.offline = when.endsWith("meanwhile");
+				a.rt.unclaim(wrong).join();
+				later();
+				rightHasACopy(a, false);
+				later();
+				if (again)
+				{
+					a.stop();
+					a.restart();
+				}
+				a.signedIn = true;
+				a.net.offline = false;
+				later();
+				later();
+				goUpAs(what, right);
+				assertEquals(what, Collections.emptyMap(), a.engine.status().getShares());
+				assertFalse(what, a.rt.leftOut().contains(right) || a.rt.leftOut().contains(wrong));
+				playsBoth(a);
+				brandNew();
+				check(what);
+				anotherUser();
+			}
+		}
+	}
+
+	/** The site had the trades as the wrong account's, so the right one's stayed here. They go up once the wrong one gave them back. */
+	@Test
+	public void theSitesWordForTheWrongOneEndsWithTheUndo() throws Exception
+	{
+		for (String when : new String[]{"by its login", "by its name"})
+		{
+			for (boolean again : new boolean[]{false, true})
+			{
+				String what = when + (again ? ", started again" : "");
+				Pc a = onlyTheWrongOne(282, true);
+				Pc b = pc("B"); // (undone on another PC than the one that has it)
+				b.waitsForOthers = true;
+				Files.write(b.root.resolve(oldFile), oldBytes);
+				boolean byName = when.contains("name");
+				b.net.offline = byName; // (upgraded before it hears of the claim)
+				b.start();
+				later();
+				rightHasACopy(b, byName);
+				later();
+				b.net.offline = false;
+				later();
+				later();
+				goUpAs(what + ", held back", wrong);
+				if (again)
+				{
+					b.stop();
+				}
+				a.rt.unclaim(wrong).join();
+				later();
+				if (again)
+				{
+					b.restart();
+				}
+				later();
+				later();
+				goUpAs(what, right);
+				assertEquals(what, Collections.emptyMap(), b.engine.status().getShares());
+				assertFalse(what, b.rt.leftOut().contains(right));
+				playsBoth(b);
+				later();
+				brandNew();
+				check(what);
+				anotherUser();
+			}
+		}
+	}
+
 	/** The right account gets it on another PC, before or after the site heard that the wrong one gave it back; and the wrong one again. */
 	@Test
 	public void aFileIsGivenBackAndTakenOnAnotherPc() throws Exception
@@ -7047,18 +7186,11 @@ public class MultiPcSyncTest
 				later();
 				b.net.offline = false;
 				later();
-				synchronized (refusals)
-				{
-					assertFalse("the site has them under the wrong one still", refusals.isEmpty());
-					refusals.clear();
-				}
+				assertEquals("the site has them under the wrong one still", plus(wrongHad, true).size(), fillsOf(wrong, right));
+				assertEquals("held back", Collections.singletonMap(right, wrong), b.engine.status().getShares());
 				a.rt.unclaim(wrong).join();
 				later();
-				days(2);
-				synchronized (refusals)
-				{
-					refusals.clear(); // (asked again before the other PC's news were there)
-				}
+				later();
 			}
 			else
 			{

@@ -94,8 +94,10 @@ results and its name go up by themselves.
     (`there`), they stay its own; switching the account that is left off and on tries once more.
   - A file that waits for its character's login is nobody's: it doesn't hold back an account with the same trades. So a player who copied
     the file to a new name after a rename has everything go up.
-  - What the site refuses all the same because it has the trade as another account's is refused for good (`isAnothers`). A result made of
-    a purchase that isn't there yet is sent again until it is.
+  - What the site refuses all the same because it has the trade as another account's is refused for good (`isAnothers`), when that one is
+    here and has it. A result made of a purchase that isn't there yet is sent again until it is.
+  - A trade that an account gave back with its 1.x file isn't its own any more, whatever the site or its journal had of it before
+    ("Trades given back").
 - **Known limits.** Such an account counts twice on that computer. The way out when nothing of it is its own: log out, delete it on that
   computer, and switch it on again; what osrs.cloud has of it comes back. The delete warns when it takes trades that osrs.cloud doesn't
   have (`LedgerSync.unsentTrades`). And if the PC that took the file over
@@ -797,8 +799,13 @@ trade id under one account, so it has to hear of that before another account can
 - **Only a site that names `trade-moves` in its hello gets these lines.** An older one would delete the trades for good. Until then the
   account's section keeps `givesBack`, and nothing of the account goes up.
 - **Order of upload.** An account here that took over the same file waits until the one that gave it back has sent everything
-  (`isGivenBackFirst`). Not while that one is removed or deleted on the site, or another user's: this one syncs then, and the file's
-  trades follow once the site has let go of them (`theWrongAccountIsRemovedOnTheSite`).
+  (`isGivenBackFirst`). Not while that one is removed or deleted on the site, another user's, or switched off here: this one syncs then,
+  and the file's trades follow once the site has let go of them (`theWrongAccountIsRemovedOnTheSite`).
+- **An account here that has the same trades in a 1.x file of its own** (a copy, "Every account of this computer") was held back for the one
+  that gave them back, or was switched off for it (`othersToo`). Neither outlasts that: once the `gb` lines are in the journal, by an undo here or
+  from another PC, its lines go from the start again, and it is switched on (`SharedTrades.freedBy`, `V2Runtime.namesCountAgain`;
+  `whatIsLeftOfTheWrongOneHoldsNothingBack`, `theSitesWordForTheWrongOneEndsWithTheUndo`). A file that waited as unknown because the other
+  one had it can be the one's again that RuneLite's list names, but not the one's that gave it back.
 - **Trades the site has under another account** (`isElsewhere`: the other PC hasn't sent its lines yet): they are tried again, up to
   once a day, never given up, and don't count as repairs.
 - **A PC that was away** pulls the trades under their new account and never sees the `gb` line, since the site sends each trade's last
@@ -810,9 +817,10 @@ trade id under one account, so it has to hear of that before another account can
   (`ownPast`, next to `givesBack`). Only when the site had the account by then: a PC that claimed and gave back before its first sync
   takes the site's way, as at any first sync (`calculatedOnceMoreWithoutTheFileGivenBack`).
 
-Known limits: when two PCs both sent the file's trades for the same account, giving it back on one takes them out on both,
-unless the trades on the site came from the other one's claim: then that one has to give them back. A trade the
-player deleted on the site before can't move to another account.
+Known limits: while two accounts of a PC have the same trades, only one of them shows the units that aren't sold yet; after an undo without
+sync, the other one shows them from the next start on. When two PCs both sent the file's trades for the same account, giving it back on
+one takes them out on both, unless the trades on the site came from the other one's claim: then that one has to give them back. A trade
+the player deleted on the site before can't move to another account.
 
 ## Stop
 

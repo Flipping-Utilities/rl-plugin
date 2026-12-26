@@ -581,11 +581,10 @@ public final class LedgerSync implements SyncLedger
 		laneLeft.clear();
 		waitsForAnother.clear();
 		readComing();
-		runtime.read(() ->
+		if (runtime.read(this::whenTheOtherIsGone).join())
 		{
-			whenTheOtherIsGone();
-			return null;
-		}).join();
+			runtime.engine().settleRemote().join();
+		}
 		factsOffered.clear();
 		leaveOut(out);
 	}
@@ -1095,8 +1094,8 @@ public final class LedgerSync implements SyncLedger
 
 	/**
 	 * The account took over a 1.x file that another one here gives back: the site has to hear that first. Not when it hears nothing of that
-	 * one for now (it was removed or deleted there, or is another user's): this one goes up then, and the file's trades follow
-	 * ({@link #isElsewhere}). Ledger thread.
+	 * one for now (it was removed or deleted there, is another user's, or stays on this computer): this one goes up then, and the file's
+	 * trades follow ({@link #isElsewhere}). Ledger thread.
 	 */
 	private boolean isGivenBackFirst(String hash, AccountRuntime a) throws IOException
 	{
@@ -1107,8 +1106,8 @@ public final class LedgerSync implements SyncLedger
 		}
 		for (String other : runtime.upgradedAccounts())
 		{
-			AccountRuntime o = other.equals(hash) || foreign.contains(other) || removed.contains(other) || vanished.contains(other) ? null
-				: writable(other);
+			AccountRuntime o = other.equals(hash) || foreign.contains(other) || removed.contains(other) || vanished.contains(other)
+				|| leftOut.contains(other) ? null : writable(other);
 			if (o != null && flag(o.store.state().section(SECTION), GIVES_BACK) && GivenBack.has(o.store.state(), claim.get("file").getAsString()))
 			{
 				return true;
@@ -1961,7 +1960,7 @@ public final class LedgerSync implements SyncLedger
 				{
 					s.answered.add(p);
 				}
-				if (g.getRecord() instanceof TradeRecord)
+				if (g.getRecord() instanceof TradeRecord && !((TradeRecord) g.getRecord()).isGivenBack())
 				{
 					shared.sent(g.getAccount(), ((TradeRecord) g.getRecord()).getId());
 				}
@@ -2173,15 +2172,24 @@ public final class LedgerSync implements SyncLedger
 			s.dirty = true;
 			return;
 		}
+		if (rec instanceof TradeRecord && ((TradeRecord) rec).isGivenBack() && isElsewhere(s, rec, r))
+		{
+			// another account has it already: that it left this one is no news
+			s.answered.add(p);
+			s.dirty |= s.retry.remove(p) != null;
+			return;
+		}
+		if (isAnothers(hash, a, s, g, r))
+		{
+			// the site has the trade as that of another account here, with the same 1.x file: that stays so, unless that one gives the file
+			// back (whenTheOtherIsGone)
+			s.retry.remove(p);
+			s.refused.add(p);
+			s.dirty = true;
+			return;
+		}
 		if (isElsewhere(s, rec, r))
 		{
-			if (rec instanceof TradeRecord && ((TradeRecord) rec).isGivenBack())
-			{
-				// another account has it already: that it left this one is no news
-				s.answered.add(p);
-				s.dirty |= s.retry.remove(p) != null;
-				return;
-			}
 			// it goes up once the other account's trades are given back there. No repair, and never given up
 			long[] tried = s.retry.get(p);
 			long attempts = tried == null ? 0 : tried[1];
@@ -2205,14 +2213,6 @@ public final class LedgerSync implements SyncLedger
 			}
 			s.dirty = true;
 			settledVoids++;
-			return;
-		}
-		if (isAnothers(hash, a, s, g, r))
-		{
-			// the site has the trade as another account's, with the same 1.x file: that stays so
-			s.retry.remove(p);
-			s.refused.add(p);
-			s.dirty = true;
 			return;
 		}
 		if (!s.linked.isEmpty() && derived(rec) && r.getReason() != null
@@ -2439,11 +2439,12 @@ public final class LedgerSync implements SyncLedger
 			: rec instanceof FillRecord && code.equals("FILL_TRADE_MISMATCH") ? ((FillRecord) rec).getTradeId() : null;
 		if (trade != null)
 		{
-			if (!SharedTrades.shares(a) && !shared.isShared(hash, trade))
+			if (!shared.isShared(hash, trade) && (!SharedTrades.shares(a) || shared.isGivenBack(trade)))
 			{
 				return false;
 			}
 			shared.refused(hash, trade);
+			whose(hash, a, s, rec); // notes whose it is: that one can give it back
 			return true;
 		}
 		if (!(rec instanceof TransactionRecord) || !REFUSED_LOT.contains(code))
@@ -2506,6 +2507,10 @@ public final class LedgerSync implements SyncLedger
 		if (!of && !(r instanceof TradeRecord) && !(r instanceof FillRecord) && !(r instanceof MovementRecord))
 		{
 			return SharedTrades.Whose.ITS;
+		}
+		if (r instanceof TradeRecord && ((TradeRecord) r).isGivenBack())
+		{
+			return SharedTrades.Whose.ITS; // it says that the trade isn't
 		}
 		JsonObject section = a.store.state().section(SECTION);
 		Set<String> with = sharedWith(section);
@@ -2587,11 +2592,13 @@ public final class LedgerSync implements SyncLedger
 
 	/**
 	 * An account with the same trades isn't here any more, and the site didn't have it; or the player switched it off, and nothing else told
-	 * whose they are: they go as this one's.
-	 * Ledger thread, between rounds.
+	 * whose they are; or it gave them back: they go as this one's. Ledger thread, between rounds.
+	 *
+	 * @return whether an account is to be loaded again
 	 */
-	private void whenTheOtherIsGone() throws IOException
+	private boolean whenTheOtherIsGone() throws IOException
 	{
+		boolean loads = false;
 		for (String hash : runtime.upgradedAccounts())
 		{
 			AccountRuntime a = runtime.accountRuntime(hash);
@@ -2601,6 +2608,16 @@ public final class LedgerSync implements SyncLedger
 			}
 			JsonObject section = a.store.state().section(SECTION);
 			boolean go = false, changed = false;
+			for (String b : section.has(SharedTrades.WITH) ? shared.freedBy(hash) : Collections.<String>emptySet())
+			{
+				go |= section.getAsJsonObject(SharedTrades.WITH).remove(b) != null; // (what they share still is noted again)
+			}
+			if (go)
+			{
+				// the ledger has a trade once: what this one holds of them was the other one's
+				runtime.engine().reloadLater(hash, Collections.emptySet(), true).join();
+				loads = true;
+			}
 			for (String b : sharedWith(section))
 			{
 				JsonObject w = section.getAsJsonObject(SharedTrades.WITH);
@@ -2640,6 +2657,7 @@ public final class LedgerSync implements SyncLedger
 			s.dirty = true;
 			save(a, s);
 		}
+		return shared.allFreed() && runtime.namesCountAgain() || loads;
 	}
 
 	@Override

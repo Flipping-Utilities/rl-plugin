@@ -3409,7 +3409,8 @@ public final class V2Runtime implements AutoCloseable
 			return null;
 		}
 		AccountRuntime a = accounts.get(id);
-		return isDeletedHere(id) || heldAside.containsKey(id) || (a != null && a.v1.fileName() != null) ? null : id;
+		return isDeletedHere(id) || heldAside.containsKey(id) || a != null && (a.v1.fileName() != null || GivenBack.has(a.store.state(), c.getFile()))
+			? null : id;
 	}
 
 	/**
@@ -5338,16 +5339,58 @@ public final class V2Runtime implements AutoCloseable
 		return has != null;
 	}
 
+	/**
+	 * Trades were given back: a file may be the account's its name says after all ({@link #isOthersAlready}), and one that was switched off
+	 * as another account had them ({@link #isItsOwn}) goes to osrs.cloud. Ledger thread.
+	 *
+	 * @return whether an account is to be loaded again ({@link LedgerEngine#settleRemote})
+	 */
+	boolean namesCountAgain() throws IOException
+	{
+		boolean loads = false;
+		othersAlready.clear();
+		for (AccountRuntime a : accounts.values())
+		{
+			if (AccountState.OTHERS_TOO.equals(a.store.state().own()) && leftOut.contains(a.hash) && !a.store.isReadOnly() && whoHas(byName(a), a.hash) == null)
+			{
+				log.info("account {}: no other account has the trades of its 1.x file any more, so it is synced", a.hash);
+				a.store.state().section("migration").addProperty(AccountState.OWN, true);
+				a.store.saveState();
+				leftOut.set(a.hash, false);
+				leftOut.save();
+				engine.reloadLater(a.hash, Collections.emptySet(), true).join(); // (it holds what was the other one's)
+				loads = true;
+				showInReview(a);
+				changed();
+			}
+		}
+		return loads;
+	}
+
+	private static Map<String, Integer> byName(AccountRuntime a)
+	{
+		Map<String, Integer> some = new HashMap<>();
+		a.store.state().section("migration").getAsJsonObject(AccountState.BY_NAME).entrySet().forEach(e -> some.put(e.getKey(), e.getValue().getAsInt()));
+		return some;
+	}
+
 	/** An account other than this one that has one of these trades (id to item), or null. Ledger thread. */
 	private String whoHas(Map<String, Integer> trades, String but) throws IOException
 	{
 		for (AccountRuntime a : accounts.values())
 		{
-			boolean[] found = {false};
 			for (Map.Entry<String, Integer> t : a.hash.equals(but) ? Collections.<Map.Entry<String, Integer>>emptySet() : trades.entrySet())
 			{
-				a.store.loadItem(t.getValue(), en -> found[0] |= en.getRecord() instanceof TradeRecord && t.getKey().equals(((TradeRecord) en.getRecord()).getId()));
-				if (found[0])
+				TradeRecord[] last = {null};
+				a.store.loadItem(t.getValue(), en ->
+				{
+					if (en.getRecord() instanceof TradeRecord && t.getKey().equals(((TradeRecord) en.getRecord()).getId())
+						&& (last[0] == null || Edits.markedAt((TradeRecord) en.getRecord()) >= Edits.markedAt(last[0])))
+					{
+						last[0] = (TradeRecord) en.getRecord();
+					}
+				});
+				if (last[0] != null && !last[0].isGivenBack())
 				{
 					return a.hash;
 				}
@@ -5371,9 +5414,7 @@ public final class V2Runtime implements AutoCloseable
 		{
 			return true;
 		}
-		Map<String, Integer> some = new HashMap<>();
-		m.getAsJsonObject(AccountState.BY_NAME).entrySet().forEach(e -> some.put(e.getKey(), e.getValue().getAsInt()));
-		String has = whoHas(some, a.hash);
+		String has = whoHas(byName(a), a.hash);
 		if (has == null)
 		{
 			m.addProperty(AccountState.OWN, true);
@@ -8466,6 +8507,10 @@ public final class V2Runtime implements AutoCloseable
 			CompletableFuture<Boolean> rebuilt = new CompletableFuture<>();
 			rebuildRun(r, back.mode(), null, null, false, rebuilt);
 			rebuilt.join();
+			if (onLedger(this::namesCountAgain))
+			{
+				engine.settleRemote().join();
+			}
 			return null;
 		});
 	}
