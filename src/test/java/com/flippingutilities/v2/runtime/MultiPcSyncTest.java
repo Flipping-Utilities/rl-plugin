@@ -12694,7 +12694,8 @@ public class MultiPcSyncTest
 
 	/**
 	 * Both PCs were upgraded, each with a 1.x file of its own, while one order ran: one's 1.x knew what became of two of the units, the other
-	 * one's counts them as used up. The flip stays, and every other unit is closed once.
+	 * one's counts them as used up. The flip stays, and every other unit is closed once, but for those the player still had on one of them:
+	 * these are open, and never those the flip was made of.
 	 */
 	@Test
 	public void aRecipeOf1xAndTheOtherPcsOldStock() throws Exception
@@ -12702,12 +12703,12 @@ public class MultiPcSyncTest
 		String suffix = folderSuffix;
 		long hour = 3_600_000L;
 		StringBuilder bad = new StringBuilder();
-		for (int has : new int[]{0, 6})
+		for (int[] has : new int[][]{{0, 0}, {6, 6}, {0, 298}, {100, 0}})
 		{
 			for (boolean bFirst : new boolean[]{true, false})
 			{
 				folderSuffix = String.valueOf(folderRun++);
-				String msg = (bFirst ? "B" : "A") + " is on the site first, " + has + " are there: ";
+				String msg = (bFirst ? "B" : "A") + " is on the site first, " + has[0] + " and " + has[1] + " are there: ";
 				try
 				{
 					String x = h(NEW_FOLDER), name = "Both" + folderSuffix;
@@ -12715,14 +12716,14 @@ public class MultiPcSyncTest
 					long t = site.now();
 					file(b, name, x, "", 560, offerOf(x + "-b", 560, true, 100, 1_000, 100, t, 3));
 					site.advance(hour);
-					upgradedWith(b, x, name, has);
+					upgradedWith(b, x, name, has[0]);
 					b.login(x, name);
 					shows(b, x, x + "-b", 300, true);
 					b.logout(x);
 					site.advance(hour);
 					file(a, name, x, recipeOf(t + 602_000, x + "-a", 560, x + "-m", 4163), 560, offerOf(x + "-a", 560, true, 300, 1_000, 100, t + 600_000, 3),
 						4163, offerOf(x + "-m", 4163, false, 2, 2, 9_000, t + 601_000, 4));
-					upgradedWith(a, x, name, has);
+					upgradedWith(a, x, name, has[1]);
 					long all = totalOf(a, x);
 					assertEquals(msg, 2 * (9_000 - 180) - 2 * 100, all);
 					a.login(x, name);
@@ -12735,8 +12736,9 @@ public class MultiPcSyncTest
 					a.net.offline = b.net.offline = false;
 					rounds();
 					rounds();
-					// (the old stock of a PC that comes later, closed after the first one's upgrade, doesn't count: LedgerSync.reconcile)
-					long stock = has + (bFirst ? 900 : 700);
+					// (the old stock of a PC that comes later, closed after the first one's upgrade, doesn't count: LedgerSync.reconcile. When it
+					// does, its answer about the order comes after the other one's)
+					long stock = has[1] == 298 ? 998 : has[0] == 100 ? (bFirst ? 998 : 798) : has[0] + (bFirst ? 900 : 700);
 					for (MigrationMode mode : new MigrationMode[]{null, MigrationMode.HYBRID})
 					{
 						for (Pc p : new Pc[]{a, b})
@@ -13106,6 +13108,43 @@ public class MultiPcSyncTest
 		}
 		folderSuffix = suffix;
 		assertEquals("", bad.toString());
+	}
+
+	/** The upgrade had closed six units of a purchase that is deleted now: a rebuild closes them again, and nothing of that goes up each time. */
+	@Test
+	public void aClosingThatEndedIsOnTheSiteOnce() throws Exception
+	{
+		long day = 86_400_000L, t = 1_690_000_000_000L;
+		String x = h(NEW_FOLDER), name = "Once";
+		Pc a = pc("A");
+		file(a, name, x, "", 4151, offerOf("b1", 4151, true, 10, 10, 1_000, t, 1) + "," + offerOf("s1", 4151, false, 4, 4, 2_000, t + day, 1));
+		upgradedAs(a, x, name, MigrationMode.HYBRID);
+		rounds();
+		long all = totalOf(a, x);
+		marked(a, x, "b1", true);
+		rounds();
+		int results = siteState().live.size() + siteState().voided.size();
+		for (int i = 1; i <= 3; i++)
+		{
+			assertTrue(a.rt.rebuild(x, MigrationMode.HYBRID, null, null).join());
+			rounds();
+			rounds();
+			check("rebuilt " + i);
+			assertEquals("rebuilt " + i, results, siteState().live.size() + siteState().voided.size());
+			assertEquals(0, totalOf(a, x));
+		}
+		back(a, x, "b1");
+		for (int i = 1; i <= 2; i++)
+		{
+			rounds();
+			rounds();
+			check("back " + i);
+			assertEquals(all, totalOf(a, x));
+			assertEquals(all, siteState().profit);
+			assertEquals(a.dumpItem(x, 4151), 0, held(a, x));
+			sameOnANewPc("back " + i, a, x);
+			assertTrue(a.rt.rebuild(x, MigrationMode.HYBRID, null, null).join());
+		}
 	}
 
 	/**

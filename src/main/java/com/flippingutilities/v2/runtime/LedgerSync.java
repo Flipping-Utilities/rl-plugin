@@ -3974,6 +3974,12 @@ public final class LedgerSync implements SyncLedger
 		{
 			writingCopies = false;
 		}
+		if (orders.heldMoved())
+		{
+			// (the first record's upgrade can have closed those)
+			a.store.state().section(SECTION).addProperty(LOOK, look(a.store.state().section(SECTION)) | HELD_UNITS);
+			a.store.saveState();
+		}
 		// (the next fill of an order that is open here goes to the trade that has its units)
 		runtime.openOrdersChanged(a);
 		if (orders.found() > 0)
@@ -4757,12 +4763,27 @@ public final class LedgerSync implements SyncLedger
 		Set<Long> canEnd = new HashSet<>(overlapping.keySet());
 		canEnd.addAll(closedLater);
 		Map<Long, End> ended = endedOf(hash, canEnd, sv.ownLegacy);
+		// (it doesn't count, as it is later than the site's upgrade. That its order is another record's doesn't change that: Copied1x would
+		// say it again)
+		Set<Long> ofCopies = closedLater.isEmpty() ? closedLater : runtime.read(() ->
+		{
+			AccountRuntime a = writable(hash);
+			Set<Long> out = new HashSet<>();
+			for (long p : closedLater)
+			{
+				if (a != null && ended.containsKey(p) && hashesNow(hash, a).edits.namesACopy((TransactionRecord) sv.ownLegacy.get(p).getRecord()))
+				{
+					out.add(p);
+				}
+			}
+			return out;
+		}).join();
 		overlapping.keySet().removeAll(ended.keySet());
 		// (old stock both PCs closed, and then a trade of it was deleted before the site got the other one's line: this one says it now)
 		drop.removeAll(ended.keySet());
 		ended.forEach((p, end) ->
 		{
-			if (end == End.BY_CHOICE || !staysWhenEnded(sv.ownLegacy.get(p).getRecord()))
+			if (end == End.BY_CHOICE || ofCopies.contains(p) || !staysWhenEnded(sv.ownLegacy.get(p).getRecord()))
 			{
 				drop.add(p);
 			}

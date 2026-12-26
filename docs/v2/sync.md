@@ -325,7 +325,8 @@ matched, so none of a 1.x file that was over at the upgrade. Then:
   purchase in the first record. What a recipe flip was made of, and the stock 1.x had closed, are said again as "Bring it back" says them
   (w3-migration.md), on the first record's units, so the profit is 1.x's (`Copied1x`). Units the other PC sold are not closed. When both
   PCs were upgraded, one's 1.x can have closed as old stock what the other one's used in a recipe flip: the flip has the units, and the
-  closing is said again without them. The units go by their place in the order.
+  closing is said again without them. The units go by their place in the order. A closing that doesn't count, as its upgrade was later than
+  the site's, isn't said again either (`LatestEdits.namesACopy`).
 - **The writer does it** after each pull that brought orders, before its results are calculated, and once for the whole history of a folder
   (`same`). Everything follows from the last versions of the lines, ids and times too: two PCs that both do it, apart, write the same,
   and doing it again changes nothing. When a PC that didn't know lets the copy grow, marks it or chooses about it, the first one follows.
@@ -843,7 +844,10 @@ changes nothing.
 - A tick taken back on a PC whose upgrade was later than the site's: its closings don't count, except for units that were opened that way.
   Those it closes again, at the site's cutover (`closedAgain`).
 - A push can be cut between the void and the closing of the rest. The site then has more units open until the next round.
-- Tests: `whatOnePcStillHadStaysOpen`, `tickedAfterTheFirstSync`.
+- One order that both PCs recorded: the note goes to the same units of the first record. It wins over a closing there too, and yields to
+  the units a recipe flip has (`MovedChoices.lastWord`). When both PCs were asked and the later upgrade closed units the earlier answer
+  names, the later answer is about the whole order and the earlier one ends (`heldAsSaidLater`): the same six aren't there twice.
+- Tests: `whatOnePcStillHadStaysOpen`, `tickedAfterTheFirstSync`, `aRecipeOf1xAndTheOtherPcsOldStock`.
 
 The other order: an account that came from the site first, then its 1.x file appears on this PC. The upgrade converts
 the file in a throwaway folder, appends the lines the journal lacks (by sync identity, derived lines left out) as this
