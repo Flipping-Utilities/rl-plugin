@@ -49,6 +49,10 @@ public final class V1Reader
 		public int recipeFlipGroups;
 		/** When 1.x made the newest recipe flip, epoch ms; 0: none. */
 		public long newestRecipe;
+		/** The units of each sale (1.x's id) that are in recipe flips. */
+		public final Map<String, Long> soldInRecipes = new HashMap<>();
+		/** The purchases (1.x's id) recipe flips are made of. */
+		public final java.util.Set<String> boughtForRecipes = new java.util.HashSet<>();
 		public int encodings;
 		public Long lastStoredAt;
 		/**
@@ -422,18 +426,83 @@ public final class V1Reader
 				r.beginArray();
 				while (r.hasNext())
 				{
-					if (enters(r, "timeOfCreation", null))
-					{
-						Long at = instant(r, null);
-						s.newestRecipe = Math.max(s.newestRecipe, at == null ? 0 : at);
-						leave(r);
-					}
+					readRecipe(r, s);
 				}
 				r.endArray();
 				leave(r);
 			}
 		}
 		r.endArray();
+	}
+
+	private static void readRecipe(JsonReader r, Summary s) throws IOException
+	{
+		if (r.peek() != JsonToken.BEGIN_OBJECT)
+		{
+			r.skipValue();
+			return;
+		}
+		r.beginObject();
+		while (r.hasNext())
+		{
+			String field = r.nextName();
+			if (field.equals("timeOfCreation"))
+			{
+				Long at = instant(r, null);
+				s.newestRecipe = Math.max(s.newestRecipe, at == null ? 0 : at);
+			}
+			else if ((field.equals("outputs") || field.equals("inputs")) && r.peek() == JsonToken.BEGIN_OBJECT)
+			{
+				r.beginObject();
+				while (r.hasNext())
+				{
+					r.nextName(); // (the item)
+					readParts(r, field.equals("outputs") ? (id, n) -> s.soldInRecipes.merge(id, n, Long::sum) : (id, n) -> s.boughtForRecipes.add(id));
+				}
+				r.endObject();
+			}
+			else
+			{
+				r.skipValue();
+			}
+		}
+		r.endObject();
+	}
+
+	/** The orders of an item in a recipe flip, by their id. */
+	private static void readParts(JsonReader r, java.util.function.BiConsumer<String, Long> parts) throws IOException
+	{
+		if (r.peek() != JsonToken.BEGIN_OBJECT)
+		{
+			r.skipValue();
+			return;
+		}
+		r.beginObject();
+		while (r.hasNext())
+		{
+			String id = r.nextName();
+			if (r.peek() != JsonToken.BEGIN_OBJECT)
+			{
+				r.skipValue();
+				continue;
+			}
+			long units = 0;
+			r.beginObject();
+			while (r.hasNext())
+			{
+				if (r.nextName().equals("amountConsumed") && r.peek() == JsonToken.NUMBER)
+				{
+					units = r.nextLong();
+				}
+				else
+				{
+					r.skipValue();
+				}
+			}
+			r.endObject();
+			parts.accept(id, units);
+		}
+		r.endObject();
 	}
 
 	/** At the value of this field of the next object ({@link #leave} afterwards). False: read past it, it has none. */
