@@ -203,7 +203,10 @@ only grow; it ends once; a slot holds one order at a time.
    in the slot is over from then on. Else a 1.x client that goes on with the new one would have its fills taken for the old one's.
    One that still has nothing filled at the logout, or when the client closes, is recorded then, with 0 units, when the account syncs
    (`Player.unfilled`): it can finish while nobody is logged in and be collected on another PC, which would only see an order that is
-   over (6). Once per order; it ends the same way when its slot is left without it. With sync off nothing of it is recorded. It holds no
+   over (6). Once per order; it ends the same way when its slot is left without it. With sync off nothing of it is recorded.
+   One that a login took for over with nothing filled (its slot loaded late) counts as not recorded (`FillCoalescer.takenForOver`): it doesn't
+   say that another order was in the slot, only the PC that saw it run goes on with it, and none just like it is recorded after it in that
+   slot before it has units. It holds no
    units, so it is no trade anywhere: not on the item's page, in the counts, the spreadsheet, the limits or the review.
 5. **A cancelled order that still grows is the same order**, within 5 ticks and without an empty slot in between: its last fill
    raced the cancel. (Not known to happen; counting it twice would be the harm.) Growing later than that, it is another order.

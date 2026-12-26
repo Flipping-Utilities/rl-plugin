@@ -10543,7 +10543,7 @@ public class MultiPcSyncTest
 			return; // (the game runs on the site's clock)
 		}
 		List<Long> seeds = new ArrayList<>();
-		for (String s : System.getProperty("v2.apart.seeds", "1,2,3,4,5,6").split(","))
+		for (String s : System.getProperty("v2.apart.seeds", "1,2,3,4,5,6,1005,41010").split(","))
 		{
 			seeds.add(Long.parseLong(s.trim()));
 		}
@@ -11579,6 +11579,137 @@ public class MultiPcSyncTest
 				t.counts("Y gone on " + (mobile ? "mobile" : "B") + ", offline: " + offline, 7, 1);
 				startOver();
 			}
+		}
+	}
+
+	/**
+	 * Two PCs have a line of the order, and logins on a slot that loaded late took it for over: only one of them goes on with it, the other
+	 * one finds it recorded.
+	 */
+	@Test
+	public void anOrderTakenForOverTwiceCountsOnce() throws Exception
+	{
+		int n = 7210;
+		for (boolean twice : new boolean[]{false, true})
+		{
+			for (boolean unsent : new boolean[]{false, true})
+			{
+				for (boolean firstA : new boolean[]{true, false})
+				{
+					Turns t = new Turns(String.valueOf(n++));
+					t.a.net.offline = unsent;
+					t.in(t.a);
+					t.game.place(3, 561, true, 20, 100); // (an empty GE ends nothing)
+					t.game.fill(3, 1);
+					t.others = 1;
+					t.game.place(0, 560, true, 10, 100);
+					t.out();
+					for (int i = 0; i < (twice ? 2 : 1); i++)
+					{
+						t.in(t.a, false, true);
+						t.out();
+						t.in(t.b);
+						t.out();
+						t.a.net.offline = false;
+						t.a.engine.clearBackoff();
+						settle();
+					}
+					t.game.fill(0, 10);
+					Pc first = firstA ? t.a : t.b, second = firstA ? t.b : t.a;
+					t.in(first);
+					t.out();
+					t.in(second);
+					t.out();
+					t.in(first);
+					t.game.collect(0);
+					t.out();
+					t.in(second);
+					t.out();
+					t.counts("twice " + twice + ", A's line comes later " + unsent + ", first " + first, 10, 1);
+					startOver();
+				}
+			}
+		}
+	}
+
+	/** An order was taken for over. The same placed again isn't recorded before its first fill then, and one in another slot is. */
+	@Test
+	public void anOrderTakenForOverIsNotTheNextOne() throws Exception
+	{
+		for (boolean sameSlot : new boolean[]{true, false})
+		{
+			Turns t = new Turns(sameSlot ? "7220" : "7221");
+			t.in(t.a);
+			t.game.place(3, 561, true, 20, 100); // (an empty GE ends nothing)
+			t.game.fill(3, 1);
+			t.others = 1;
+			t.game.place(0, 560, true, 10, 100);
+			t.out();
+			t.in(t.a, false, true);
+			t.out();
+			assertEquals("[cancelled]", t.unfilled(t.b));
+			t.in(t.b);
+			t.game.cancel(0);
+			t.game.collect(0);
+			t.game.place(sameSlot ? 0 : 1, 560, true, 10, 100);
+			t.out();
+			assertEquals(sameSlot ? "[cancelled]" : "[active, cancelled]", t.unfilled(t.a).replace("[cancelled, active]", "[active, cancelled]"));
+			if (sameSlot)
+			{
+				t.in(t.b);
+				t.game.fill(0, 4);
+				t.out();
+			}
+			t.game.fill(sameSlot ? 0 : 1, 10);
+			t.in(t.a);
+			t.game.collect(sameSlot ? 0 : 1);
+			t.out();
+			t.in(t.b);
+			t.out();
+			t.counts(sameSlot ? "placed again" : "in another slot", 10, 1);
+			startOver();
+		}
+	}
+
+	/**
+	 * An order was taken for over, and one PC sees how it really ended. The site keeps the mark that its end was a guess, but the end came
+	 * with units. Else the other PC's record of the order would look like another order, and nobody would ask.
+	 */
+	@Test
+	public void anEndThatIsSeenIsNoGuessAnyMore() throws Exception
+	{
+		Turns t = new Turns("7200");
+		t.in(t.a);
+		t.game.place(3, 561, true, 20, 100); // (an empty GE ends nothing)
+		t.game.fill(3, 1);
+		t.others = 1;
+		t.game.place(0, 560, true, 10, 100);
+		t.out();
+		t.in(t.a, false, true);
+		t.out();
+		assertEquals("[cancelled]", t.unfilled(t.b));
+		t.b.net.offline = true;
+		t.in(t.b);
+		t.game.fill(0, 3);
+		t.game.cancel(0);
+		t.out();
+		t.pass(7_200_000); // (more than two clocks can be apart)
+		t.a.net.offline = true;
+		t.in(t.a);
+		t.settled();
+		t.game.collect(0);
+		t.out();
+		t.a.net.offline = t.b.net.offline = false;
+		settle();
+		t.pass(LEASE_OVER_MS);
+		settle();
+		List<com.flippingutilities.v2.unresolved.Suggestion> asked = askedEverywhere("seen on both");
+		assertEquals(t.b.dumpItem(t.x, 560), 1, asked.size());
+		answers(t.a, asked.get(0), true);
+		settle();
+		for (Pc p : pcs)
+		{
+			assertEquals(p + p.dumpItem(t.x, 560), 3, bought(p, t.x));
 		}
 	}
 

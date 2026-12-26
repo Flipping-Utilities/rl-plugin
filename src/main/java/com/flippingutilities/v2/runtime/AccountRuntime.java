@@ -801,6 +801,11 @@ final class AccountRuntime
 			}
 		}
 
+		private List<TradeRecord> inSlots()
+		{
+			return FillCoalescer.withoutTakenForOver(slotTrades.get());
+		}
+
 		private void recordLeased(OfferSeen offer, boolean waited) throws IOException
 		{
 			java.util.function.Predicate<TradeRecord> fail = failObserveForTest;
@@ -833,9 +838,9 @@ final class AccountRuntime
 				offer = new OfferSeen(offer.getTrade().toBuilder().createdAt(other.getAnotherSince()).ticksToFirstFill(null).build(),
 					offer.getAtMin(), offer.getAtMax(), offer.getQuality(), OfferSeen.Start.RUNNING);
 			}
-			if (offer.getTrade().getSlot() != null && !coalescer.knows(offer, slotTrades, waited))
+			if (offer.getTrade().getSlot() != null && !coalescer.knows(offer, this::inSlots, waited))
 			{
-				offer = other(offer, seenAs, slotTrades.get(), waited);
+				offer = other(offer, seenAs, inSlots(), waited);
 			}
 			if (offer == null || (offer.getQuality() == Quality.OFFLINE && coalescer.unchanged(offer.getTrade())))
 			{
@@ -865,7 +870,7 @@ final class AccountRuntime
 			TradeRecord open = coalescer.openOrder(offer, elsewhere, waited);
 			if (open == null && !ended)
 			{
-				open = coalescer.endedByLogin(offer, elsewhere);
+				open = coalescer.endedByLogin(offer, slotTrades.get());
 			}
 			if (open != null)
 			{
@@ -942,7 +947,7 @@ final class AccountRuntime
 
 		private void reconcile(List<SlotSnapshot> slots, long loginAt) throws IOException
 		{
-			List<TradeRecord> elsewhere = slotTrades.get();
+			List<TradeRecord> elsewhere = inSlots();
 			if (slots.stream().allMatch(SlotSnapshot::isEmpty)
 				&& (!coalescer.activeTrades().isEmpty() || elsewhere.stream().anyMatch(t -> t.getState() == TradeState.ACTIVE)))
 			{
