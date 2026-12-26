@@ -7385,9 +7385,10 @@ public class MultiPcSyncTest
 		long day = 86_400_000L;
 		for (boolean synced : new boolean[]{true, false})
 		{
-			for (boolean closed : new boolean[]{true, false})
+			for (String how : new String[]{"closed by the upgrade", "their purchase deleted", "their purchase, saved by 1.x after the upgrade, deleted"})
 			{
-				String msg = (synced ? "synced, " : "never synced, ") + (closed ? "closed by the upgrade" : "their purchase deleted");
+				boolean closed = how.startsWith("closed");
+				String msg = (synced ? "synced, " : "never synced, ") + how;
 				folderSuffix = String.valueOf(folderRun++);
 				String x = h(NEW_FOLDER);
 				String name = "Without" + folderSuffix;
@@ -7395,7 +7396,7 @@ public class MultiPcSyncTest
 				a.signedIn = synced;
 				long t = site.now() - 3 * day;
 				String others = offerOf("b1", 4151, true, 10, 10, 1_000, t, 1) + "," + offerOf("s1", 4151, false, 4, 4, 2_000, t + day, 1);
-				String p1 = offerOf("p1", 4161, true, 2, 2, 1_000, closed ? t : t + 3 * day, 3);
+				String p1 = offerOf("p1", 4161, true, 2, 2, 1_000, closed ? t : t + 3 * day + (how.contains("saved") ? -60_000 : 3_600_000), 3);
 				file(a, name, x, "", 4151, others, 4161, closed ? p1 : "");
 				upgradedAs(a, x, name, MigrationMode.HYBRID);
 				rounds();

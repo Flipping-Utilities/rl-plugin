@@ -6434,6 +6434,10 @@ public final class V2Runtime implements AutoCloseable
 		});
 		trades.forEach((id, t) ->
 		{
+			if (r.then.get(id) == MigrationBuild.Then.NOT_YET)
+			{
+				return; // (what is here from before the upgrade is what a rebuild made of it, not the upgrade)
+			}
 			FillRecord f = fills.get(id);
 			if (t.getFilledQty() == (f == null ? 0 : f.getQty()))
 			{
