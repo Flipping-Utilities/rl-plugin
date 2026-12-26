@@ -465,7 +465,7 @@ groups are decoded. Closing a month costs about 27 µs a line, most of it checki
   the file is still that one. A deleted account's files are left alone, and are its own again when it is brought back. When the note is
   lost (`account.json` was read from its `.bak`), the file waits until the next login under its name, which brings nothing in twice. A
   file that can't be read at the login that says whose it is (half written, or held by another program) is that account's all the same,
-  and comes in at the next look (`broughtIn`). Orders such a login shows as over, which nobody saw run, are judged again then
+  also when that login comes while the file is being read (`readAlready`), and comes in at the next look (`broughtIn`). Orders such a login shows as over, which nobody saw run, are judged again then
   (`Player.overAgain`): 1.x can have had them open. A damaged file is read again when it changes. Known limits:
   - 2.0 is restarted while another program still holds the file: its trades can wait until the next login, and an order that had nothing
     filled when 1.x saw it last, and is over by then, is missing.
