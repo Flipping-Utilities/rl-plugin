@@ -22,10 +22,10 @@ comes along. With a copied file the PCs can show different profits for good, or 
 - **An offer that was running when you upgraded two PCs**, and both have it in their 1.x file: its first units count twice until it ends.
   "To review" then asks whether it was one order or two. If it ends while neither PC sees it (on mobile), or is finished but not collected
   yet when you log in again, 2.0 may not ask: delete the extra order. If one PC's 1.x file had the end already, 2.0 doesn't ask either.
-- **Both PCs played, and the second one logs in before the first one's trades are on osrs.cloud**, or osrs.cloud doesn't answer for 15
-  seconds at that login: the order can count twice, or some of its units go to the order before it or are missing. Wait until the first PC
-  has synced before you log in on the other, and stay logged in for 15 seconds. Delete an extra order; add a missing one from the History
-  tab.
+- **Both PCs played, and the second one logs in before the first one's trades are on osrs.cloud**, or before it has them all (it waits 15
+  seconds; a new PC with a large history can need longer): the order can count twice, or some of its units go to the order before it or are
+  missing. Let the first PC sync before you log in on the other, and give a new PC a few minutes before you collect anything. Delete an extra
+  order; add a missing one from the History tab.
 - **RuneLite closed twice in a row before osrs.cloud answered**, and 1.x used on the same order after that: units can count twice.
 - **An order both PCs recorded is deleted on one while it runs**: it can go on as an order of its own on the other. Delete it there too.
 - **The same offer again in 1.x after the upgrade.** An offer ends in 2.0, you place exactly the same one in 1.x, and it finishes while
