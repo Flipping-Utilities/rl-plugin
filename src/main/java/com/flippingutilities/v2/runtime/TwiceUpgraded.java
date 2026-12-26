@@ -23,7 +23,7 @@ import java.util.Set;
 /**
  * An account that was made of a 1.x file for its name alone, when another account had taken that file over on another PC: the history
  * counts twice here ({@link V2Runtime#isItsOwn}). It is set aside when nothing of it would be missed: it is only what the file brought,
- * and the other account has all of that. This is that look, a month at a time. Methods: ledger thread.
+ * and the other account has all of that from osrs.cloud. This is that look, a month at a time. Methods: ledger thread.
  */
 final class TwiceUpgraded
 {
@@ -126,7 +126,7 @@ final class TwiceUpgraded
 		{
 			other.store.scanMonthFrom(month, 0, en ->
 			{
-				if (en.getRecord() instanceof TradeRecord)
+				if (en.getRecord() instanceof TradeRecord && en.isRemote())
 				{
 					TradeRecord t = (TradeRecord) en.getRecord();
 					long key = LongIntMap.hash(before.getOrDefault(t.getId(), t.getId()));

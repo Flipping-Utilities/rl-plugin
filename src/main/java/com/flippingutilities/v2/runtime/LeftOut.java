@@ -2,6 +2,7 @@ package com.flippingutilities.v2.runtime;
 
 import com.flippingutilities.v2.storage.AtomicFiles;
 import com.flippingutilities.v2.storage.ProfileStore;
+import com.flippingutilities.v2.storage.SharedFile;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -20,12 +21,14 @@ import net.runelite.client.util.Filepath;
 /**
  * The accounts the player keeps on this computer: nothing of them is sent to osrs.cloud, or taken from there. Beside the
  * journals, not in the RuneLite settings: those can follow the player to another computer, where the choice isn't meant.
- * Every client of the profile reads it; what one changes, the others see at their next {@link #refresh}.
+ * Every client of the profile reads it; what one changes, the others see at their next {@link #refresh}. It also has the 1.x files that
+ * were switched off under their name and wait for a login ({@code Alt.json}): the account that logs in under it is off then.
  */
 @Slf4j
 public final class LeftOut
 {
 	static final String FILE = "not-synced.json";
+	static final String LOCK_FILE = "not-synced.lock";
 	private static final String ACCOUNTS = "accounts";
 
 	private final ProfileStore profile;
@@ -57,6 +60,18 @@ public final class LeftOut
 		return hash != null && (now == null || now.contains(hash));
 	}
 
+	/** The 1.x files in it. */
+	Set<String> files()
+	{
+		Set<String> now = accounts;
+		return now == null ? Collections.emptySet() : now.stream().filter(LeftOut::isFile).collect(java.util.stream.Collectors.toCollection(TreeSet::new));
+	}
+
+	private static boolean isFile(String key)
+	{
+		return key.endsWith(".json"); // (no hash does)
+	}
+
 	/**
 	 * Reads the file again when it changed, and returns the account hashes in it. One that can't be read changes nothing; when it
 	 * never could, this throws.
@@ -82,7 +97,8 @@ public final class LeftOut
 		{
 			throw new IllegalStateException(FILE + " is unreadable");
 		}
-		return accounts;
+		return accounts.stream().noneMatch(LeftOut::isFile) ? accounts
+			: accounts.stream().filter(a -> !isFile(a)).collect(java.util.stream.Collectors.toCollection(TreeSet::new));
 	}
 
 	private void withPending()
@@ -124,10 +140,28 @@ public final class LeftOut
 		}
 	}
 
-	/** Throws when it couldn't: the changes since the last time are undone then. Ledger thread. */
+	/** {@link #save} before the ledger thread has the time for it, as RuneLite can be killed until then. When this fails, that tries again. */
+	void saveSoon()
+	{
+		try
+		{
+			save(false);
+		}
+		catch (IOException | RuntimeException e)
+		{
+			log.debug("{} couldn't be written yet", FILE, e);
+		}
+	}
+
+	/** Throws when it couldn't: the changes since the last time are undone then. Not for the EDT or the client thread. */
 	void save() throws IOException
 	{
-		Set<String> next;
+		save(true);
+	}
+
+	private void save(boolean undo) throws IOException
+	{
+		Set<String> next = null;
 		Map<String, Boolean> changes;
 		synchronized (this)
 		{
@@ -136,11 +170,18 @@ public final class LeftOut
 				return;
 			}
 			changes = new TreeMap<>(pending);
-			next = refresh(); // (another client can have changed it)
 		}
 		boolean ok = false;
-		try
+		profile.accountsDir().createDirectories();
+		try (SharedFile lock = SharedFile.lock(profile.accountsDir(), LOCK_FILE))
 		{
+			synchronized (this)
+			{
+				changes = new TreeMap<>(pending);
+				seen = "never"; // (another client can have written it in the same millisecond)
+				refresh();
+				next = accounts;
+			}
 			JsonArray a = new JsonArray();
 			next.forEach(h -> a.add(new JsonPrimitive(h)));
 			JsonObject o = new JsonObject();
@@ -154,9 +195,12 @@ public final class LeftOut
 			synchronized (this)
 			{
 				saved = ok ? next : saved;
-				// (one changed again since has a save of its own coming)
-				changes.forEach(pending::remove);
-				withPending();
+				if (ok || undo)
+				{
+					// (one changed again since has a save of its own coming)
+					changes.forEach(pending::remove);
+					withPending();
+				}
 			}
 		}
 	}

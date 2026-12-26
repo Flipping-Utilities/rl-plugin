@@ -80,10 +80,11 @@ results and its name go up by themselves.
   this computer (`isItsOwn`, asked once after its first complete pull and before anything of it goes up). The account's folder has those
   trades for that (`migration.byName`), also after its past is counted another way or a backup is restored.
   - **It is set aside by itself** when nothing in it would be missed: the site doesn't have it, nobody played it here, the player decided
-    nothing about it, and the other account has every trade of it (`TwiceUpgraded`, read a month at a time while nobody is logged in here).
+    nothing about it, and the other account has every trade of it from osrs.cloud (`TwiceUpgraded`, read a month at a time while nobody is logged in here).
     Its folder goes to `accounts/.deleted/<hash>-<ms>-twice`, and "Deleted accounts" lists it with the reason and "Bring back". It doesn't
     count as deleted: what is played as that account elsewhere comes here. The mark (`migration.twice`) is written before the move, so a
-    client killed in between does it again at the next start, and one that was brought back stays.
+    client killed in between does it again at the next start, and one that was brought back stays. When the other account has them from a
+    1.x file here, one of the two files is a copy, and nothing says which: this one only goes off (`isFromTheSite`).
   - **Else it stays on this computer**, switched off, and its row says of whom it has the history (`migration.sameAs`).
 - **Such an account can be somebody's that plays** (an `Alt.json` that was made by copying `Main.json`). Once it has something of its own,
   a trade recorded here or a history on the site, and the player switches it on, it stays on (`migration.own` = `keptOn`): its own trades

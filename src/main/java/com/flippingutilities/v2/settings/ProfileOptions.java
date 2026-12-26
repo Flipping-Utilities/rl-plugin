@@ -5,6 +5,7 @@ import com.flippingutilities.v2.ingame.Hotkey;
 import com.flippingutilities.v2.ingame.LiveOptions;
 import com.flippingutilities.v2.ingame.OptionMigration;
 import com.flippingutilities.v2.storage.AtomicFiles;
+import com.flippingutilities.v2.storage.SharedFile;
 import com.flippingutilities.v2.storage.SpecialFiles;
 import com.google.gson.Gson;
 import com.google.gson.JsonElement;
@@ -15,11 +16,7 @@ import com.google.gson.JsonParser;
 import com.google.gson.reflect.TypeToken;
 import java.io.IOException;
 import java.lang.reflect.Type;
-import java.nio.channels.FileChannel;
-import java.nio.channels.FileLock;
-import java.nio.channels.OverlappingFileLockException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -28,11 +25,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executor;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.locks.ReentrantLock;
 import lombok.extern.slf4j.Slf4j;
 import net.runelite.client.util.Filepath;
 
@@ -80,13 +74,9 @@ public final class ProfileOptions implements LiveOptions
 	 * {@code .special.json}: 1.x never reads or writes it.
 	 */
 	static final String KEEP_FILE = SpecialFiles.fileName("profile-options");
-	/** How long a save waits for another client's save of the same file. */
-	private static final long LOCK_WAIT_MS = 2_000;
 	private static final Type OPTION_LIST = new TypeToken<List<Option>>()
 	{
 	}.getType();
-	/** One in-process lock per file: Java refuses two overlapping file locks in one JVM. */
-	private static final Map<String, ReentrantLock> IN_PROCESS = new ConcurrentHashMap<>();
 
 	private final Filepath dir;
 	private final Gson gson;
@@ -635,21 +625,7 @@ public final class ProfileOptions implements LiveOptions
 	 */
 	public void save() throws IOException
 	{
-		ReentrantLock local = IN_PROCESS.computeIfAbsent(dir.joinSegment(FILE).toString(), k -> new ReentrantLock());
-		try
-		{
-			if (!local.tryLock(LOCK_WAIT_MS, TimeUnit.MILLISECONDS))
-			{
-				throw new IOException("another save of " + FILE + " is taking too long");
-			}
-		}
-		catch (InterruptedException e)
-		{
-			Thread.currentThread().interrupt();
-			throw new java.io.InterruptedIOException("interrupted while waiting to save " + FILE);
-		}
-		try (FileChannel ch = dir.joinSegment(LOCK_FILE).openFileChannel(StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-			FileLock ignored = fileLock(ch))
+		try (SharedFile ignored = SharedFile.lock(dir, LOCK_FILE))
 		{
 			Set<String> keys;
 			JsonObject mine = new JsonObject();
@@ -722,10 +698,6 @@ public final class ProfileOptions implements LiveOptions
 				}
 				throw e;
 			}
-		}
-		finally
-		{
-			local.unlock();
 		}
 	}
 
@@ -826,39 +798,4 @@ public final class ProfileOptions implements LiveOptions
 		}
 	}
 
-	/** The cross-process lock, waited for up to {@link #LOCK_WAIT_MS}; null (save anyway) when it can't be had. */
-	private static FileLock fileLock(FileChannel ch) throws IOException
-	{
-		long until = System.currentTimeMillis() + LOCK_WAIT_MS;
-		while (true)
-		{
-			try
-			{
-				FileLock l = ch.tryLock();
-				if (l != null)
-				{
-					return l;
-				}
-			}
-			catch (OverlappingFileLockException e)
-			{
-				// held in this JVM by a save of another folder object of the same file: the in-process lock covers it
-				return null;
-			}
-			if (System.currentTimeMillis() >= until)
-			{
-				log.debug("{} is locked by another client for over {} ms; saving anyway", LOCK_FILE, LOCK_WAIT_MS);
-				return null;
-			}
-			try
-			{
-				Thread.sleep(20);
-			}
-			catch (InterruptedException e)
-			{
-				Thread.currentThread().interrupt();
-				return null;
-			}
-		}
-	}
 }

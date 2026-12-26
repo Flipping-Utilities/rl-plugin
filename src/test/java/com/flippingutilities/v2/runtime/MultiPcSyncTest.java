@@ -7144,16 +7144,42 @@ public class MultiPcSyncTest
 		}
 	}
 
+	/** RuneLite can be killed right after the player pressed, while the ledger is busy. */
+	@Test
+	public void aSwitchIsWrittenBeforeTheLedgerHasTime() throws Exception
+	{
+		Pc a = pc("A");
+		String x = h("4191");
+		a.signedIn = false;
+		String name = a.seedFuzz(419, 40, x);
+		a.start();
+		a.awaitUpgraded(name);
+		java.util.concurrent.CountDownLatch go = new java.util.concurrent.CountDownLatch(1);
+		java.util.concurrent.CompletableFuture<?> busy = a.rt.engine().submit(() -> go.await(60, java.util.concurrent.TimeUnit.SECONDS));
+		java.util.concurrent.CompletableFuture<Void> pressed = a.rt.keepHere(x, true);
+		try
+		{
+			awaitTrue("killed now, it is off at the next start", () -> new LeftOut(a.rt.profile()).contains(x));
+			assertFalse(pressed.isDone());
+		}
+		finally
+		{
+			go.countDown();
+		}
+		pressed.join();
+		busy.join();
+	}
+
 	/** The player switches a name off, and a login shows that it is another character's: nothing of its file goes up for that one either. */
 	@Test
 	public void aNameThatWasSwitchedOffStaysOff() throws Exception
 	{
-		for (String when : new String[]{"its file is upgraded", "its file is an account", "its file waits for its login"})
+		for (String when : new String[]{"its file is upgraded", "its file is an account", "its file waits for its login", "its file waits, and RuneLite restarts"})
 		{
 			anotherUser();
 			Pc a = pc("A");
 			String was = h("4181"), is = h("4182");
-			boolean waits = when.endsWith("login");
+			boolean waits = when.contains("waits");
 			List<String> names = new ArrayList<>();
 			names.add(a.seedFuzz(419, when.endsWith("upgraded") ? 4_000 : 100, was));
 			if (waits)
@@ -7180,6 +7206,12 @@ public class MultiPcSyncTest
 			a.rt.keepHere(was, true).join();
 			if (waits)
 			{
+				readsTheFiles(a);
+			}
+			if (when.endsWith("restarts"))
+			{
+				a.stop();
+				a.restart();
 				readsTheFiles(a);
 			}
 			String at = !waits ? name : a.rt.statuses().values().stream().filter(s -> s.getAccountHash() == null)
@@ -7353,7 +7385,7 @@ public class MultiPcSyncTest
 			{
 				if (more.equals("played"))
 				{
-					p.login(z, oldFile.replace(".json", ""));
+					p.login(z, "Renamed"); // (under the name of the file, that would be its own)
 					p.offer(z, LOGS, true, 5, 100);
 					p.logout(z);
 				}
@@ -7375,7 +7407,7 @@ public class MultiPcSyncTest
 				}
 				else
 				{
-					p.login(z, oldFile.replace(".json", ""));
+					p.login(z, "Renamed"); // (under the name of the file, that would be its own)
 				}
 			});
 			Map<String, Long> has = counted(b.rt, z);
@@ -7427,7 +7459,7 @@ public class MultiPcSyncTest
 			boolean three = how.startsWith("a third");
 			Pc b = upgradedForItsName(212, z, p ->
 			{
-				p.login(z, oldFile.replace(".json", ""));
+				p.login(z, "Renamed"); // (under the name of the file, that would be its own)
 				p.offer(z, LOGS, true, 5, 100);
 				p.logout(z);
 				if (three)
