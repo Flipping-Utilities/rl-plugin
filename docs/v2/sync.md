@@ -718,13 +718,21 @@ trade id under one account, so it has to hear of that before another account can
 - **Only a site that names `trade-moves` in its hello gets these lines.** An older one would delete the trades for good. Until then the
   account's section keeps `givesBack`, and nothing of the account goes up.
 - **Order of upload.** An account here that took over the same file waits until the one that gave it back has sent everything
-  (`isGivenBackFirst`).
+  (`isGivenBackFirst`). Not while that one is removed or deleted on the site, or another user's: this one syncs then, and the file's
+  trades follow once the site has let go of them (`theWrongAccountIsRemovedOnTheSite`).
 - **Trades the site has under another account** (`isElsewhere`: the other PC hasn't sent its lines yet): they are tried again, up to
   once a day, never given up, and don't count as repairs.
 - **A PC that was away** pulls the trades under their new account and never sees the `gb` line, since the site sends each trade's last
   version only. The account that had them on the site gives them back here too (`leaveMoved`).
+- **Given back on one PC, claimed later for the same account on another.** The last word counts. A trade that was given back once is the
+  file's on every PC (`TradeRecord.wasGivenBack`), not one the account had before, so the new claim can be undone as well
+  (`aFileIsGivenBackHereAndClaimedThere`).
+- **How the past counts.** A claim can have changed that on the site (`fz`), so the account's own record says it again after the undo
+  (`ownPast`, next to `givesBack`). Only when the site had the account by then: a PC that claimed and gave back before its first sync
+  takes the site's way, as at any first sync (`calculatedOnceMoreWithoutTheFileGivenBack`).
 
-Known limits: when two PCs both sent the file's trades for the same account, giving it back on one takes them out on both. A trade the
+Known limits: when two PCs both sent the file's trades for the same account, giving it back on one takes them out on both,
+unless the trades on the site came from the other one's claim: then that one has to give them back. A trade the
 player deleted on the site before can't move to another account.
 
 ## Stop

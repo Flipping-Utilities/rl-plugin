@@ -433,6 +433,13 @@ that go.
   effect any more; that account is calculated again and its player told (`CHOICES_LOST`).
 - **Accounts stay linked** after a transfer between them is taken back. When the other one gets the file, the trades are in both
   journals, and only the copy that isn't given back counts (`ComponentBuilder.withoutGivenBack`).
+- **A rebuild later** leaves the given back trades out, whatever name their file lies under then, and doesn't take them for orders the
+  upgrade had and 1.x removed since (`Rebuild.leftOut`). A trade that the account's own file has too (1.x copied the history at a
+  rename) is the account's (`aTradeBothFilesHaveStaysTheAccounts`).
+- **An own file that couldn't be read at the claim** (`claim.withoutOwn`) isn't read at the undo either: what the account had from it is
+  in the folder from before the claim.
+- **A restore of a backup** from before the claim takes along what osrs.cloud hasn't heard of the undo yet (`GivenBack.owed`). Without
+  it the next pull would bring the trades back, with nothing here that knows where they came from.
 - **Other PCs and osrs.cloud** hear it from one trade line per trade with `gb` ([sync.md](sync.md), "Trades given back").
 
 Known limits: a note edited on another PC later than the undo keeps that trade in the account. The preview doesn't see units a
