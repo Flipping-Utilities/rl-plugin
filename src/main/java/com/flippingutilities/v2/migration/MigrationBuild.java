@@ -982,6 +982,14 @@ public final class MigrationBuild implements V1Converter.Extra
 		return "sh-" + UUID.nameUUIDFromBytes((account + "|" + trade + "|" + from).getBytes(StandardCharsets.UTF_8));
 	}
 
+	/** What every closing of old stock has. */
+	public static TransactionRecord closing(String account, MigrationMode mode, long cutover)
+	{
+		return TransactionRecord.builder().account(account).type(TxKind.WRITEOFF).method(Method.LEGACY)
+			.provenance(mode == MigrationMode.FRESH ? STARTS_AT_ZERO : "legacy@1").writeoffMode(WriteoffMode.CLOSE).reason(WHY_OLDER).proceeds(0L)
+			.profit(0L).closedAt(cutover).createdAt(cutover).build();
+	}
+
 	private void close(JournalBuilder builder, boolean claimed) throws IOException
 	{
 		Map<Integer, List<Leg>> byItem = new TreeMap<>();
@@ -1017,10 +1025,8 @@ public final class MigrationBuild implements V1Converter.Extra
 				{
 					cost += fills.get(Refs.id(l.getRef())).valueOf(l.getFrom(), l.getTo());
 				}
-				TransactionRecord.TransactionRecordBuilder x = TransactionRecord.builder()
-					.id(closings.idFor(id("lc", e.getKey() + "|" + part + (claimed ? "|claimed" : "")), chunk)).account(account).type(TxKind.WRITEOFF).method(Method.LEGACY)
-					.provenance(mode == MigrationMode.FRESH ? STARTS_AT_ZERO : "legacy@1").writeoffMode(WriteoffMode.CLOSE).reason(WHY_OLDER).cost(cost).proceeds(0L)
-					.profit(0L).openedAt(Math.min(c[2], cutover)).closedAt(cutover).createdAt(cutover);
+				TransactionRecord.TransactionRecordBuilder x = closing(account, mode, cutover).toBuilder()
+					.id(closings.idFor(id("lc", e.getKey() + "|" + part + (claimed ? "|claimed" : "")), chunk)).cost(cost).openedAt(Math.min(c[2], cutover));
 				for (Leg l : chunk)
 				{
 					x.input(l);

@@ -13506,6 +13506,10 @@ public class MultiPcSyncTest
 			rounds();
 			says(a, x, MigrationMode.HYBRID, 6, 4151);
 			answeredIs(msg + "the whips on A", 6, x, a, b);
+			says(b, x, MigrationMode.HYBRID, 0, 4151);
+			answeredIs(msg + "no whips, said on B", 0, x, a, b);
+			says(a, x, MigrationMode.HYBRID, 6, 4151);
+			answeredIs(msg + "the whips on A again", 6, x, a, b);
 			b.rt.review(x).join();
 			b.await(name + ".json", s -> s.getPreview() != null);
 			assertEquals("what the window has ticked", Collections.singletonMap(4151, Pool.FLIP), b.rt.statusOf(x).getPreview().getHeld());

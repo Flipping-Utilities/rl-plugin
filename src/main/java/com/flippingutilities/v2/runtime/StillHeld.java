@@ -5,15 +5,19 @@ import com.flippingutilities.v2.ledger.StoredRecord;
 import com.flippingutilities.v2.migration.MigrationBuild;
 import com.flippingutilities.v2.model.DecisionOp;
 import com.flippingutilities.v2.model.DecisionRecord;
+import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
+import com.flippingutilities.v2.model.Leg;
 import com.flippingutilities.v2.model.Method;
 import com.flippingutilities.v2.model.Origin;
 import com.flippingutilities.v2.model.Refs;
+import com.flippingutilities.v2.model.Shares;
 import com.flippingutilities.v2.model.TransactionRecord;
 import com.flippingutilities.v2.model.TxKind;
 import com.flippingutilities.v2.model.VoidRecord;
 import com.flippingutilities.v2.storage.AccountStore;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -163,6 +167,12 @@ final class StillHeld
 		{
 			out.add(d.toBuilder().revertedAt(at).modifiedAt(at).build());
 		}
+		else
+		{
+			// (this note only gets shorter: what isn't there any more is said by notes of its own, so that every PC knows what to close)
+			free.forEach(u -> out.add(d.toBuilder().id(MigrationBuild.heldId(d.getAccount(), Refs.id(d.getRefs().get(0)), u[0])).from(u[0]).to(u[1])
+				.revertedAt(at).modifiedAt(at).build()));
+		}
 		for (long[] u : left)
 		{
 			out.add(d.toBuilder().id(u[0] == d.getFrom() ? d.getId() : MigrationBuild.heldId(d.getAccount(), Refs.id(d.getRefs().get(0)), u[0]))
@@ -216,6 +226,84 @@ final class StillHeld
 				String id = MigrationBuild.heldId(d.getAccount(), Refs.id(d.getRefs().get(0)), u[0]);
 				DecisionRecord was = last.get(id);
 				out.add(d.toBuilder().id(id).from(u[0]).to(u[1]).revertedAt(null).modifiedAt(Math.max(at, was == null ? 0 : Edits.changedAt(was) + 1)).build());
+			}
+		}
+		return out;
+	}
+
+	/**
+	 * Closings of what the player said to have still and doesn't have any more. A rebuild only closes what its own 1.x file has, and the note can
+	 * be about another PC's purchase, or this PC's upgrade can be a later one than the one that counts. So they are made of the notes.
+	 *
+	 * @param notes  all of the account's
+	 * @param closed the units that are closed, or were until something else than such a note ended it. By ref
+	 * @param ids    taken ones
+	 * @param like   what every closing of the account has
+	 */
+	static List<StoredRecord> closings(Collection<? extends LedgerRecord> notes, Map<String, List<long[]>> closed, AccountStore store, Set<Long> dead,
+		Set<String> ids, TransactionRecord like, long now) throws IOException
+	{
+		Map<String, List<long[]>> open = new java.util.TreeMap<>();
+		takenBack(notes).forEach((ref, of) -> open.put(ref, joined(without(of, closed.getOrDefault(ref, Collections.emptyList())))));
+		open.values().removeIf(List::isEmpty);
+		if (open.isEmpty())
+		{
+			return Collections.emptyList();
+		}
+		List<DecisionRecord> of = new ArrayList<>(last(notes).values());
+		of.removeIf(d -> !open.containsKey(d.getRefs().get(0)));
+		Set<Integer> items = new HashSet<>();
+		of.forEach(d -> items.add(d.getItemId()));
+		Map<String, List<long[]>> used = used(sink -> store.loadItems(items, sink), dead, of);
+		Map<String, FillRecord> fills = new HashMap<>();
+		store.loadItems(items, e ->
+		{
+			if (e.getRecord() instanceof FillRecord && open.containsKey(((FillRecord) e.getRecord()).ref()) && !dead.contains(e.getPosition()))
+			{
+				fills.put(((FillRecord) e.getRecord()).ref(), (FillRecord) e.getRecord());
+			}
+		});
+		List<StoredRecord> out = new ArrayList<>();
+		open.forEach((ref, units) ->
+		{
+			FillRecord f = fills.get(ref);
+			List<long[]> left = f == null ? Collections.emptyList()
+				: without(without(units, used.getOrDefault(ref, Collections.emptyList())), f.getQty(), Long.MAX_VALUE);
+			if (left.isEmpty())
+			{
+				return;
+			}
+			// (by the purchase: two PCs that both make it make the same one)
+			String id = MigrationBuild.Closings.next("lc-" + java.util.UUID.nameUUIDFromBytes((like.getAccount() + "|" + ref).getBytes(StandardCharsets.UTF_8)), ids);
+			ids.add(id);
+			TransactionRecord.TransactionRecordBuilder x = like.toBuilder().id(id).openedAt(Math.min(f.getAtMin(), like.getClosedAt()));
+			long cost = 0;
+			for (long[] u : left)
+			{
+				x.input(Leg.of(ref, u[0], u[1]));
+				cost += Shares.share(f.getSpent(), u[0], u[1], f.getQty());
+			}
+			int item = of.stream().filter(d -> d.getRefs().get(0).equals(ref)).findFirst().get().getItemId();
+			out.add(StoredRecord.of(now, new int[]{item}, x.cost(cost).build()));
+		});
+		return out;
+	}
+
+	/** The same units, each once and in order. */
+	private static List<long[]> joined(List<long[]> units)
+	{
+		List<long[]> sorted = new ArrayList<>(units), out = new ArrayList<>();
+		sorted.sort((a, b) -> Long.compare(a[0], b[0]));
+		for (long[] u : sorted)
+		{
+			long[] last = out.isEmpty() ? null : out.get(out.size() - 1);
+			if (last != null && u[0] <= last[1])
+			{
+				last[1] = Math.max(last[1], u[1]);
+			}
+			else
+			{
+				out.add(u.clone());
 			}
 		}
 		return out;
