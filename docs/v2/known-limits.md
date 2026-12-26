@@ -17,8 +17,13 @@ comes along. With a copied file the PCs can show different profits for good, or 
   one from the History tab.
 - **Cancelled and placed again exactly the same**, on mobile or in 1.x, with nothing bought in between: one order is shown in place of two.
   The units are right in most cases.
+- **An offer that starts and finishes while no RuneLite is open**, and is collected before the next login: 2.0 doesn't know it. Add it from
+  the History tab.
+- **Two offers just alike, one after the other, on two PCs**, and the second one was placed while neither PC saw the slot: one record can
+  cover both, so units count twice or are missing, and nothing asks.
 - **The computer's clock jumps** by minutes or hours while an offer is open: units can count twice or be missing. Keep the clock on
   automatic. If another PC's clock is more than a month behind, units of an order that both PCs recorded can be missing.
+- **A PC whose clock is behind**: a trade you delete or bring back there can change back when the other PC syncs. Correct the clock first.
 - **An offer that was running when you upgraded two PCs**, and both have it in their 1.x file: its first units count twice until it ends.
   "To review" then asks whether it was one order or two. In some cases 2.0 doesn't ask, and the units stay double: it ended while neither PC
   saw it (on mobile), it was finished but not collected at the next login, one of the files is older than that offer or has its end already,
@@ -29,6 +34,7 @@ comes along. With a copied file the PCs can show different profits for good, or 
   collect offers. Delete an extra order; add a missing one from the History tab.
 - **RuneLite closed twice in a row before osrs.cloud answered**, and 1.x used on the same order after that: units can count twice.
 - **An order both PCs recorded is deleted on one while it runs**: it can go on as an order of its own on the other. Delete it there too.
+- **RuneLite is killed in the very moment it saves an order**: that order can show twice. Delete one of the two.
 - **The same offer again in 1.x after the upgrade.** An offer ends in 2.0, you place exactly the same one in 1.x, and it finishes while
   RuneLite is closed: 2.0 takes it for its own first one, and the whole second order is missing. Add it from the History tab.
 - **1.x used after the upgrade.** The last units of an order can be missing when you switch within seconds; they come at the next start. A
@@ -45,6 +51,9 @@ comes along. With a copied file the PCs can show different profits for good, or 
   until a PC plays the account. A trade excluded on the site isn't listed on the plugin's item page; include it again on the site.
 - **Recalculating while osrs.cloud can't be reached, or in the middle of a sync**, can show wrong figures until the next sync. Sync first,
   then recalculate.
+- **A trade deleted offline, the account recalculated, and the trade brought back**, all before the next sync: osrs.cloud can show less
+  than the PCs. Sync first here too.
+- **A backup put back after a month's file was damaged**: what you changed in that month since the backup can be missing on this PC.
 - **Old stock you had marked as still there**, sold, and unticked on the same PC before the sale has synced: the sale shows without a
   purchase. Unticking after the sync is fine.
 
@@ -64,6 +73,7 @@ comes along. With a copied file the PCs can show different profits for good, or 
 - **A recipe flip that 1.x has lost** (removed there after the upgrade, or in an older file): it goes when the account is recalculated, with
   its profit. The trades stay, and nothing counts twice.
 - **Both PCs made a recipe of the same units in 1.x**: one of the two counts.
+- **Items written off on one PC, and used in a recipe on the other before the two synced**: the stock is wrong. Undo one of the two.
 
 ## Upgrade
 
