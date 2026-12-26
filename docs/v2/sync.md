@@ -331,7 +331,7 @@ joined by mistake would be gone, and nobody would notice.
 other: a year of the same purchase would be hundreds of questions. Then:
 
 - **Two**, when anything contradicts one order. Its units and gp only grow, it ends once, and one PC at a time is logged in. So: units that
-  one PC saw fill while the other one had some of them; fewer gp for more units; more units than it had at its end; another order in the
+  one PC saw fill while the other one had some of them; fewer gp for more units; more units than it had at its end; another order with units in the
   slot in between. And, by the clocks, a sight with fewer units after one with more, or any sight after its end.
 - **One**, with proof: a login found exactly the units and the gp the other PC had last seen. That both know its end is no proof: whole
   orders are all alike, and who buys the same all day has many of them. Never when one of them has no listed price: a 1.x file can be weeks
