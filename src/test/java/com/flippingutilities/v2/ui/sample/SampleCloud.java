@@ -33,6 +33,36 @@ public final class SampleCloud implements CloudSource
 			.sync(sync).syncedAt(sync == CloudSnapshot.Sync.SYNCED ? now - 2 * 60_000 : 0).nextAt(now + 6 * 60_000));
 	}
 
+	/** Two accounts, and a file nobody knows the account of. */
+	public SampleCloud accounts()
+	{
+		return set(b -> b.accounts(java.util.Arrays.asList(new CloudSnapshot.Account("11", "Novitas", true, null),
+			new CloudSnapshot.Account("22", "Old main", true, null))).unknownFiles(java.util.Collections.singletonList("Zezima")));
+	}
+
+	/** "Old main" isn't on osrs.cloud any more. */
+	public SampleCloud gone(CloudSnapshot.Gone why)
+	{
+		return accounts().signedIn(CloudSnapshot.Sync.SYNCED).set(b -> b.accounts(java.util.Arrays.asList(
+			new CloudSnapshot.Account("11", "Novitas", true, null), new CloudSnapshot.Account("22", "Old main", true, why)))
+			.unknownFiles(java.util.Collections.emptyList()));
+	}
+
+	public SampleCloud sameTrades()
+	{
+		java.util.Map<String, String> with = new java.util.TreeMap<>();
+		with.put("11", "Old main");
+		with.put("22", "Novitas");
+		return gone(null).set(b -> b.sharedWith(with));
+	}
+
+	@Override
+	public void sendAgain(String accountId)
+	{
+		calls.add("again " + accountId);
+		gone(null).set(b -> b.sync(CloudSnapshot.Sync.STARTING));
+	}
+
 	public SampleCloud withCode()
 	{
 		return set(b -> b.signIn(CloudSnapshot.SignIn.CODE).code("WXYZ-2345").codeExpiresAt(now + 10 * 60_000).problem(null));
@@ -81,6 +111,14 @@ public final class SampleCloud implements CloudSource
 	public void syncNow()
 	{
 		calls.add("syncNow");
+	}
+
+	@Override
+	public void sync(String accountId, boolean on)
+	{
+		calls.add(accountId + "=" + on);
+		set(b -> b.accounts(shown.getAccounts().stream().map(a -> a.getId().equals(accountId)
+			? new CloudSnapshot.Account(a.getId(), a.getName(), on, null) : a).collect(java.util.stream.Collectors.toList())));
 	}
 
 	@Override

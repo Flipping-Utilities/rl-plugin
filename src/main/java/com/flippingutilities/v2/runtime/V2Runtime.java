@@ -129,6 +129,15 @@ public final class V2Runtime implements AutoCloseable
 		}
 
 		SelfCheckMetrics metrics();
+
+		/**
+		 * The characters RuneLite knows on this computer: name (as {@link V2Runtime#nameKey}) to account hashes. Asked for on any
+		 * thread but the client's.
+		 */
+		default Map<String, Set<String>> characters()
+		{
+			return Collections.emptyMap();
+		}
 	}
 
 	public static final long FLUSH_TICK_MS = 60_000;
@@ -250,11 +259,29 @@ public final class V2Runtime implements AutoCloseable
 	private final java.util.Set<String> siteWayAsked = new HashSet<>();
 	/** Accounts whose folder a rebuild that runs has set aside, until one is opened again ({@link #heldAside}: one that couldn't). */
 	private final java.util.Set<String> away = ConcurrentHashMap.newKeySet();
+	/** Files whose account was told by RuneLite's list of characters, not by the file ({@link V1Files.Candidate#isByName}). */
+	private final Set<String> byName = ConcurrentHashMap.newKeySet();
+	/** Of those, the ones whose trades another account has already ({@link #whoHas}): the name says nothing then. */
+	private final Set<String> othersAlready = ConcurrentHashMap.newKeySet();
+	/** The accounts the player keeps on this computer. */
+	private final LeftOut leftOut;
+	/** Accounts whose history came from osrs.cloud alone: nothing of them is this computer's to send. */
+	private final Set<String> pulledOnly = ConcurrentHashMap.newKeySet();
+	/** Whose a name is, as the logins of this session said ({@link #nameKey}): they say more than RuneLite's list. */
+	private final Map<String, String> namesSeen = new ConcurrentHashMap<>();
+	private static final long CHARACTERS_MS = 10_000;
+	private Map<String, Set<String>> characters = Collections.emptyMap();
+	private long charactersAt;
 	/** Files without an account id, waiting for a login: display name (lower case) → file. */
 	private final Map<String, String> waiting = new ConcurrentHashMap<>();
 	private final Map<String, Migrator.Baseline> baselines = new ConcurrentHashMap<>();
 	/** Files queued for their upgrade; the logged-in account's goes first ({@link #nextUpgrade}). */
 	private final java.util.LinkedHashSet<String> upgradeQueue = new java.util.LinkedHashSet<>();
+	/** Upgrades of files whose account just logged in: before the queue. */
+	private final java.util.concurrent.ConcurrentLinkedQueue<Runnable> upgradesFirst = new java.util.concurrent.ConcurrentLinkedQueue<>();
+	/** The file {@link #upgrade} works on (migration thread), and the login one made way for ({@link #makeWay}). */
+	private volatile String upgrading;
+	private volatile String madeWayFor;
 	/** Why an upgrade failed (shown with "Copy details"), by v1 file. */
 	private final Map<String, String[]> failures = new ConcurrentHashMap<>();
 	/** Files whose upgrade failed at the swap ({@link NotInPlaceException}). */
@@ -368,6 +395,8 @@ public final class V2Runtime implements AutoCloseable
 		this.options = options;
 		this.scheduler = scheduler;
 		this.profile = new ProfileStore(host.gameRoot(), options);
+		this.profile.setCharacterIds(this::characterNamed);
+		this.leftOut = new LeftOut(profile);
 		this.store = new JournalLedgerStore(profile);
 		// no prices on purpose: a PRODUCED lot in MARKET mode values itself at the price at its order time, so live prices
 		// would make replayed (and locked) results depend on when they were computed; W4 reads them itself
@@ -3198,6 +3227,7 @@ public final class V2Runtime implements AutoCloseable
 		AccountRuntime a = new AccountRuntime(hash, profile.account(hash), profile.gameRoot(), host.gson());
 		a.preAccount = pre;
 		a.slotTrades = () -> engine.slotTrades(hash);
+		a.siteHasMore = trade -> pulling || LedgerSync.fillsComing(a.store.state(), trade);
 		a.partsOf = new com.flippingutilities.v2.unresolved.RecipeIndex(host::recipeCatalog)::inputsOf;
 		a.mayFold = () -> mayFold(hash);
 		a.fileWaits = () -> unread.contains(hash);
@@ -3253,7 +3283,9 @@ public final class V2Runtime implements AutoCloseable
 			{
 				continue;
 			}
-			String whose = c.getAccountId() == null ? broughtIn.get(file) : c.getAccountId();
+			// (a login that brought it in says more than RuneLite's list of names)
+			String in = c.getAccountId() == null || c.isByName() ? broughtIn.get(file) : null;
+			String id = in == null ? ownerOf(c) : null, whose = in == null ? id : in;
 			AccountRuntime owner = whose == null ? null : accounts.get(whose);
 			if (owner != null && owner.v1.fileName() != null && !converting.contains(owner.hash))
 			{
@@ -3270,13 +3302,29 @@ public final class V2Runtime implements AutoCloseable
 				}
 				continue;
 			}
-			if (statuses.containsKey(file))
+			MigrationStatus known = statuses.get(file);
+			if (known != null)
 			{
+				if (id != null && known.getAccountHash() == null && known.getState() == MigrationStatus.State.WAITING)
+				{
+					// RuneLite got to know the character since
+					waiting.values().remove(file);
+					byName.add(file);
+					upgradeFor(file, id, c.getDisplayName(), () ->
+					{
+						// (no login: one that comes does what is left)
+					});
+					any = true;
+				}
 				continue;
 			}
-			MigrationStatus s = MigrationStatus.queued(c.getAccountId(), c.getDisplayName(), file);
+			if (id != null && c.isByName())
+			{
+				byName.add(file);
+			}
+			MigrationStatus s = MigrationStatus.queued(id, c.getDisplayName(), file);
 			statuses.put(file, s);
-			if (c.getAccountId() == null)
+			if (id == null)
 			{
 				waiting.put(c.getDisplayName().toLowerCase(java.util.Locale.ROOT), file);
 			}
@@ -3287,6 +3335,53 @@ public final class V2Runtime implements AutoCloseable
 		{
 			changed();
 		}
+	}
+
+	/** A name as {@link Host#characters} has it. */
+	public static String nameKey(String name)
+	{
+		return name.replace('\u00A0', ' ').toLowerCase(java.util.Locale.ROOT);
+	}
+
+	/** The one character RuneLite knows by this name, unless a login said that somebody else has it now. Any thread. */
+	private synchronized String characterNamed(String name)
+	{
+		long now = System.currentTimeMillis();
+		if (now - charactersAt > CHARACTERS_MS || now < charactersAt)
+		{
+			charactersAt = now;
+			try
+			{
+				characters = host.characters();
+			}
+			catch (RuntimeException e)
+			{
+				characters = Collections.emptyMap();
+				log.debug("couldn't read RuneLite's characters", e);
+			}
+		}
+		Set<String> ids = characters.getOrDefault(nameKey(name), Collections.emptySet());
+		String seen = namesSeen.get(nameKey(name));
+		return ids.size() == 1 && (seen == null || ids.contains(seen)) ? ids.iterator().next() : null;
+	}
+
+	/**
+	 * Whose the file is, as far as that is known without its login. One known by its name alone doesn't bring a deleted account
+	 * back, and joins one that has a 1.x file of its own only at the login, as any file without an account id. Ledger thread.
+	 */
+	private String ownerOf(V1Files.Candidate c) throws IOException
+	{
+		String id = c.getAccountId();
+		if (id == null || !c.isByName())
+		{
+			return id;
+		}
+		if (othersAlready.contains(c.getFile()))
+		{
+			return null;
+		}
+		AccountRuntime a = accounts.get(id);
+		return isDeletedHere(id) || heldAside.containsKey(id) || (a != null && a.v1.fileName() != null) ? null : id;
 	}
 
 	/**
@@ -3395,9 +3490,9 @@ public final class V2Runtime implements AutoCloseable
 				String name = c.getDisplayName();
 				// one whose account is here already is that account's, saved under another name
 				if (!c.isClaimed() && c.getTakenBy() == null && !deletedV1(c.getFile()) && name.equals(V1Files.withoutEarlier(name))
-					&& (c.getAccountId() == null || !accounts.containsKey(c.getAccountId())))
+					&& (c.getAccountId() == null || c.isByName() || !accounts.containsKey(c.getAccountId())))
 				{
-					found.put(c.getFile(), MigrationStatus.queued(c.getAccountId(), name, c.getFile()).waiting().withElsewhere(true));
+					found.put(c.getFile(), MigrationStatus.queued(ownerOf(c), name, c.getFile()).waiting().withElsewhere(true));
 				}
 			}
 		}
@@ -3440,6 +3535,21 @@ public final class V2Runtime implements AutoCloseable
 		{
 			log.warn("{} failed", what, e);
 		}
+	}
+
+	/** RuneLite's list is read again at the next look (tests change it). */
+	synchronized void forgetCharactersForTest()
+	{
+		charactersAt = 0;
+	}
+
+	CompletableFuture<Void> scanFilesForTest()
+	{
+		return engine.submit(() ->
+		{
+			scanFiles();
+			return null;
+		});
 	}
 
 	/** One minute tick now (tests call it instead of waiting for the timer). */
@@ -3737,7 +3847,8 @@ public final class V2Runtime implements AutoCloseable
 		loggedInAt = at;
 		buyWaits.login(hash, loginAt);
 		OtherPcs others = otherPcs;
-		CompletableFuture<?> pull = others == null ? null : others.pull();
+		// one that isn't synced here has nothing to wait for
+		CompletableFuture<?> pull = others == null || leftOut.contains(hash) ? null : others.pull();
 		engine.submit(() ->
 		{
 			waitForOtherPcs(hash, pull);
@@ -3842,6 +3953,8 @@ public final class V2Runtime implements AutoCloseable
 		}
 		if (displayName != null && login != Login.CRASHED)
 		{
+			namesSeen.put(nameKey(displayName), hash);
+			keepWrongName(hash, displayName);
 			try
 			{
 				settleName(hash, displayName);
@@ -3856,35 +3969,19 @@ public final class V2Runtime implements AutoCloseable
 		// (an account that is being made anew gets it once that is over: playAtLogin, or this again in a minute)
 		String file = under == null || converting.contains(hash) || known != null && under.equals(known.fileAtLogin) ? null
 			: waiting.remove(displayName.toLowerCase(java.util.Locale.ROOT));
-		if (file != null)
+		if (file != null && offByName.remove(file))
+		{
+			offWithItsName(hash);
+		}
+		if (file == null && displayName != null && login != Login.CRASHED)
+		{
+			file = takeBack(hash, displayName);
+		}
+		// (upgraded: its account logged in while it was read, and the read then put it on the list once more)
+		if (file != null && (statuses.get(file) == null || !statuses.get(file).isUpgraded()))
 		{
 			String f = file;
-			MigrationStatus st = statuses.get(f);
-			if (st != null)
-			{
-				publish(f, st.withIds(hash, displayName));
-			}
-			migrationThread.execute(() ->
-			{
-				Object[] choice = pendingChoices.remove(f);
-				if (choice == null)
-				{
-					upgrade(f, new String[]{hash, displayName});
-					return;
-				}
-				try
-				{
-					@SuppressWarnings("unchecked")
-					Map<Integer, MigrationBuild.CarryIn> carry = (Map<Integer, MigrationBuild.CarryIn>) choice[1];
-					publish(f, statuses.get(f).withIds(hash, displayName).running(0, 0, 0));
-					convert(f, hash, displayName, (MigrationMode) choice[0], carry, (OldStock.Plan) choice[2],
-						baselines.computeIfAbsent(f, this::load), true);
-				}
-				catch (Throwable e)
-				{
-					fail(f, hash, displayName, e);
-				}
-			});
+			upgradeFor(f, hash, displayName, () -> readAlready(f, hash, displayName, at, login));
 			return;
 		}
 		AccountRuntime open = accounts.get(hash);
@@ -3916,6 +4013,169 @@ public final class V2Runtime implements AutoCloseable
 			}
 		}
 		openNew(hash, displayName);
+	}
+
+	/** A file that waited for its account is upgraded: the account is known now. {@code already}: there was nothing to upgrade. Ledger thread. */
+	private void upgradeFor(String file, String hash, String displayName, Runnable already)
+	{
+		MigrationStatus st = statuses.get(file);
+		if (st != null)
+		{
+			publish(file, st.withIds(hash, displayName));
+		}
+		upgradesFirst.add(() ->
+		{
+			Object[] choice = pendingChoices.remove(file);
+			if (choice == null)
+			{
+				if (!upgrade(file, new String[]{hash, displayName}))
+				{
+					already.run();
+				}
+				return;
+			}
+			try
+			{
+				@SuppressWarnings("unchecked")
+				Map<Integer, MigrationBuild.CarryIn> carry = (Map<Integer, MigrationBuild.CarryIn>) choice[1];
+				progress(file, hash, s -> s.withIds(hash, displayName).running(0, 0, 0));
+				convert(file, hash, displayName, (MigrationMode) choice[0], carry, (OldStock.Plan) choice[2],
+					baselines.computeIfAbsent(file, this::load), true);
+			}
+			catch (Throwable e)
+			{
+				fail(file, hash, displayName, e);
+			}
+		});
+		migrationThread.execute(this::nextUpgrade);
+	}
+
+	/** The player switched this name off, whoever's it is. An account that is synced already keeps its own switch. Ledger thread. */
+	private void offWithItsName(String hash)
+	{
+		AccountRuntime a = accounts.get(hash);
+		if (a == null || !LedgerSync.isRegistered(a.store.state()))
+		{
+			keepHere(hash, true);
+		}
+	}
+
+	/** The file that was being upgraded for an account is another one's ({@link #takeBack}). */
+	private static final class TakenBack extends RuntimeException
+	{
+	}
+
+	/** The account that plays waits for its own file: this one goes on after it ({@link #makeWay}). */
+	private static final class MakesWay extends RuntimeException
+	{
+	}
+
+	/**
+	 * A large file takes minutes, and the player who logs in to another account shouldn't wait for it: it is put back in the queue and
+	 * begun anew after theirs. Once a login, so it always gets done. Only what nobody asked for makes way. Migration thread.
+	 */
+	private void makeWay(String file)
+	{
+		String h = loggedIn;
+		if (h == null || h.equals(madeWayFor) || !file.equals(upgrading))
+		{
+			return;
+		}
+		boolean waits;
+		synchronized (upgradeQueue)
+		{
+			String next = ofLoggedIn();
+			waits = next != null && !next.equals(file);
+		}
+		waits |= !upgradesFirst.isEmpty() && statuses.entrySet().stream().anyMatch(e -> !e.getKey().equals(file)
+			&& h.equals(e.getValue().getAccountHash()) && e.getValue().getState() == MigrationStatus.State.WAITING);
+		if (waits)
+		{
+			madeWayFor = h;
+			throw new MakesWay();
+		}
+	}
+
+	/**
+	 * RuneLite's list gave the file of this name to another account, whose name this was before: a login says whose it is. An
+	 * upgrade that didn't start, or runs, stops ({@link #progress}); returns the file then. Writer, ledger thread.
+	 */
+	private String takeBack(String hash, String name)
+	{
+		for (Map.Entry<String, MigrationStatus> e : statuses.entrySet())
+		{
+			String file = e.getKey();
+			MigrationStatus s = e.getValue();
+			if (file.equalsIgnoreCase(name + ".json") && !s.isUpgraded() && s.getAccountHash() != null && !hash.equals(s.getAccountHash())
+				&& byName.remove(file))
+			{
+				log.info("{}: RuneLite had it as account {}'s; {} logged in under that name", file, s.getAccountHash(), hash);
+				if (leftOut.contains(s.getAccountHash()))
+				{
+					offWithItsName(hash);
+				}
+				publish(file, MigrationStatus.queued(hash, name, file).withFound(s.getFound()));
+				return file;
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * The same, too late: the file is the other account's history already. It had the name when RuneLite last saw it, so that may well
+	 * be right, but nothing of it goes to osrs.cloud unless the player says so (what went, went). Ledger thread.
+	 */
+	private void keepWrongName(String hash, String name)
+	{
+		for (AccountRuntime o : accounts.values())
+		{
+			JsonObject m = o.store.state().section("migration");
+			if (!o.hash.equals(hash) && (name + ".json").equalsIgnoreCase(o.v1.fileName()) && m.has(AccountState.BY_NAME)
+				&& !LedgerSync.isRegistered(o.store.state()) && !leftOut.contains(o.hash))
+			{
+				log.info("{} was upgraded as account {}'s by RuneLite's list, but {} has that name: not synced unless the player wants it",
+					o.v1.fileName(), o.hash, hash);
+				keepHere(o.hash, true);
+			}
+		}
+	}
+
+	/** What an upgrade shows, unless the file turned out to be another account's meanwhile. */
+	private void progress(String file, String hash, java.util.function.UnaryOperator<MigrationStatus> to)
+	{
+		statuses.compute(file, (f, s) ->
+		{
+			if (s == null || (hash != null && s.getAccountHash() != null && !hash.equals(s.getAccountHash())))
+			{
+				throw new TakenBack();
+			}
+			return to.apply(s);
+		});
+		changed();
+	}
+
+	/**
+	 * A login came for a file that waited for one, or was being read, and there is nothing left to upgrade: that failed, without knowing
+	 * whose the file is, or the file is an account's by now. Migration thread.
+	 */
+	private void readAlready(String file, String hash, String name, long at, Login login)
+	{
+		if (closed || !primary)
+		{
+			return; // the client that writes the profile now sees the login too
+		}
+		MigrationStatus s = statuses.get(file);
+		if (s != null && s.getState() == MigrationStatus.State.FAILED && !s.isOpen())
+		{
+			publish(file, s.withIds(hash, name));
+			failedFor(file, hash, name);
+			return;
+		}
+		engine.submit(() ->
+		{
+			loginSeen(hash, name, at, login);
+			return null;
+		}).whenComplete((v, x) -> logged("the login of " + hash, x));
 	}
 
 	/**
@@ -4549,7 +4809,7 @@ public final class V2Runtime implements AutoCloseable
 			return; // nothing was replaced after all
 		}
 		OtherPcs others = otherPcs;
-		CompletableFuture<?> pull = others == null ? null : others.pull();
+		CompletableFuture<?> pull = others == null || leftOut.contains(hash) ? null : others.pull();
 		if (pull == null)
 		{
 			return;
@@ -4576,15 +4836,58 @@ public final class V2Runtime implements AutoCloseable
 		return out;
 	}
 
+	/** Sync is between the pages of a pull. */
+	private volatile boolean pulling;
+
+	/** A pull starts, or it is over, also in the middle: what waited for its lines is looked at then. Any thread. */
+	void pulling(boolean on)
+	{
+		pulling = on;
+		if (on)
+		{
+			return;
+		}
+		read(() ->
+		{
+			for (AccountRuntime a : new ArrayList<>(accounts.values()))
+			{
+				if (a.fillsWait)
+				{
+					openOrdersChanged(a);
+				}
+			}
+			return null;
+		}).join();
+	}
+
+	/**
+	 * Lines of this order come from sync: until {@link #openOrdersChanged} looks at them, what the player's client records of it goes after
+	 * them. Ledger thread.
+	 */
+	void openOrderChanges(AccountRuntime a, String trade)
+	{
+		if (a.player != null)
+		{
+			a.player.coalescer.journalChanges(trade);
+		}
+	}
+
 	/** Lines of orders the account's player has open came from sync, or replaced its own. Ledger thread. */
 	void openOrdersChanged(AccountRuntime a)
 	{
-		if (a.player == null || !a.player.leased)
+		boolean waited = a.fillsWait;
+		a.fillsWait = false;
+		if (a.player == null ? !waited : !a.player.leased)
 		{
 			return;
 		}
 		try
 		{
+			if (a.player == null)
+			{
+				a.flushBuffered(); // (it logged out since)
+				return;
+			}
 			a.player.coalescer.catchUp();
 			writeOk(a);
 		}
@@ -4860,25 +5163,20 @@ public final class V2Runtime implements AutoCloseable
 
 	private void nextUpgrade()
 	{
-		String file = null;
+		Runnable first = upgradesFirst.poll();
+		if (first != null)
+		{
+			first.run();
+			return;
+		}
+		String file;
 		synchronized (upgradeQueue)
 		{
 			if (upgradeQueue.isEmpty())
 			{
 				return;
 			}
-			String h = loggedIn;
-			String n = loggedInName;
-			for (String f : upgradeQueue)
-			{
-				MigrationStatus s = statuses.get(f);
-				if (s != null && ((h != null && h.equals(s.getAccountHash()))
-					|| (n != null && s.getAccountHash() == null && n.equalsIgnoreCase(s.getDisplayName()))))
-				{
-					file = f;
-					break;
-				}
-			}
+			file = ofLoggedIn();
 			if (file == null)
 			{
 				file = upgradeQueue.iterator().next();
@@ -4888,29 +5186,64 @@ public final class V2Runtime implements AutoCloseable
 		upgrade(file, null);
 	}
 
+	/** The queued file of the account that plays, or null. Holds {@link #upgradeQueue}. */
+	private String ofLoggedIn()
+	{
+		String h = loggedIn;
+		String n = loggedInName;
+		for (String f : upgradeQueue)
+		{
+			MigrationStatus s = statuses.get(f);
+			if (s != null && ((h != null && h.equals(s.getAccountHash()))
+				|| (n != null && s.getAccountHash() == null && n.equalsIgnoreCase(s.getDisplayName()))))
+			{
+				return f;
+			}
+		}
+		return null;
+	}
+
 	/**
 	 * Upgrades one v1 file (migration thread) in the recommended mode, without asking
 	 * ({@link MigrationPolicy#defaultMode}: a large history's dry run decides). {@code login}: the account hash and name
 	 * learned at login, for files that don't record their account id; without it such a file waits for that login.
+	 *
+	 * @return false: there is nothing to upgrade, or not here
 	 */
-	private void upgrade(String file, String[] login)
+	private boolean upgrade(String file, String[] login)
 	{
 		MigrationStatus s = statuses.get(file);
 		if (s == null || closed || !primary
 			|| (s.getState() != MigrationStatus.State.QUEUED && s.getState() != MigrationStatus.State.WAITING))
 		{
-			return; // done meanwhile (a login started it first), or another client writes the profile now
+			return false; // done meanwhile (a login started it first), or another client writes the profile now
 		}
 		String hash = login != null ? login[0] : s.getAccountHash();
 		String name = login != null ? login[1] : s.getDisplayName();
+		upgrading = file;
 		try
 		{
-			publish(file, s.withIds(hash, name).running(0, 0, 0));
+			progress(file, hash, x -> x.withIds(hash, name).running(0, 0, 0));
 			Migrator.Baseline base = baselines.computeIfAbsent(file, f -> load(f));
+			if (hash != null && byName.contains(file) && !hash.equals(loggedIn) && (hasAFile(hash) || isOthersAlready(file, hash)))
+			{
+				byName.remove(file);
+				othersAlready.add(file);
+				if (leftOut.contains(hash))
+				{
+					offByName.add(file);
+				}
+				publish(file, MigrationStatus.queued(null, name, file));
+				queueUpgrade(file);
+				return true; // its turn comes again, as nobody's: then it waits for a login
+			}
 			int orders = base.getResult().getOrders();
-			publish(file, statuses.get(file).running(0, 0, orders).withBackupAt(backupAt(file))
+			long backupAt = backupAt(file);
+			progress(file, hash, x -> x.running(0, 0, orders).withBackupAt(backupAt)
 				.withFound(new MigrationStatus.Found(orders, base.getSince(), base.getUntil(), base.getResult().getAllTime())));
+			makeWay(file);
 			MigrationPreview preview = MigrationPolicy.small(orders) ? null : preview(file, base);
+			makeWay(file);
 			MigrationMode mode = MigrationPolicy.defaultMode(orders, preview);
 			OldStock.Plan old = OldStock.Plan.of(OldStock.Answer.LATER);
 			if (hash == null)
@@ -4919,7 +5252,7 @@ public final class V2Runtime implements AutoCloseable
 				publish(file, statuses.get(file).chose(mode));
 				pendingChoices.put(file, new Object[]{mode, Collections.emptyMap(), old});
 				waitForLogin(file, name);
-				return;
+				return true;
 			}
 			convert(file, hash, name, mode, Collections.emptyMap(), old, base, true);
 		}
@@ -4927,7 +5260,168 @@ public final class V2Runtime implements AutoCloseable
 		{
 			fail(file, hash, name, e);
 		}
+		finally
+		{
+			upgrading = null;
+		}
+		return true;
 	}
+
+	/**
+	 * Another file of the same character was upgraded since this one was queued: a name alone joins none to that. One it took over
+	 * ({@link #claim}) is no reason, whatever it is called since: this one can be its own beside it. Migration thread.
+	 */
+	private boolean hasAFile(String hash) throws Exception
+	{
+		return onLedger(() ->
+		{
+			AccountRuntime a = accounts.get(hash);
+			return a != null && a.v1.fileName() != null && (a.store.state().claim() == null || V1Archive.standsIn(profile.gameRoot(), hash));
+		});
+	}
+
+	/** How many trades tell that two histories are one: they have the same ids wherever a 1.x file is upgraded. */
+	private static final int SAME_TRADES = 20;
+
+	/**
+	 * Another account has the file's trades: it took the file over on another PC ({@link #claim}), and they came from osrs.cloud. RuneLite's
+	 * list still has the name as somebody's, but they aren't to count, or go up, a second time. Migration thread.
+	 */
+	private boolean isOthersAlready(String file, String hash) throws Exception
+	{
+		if (accounts.keySet().stream().allMatch(hash::equals))
+		{
+			return false;
+		}
+		Map<String, Integer> some = sourceOf(file).someTrades(SAME_TRADES);
+		String has = onLedger(() -> whoHas(some, hash));
+		if (has != null)
+		{
+			log.info("{} is account {}'s by RuneLite's list, but account {} has its trades: it waits for its login", file, hash, has);
+		}
+		return has != null;
+	}
+
+	/** An account other than this one that has one of these trades (id to item), or null. Ledger thread. */
+	private String whoHas(Map<String, Integer> trades, String but) throws IOException
+	{
+		for (AccountRuntime a : accounts.values())
+		{
+			boolean[] found = {false};
+			for (Map.Entry<String, Integer> t : a.hash.equals(but) ? Collections.<Map.Entry<String, Integer>>emptySet() : trades.entrySet())
+			{
+				a.store.loadItem(t.getValue(), en -> found[0] |= en.getRecord() instanceof TradeRecord && t.getKey().equals(((TradeRecord) en.getRecord()).getId()));
+				if (found[0])
+				{
+					return a.hash;
+				}
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * Before anything of an account goes up whose 1.x file is its own by name only: the same, for a claim that came from the site after the
+	 * upgrade. The account stays on this computer then, unless the player switched it on all the same and it has something of its own:
+	 * that goes up, and the rest doesn't ({@link AccountState#KEPT_ON}, {@link SharedTrades}). Ledger thread.
+	 *
+	 * @return false: it doesn't go up
+	 */
+	boolean isItsOwn(AccountRuntime a) throws IOException
+	{
+		JsonObject m = a.store.state().section("migration");
+		String known = a.store.state().own();
+		if (!m.has(AccountState.BY_NAME) || known != null && !known.equals(AccountState.OTHERS_TOO))
+		{
+			return true;
+		}
+		Map<String, Integer> some = new HashMap<>();
+		m.getAsJsonObject(AccountState.BY_NAME).entrySet().forEach(e -> some.put(e.getKey(), e.getValue().getAsInt()));
+		String has = whoHas(some, a.hash);
+		if (has == null)
+		{
+			m.addProperty(AccountState.OWN, true);
+			a.store.saveState();
+			return true;
+		}
+		// (switched off for this before: only the player switches it on)
+		// (the other one switched off, and this one on: the player says whose the file is)
+		if ((AccountState.OTHERS_TOO.equals(known) || switchedOn.contains(a.hash)) && (hasItsOwn(a) || leftOut.contains(has)))
+		{
+			log.info("account {}: account {} has the trades of its 1.x file, but the player wants it synced", a.hash, has);
+			m.addProperty(AccountState.OWN, AccountState.KEPT_ON);
+			a.store.saveState();
+			return true;
+		}
+		log.info("account {}: account {} has the trades of its 1.x file, so it isn't synced", a.hash, has);
+		switchedOn.remove(a.hash);
+		keepHere(a.hash, true);
+		leftOut.save(); // before the note, which says that the player saw it off
+		m.addProperty(AccountState.OWN, AccountState.OTHERS_TOO);
+		a.store.saveState();
+		return false;
+	}
+
+	/** Whether an account has anything but its 1.x file: osrs.cloud had it, or a trade was recorded since. Ledger thread. */
+	private static boolean hasItsOwn(AccountRuntime a) throws IOException
+	{
+		if (LedgerSync.isRegistered(a.store.state()))
+		{
+			return true;
+		}
+		JsonObject m = a.store.state().section("migration");
+		long since = m.has("convertedAt") ? m.get("convertedAt").getAsLong() : 0;
+		YearMonth first = YearMonth.from(java.time.Instant.ofEpochMilli(since).atZone(java.time.ZoneOffset.UTC)).minusMonths(1);
+		boolean[] own = {false};
+		for (YearMonth month : a.store.months())
+		{
+			if (month.isBefore(first))
+			{
+				continue;
+			}
+			a.store.scanMonthFrom(month, 0, en ->
+			{
+				if (en.getRecord() instanceof TradeRecord && (en.isRemote() || ((TradeRecord) en.getRecord()).getCreatedAt() >= since))
+				{
+					own[0] = true;
+					throw AccountStore.StopScan.INSTANCE;
+				}
+			});
+			if (own[0])
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/** Accounts the player switched on since the start. */
+	private final Set<String> switchedOn = ConcurrentHashMap.newKeySet();
+
+	/** A few trades of a file that is the account's by name only ({@link #isItsOwn}), else null. Migration thread. */
+	private Map<String, Integer> ofItsName(String file, V1Source source) throws IOException
+	{
+		return byName.contains(file) ? source.someTrades(SAME_TRADES) : null;
+	}
+
+	/** Ledger thread. */
+	private void noteByName(AccountRuntime a, String file, Map<String, Integer> some)
+	{
+		if (names(file, a.hash))
+		{
+			a.store.state().section("migration").addProperty(AccountState.NAMED, true);
+		}
+		if (some != null && byName.contains(file)) // (else a login told meanwhile)
+		{
+			JsonObject trades = new JsonObject();
+			some.forEach(trades::addProperty);
+			a.store.state().section("migration").add(AccountState.BY_NAME, trades);
+			a.store.state().section("migration").remove(AccountState.OWN);
+		}
+	}
+
+	/** Files that were switched off as the account's RuneLite has for their name, and wait for a login since: that account is off then. */
+	private final Set<String> offByName = ConcurrentHashMap.newKeySet();
 
 	private void waitForLogin(String file, String name)
 	{
@@ -5004,6 +5498,7 @@ public final class V2Runtime implements AutoCloseable
 	/** Progress of a preview, unless it isn't waited for any more (its review was closed: the status is as before it). */
 	private void previewed(String file, long n, long orders)
 	{
+		makeWay(file);
 		statuses.computeIfPresent(file, (f, s) -> s.getState() == MigrationStatus.State.RUNNING ? s.running(-1, n, orders) : s);
 		changed();
 	}
@@ -5060,6 +5555,12 @@ public final class V2Runtime implements AutoCloseable
 		}
 	}
 
+	private void converted(String file, String hash, long n, long orders)
+	{
+		makeWay(file);
+		progress(file, hash, s -> s.running(Math.min(0.9, 0.9 * n / Math.max(1, orders)), n, orders));
+	}
+
 	/**
 	 * The upgrade of a 1.x file whose account this PC already has from osrs.cloud (migration thread): the file is
 	 * converted in a throwaway folder as usual, then its lines this account's journal lacks (by sync identity: the same
@@ -5084,6 +5585,7 @@ public final class V2Runtime implements AutoCloseable
 		baselines.put(file, b);
 		long backupAt = backupAt(file);
 		V1Source source = readBackup(file, hash);
+		Map<String, Integer> ofItsName = ofItsName(file, source);
 		Filepath dir = profile.accountsDir().joinSegment(MERGE_DIR);
 		if (dir.exists())
 		{
@@ -5094,8 +5596,7 @@ public final class V2Runtime implements AutoCloseable
 		try (ProfileStore p = new ProfileStore(profile.gameRoot(), dir, options.toBuilder().fsync(false).build()))
 		{
 			Migrator.migrate(p, source, hash, name, host.game(), mode, carry, options.now(), host.gson(), b, auto,
-				n -> publish(file, statuses.get(file).running(Math.min(0.9, 0.9 * n / Math.max(1, orders)), n, orders)), true,
-				oldStock);
+				n -> converted(file, hash, n, orders), true, oldStock);
 			AccountStore s = p.account(hash);
 			for (YearMonth m : s.months())
 			{
@@ -5122,9 +5623,9 @@ public final class V2Runtime implements AutoCloseable
 				log.debug("couldn't remove the merge folder", e);
 			}
 		}
-		publish(file, statuses.get(file).running(0.95, orders, orders));
 		int added = onLedger(() ->
 		{
+			progress(file, hash, s -> s.running(0.95, orders, orders));
 			AccountRuntime a = accounts.get(hash);
 			if (a == null)
 			{
@@ -5177,6 +5678,7 @@ public final class V2Runtime implements AutoCloseable
 			m.addProperty(Migrator.AUTO, auto);
 			m.addProperty(Migrator.CUTOVER, options.now());
 			m.addProperty("merged", options.now());
+			noteByName(a, file, ofItsName);
 			if (backupAt > 0)
 			{
 				m.addProperty(Migrator.FROM_BACKUP, backupAt);
@@ -5281,6 +5783,7 @@ public final class V2Runtime implements AutoCloseable
 			}
 			long backupAt = backupAt(file);
 			V1Source source = readBackup(file, hash);
+			Map<String, Integer> ofItsName = ofItsName(file, source);
 			Migrator.Baseline b = base;
 			long cutover = options.now();
 			// nothing of this client may hold a file in the account's folder when the conversion swaps it in
@@ -5290,12 +5793,19 @@ public final class V2Runtime implements AutoCloseable
 				return null;
 			});
 			Migrator.Outcome o = Migrator.migrate(profile, source, hash, name, host.game(), mode, carry, cutover,
-				host.gson(), b, auto, n -> publish(file, statuses.get(file).running(Math.min(0.9, 0.9 * n / Math.max(1, orders)),
-					n, orders)), true, oldStock);
-			publish(file, statuses.get(file).running(0.95, orders, orders));
+				host.gson(), b, auto, n -> converted(file, hash, n, orders), true, oldStock);
 			onLedger(() ->
 			{
 				profile.closeAccount(hash);
+				try
+				{
+					progress(file, hash, s -> s.running(0.95, orders, orders)); // (logins are seen on this thread too)
+				}
+				catch (TakenBack e)
+				{
+					Migrator.setAside(profile, hash, "failed");
+					throw e;
+				}
 				AccountRuntime a = open(hash);
 				a.takeWriterLease();
 				a.store.poll();
@@ -5314,6 +5824,7 @@ public final class V2Runtime implements AutoCloseable
 					a.store.state().section("migration").addProperty(Migrator.FROM_BACKUP, backupAt);
 				}
 				a.store.state().section("migration").remove(Migrator.PENDING); // the upgrade is complete
+				noteByName(a, file, ofItsName);
 				a.store.state().section("migration").addProperty(Migrator.LARGE, !MigrationPolicy.small((int) orders));
 				if (claim != null)
 				{
@@ -5493,6 +6004,22 @@ public final class V2Runtime implements AutoCloseable
 
 	private void fail(String file, String hash, String name, Throwable e)
 	{
+		for (Throwable c = e; c != null; c = c.getCause())
+		{
+			if (c instanceof TakenBack)
+			{
+				log.info("{} isn't account {}'s: another one logged in under its name", file, hash);
+				return; // that one's upgrade is next
+			}
+			if (c instanceof MakesWay)
+			{
+				log.info("the upgrade of {} makes way for the account that logged in", file);
+				MigrationStatus s = statuses.get(file);
+				publish(file, MigrationStatus.queued(hash, name, file).withFound(s == null ? null : s.getFound()));
+				queueUpgrade(file);
+				return;
+			}
+		}
 		log.warn("upgrade of {} failed", file, e);
 		StringWriter w = new StringWriter();
 		w.append("Flipping Utilities ").append(options.getApp()).append(" upgrade of ").append(file).append('\n');
@@ -5515,8 +6042,14 @@ public final class V2Runtime implements AutoCloseable
 		}
 		publish(file, s.failed(msg, w.toString()).withIds(hash, name));
 		host.metrics().invariant(M_UPGRADED, false);
+		failedFor(file, hash, name);
+	}
+
+	/** The upgrade of this account's file failed. {@code hash} null: nobody knows whose it is, until a login says so. */
+	private void failedFor(String file, String hash, String name)
+	{
 		AccountRuntime a = hash == null ? null : accounts.get(hash);
-		if (a != null && a.v1.fileName() != null && !file.equals(a.v1.fileName()))
+		if (a != null && a.v1.fileName() != null && !file.equals(a.v1.fileName()) && !byName.contains(file)) // (its name alone joins it to none)
 		{
 			broughtIn.put(file, hash); // it has a history here: this one goes into it when it can be read
 			unread.add(hash);
@@ -5610,8 +6143,13 @@ public final class V2Runtime implements AutoCloseable
 		if (s.isOpen() && s.getAccountHash() != null
 			&& (s.getState() == MigrationStatus.State.REVIEW || s.getState() == MigrationStatus.State.FAILED))
 		{
-			// another way would be undone by the next pull
-			rebuild(s.getAccountHash(), s.isOnSite() && s.getMode() != null ? s.getMode() : mode, carry, oldStock).whenComplete((v, e) ->
+			String of = s.getAccountHash();
+			engine.submit(() ->
+			{
+				// another way would be undone by the next pull (it can have gone up since the window was drawn)
+				AccountRuntime a = accounts.get(of);
+				return a != null && engine.isSyncFollow() && LedgerSync.siteHas(a.store.state()) ? modeOf(a) : mode;
+			}).thenCompose(m -> rebuild(of, m, carry, oldStock)).whenComplete((v, e) ->
 			{
 				said(s.getAccountHash(), e);
 				if (e != null)
@@ -5857,6 +6395,10 @@ public final class V2Runtime implements AutoCloseable
 		JsonObject claimed;
 		/** What it had imported from other 1.x files ({@link AccountState#IMPORTS}). Null: nothing. */
 		JsonObject imports;
+		/** Its file is its own by name only ({@link AccountState#BY_NAME}), and what is known of that ({@link AccountState#OWN}). Or null. */
+		com.google.gson.JsonElement byName;
+		com.google.gson.JsonElement byNameOwn;
+		com.google.gson.JsonElement named;
 		/** It stands in as a compressed copy: the account has a file of its own. */
 		boolean claimsCopy;
 		/** The claimed file as it was, for a way back ({@link V1Archive#original}). */
@@ -6029,6 +6571,9 @@ public final class V2Runtime implements AutoCloseable
 		}
 		// a history the site has too comes back from there (and holds trades that never were in this file)
 		// (nor does an account that took its file over hold only what came from it)
+		r.byName = m.get(AccountState.BY_NAME);
+		r.byNameOwn = m.get(AccountState.OWN);
+		r.named = m.get(AccountState.NAMED);
 		r.imports = state.has(AccountState.IMPORTS) ? state.getAsJsonObject(AccountState.IMPORTS) : null;
 		if (claims == null && r.claimed == null && !m.has("merged") && !(r.sync != null && r.sync.has(LedgerSync.RECONCILED) && r.sync.get(LedgerSync.RECONCILED).getAsBoolean()))
 		{
@@ -6823,6 +7368,18 @@ public final class V2Runtime implements AutoCloseable
 		// then puts the history aside back at the next start (recoverRebuilds)
 		m.addProperty(Migrator.LARGE, !MigrationPolicy.small(base.getResult().getOrders()));
 		m.addProperty("rebuiltAt", options.now());
+		if (r.named != null)
+		{
+			m.add(AccountState.NAMED, r.named);
+		}
+		if (r.byName != null)
+		{
+			m.add(AccountState.BY_NAME, r.byName);
+			if (r.byNameOwn != null)
+			{
+				m.add(AccountState.OWN, r.byNameOwn);
+			}
+		}
 		note(m, Migrator.CAME_LATER, r, MigrationBuild.Then.NOT_YET);
 		note(m, Migrator.AHEAD, r, MigrationBuild.Then.AHEAD);
 		if (r.sync != null)
@@ -7436,7 +7993,8 @@ public final class V2Runtime implements AutoCloseable
 		{
 			try
 			{
-				Rebuild r = onLedger(() -> claimStart(file, hash));
+				Map<String, Integer> some = someTradesOf(file);
+				Rebuild r = onLedger(() -> claimStart(file, hash, some));
 				if (r == null)
 				{
 					claimNew(file, hash, name);
@@ -7465,8 +8023,21 @@ public final class V2Runtime implements AutoCloseable
 		return done;
 	}
 
+	/** Read before, so the ledger doesn't wait for it. Null: it can't be read, which {@link #claimStart} says. Migration thread. */
+	private Map<String, Integer> someTradesOf(String file)
+	{
+		try
+		{
+			return file == null || !profile.gameRoot().joinSegment(file).exists() ? null : sourceOf(file).someTrades(SAME_TRADES);
+		}
+		catch (IOException | RuntimeException e)
+		{
+			return null;
+		}
+	}
+
 	/** Ledger thread. Null: the account has nothing here yet. */
-	private Rebuild claimStart(String file, String hash) throws IOException
+	private Rebuild claimStart(String file, String hash, Map<String, Integer> some) throws IOException
 	{
 		if (file == null || hash == null || !hash.matches("[0-9]{1,20}"))
 		{
@@ -7496,6 +8067,11 @@ public final class V2Runtime implements AutoCloseable
 		if (!Claims.waits(s) || converting.contains(hash))
 		{
 			throw new IllegalStateException(name + " is being set up; try again once it is done");
+		}
+		if (whoHas(some == null ? sourceOf(file).someTrades(SAME_TRADES) : some, hash) != null)
+		{
+			// taken over on another PC, or it joined an account at a login: a file without an account id says neither
+			throw new IllegalStateException("Another account has the trades of " + name + " already");
 		}
 		AccountRuntime a = accounts.get(hash);
 		if (a == null)
@@ -8006,6 +8582,14 @@ public final class V2Runtime implements AutoCloseable
 				s = s.review(p);
 			}
 		}
+		if (file == null && !m.has("from") && a.player == null && !LedgerSync.isPlayed(a.store.state()))
+		{
+			pulledOnly.add(a.hash);
+		}
+		else
+		{
+			pulledOnly.remove(a.hash);
+		}
 		MigrationStatus was = statuses.get(key);
 		if (was != null)
 		{
@@ -8013,7 +8597,8 @@ public final class V2Runtime implements AutoCloseable
 		}
 		Claims.Taken taken = Claims.taken(a.store.state());
 		s = s.withTakenFrom(taken == null ? null : taken.getOldName());
-		s = s.withOnSite(engine.isSyncFollow() && LedgerSync.siteHas(a.store.state()));
+		boolean there = LedgerSync.siteHas(a.store.state());
+		s = s.withOnSite(engine.isSyncFollow() && there).withGoesUp(engine.isSyncFollow() && !there && !leftOut.contains(a.hash));
 		if (m.has(Migrator.BOTH))
 		{
 			com.google.gson.JsonArray both = m.getAsJsonArray(Migrator.BOTH);
@@ -8031,6 +8616,15 @@ public final class V2Runtime implements AutoCloseable
 	{
 		JsonObject m = a.store.state().section("migration");
 		return m.has(Migrator.MODE) ? MigrationMode.fromWire(m.get(Migrator.MODE).getAsString()) : MigrationMode.RECALC;
+	}
+
+	/** osrs.cloud has the account now, or it goes there or stays here from now on: an open window about how its past counts says so. Ledger thread. */
+	void showInReview(AccountRuntime a)
+	{
+		if (reviews.containsKey(a.hash))
+		{
+			publishUpgraded(a);
+		}
 	}
 
 	/** Calculates the accounts with {@link Migrator#SITE_WAY} again. One that can't be now is tried at the next start. Any thread. */
@@ -8176,6 +8770,64 @@ public final class V2Runtime implements AutoCloseable
 		}
 	}
 
+	/** A 1.x file that is still to be upgraded, or couldn't be, for an account that is known. */
+	@lombok.Value
+	static class Coming
+	{
+		String file;
+		String account;
+		boolean failed;
+	}
+
+	/** Ledger thread. */
+	List<Coming> coming()
+	{
+		List<Coming> out = new ArrayList<>();
+		statuses.forEach((file, s) ->
+		{
+			MigrationStatus.State st = s.getState();
+			if (s.getAccountHash() != null && (st == MigrationStatus.State.QUEUED || st == MigrationStatus.State.RUNNING
+				|| st == MigrationStatus.State.WIZARD || st == MigrationStatus.State.FAILED))
+			{
+				out.add(new Coming(file, s.getAccountHash(), st == MigrationStatus.State.FAILED));
+			}
+		});
+		return out;
+	}
+
+	/** Changes when the file does. Null: it isn't there. Any thread. */
+	String stampOf(String file)
+	{
+		try
+		{
+			Filepath f = profile.gameRoot().joinSegment(file);
+			return f.exists() ? f.size() + " " + f.getLastModifiedTime().toMillis() : null;
+		}
+		catch (IOException e)
+		{
+			return null;
+		}
+	}
+
+	/** Whether a 1.x file says that it is this account's. Any thread. */
+	boolean names(String file, String hash)
+	{
+		return hash.equals(V1Files.accountIdOf(profile.gameRoot().joinSegment(file)));
+	}
+
+	/** The ids that the trades of a 1.x file get. Any thread. */
+	Set<String> tradesOf(String file) throws IOException
+	{
+		return sourceOf(file).allTrades();
+	}
+
+	/** Whether the account is on this computer, opened or not. Ledger thread. */
+	boolean isHere(String hash)
+	{
+		return accounts.containsKey(hash) || converting.contains(hash) || suspended.containsKey(hash) || heldAside.containsKey(hash)
+			|| profile.accountsDir().joinSegment(hash).exists();
+	}
+
 	/** Accounts open here (ledger thread). */
 	java.util.Set<String> upgradedAccounts()
 	{
@@ -8292,6 +8944,71 @@ public final class V2Runtime implements AutoCloseable
 	public MigrationStatus statusOf(String id)
 	{
 		return statusOf(id, statuses().values());
+	}
+
+	/** An account of this computer, or a 1.x file that waits for its account, as the osrs.cloud page lists them. */
+	@lombok.Value
+	public static class Synced
+	{
+		/** Null: a file nobody knows the account of. It is never sent. */
+		String hash;
+		String name;
+		/** The player keeps it on this computer. */
+		boolean leftOut;
+	}
+
+	/**
+	 * What goes to osrs.cloud when the player signs in, by name; the files that wait for their account last. Without the accounts
+	 * whose history only came from there. Any thread, never waits.
+	 */
+	public List<Synced> synced()
+	{
+		List<Synced> out = new ArrayList<>();
+		for (MigrationStatus s : statuses().values())
+		{
+			String hash = s.getAccountHash();
+			boolean out1 = hash != null && leftOut.contains(hash);
+			if ((hash == null || out1 || !pulledOnly.contains(hash)) && out.stream().noneMatch(x -> hash != null && hash.equals(x.hash)))
+			{
+				out.add(new Synced(hash, s.getDisplayName() == null ? hash : s.getDisplayName(), out1));
+			}
+		}
+		out.sort(java.util.Comparator.comparing((Synced x) -> x.hash == null).thenComparing(x -> nameKey(x.name)));
+		return out;
+	}
+
+	/** See {@link LeftOut}. Never waits. */
+	public LeftOut leftOut()
+	{
+		return leftOut;
+	}
+
+	/** Whether the account stays on this computer, or is synced with osrs.cloud. Shown at once, saved behind it. Never waits. */
+	public CompletableFuture<Void> keepHere(String hash, boolean here)
+	{
+		if (!here)
+		{
+			switchedOn.add(hash); // (nothing but the player does)
+		}
+		leftOut.set(hash, here);
+		changed();
+		return engine.submit(() ->
+		{
+			leftOut.save();
+			AccountRuntime a = accounts.get(hash);
+			if (a != null)
+			{
+				showInReview(a);
+			}
+			return (Void) null;
+		}).whenComplete((v, e) ->
+		{
+			if (e != null)
+			{
+				log.warn("account {}: couldn't save whether it is synced", hash, e);
+			}
+			changed();
+		});
 	}
 
 	/** The same in a list taken before: an upgrade that runs has another status at every look. */

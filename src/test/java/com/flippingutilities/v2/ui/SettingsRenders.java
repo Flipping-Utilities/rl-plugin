@@ -143,9 +143,17 @@ public final class SettingsRenders
 			m.put("14-" + s.name().toLowerCase().replace('_', '-'), new Shot(r -> r.cloud.signedIn(s), cloud, s == CloudSnapshot.Sync.SYNCED
 				? new int[][]{FOLD, TALL, NARROW} : new int[][]{FOLD}));
 		}
+		m.put("16-accounts-signed-out", new Shot(r -> r.cloud.accounts(), cloud, FOLD, TALL, NARROW_FOLD));
+		m.put("17-accounts-synced", new Shot(r -> r.cloud.accounts().signedIn(CloudSnapshot.Sync.SYNCED), cloud, FOLD, TALL, NARROW_FOLD));
+		m.put("18-one-stays-here", new Shot(r ->
+		{
+			r.cloud.accounts().signedIn(CloudSnapshot.Sync.SYNCED).sync("22", false);
+			r.cloud.set(b -> b.linkedWaiting(3).unknownFiles(Arrays.asList("Zezima", "Woox")));
+		}, cloud, FOLD, TALL, NARROW_FOLD));
 		m.put("15-other-user", new Shot(r -> r.cloud.signedIn(CloudSnapshot.Sync.SYNCED).set(b -> b.othersAccounts(Arrays.asList("Pak hem"))), cloud));
-		m.put("16-removed", new Shot(r -> r.cloud.signedIn(CloudSnapshot.Sync.SYNCED).set(b -> b.removedAccounts(Arrays.asList("Pak hem"))), cloud));
-		m.put("17-vanished", new Shot(r -> r.cloud.signedIn(CloudSnapshot.Sync.SYNCED).set(b -> b.vanishedAccounts(Arrays.asList("Pak hem"))), cloud));
+		m.put("19-same-trades", new Shot(r -> r.cloud.sameTrades(), cloud, FOLD, TALL, NARROW_FOLD));
+		m.put("19-removed", new Shot(r -> r.cloud.gone(CloudSnapshot.Gone.REMOVED), cloud, FOLD, TALL, NARROW_FOLD));
+		m.put("19-vanished", new Shot(r -> r.cloud.gone(CloudSnapshot.Gone.VANISHED), cloud, FOLD, TALL, NARROW_FOLD));
 		m.put("20-data", new Shot(none, data, FOLD, TALL, NARROW_FOLD));
 		m.put("21-data-all", new Shot(r -> r.state.setAllAccounts(true), data));
 		m.put("22-data-logged-out", new Shot(Run::pakHem, data));
@@ -157,6 +165,11 @@ public final class SettingsRenders
 			r.data.check = RestoreCheck.refused("This backup is of Pak hem, not Novitas");
 		}, r -> r.data().restoreRow().press()));
 		m.put("26-delete-ask", new Shot(r -> r.pakHem().cloud.signedIn(CloudSnapshot.Sync.SYNCED), r -> r.data().deleteRow().press(), FOLD, ALL));
+		m.put("26-delete-unsent", new Shot(r ->
+		{
+			r.pakHem().cloud.signedIn(CloudSnapshot.Sync.SYNCED);
+			r.data.unsent = 3;
+		}, r -> r.data().deleteRow().press(), FOLD, NARROW));
 		m.put("27-deleted", new Shot(Run::pakHem, r ->
 		{
 			DataScreen s = r.data();

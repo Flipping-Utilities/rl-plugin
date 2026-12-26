@@ -261,6 +261,16 @@ public class MigrationWizardTest
 			assertEquals(FILE, m.kept);
 			assertNull(m.appliedMode);
 		}
+		for (boolean goesUp : new boolean[]{true, false})
+		{
+			Model m = new Model();
+			m.statuses.put(FILE, wizard(MigrationMode.HYBRID, 1_000_000_000L, 1_400_000_000L).withGoesUp(goesUp));
+			MigrationWizard w = new MigrationWizard(m, id -> null);
+			w.open(FILE);
+			String t = all(w.texts());
+			assertEquals(t, goesUp, t.contains("You can change it until osrs.cloud has this account."));
+			assertEquals(t, !goesUp, t.contains("you can change it again later"));
+		}
 		Model m = new Model();
 		MigrationPreview p = new MigrationPreview(0, 12_345, 1_000, 2_000, Collections.singletonList(new MigrationPreview.Row("All time", 1_000, 2_000)),
 			Collections.emptyList(), 0, 0, 0, Collections.emptyList(), "sha", new OldStock.Summary(3, 50, 300));
