@@ -5812,7 +5812,7 @@ public final class V2Runtime implements AutoCloseable
 			else if (r.claimed != null && h.without)
 			{
 				MigrationMode way = mode != null ? mode : r.stays;
-				if (!onSite && way != null && way != MigrationMode.RECALC)
+				if (!onSite && way == MigrationMode.HYBRID)
 				{
 					throw new IllegalStateException(withoutOwn(r.file, r.claimed));
 				}
@@ -6022,7 +6022,7 @@ public final class V2Runtime implements AutoCloseable
 
 	/**
 	 * What a rebuild or a review reads. When the copy a claim kept of the account's own file is gone or damaged, that file itself or
-	 * another copy does, if it has every trade that came from it.
+	 * another copy does, if it is surely this account's and has all that came from it ({@link V1Sync#isOwnCopy}).
 	 *
 	 * @param claim the account's, or null to look it up
 	 */
@@ -6057,11 +6057,11 @@ public final class V2Runtime implements AutoCloseable
 		{
 			try
 			{
-				V1Source both = !f.exists() ? null : claimed.withOwn(new V1Source(file, f).withOrderIds(a.v1.orderIds()));
-				V1BackupFile.Content in = both == null ? null : new V1BackupFile.Content(both);
-				if (in != null && a.v1.missingFrom(in, cutover) == 0)
+				V1Source own = !f.exists() ? null : new V1Source(file, f).withOrderIds(a.v1.orderIds());
+				if (own != null && a.v1.isOwnCopy(new V1BackupFile.Content(own), alone, cutover))
 				{
-					return new History(both, in, f, false);
+					V1Source both = claimed.withOwn(own);
+					return new History(both, new V1BackupFile.Content(both), f, false);
 				}
 			}
 			catch (IOException | RuntimeException e)
@@ -6075,7 +6075,7 @@ public final class V2Runtime implements AutoCloseable
 	private static String withoutOwn(String file, JsonObject claim)
 	{
 		return "What 1.x showed for " + withoutJson(file) + " before it took over " + withoutJson(claim.get("file").getAsString())
-			+ " isn't known any more: 2.0's copies of that file are gone or damaged. \"The 2.0 way\" still works, and nothing changed.";
+			+ " isn't known any more: 2.0's copies of that file are gone or damaged. \"The 2.0 way\" and \"Start at zero\" still work, and nothing changed.";
 	}
 
 	/** It can't be read now; a damaged one can be, but isn't a 1.x file. */
