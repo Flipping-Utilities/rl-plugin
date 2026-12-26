@@ -2987,6 +2987,14 @@ public final class V2Runtime implements AutoCloseable
 			() -> com.flippingutilities.v2.storage.export.RollingBackups.open(file));
 	}
 
+	/** How often a backup of the account was restored since the start. */
+	private final Map<String, Integer> restores = new ConcurrentHashMap<>();
+
+	int restores(String hash)
+	{
+		return restores.getOrDefault(hash, 0);
+	}
+
 	/**
 	 * Data screen "Restore…" of an upgraded account held here: a backup of the current history is taken, the account
 	 * is replaced by the backup's (the old folder is kept aside), then reopened: what 1.x saved into the (frozen) v1
@@ -3081,6 +3089,7 @@ public final class V2Runtime implements AutoCloseable
 					// restored or not (a failed restore puts the old folder back), the account is opened again, still
 					// written here (review N2: no other client can take it meanwhile, only the writer holds account leases)
 					reopen(hash, wasPlaying, linked);
+					restores.merge(hash, 1, Integer::sum);
 					// (the backup can lack trades of the files it took in: they are looked at again)
 					a.store.state().tookIn().keySet().forEach(f -> attached.removeIf(k -> k.startsWith(f + "|")));
 				}
@@ -6421,6 +6430,8 @@ public final class V2Runtime implements AutoCloseable
 		com.google.gson.JsonElement kept;
 		/** Those of them, and others, to write into the file when the user asks ({@link V1Sync#REMIRROR}). */
 		com.google.gson.JsonElement remirror;
+		/** What 1.x removed from the file, and the user wasn't asked about yet or didn't answer ({@link V1Sync#PENDING_DELETIONS}). */
+		com.google.gson.JsonElement pending;
 		/** What 1.x saw in the GE slots last ({@link V1LastOffers}): the file read again can be an older copy. */
 		com.google.gson.JsonElement lastOffers;
 		com.google.gson.JsonElement lastOffersOf;
@@ -6528,6 +6539,12 @@ public final class V2Runtime implements AutoCloseable
 		return done;
 	}
 
+	/** The order a trade or fill is of, else null. */
+	private static String orderOf(LedgerRecord r)
+	{
+		return r instanceof TradeRecord ? ((TradeRecord) r).getId() : r instanceof FillRecord ? ((FillRecord) r).getTradeId() : null;
+	}
+
 	/** Ledger thread: the account stops, what it holds is collected, its folder is moved aside. */
 	private Rebuild rebuildStart(String hash, String claims, MigrationMode mode, Map<String, String> ids) throws IOException
 	{
@@ -6626,7 +6643,8 @@ public final class V2Runtime implements AutoCloseable
 		r.byNameOwn = m.get(AccountState.OWN);
 		r.named = m.get(AccountState.NAMED);
 		r.imports = state.has(AccountState.IMPORTS) ? state.getAsJsonObject(AccountState.IMPORTS) : null;
-		if (claims == null && r.claimed == null && !m.has("merged") && !(r.sync != null && r.sync.has(LedgerSync.RECONCILED) && r.sync.get(LedgerSync.RECONCILED).getAsBoolean()))
+		// (nor does taking the site's ids lose anything: what 1.x removed from the file comes from the journal, as the upgrade read it)
+		if (claims == null && ids.isEmpty() && r.claimed == null && !m.has("merged") && !(r.sync != null && r.sync.has(LedgerSync.RECONCILED) && r.sync.get(LedgerSync.RECONCILED).getAsBoolean()))
 		{
 			int missing = a.v1.missingFrom(file, r.cutover);
 			if (missing > 0 && r.sync != null && r.sync.has(LedgerSync.RECONCILED))
@@ -6686,8 +6704,9 @@ public final class V2Runtime implements AutoCloseable
 				r.takenIds = a.v1.takenIds();
 				OldOrders.take(r.takenIds, ids);
 				r.orderIdsByFile = V1Sync.targets(r.orderIds, r.takenIds);
-				r.kept = v1.get(V1Sync.KEPT);
-				r.remirror = v1.get(V1Sync.REMIRROR);
+				r.kept = V1Sync.renamed(v1.get(V1Sync.KEPT), ids);
+				r.remirror = V1Sync.renamed(v1.get(V1Sync.REMIRROR), ids);
+				r.pending = claims == null ? V1Sync.renamed(v1.get(V1Sync.PENDING_DELETIONS), ids) : null;
 				r.lastOffers = v1.get(V1LastOffers.KEY);
 				r.lastOffersOf = v1.get(V1LastOffers.OF);
 				a.store.loadAll(e ->
@@ -6702,6 +6721,10 @@ public final class V2Runtime implements AutoCloseable
 						|| (rec instanceof GroupRecord && com.flippingutilities.v2.sync.LatentFeatures.GROUPS_READY))
 					{
 						r.choices.add(StoredRecord.of(e.getArrivedAt(), e.getItems(), OldOrders.renamed(rec, ids)));
+					}
+					else if (e.isRemote() && ids.containsValue(orderOf(rec)))
+					{
+						return; // the site's copy of such an order: that comes back from there, and this PC's own one has its id now
 					}
 					// the first login's offers can come in the millisecond of the upgrade; and 1.x drops an order it had open once the
 					// next one of the item comes: all of it is 2.0's then, what the upgrade read of it too
@@ -7469,6 +7492,10 @@ public final class V2Runtime implements AutoCloseable
 		if (r.remirror != null)
 		{
 			a.store.state().v1().add(V1Sync.REMIRROR, r.remirror);
+		}
+		if (r.pending != null)
+		{
+			a.store.state().v1().add(V1Sync.PENDING_DELETIONS, r.pending);
 		}
 		if (r.lastOffers != null)
 		{

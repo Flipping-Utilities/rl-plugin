@@ -14276,7 +14276,7 @@ public class MultiPcSyncTest
 	public void twoPcsSendOldOrdersForTheFirstTimeAtOnce() throws Exception
 	{
 		int n = 0;
-		for (String when : new String[]{"at once", "halfway", "halfway, back while the other sends"})
+		for (String when : new String[]{"at once", "at once, one registered it before", "halfway", "halfway, back while the other sends"})
 		{
 			Pc a = pc("A"), b = pc("B");
 			String x = h(String.valueOf(8090 + n));
@@ -14294,8 +14294,28 @@ public class MultiPcSyncTest
 			Map<String, Long> orders = new TreeMap<>();
 			trades(a, x).values().stream().filter(t -> t.getFilledQty() > 0).forEach(t -> orders.put(t.getId(), t.getFilledQty()));
 			a.net.offline = false;
-			if (when.equals("at once"))
+			if (when.startsWith("at once"))
 			{
+				if (when.endsWith("before"))
+				{
+					// the site has the account and none of its orders: the record is the one the other PC has too
+					a.net.onPush = q ->
+					{
+						if (q.stream().anyMatch(o -> !(o.getRecord() instanceof AccountRecord)))
+						{
+							a.net.offline = true;
+							throw new IOException("cut (test)");
+						}
+					};
+					for (int i = 0; i < 3 && !a.net.offline; i++)
+					{
+						a.tick();
+					}
+					a.net.onPush = null;
+					assertTrue(a.net.offline);
+					assertEquals("only the account", 0, siteState().fills.size());
+					a.net.offline = false;
+				}
 				b.net.offline = false;
 				a.net.beforePush = b::tick;
 				a.tick();
@@ -14351,6 +14371,117 @@ public class MultiPcSyncTest
 			sameOnANewPc(when + ": a new PC", a, x);
 			startOver();
 		}
+	}
+
+	/**
+	 * 1.x removed an old order from the file of the second PC after its upgrade, before that PC saw that the site has the orders under other
+	 * ids. The question about it isn't answered, or it stays: they take the site's ids all the same.
+	 */
+	@Test
+	public void anOldOrderRemovedIn1xBeforeTheFirstPull() throws Exception
+	{
+		int n = 0;
+		for (MigrationMode mode : new MigrationMode[]{MigrationMode.RECALC, MigrationMode.HYBRID})
+		{
+			for (String answer : new String[]{"none", "keep", "delete"})
+			{
+				String msg = mode + ", " + answer + ": ", x = h(String.valueOf(8230 + n));
+				Pc a = pc("A"), b = pc("B");
+				String name = a.seedFuzz(160 + n++, 60, x);
+				beforeIds(a, name);
+				Files.copy(a.root.resolve(name + ".json"), b.root.resolve(name + ".json"));
+				giveIds(a, name);
+				giveIds(b, name);
+				upgradedAs(a, x, name, mode);
+				rounds();
+				Map<String, Long> first = siteState().fills;
+				b.net.offline = true;
+				b.start();
+				b.awaitUpgraded(name);
+				if (b.rt.statusOf(x).getMode() != mode)
+				{
+					assertTrue(b.rt.rebuild(x, mode, null, null).join());
+				}
+				Set<String> same = trades(a, x).keySet();
+				TradeRecord gone = b.trades(x).stream().filter(t -> !same.contains(t.getId()) && !t.isBuy() && t.getFilledQty() > 0 && t.getState() != TradeState.ACTIVE)
+					.min(java.util.Comparator.comparingLong(TradeRecord::getUpdatedAt)).get();
+				site.advance(86_400_000L);
+				removeOffer(b.root.resolve(name + ".json"), gone.getId());
+				b.rt.checkV1Soon();
+				awaitTrue(msg + "asked", () -> removedIn1x(b, x) == 1);
+				if (!answer.equals("none"))
+				{
+					b.rt.resolvePendingDeletions(x, answer.equals("delete")).join();
+				}
+				b.net.offline = false;
+				renamed(b);
+				check(msg + "synced");
+				assertEquals(msg, "", lineDiff(lines(first), lines(siteState().fills)));
+				assertEquals(msg + "asked still", answer.equals("none") ? 1 : 0, removedIn1x(b, x));
+				assertEquals(msg + "twice in the journal", "", twiceInTheJournal(b, x));
+				if (answer.equals("none"))
+				{
+					b.rt.resolvePendingDeletions(x, true).join();
+					rounds();
+					check(msg + "deleted later");
+				}
+				b.rt.checkV1Soon();
+				renamed(b);
+				assertEquals(msg + "asked again", 0, removedIn1x(b, x));
+				TradeRecord is = null;
+				for (TradeRecord t : b.trades(x))
+				{
+					is = t.getItemId() == gone.getItemId() && t.getUpdatedAt() == gone.getUpdatedAt() && t.getFilledQty() == gone.getFilledQty()
+						&& t.isBuy() == gone.isBuy() && java.util.Objects.equals(t.getSlot(), gone.getSlot()) ? t : is;
+				}
+				assertTrue(msg, is != null);
+				assertEquals(msg, !answer.equals("keep"), is.isDeleted());
+				assertFalse(msg + "the site's id", gone.getId().equals(is.getId()));
+				sameOnANewPc(msg + "a new PC", b, x);
+				startOver();
+			}
+		}
+	}
+
+	private static int removedIn1x(Pc p, String x)
+	{
+		return p.rt.read(() -> p.rt.accountRuntime(x).v1.pendingDeletions().size()).join();
+	}
+
+	private static void removeOffer(Path f, String id) throws Exception
+	{
+		JsonObject file = new JsonParser().parse(new String(Files.readAllBytes(f), StandardCharsets.UTF_8)).getAsJsonObject();
+		for (com.google.gson.JsonElement item : file.getAsJsonArray("trades"))
+		{
+			com.google.gson.JsonArray offers = item.getAsJsonObject().getAsJsonObject("h").getAsJsonArray("sO");
+			for (int i = offers.size() - 1; i >= 0; i--)
+			{
+				if (id.equals(offers.get(i).getAsJsonObject().get("uuid").getAsString()))
+				{
+					offers.remove(i);
+				}
+			}
+		}
+		Files.write(f, file.toString().getBytes(StandardCharsets.UTF_8));
+	}
+
+	/** Fills that more than one line of the journal has. */
+	private static String twiceInTheJournal(Pc p, String x)
+	{
+		return p.rt.read(() ->
+		{
+			Map<String, Integer> times = new TreeMap<>();
+			Set<Long> dead = p.rt.ledgerStore().dead(x);
+			p.rt.accountRuntime(x).store.loadAll(e ->
+			{
+				if (e.getRecord() instanceof FillRecord && !dead.contains(e.getPosition()))
+				{
+					times.merge(((FillRecord) e.getRecord()).ref(), 1, Integer::sum);
+				}
+			});
+			times.values().removeIf(t -> t < 2);
+			return String.join(" ", times.keySet());
+		}).join();
 	}
 
 	/** Two such orders are equal, and the first PC goes away when the site has only one of them, or it lacks another order. */
@@ -14486,6 +14617,73 @@ public class MultiPcSyncTest
 			{
 				assertFalse(what, b.rt.read(() -> b.rt.accountRuntime(x).store.state().section(LedgerSync.SECTION).has(LedgerSync.OLD_UNSENT)).join());
 			}
+			startOver();
+		}
+	}
+
+	/**
+	 * Main and Alt have equal files here, so Alt is switched off as the copy. But the site has those old orders as Alt's, from another PC. The
+	 * player switches Main off, or deletes it, and Alt on, as the page says: Alt is compared then, and takes the ids they have there.
+	 */
+	@Test
+	public void theCopySwitchedOffWasTheOneTheSiteHas() throws Exception
+	{
+		int n = 0;
+		for (String main : new String[]{"off", "off before the first sync", "deleted"})
+		{
+			String m = h("814" + n), z = h("815" + n), what = main + ": ";
+			Pc a = pc("A"), b = pc("B");
+			String name = a.seedFuzz(170 + n++, 60, z);
+			beforeIds(a, name);
+			Files.copy(a.root.resolve(name + ".json"), b.root.resolve(name + ".json"));
+			giveIds(a, name);
+			giveIds(b, name);
+			copiedFile(b, name, "Zzz Alt", z, 1_000);
+			forgetId(b, name);
+			upgradedAs(a, z, name, MigrationMode.RECALC);
+			rounds();
+			check(what + "synced");
+			State was = siteState();
+			b.net.offline = true;
+			b.start();
+			b.login(m, name);
+			awaitTrue("opened", () -> b.rt.upgraded(m));
+			b.logout(m);
+			b.login(z, "Zzz Alt");
+			awaitTrue("opened", () -> b.rt.upgraded(z));
+			b.flip(z, LOGS, 2, 900, 950);
+			b.logout(z);
+			if (main.endsWith("sync"))
+			{
+				b.rt.keepHere(m, true).join();
+			}
+			b.net.offline = false;
+			renamed(b);
+			if (main.equals("deleted"))
+			{
+				b.rt.deleteAccount(m, false).join();
+			}
+			else
+			{
+				b.rt.keepHere(m, true).join();
+			}
+			for (int i = 0; i < 4; i++)
+			{
+				b.rt.keepHere(z, false).join();
+				renamed(b);
+			}
+			site.advance(LEASE_OVER_MS);
+			settle();
+			State is = siteState();
+			Set<String> more = new TreeSet<>(is.fills.keySet());
+			more.removeAll(was.fills.keySet());
+			assertEquals(what + "only what Alt did since", 2, more.size());
+			is.fills.keySet().removeAll(more);
+			assertEquals(what, "", lineDiff(lines(was.fills), lines(is.fills)));
+			assertEquals(what + "none of it is Main's", Collections.emptyMap(), siteState(Collections.singleton(z)).fills);
+			assertEquals(what, Collections.emptySet(), b.engine.status().getSending());
+			assertEquals(what, totalOf(a, z), totalOf(b, z));
+			sameOnANewPc(what, a, z);
 			startOver();
 		}
 	}
@@ -14636,11 +14834,14 @@ public class MultiPcSyncTest
 		assertEquals(1, made.get());
 		assertEquals("dismissed before", "", probeQuestions(b));
 		assertEquals("dismissed on the other PC too", "", probeQuestions(a));
-		b.rt.restoreFrom(x, before).join();
-		renamed(b);
-		check("a backup with its own ids restored");
-		assertEquals("", lineDiff(lines(first), lines(siteState().fills)));
-		assertEquals("dismissed, restored", "", probeQuestions(b));
+		for (int i = 1; i <= 4; i++)
+		{
+			b.rt.restoreFrom(x, before).join();
+			renamed(b);
+			check("a backup with its own ids restored, " + i);
+			assertEquals("restored " + i, "", lineDiff(lines(first), lines(siteState().fills)));
+			assertEquals("dismissed, restored", "", probeQuestions(b));
+		}
 		made.set(0);
 
 		b.net.offline = true;

@@ -778,18 +778,24 @@ orders.)
   once (`V2Runtime.renameOrders`, a rebuild in the mode it has). The player's choices about those orders go along, and offers made
   meanwhile wait and are recorded after it, as in any rebuild. A client that dies meanwhile finds the old folder at the next start and
   does it again. After three failures the orders keep their ids.
+- 1.x can have removed one of these orders from the file since the upgrade. A rebuild is refused then otherwise, as it would lose the order;
+  here it comes from the journal, as the upgrade read it. The question about it stays (`V1Sync.PENDING_DELETIONS`), and so does the
+  answer, both under the new id.
+- An account switched off here isn't compared, also when that happened only now because its file is a copy: it is once it is on again.
 - An order can have come to the site, or to this PC, later than that: 1.x's file got it after the upgrade, or an old file was taken over.
   When one side has old orders that the other doesn't, all months are read, not only those up to March 2022 (`OLD_LATE`).
 - An order can go back to an id it had: the site lost the account, and another PC with the same file sent it anew. The last id counts
-  (`OldOrders.take`). A restored backup can bring the earlier id back, and then this PC takes the site's once more, three times at most
-  until the client is restarted.
+  (`OldOrders.take`). A restored backup can bring the earlier id back, and then this PC takes the site's once more, after every restore.
+  Without one, an order takes the same id three times at most until the client is restarted.
 - The key of a question names the orders it is about, so it changes too: what the player dismissed isn't asked again.
 - Two PCs at once: the answer to the account record says if somebody wrote since the last pull (`sentBehind`). That can be about another
   account of the user, so this PC pulls first. It waits with its old orders only when that brought lines of this account, and only until
   a round brings no more of them, 30 s after the other's last old order at least (`stillSending`, `STILL_SENDING_MS`). It asks the site
   every 30 s meanwhile (`waitsForOthers`), so that is about a minute after that order. What the other plays meanwhile doesn't make it
   longer: only old orders do, and those end. What this PC sent
-  itself comes back after a rebuild, a claim or a restore: nobody is waited for then. A PC that went away halfway through its first upload
+  itself comes back after a rebuild, a claim or a restore: nobody is waited for then. The account record alone starts the wait as well, if
+  this PC didn't know the account was there: another PC can have registered it this moment. (With the same file on both, the record is the
+  same, so it isn't new to this PC.) When no orders follow, that wait ends after two rounds. A PC that went away halfway through its first upload
   compares again before it sends the rest (`OLD_UNSENT`, `behind`).
 
 A choice in another account's journal about units of such an order doesn't go along.
