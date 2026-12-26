@@ -264,6 +264,10 @@ public final class V2Runtime implements AutoCloseable
 	private final java.util.Set<String> leftUnfinished = ConcurrentHashMap.newKeySet();
 	/** Files attached to an open account this session (a copy 1.x saved under another name): not upgraded again. */
 	private final java.util.Set<String> attached = ConcurrentHashMap.newKeySet();
+	/** Files that a login said whose they are, but that couldn't be read then; with the account. */
+	private final Map<String, String> broughtIn = new ConcurrentHashMap<>();
+	/** Accounts with a file that couldn't be read when they logged in: one of those, or one taken in before that 1.x saved since. */
+	private final java.util.Set<String> unread = ConcurrentHashMap.newKeySet();
 	private final AtomicLong version = new AtomicLong();
 	private final CompletableFuture<Void> ready = new CompletableFuture<>();
 	private final List<Consumer<V2Runtime>> listeners = new java.util.concurrent.CopyOnWriteArrayList<>();
@@ -720,7 +724,7 @@ public final class V2Runtime implements AutoCloseable
 
 	/**
 	 * A catch-up that fails (an unreadable v1 file) doesn't keep the account from recording live trades: the journal
-	 * still takes them, the failure is logged and counted, and the file as it is now counts as read (a player waits
+	 * still takes them, the failure is logged and counted, and the file as it was then counts as read (a player waits
 	 * for the import of a changed file: a broken one mustn't keep it waiting).
 	 */
 	private void catchUpLogged(AccountRuntime a)
@@ -735,7 +739,7 @@ public final class V2Runtime implements AutoCloseable
 			host.metrics().invariant(M_CATCH_UP, false);
 			try
 			{
-				a.v1.markSeen();
+				a.v1.markFailed();
 			}
 			catch (IOException | RuntimeException x)
 			{
@@ -3075,6 +3079,7 @@ public final class V2Runtime implements AutoCloseable
 		a.slotTrades = () -> engine.slotTrades(hash);
 		a.partsOf = new com.flippingutilities.v2.unresolved.RecipeIndex(host::recipeCatalog)::inputsOf;
 		a.mayFold = () -> mayFold(hash);
+		a.fileWaits = () -> unread.contains(hash);
 		a.v1.setNames(new V1Sync.Names()
 		{
 			@Override
@@ -3127,7 +3132,8 @@ public final class V2Runtime implements AutoCloseable
 			{
 				continue;
 			}
-			AccountRuntime owner = c.getAccountId() == null ? null : accounts.get(c.getAccountId());
+			String whose = c.getAccountId() == null ? broughtIn.get(file) : c.getAccountId();
+			AccountRuntime owner = whose == null ? null : accounts.get(whose);
 			if (owner != null && owner.v1.fileName() != null && !converting.contains(owner.hash))
 			{
 				MigrationStatus st = statuses.get(file);
@@ -3211,9 +3217,22 @@ public final class V2Runtime implements AutoCloseable
 		}
 		JsonObject claim = a.store.state().claim();
 		boolean claimed = claim != null && file.equals(claim.get("file").getAsString());
-		if (claimed ? V1Archive.has(profile.gameRoot(), a.hash, a.v1.fileName())
-			&& !V1BackupFile.share(V1Archive.source(profile.gameRoot(), a.hash, a.v1.fileName()), V1Source.file(profile, file))
-			: !a.v1.hasSomeOf(V1Source.file(profile, file)))
+		boolean its;
+		try
+		{
+			its = claimed ? !V1Archive.has(profile.gameRoot(), a.hash, a.v1.fileName())
+				|| V1BackupFile.share(V1Archive.source(profile.gameRoot(), a.hash, a.v1.fileName()), V1Source.file(profile, file))
+				: a.v1.hasSomeOf(V1Source.file(profile, file));
+		}
+		catch (IOException | RuntimeException e)
+		{
+			if (isDamaged(file))
+			{
+				attached.add(key); // looked at again when it changes, not every minute
+			}
+			throw e;
+		}
+		if (!its)
 		{
 			somebodyElses.add(key);
 			return false;
@@ -3238,6 +3257,8 @@ public final class V2Runtime implements AutoCloseable
 		catch (IOException e)
 		{
 			log.debug("{} can't be read now (1.x may be saving it): looked at again in a minute", file, e);
+			broughtIn.put(file, a.hash);
+			unread.add(a.hash);
 		}
 	}
 
@@ -3642,7 +3663,17 @@ public final class V2Runtime implements AutoCloseable
 		String name = displayName == null ? null : displayName.toLowerCase(java.util.Locale.ROOT);
 		String file = name == null || !primary || closed ? null : waiting.get(name);
 		MigrationStatus s = file == null ? null : statuses.get(file);
-		if (s == null || s.getState() != MigrationStatus.State.WAITING)
+		boolean failed = s != null && s.getState() == MigrationStatus.State.FAILED; // when 2.0 looked into it, at its start
+		if (failed && isDamaged(file) && a.v1.fileName() != null)
+		{
+			// the login says whose it is: read when 1.x saves it again
+			broughtIn.put(file, a.hash);
+			attached.add(attachKey(file));
+			unread.add(a.hash);
+			return;
+		}
+		// (another program can have held it then)
+		if (!failed && (s == null || s.getState() != MigrationStatus.State.WAITING))
 		{
 			file = name == null || !primary || closed ? null : savedSince(a, displayName + ".json");
 		}
@@ -3671,6 +3702,7 @@ public final class V2Runtime implements AutoCloseable
 			catch (IOException | RuntimeException x)
 			{
 				log.debug("{} can't be read now: looked at again in a minute", e.getKey(), x);
+				unread.add(a.hash);
 			}
 		}
 		return null;
@@ -5223,8 +5255,11 @@ public final class V2Runtime implements AutoCloseable
 				freeze(a);
 			}
 			statuses.remove(file);
-			attached.add(attachKey(file));
+			broughtIn.remove(file);
+			unread.remove(a.hash);
 			done = true;
+			openOrdersChanged(a); // (a player that logged in before the file was found records already)
+			overAgain(a);
 			oneXSaved(a, r);
 			log.info("account {}: imported {} (1.x saved it under another name): {}", a.hash, file, r);
 		}
@@ -5236,12 +5271,40 @@ public final class V2Runtime implements AutoCloseable
 			{
 				attached.remove(key);
 			}
+			broughtIn.put(file, a.hash);
+			unread.add(a.hash);
 			statuses.remove(file);
 		}
 		publishUpgraded(a);
 		notice(a);
 		bumpSeq();
 		return done;
+	}
+
+	private void overAgain(AccountRuntime a)
+	{
+		AccountRuntime.Player p = a.player;
+		if (p == null)
+		{
+			p = a.play(clientId, options.now());
+			p.foldOnly = true;
+		}
+		try
+		{
+			p.overAgain(() -> consumeInbox(a));
+			consumeInbox(a);
+		}
+		catch (IOException | RuntimeException e)
+		{
+			log.warn("account {}: what a login showed before {} could be read couldn't be recorded", a.hash, a.v1.fileName(), e);
+		}
+		finally
+		{
+			if (p.foldOnly)
+			{
+				a.player = null;
+			}
+		}
 	}
 
 	private boolean isDamaged(String file)
@@ -5294,6 +5357,12 @@ public final class V2Runtime implements AutoCloseable
 		}
 		publish(file, s.failed(msg, w.toString()).withIds(hash, name));
 		host.metrics().invariant(M_UPGRADED, false);
+		AccountRuntime a = hash == null ? null : accounts.get(hash);
+		if (a != null && a.v1.fileName() != null && !file.equals(a.v1.fileName()))
+		{
+			broughtIn.put(file, hash); // it has a history here: this one goes into it when it can be read
+			unread.add(hash);
+		}
 		if (hash != null && !closed)
 		{
 			// the account records from an empty history meanwhile (its offers aren't kept waiting until a retry)
@@ -5597,6 +5666,7 @@ public final class V2Runtime implements AutoCloseable
 		com.google.gson.JsonElement remirror;
 		/** What 1.x saw in the GE slots last ({@link V1LastOffers}): the file read again can be an older copy. */
 		com.google.gson.JsonElement lastOffers;
+		com.google.gson.JsonElement lastOffersOf;
 		final List<StoredRecord> facts = new ArrayList<>();
 		final List<StoredRecord> choices = new ArrayList<>();
 		/** The file the account takes over ({@link #claim}), or null. */
@@ -5797,6 +5867,7 @@ public final class V2Runtime implements AutoCloseable
 				r.kept = v1.get(V1Sync.KEPT);
 				r.remirror = v1.get(V1Sync.REMIRROR);
 				r.lastOffers = v1.get(V1LastOffers.KEY);
+				r.lastOffersOf = v1.get(V1LastOffers.OF);
 				a.store.loadAll(e ->
 				{
 					LedgerRecord rec = e.getRecord();
@@ -6463,6 +6534,10 @@ public final class V2Runtime implements AutoCloseable
 		else if (r.claims == null)
 		{
 			a.store.state().v1().remove(V1LastOffers.KEY);
+		}
+		if (r.lastOffersOf != null)
+		{
+			a.store.state().v1().add(V1LastOffers.OF, r.lastOffersOf);
 		}
 		if (r.orderIds != null)
 		{
