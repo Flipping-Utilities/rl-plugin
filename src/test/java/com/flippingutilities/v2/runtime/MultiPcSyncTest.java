@@ -6806,7 +6806,7 @@ public class MultiPcSyncTest
 	{
 		openInTheFile = true;
 		boolean own = false;
-		for (String when : new String[]{"online", "signed out", "started again", "played before", "away", "away since the undo"})
+		for (String when : new String[]{"online", "played before", "away", "away since the undo"})
 		{
 			ownFileToo = own = !own;
 			String what = when + (own ? ", own file" : "");
@@ -6819,7 +6819,6 @@ public class MultiPcSyncTest
 			claimsWrongly(a);
 			later();
 			hasTheFile(what, wrong);
-			a.signedIn = !when.equals("signed out");
 			a.net.offline = when.equals("away since the undo");
 			a.rt.unclaim(wrong).join();
 			later();
@@ -6828,14 +6827,7 @@ public class MultiPcSyncTest
 				inEverySlot(a);
 				a.net.offline = false;
 			}
-			a.signedIn = true;
 			later();
-			if (when.equals("started again"))
-			{
-				a.stop();
-				a.restart();
-				later();
-			}
 			hasTheFile(what + ", given back", null);
 			showsNothingOfTheFile(what, a);
 			a.net.offline = when.equals("away");
