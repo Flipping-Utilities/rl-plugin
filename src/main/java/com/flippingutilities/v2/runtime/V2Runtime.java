@@ -5354,10 +5354,10 @@ public final class V2Runtime implements AutoCloseable
 			if (AccountState.OTHERS_TOO.equals(a.store.state().own()) && leftOut.contains(a.hash) && !a.store.isReadOnly() && whoHas(byName(a), a.hash) == null)
 			{
 				log.info("account {}: no other account has the trades of its 1.x file any more, so it is synced", a.hash);
+				leftOut.set(a.hash, false);
+				leftOut.save(); // before the note: what is off with that stays off
 				a.store.state().section("migration").addProperty(AccountState.OWN, true);
 				a.store.saveState();
-				leftOut.set(a.hash, false);
-				leftOut.save();
 				engine.reloadLater(a.hash, Collections.emptySet(), true).join(); // (it holds what was the other one's)
 				loads = true;
 				showInReview(a);
