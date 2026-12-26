@@ -568,7 +568,9 @@ the engine match a sale after the cutover themselves.
   and after a rebuild). It becomes the decision a recalculation makes of it. Its id is made from what it is (`MigrationBuild.nameOf`), not
   from its place in the file, so another PC or a rebuild makes the same one, and one the player undid stays undone. In "As 1.x showed it" and
   "Start at zero" the units an order had at the upgrade are closed: the recipe is about the others, with their share of the ingredients
-  (`aRecipeMadeIn1xIsOneHere`). A recipe flip removed in 1.x later stays here.
+  (`aRecipeMadeIn1xIsOneHere`). A recipe flip removed in 1.x later stays here. One whose ingredients aren't in stock (the upgrade closed them,
+  or their purchase was deleted) has no effect: its trades count as without it, until the ingredients are there
+  (`aRecipeOf1xWithoutItsItems`).
 - "The 2.0 way" reads all of the file's recipes, whenever they were made. One can use more units of an order than that had at the
   upgrade: then all parts of the order are converted, each a fill as osrs.cloud has it, and the recipe names the units in each
   (`MigrationBuild.since`, `pieces`). A sale in two parts has a decision for each, with its share of the ingredients
@@ -611,8 +613,8 @@ any 1.x result.
 
 **A second PC that upgraded "The 2.0 way" has no 1.x results.** When the site keeps 1.x's figures, a sale from before its cutover that only
 this PC's file has would count nowhere: it is frozen, and nobody made a result of it. So when the reconcile finds a sale of its own that the
-site has no result of, it marks the account (`migration.siteWay`), and `V2Runtime.countTheSitesWay` calculates it once more, now as the site
-does (`aSecondPcBringsItsOwnSales`). That is a rebuild like any other: what 2.0 recorded and what the player chose is carried over. The mark
+site doesn't have (one it has without a result is a sale 1.x had no purchase for), it marks the account
+(`migration.siteWay`), and `V2Runtime.countTheSitesWay` calculates it once more, now as the site does (`aSecondPcBringsItsOwnSales`). That is a rebuild like any other: what 2.0 recorded and what the player chose is carried over. The mark
 goes with the old folder, and the new one is reconciled like any second PC that kept 1.x's figures. A rebuild that fails is tried again at
 the next start.
 

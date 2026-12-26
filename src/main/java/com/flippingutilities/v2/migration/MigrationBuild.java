@@ -460,7 +460,7 @@ public final class MigrationBuild implements V1Converter.Extra
 	 * @param arrivedAt when 2.0 has the file from: no decision is made later
 	 * @param facts     the account's trades and fills, each trade once, for {@link #ordersOfRecipesSince}
 	 */
-	public static List<LedgerRecord> recipesSince(MigrationMode mode, V1Baseline.Result baseline, String account, long cutover, long arrivedAt,
+	public static List<StoredRecord> recipesSince(MigrationMode mode, V1Baseline.Result baseline, String account, long cutover, long arrivedAt,
 		List<StoredRecord> facts) throws IOException
 	{
 		MigrationBuild b = new MigrationBuild(mode, baseline, cutover, null);
@@ -469,7 +469,9 @@ public final class MigrationBuild implements V1Converter.Extra
 		facts.forEach(s -> b.fact(s.getRecord(), s.getArrivedAt()));
 		b.laterFills.values().forEach(l -> l.sort(java.util.Comparator.comparingInt(f -> f.seq)));
 		b.recipeDecisions(null, arrivedAt);
-		return b.emitted;
+		List<StoredRecord> lines = new ArrayList<>();
+		b.emitted.forEach(d -> lines.add(StoredRecord.of(arrivedAt, b.tags(d, null), d)));
+		return lines;
 	}
 
 	/** The orders those recipe flips use. */
