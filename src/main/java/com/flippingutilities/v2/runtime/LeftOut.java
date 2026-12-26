@@ -14,13 +14,15 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.stream.Collectors;
 import lombok.extern.slf4j.Slf4j;
 import net.runelite.client.util.Filepath;
 
 /**
  * The accounts the player keeps on this computer: nothing of them is sent to osrs.cloud, or taken from there. Beside the
  * journals, not in the RuneLite settings: those can follow the player to another computer, where the choice isn't meant.
- * Every client of the profile reads it; what one changes, the others see at their next {@link #refresh}.
+ * Every client of the profile reads it; what one changes, the others see at their next {@link #refresh}. It also has the 1.x files that
+ * were switched off under their name and wait for a login ({@code Alt.json}): the account that logs in under it is off then.
  */
 @Slf4j
 public final class LeftOut
@@ -36,13 +38,17 @@ public final class LeftOut
 	private final Map<String, Boolean> pending = new TreeMap<>();
 	/** Size and time of the file as last read; null: not there. */
 	private String seen = "never";
+	/** One save at a time, from the read to the write: the ledger thread's, and the one before it. */
+	private final Object writing = new Object();
+	/** Test hook: between the read and the write of a save. */
+	volatile Runnable beforeWriteForTest = () -> { };
 
 	LeftOut(ProfileStore profile)
 	{
 		this.profile = profile;
 		try
 		{
-			refresh();
+			readAgain();
 		}
 		catch (IllegalStateException e)
 		{
@@ -57,11 +63,28 @@ public final class LeftOut
 		return hash != null && (now == null || now.contains(hash));
 	}
 
+	/** The 1.x files in it. */
+	Set<String> files()
+	{
+		Set<String> now = accounts;
+		return now == null ? Collections.emptySet() : now.stream().filter(LeftOut::isFile).collect(Collectors.toCollection(TreeSet::new));
+	}
+
+	private static boolean isFile(String key)
+	{
+		return key.endsWith(".json"); // (no hash does)
+	}
+
 	/**
 	 * Reads the file again when it changed, and returns the account hashes in it. One that can't be read changes nothing; when it
 	 * never could, this throws.
 	 */
-	public synchronized Set<String> refresh()
+	public Set<String> refresh()
+	{
+		return readAgain().stream().filter(a -> !isFile(a)).collect(Collectors.toCollection(TreeSet::new));
+	}
+
+	private synchronized Set<String> readAgain()
 	{
 		Filepath f = profile.accountsDir().joinSegment(FILE);
 		try
@@ -124,8 +147,34 @@ public final class LeftOut
 		}
 	}
 
+	/** {@link #save} before the ledger thread has the time for it: RuneLite can be killed until then. If this fails, that one tries again. */
+	void saveSoon()
+	{
+		try
+		{
+			save(false);
+		}
+		catch (IOException | RuntimeException e)
+		{
+			log.debug("{} couldn't be written yet", FILE, e);
+		}
+	}
+
 	/** Throws when it couldn't: the changes since the last time are undone then. Ledger thread. */
 	void save() throws IOException
+	{
+		save(true);
+	}
+
+	private void save(boolean undo) throws IOException
+	{
+		synchronized (writing)
+		{
+			write(undo);
+		}
+	}
+
+	private void write(boolean undo) throws IOException
 	{
 		Set<String> next;
 		Map<String, Boolean> changes;
@@ -136,11 +185,12 @@ public final class LeftOut
 				return;
 			}
 			changes = new TreeMap<>(pending);
-			next = refresh(); // (another client can have changed it)
+			next = readAgain(); // (another client can have changed it)
 		}
 		boolean ok = false;
 		try
 		{
+			beforeWriteForTest.run();
 			JsonArray a = new JsonArray();
 			next.forEach(h -> a.add(new JsonPrimitive(h)));
 			JsonObject o = new JsonObject();
@@ -154,9 +204,12 @@ public final class LeftOut
 			synchronized (this)
 			{
 				saved = ok ? next : saved;
-				// (one changed again since has a save of its own coming)
-				changes.forEach(pending::remove);
-				withPending();
+				if (ok || undo)
+				{
+					// (one pressed again since stays, for a save of its own)
+					changes.forEach((account, out) -> pending.remove(account, out));
+					withPending();
+				}
 			}
 		}
 	}
