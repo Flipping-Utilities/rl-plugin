@@ -32,41 +32,25 @@ public interface SyncLedger
 	 * A round starts: nothing of {@code leftOut} is offered by {@link #pending} or taken by {@link #applyRemote} from now on. An
 	 * account that isn't left out any more is one of {@link #newFolders}: what the site got meanwhile was let pass.
 	 */
-	default void round(Set<String> leftOut)
-	{
-	}
+	void round(Set<String> leftOut);
 
 	/** In the middle of a round, or without one: nothing of these is offered from now on. The rest is as {@link #round} left it. */
-	default void leaveOut(Set<String> leftOut)
-	{
-	}
+	void leaveOut(Set<String> leftOut);
 
 	/**
 	 * After a round: the accounts with something that is due and didn't go. Not what waits for a set time after a refusal, nor for an account
 	 * that is left out.
 	 */
-	default Set<String> sending()
-	{
-		return java.util.Collections.emptySet();
-	}
+	Set<String> sending();
 
 	/** Accounts with trades another one has too, where nothing tells whose they are, so neither sends them; with that one. */
-	default java.util.Map<String, String> shares()
-	{
-		return java.util.Collections.emptyMap();
-	}
+	java.util.Map<String, String> shares();
 
 	/** Results that stay on this PC because they use items bought on an account that is left out (status). */
-	default int linkedWaiting()
-	{
-		return 0;
-	}
+	int linkedWaiting();
 
 	/** The round had more lines of accounts nobody plays now than it may offer ({@link #pending}): the next one goes on. */
-	default boolean laneFull()
-	{
-		return false;
-	}
+	boolean laneFull();
 
 	/**
 	 * Up to {@code max} local lines not yet accepted by the server, oldest first, those of the accounts played now before all
@@ -84,9 +68,7 @@ public interface SyncLedger
 	void acknowledged(List<Outgoing> sent, List<SyncResult> results);
 
 	/** Lines returned by {@link #pending} whose push failed (offline, error): pending again, offered at the next push. */
-	default void unsent(List<Outgoing> sent)
-	{
-	}
+	void unsent(List<Outgoing> sent);
 
 	/**
 	 * Records pulled from the server (rev order), written by other devices or by the site. Idempotent. Returns the
@@ -103,62 +85,37 @@ public interface SyncLedger
 	 * now is everything the site has. Accounts first synced here compare their own upgrade with the site's history then.
 	 * Returns true when that changed what is pending (sync again soon).
 	 */
-	default boolean pulledAll()
-	{
-		return false;
-	}
+	boolean pulledAll();
 
 	/**
 	 * Accounts whose derived lines the site refused (another result holds their units): the sync client pulls their
 	 * whole history again, then the ledger recalculates them. Each is returned once.
 	 */
-	default Set<String> takeRepairs()
-	{
-		return java.util.Collections.emptySet();
-	}
+	Set<String> takeRepairs();
 
 	/** Accounts the site says belong to another osrs.cloud user: not synced here (status). */
-	default Set<String> foreignAccounts()
-	{
-		return java.util.Collections.emptySet();
-	}
+	Set<String> foreignAccounts();
 
 	/** Accounts the player removed on the site: not synced here until they are allowed there again (status). */
-	default Set<String> removedAccounts()
-	{
-		return java.util.Collections.emptySet();
-	}
+	Set<String> removedAccounts();
 
 	/** The site says the player removed this account there. */
-	default void removedThere(String account)
-	{
-	}
+	void removedThere(String account);
 
 	/** Those of {@link #removedAccounts} that the site just doesn't know any more (status). */
-	default Set<String> vanishedAccounts()
-	{
-		return java.util.Collections.emptySet();
-	}
+	Set<String> vanishedAccounts();
 
 	/** The site doesn't know this account. It never did, as long as its record hasn't gone up; or it was deleted there. */
-	default void notRegistered(String account)
-	{
-	}
+	void notRegistered(String account);
 
 	/** Lines the site refused for good (never sent again): they don't reach the site (status). */
-	default int refusedForGood()
-	{
-		return 0;
-	}
+	int refusedForGood();
 
 	/**
 	 * Accounts whose own upgrade waits for its first complete pull to be reconciled with the site's history: none of
 	 * their lines goes up before, and they don't write (N2: what they would derive counts this PC's 1.x results).
 	 */
-	default Set<String> unreconciled()
-	{
-		return java.util.Collections.emptySet();
-	}
+	Set<String> unreconciled();
 
 	/**
 	 * Accounts whose folder is new here (first seen, deleted and opened again, restored, rebuilt): the pull position is the
@@ -167,51 +124,31 @@ public interface SyncLedger
 	 *
 	 * @param stillHeld the accounts a pull from an earlier rev is saved for
 	 */
-	default Set<String> newFolders(Set<String> stillHeld)
-	{
-		return java.util.Collections.emptySet();
-	}
+	Set<String> newFolders(Set<String> stillHeld);
 
 	/**
 	 * These {@link #newFolders} are pulled from the start now. {@code byCursor}: by the profile's own pull, which is at 0;
 	 * else as held accounts.
 	 */
-	default void pullsAgain(Set<String> accounts, boolean byCursor)
-	{
-	}
+	void pullsAgain(Set<String> accounts, boolean byCursor);
 
 	/** The profile's own pull runs from rev 0: an account whose folder it creates misses nothing. */
-	default void pullsEverything(boolean on)
-	{
-	}
+	void pullsEverything(boolean on);
 
 	/** Every page of these held accounts is applied. */
-	default void pulledAgain(Set<String> accounts)
-	{
-	}
+	void pulledAgain(Set<String> accounts);
 
 	/** The record format the site reads ({@code schema} of its hello): what an older one would cut or refuse waits for a newer. */
-	default void siteSchema(int schema)
-	{
-	}
+	void siteSchema(int schema);
 
 	/** An answer didn't fit the format the last hello said (the site is being replaced by a newer one): ask again. */
-	default boolean schemaInDoubt()
-	{
-		return false;
-	}
+	boolean schemaInDoubt();
 
 	/** Accounts whose repairs stopped: the site kept refusing what this PC derives (status). */
-	default Set<String> repairsStopped()
-	{
-		return java.util.Collections.emptySet();
-	}
+	Set<String> repairsStopped();
 
 	/** Pulled voids of transactions this PC doesn't have, ignored this session (status). */
-	default long orphanVoids()
-	{
-		return 0;
-	}
+	long orphanVoids();
 
 	/**
 	 * Whether this PC plays {@code account}: logged in here, or offers recorded here. Only such an account is ever leased,
@@ -237,19 +174,14 @@ public interface SyncLedger
 	 * Whether the ledger is in follow mode: no account writes its automatic results unless sync made it a writer (or
 	 * local mode, {@link #setWriterAll}). Off when sync was off at the start (signed out): every account wrote its own.
 	 */
-	default boolean follows()
-	{
-		return true;
-	}
+	boolean follows();
 
 	/**
 	 * Sync starts over a ledger that wrote every account on its own (signed in after the start): follow mode from now on.
 	 * Called in local mode ({@link #setWriterAll} true), so the accounts played here keep writing until their leases
 	 * settle, exactly as when coming back online.
 	 */
-	default void startFollowing()
-	{
-	}
+	void startFollowing();
 
 	/**
 	 * Accounts with work only a writer can do: derived lines not pushed yet, or a derivation that differs from what is
@@ -258,9 +190,7 @@ public interface SyncLedger
 	Set<String> needsWriter();
 
 	/** The site answered a lease of the account, held or not: it knows now that a plugin writes its results. */
-	default void leased(String account)
-	{
-	}
+	void leased(String account);
 
 	/**
 	 * Another device writes {@code account}: its derived lines this client hasn't had accepted are dropped locally
@@ -273,26 +203,16 @@ public interface SyncLedger
 	void resendAll();
 
 	/** The player wants everything of the account sent again: kept with its state until the site has it. Any thread, never waits. */
-	default void sendAgain(String account)
-	{
-	}
+	void sendAgain(String account);
 
 	/** Accounts to {@link #resend}, also those asked for before a restart. Sync thread. */
-	default Set<String> toSendAgain()
-	{
-		return java.util.Collections.emptySet();
-	}
+	Set<String> toSendAgain();
 
 	/** Accounts whose new acct record waits until the site says that it still has the account ({@link #confirmed}). */
-	default Set<String> unconfirmed()
-	{
-		return java.util.Collections.emptySet();
-	}
+	Set<String> unconfirmed();
 
 	/** The site has this account, by its answer just now. */
-	default void confirmed(String account)
-	{
-	}
+	void confirmed(String account);
 
 	/** The same for one account ({@link SyncV2Engine#sendAgain}), and it is asked about anew if the site didn't take it. Sync thread, between pushes. */
 	void resend(String account);

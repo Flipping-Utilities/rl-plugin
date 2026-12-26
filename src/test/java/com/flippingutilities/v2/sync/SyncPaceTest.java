@@ -791,6 +791,45 @@ public class SyncPaceTest
 		Runnable midRound = () -> { };
 		int resends;
 
+		@Override
+		public void round(Set<String> leftOut)
+		{
+		}
+
+		@Override
+		public void leaveOut(Set<String> leftOut)
+		{
+		}
+
+		@Override
+		public Set<String> sending()
+		{
+			return Collections.emptySet();
+		}
+
+		@Override
+		public java.util.Map<String, String> shares()
+		{
+			return Collections.emptyMap();
+		}
+
+		@Override
+		public int linkedWaiting()
+		{
+			return 0;
+		}
+
+		@Override
+		public boolean laneFull()
+		{
+			return false;
+		}
+
+		@Override
+		public void leased(String account)
+		{
+		}
+
 		Ledger(String... accounts)
 		{
 			canApply = new TreeSet<>(Arrays.asList(accounts));
@@ -899,6 +938,135 @@ public class SyncPaceTest
 
 		@Override
 		public void resend(String account)
+		{
+		}
+
+		@Override
+		public boolean pulledAll()
+		{
+			return false;
+		}
+
+		@Override
+		public Set<String> takeRepairs()
+		{
+			return Collections.emptySet();
+		}
+
+		@Override
+		public Set<String> foreignAccounts()
+		{
+			return Collections.emptySet();
+		}
+
+		@Override
+		public Set<String> removedAccounts()
+		{
+			return Collections.emptySet();
+		}
+
+		@Override
+		public void removedThere(String account)
+		{
+		}
+
+		@Override
+		public Set<String> vanishedAccounts()
+		{
+			return Collections.emptySet();
+		}
+
+		@Override
+		public void notRegistered(String account)
+		{
+		}
+
+		@Override
+		public int refusedForGood()
+		{
+			return 0;
+		}
+
+		@Override
+		public Set<String> unreconciled()
+		{
+			return Collections.emptySet();
+		}
+
+		@Override
+		public Set<String> newFolders(Set<String> stillHeld)
+		{
+			return Collections.emptySet();
+		}
+
+		@Override
+		public void pullsAgain(Set<String> accounts, boolean byCursor)
+		{
+		}
+
+		@Override
+		public void pullsEverything(boolean on)
+		{
+		}
+
+		@Override
+		public void pulledAgain(Set<String> accounts)
+		{
+		}
+
+		@Override
+		public void siteSchema(int schema)
+		{
+		}
+
+		@Override
+		public boolean schemaInDoubt()
+		{
+			return false;
+		}
+
+		@Override
+		public Set<String> repairsStopped()
+		{
+			return Collections.emptySet();
+		}
+
+		@Override
+		public long orphanVoids()
+		{
+			return 0;
+		}
+
+		@Override
+		public boolean follows()
+		{
+			return true;
+		}
+
+		@Override
+		public void startFollowing()
+		{
+		}
+
+		@Override
+		public void sendAgain(String account)
+		{
+		}
+
+		@Override
+		public Set<String> toSendAgain()
+		{
+			return Collections.emptySet();
+		}
+
+		@Override
+		public Set<String> unconfirmed()
+		{
+			return Collections.emptySet();
+		}
+
+		@Override
+		public void confirmed(String account)
 		{
 		}
 

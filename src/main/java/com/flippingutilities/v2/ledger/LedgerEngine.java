@@ -190,6 +190,71 @@ public final class LedgerEngine implements AutoCloseable
 		return out;
 	}
 
+	/** {@link #slotTrades}, with what was deleted since. Ledger thread. */
+	public List<TradeRecord> everInSlots(String account)
+	{
+		List<TradeRecord> out = new ArrayList<>();
+		for (TradeRecord t : state.hot.trades().values())
+		{
+			if (t.getSlot() != null && t.getSlot() >= 0 && account.equals(t.getAccount()))
+			{
+				out.add(t);
+			}
+		}
+		return out;
+	}
+
+	/** The orders seen in a slot of an account at some time, as journaled then. */
+	public CompletableFuture<List<TradeRecord>> inSlot(String account, int slot, long from, long to)
+	{
+		return run(() ->
+		{
+			if (from >= state.hotStart)
+			{
+				return everInSlots(account).stream().filter(t -> t.getSlot() == slot).collect(java.util.stream.Collectors.toList());
+			}
+			List<TradeRecord> out = new ArrayList<>();
+			state.store.loadMonths(account, YearMonth.from(Instant.ofEpochMilli(from).atOffset(ZoneOffset.UTC)),
+				YearMonth.from(Instant.ofEpochMilli(to).atOffset(ZoneOffset.UTC)), s ->
+				{
+					TradeRecord t = s.getRecord() instanceof TradeRecord ? (TradeRecord) s.getRecord() : null;
+					if (t != null && t.getSlot() != null && t.getSlot() == slot)
+					{
+						out.add(t);
+					}
+				});
+			return out;
+		});
+	}
+
+	/** A trade as last journaled, or null: none, or it closed before {@link #hotStart}. Ledger thread. */
+	public TradeRecord hotTrade(String id)
+	{
+		return state.hot.trades().get(id);
+	}
+
+	/** The items with trades that are copies ({@link TradeRecord#copyOf}), or are said to be one in answer to a question. Ledger thread. */
+	public Set<Integer> itemsWithCopies(String account)
+	{
+		Set<Integer> out = new TreeSet<>();
+		for (TradeRecord t : state.hot.trades().values())
+		{
+			if (t.copyOf() != null && account.equals(t.getAccount()))
+			{
+				out.add(t.getItemId());
+			}
+		}
+		for (EngineState.Held h : state.latestChoices.values())
+		{
+			DecisionRecord d = h.line.getRecord() instanceof DecisionRecord ? (DecisionRecord) h.line.getRecord() : null;
+			if (d != null && d.getOp() == DecisionOp.DELETE_TRADE && d.getKey() != null && d.getItemId() != null && account.equals(d.getAccount()))
+			{
+				out.add(d.getItemId());
+			}
+		}
+		return out;
+	}
+
 	/** From when on trades and transactions are in memory (the start of last month, at the last open). Ledger thread. */
 	public long hotStart()
 	{

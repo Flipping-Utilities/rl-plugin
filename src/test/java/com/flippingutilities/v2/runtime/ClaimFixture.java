@@ -53,6 +53,11 @@ abstract class ClaimFixture extends MultiClientFixture
 		return f;
 	}
 
+	ClaimFixture()
+	{
+		aloneIsQuick = true;
+	}
+
 	/** What a login under the old name gives. */
 	void expected() throws Exception
 	{

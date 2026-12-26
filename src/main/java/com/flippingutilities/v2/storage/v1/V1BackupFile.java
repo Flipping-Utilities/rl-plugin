@@ -168,11 +168,16 @@ public final class V1BackupFile
 						for (V1Offer o : offers)
 						{
 							f.rename(o);
-							known.put(LongIntMap.hash(V1Mapping.tradeId(o, itemId)), 1);
+							long id = LongIntMap.hash(V1Mapping.tradeId(o, itemId));
+							known.put(id, (int) Math.max(known.get(id, 0), 1 + Math.min(Math.max(o.filled, 0), Integer.MAX_VALUE - 1)));
 							known.put(content(itemId, o.buy, o.time, o.filled, o.price), 1);
 							if (o.spentIsEstimate())
 							{
 								known.put(estimate(V1Mapping.tradeId(o, itemId), o.filled, o.price), 1);
+							}
+							else if (o.filled > 0)
+							{
+								known.put(estimate(V1Mapping.tradeId(o, itemId), o.filled, -o.spent()), 1);
 							}
 						}
 					});
@@ -186,11 +191,30 @@ public final class V1BackupFile
 			return known.get(LongIntMap.hash(tradeId), 0) != 0;
 		}
 
+		/** It has this order with all of its units, under its id or another one. */
+		boolean hasUnitsOf(TradeRecord t)
+		{
+			return known.get(LongIntMap.hash(t.getId()), 0) > t.getFilledQty()
+				|| known.get(content(t.getItemId(), t.isBuy(), t.getUpdatedAt(), t.getFilledQty(), t.getSpent() / t.getFilledQty()), 0) != 0;
+		}
+
+		/** It says that it is another account's. Files of older versions of 1.x say nothing. */
+		public boolean isAnothers(String hash)
+		{
+			return summary.accountId != null && !summary.accountId.equals(hash);
+		}
+
 		/** The file has this order with as many units, and an average price without the fraction this one has. */
 		public boolean onlyEstimates(TradeRecord exact)
 		{
 			return exact.getFilledQty() > 0 && !V1Mapping.isEstimate(exact.getExtra())
 				&& known.get(estimate(exact.getId(), exact.getFilledQty(), exact.getSpent() / exact.getFilledQty()), 0) != 0;
+		}
+
+		/** The file has this order with as many units and gp, exactly. */
+		public boolean hasAllOf(TradeRecord exact)
+		{
+			return exact.getFilledQty() > 0 && known.get(estimate(exact.getId(), exact.getFilledQty(), -exact.getSpent()), 0) != 0;
 		}
 
 		boolean has(String tradeId, int itemId, boolean buy, Long time, long filled, long price)
