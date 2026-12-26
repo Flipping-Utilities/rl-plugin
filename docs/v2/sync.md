@@ -779,6 +779,7 @@ orders.)
 - 1.x can have removed one of these orders from the file since the upgrade. A rebuild is refused then otherwise, as it would lose the order;
   here it comes from the journal, as the upgrade read it. The question about it stays (`V1Sync.PENDING_DELETIONS`), and so does the
   answer, both under the new id.
+- An account switched off here isn't compared, also when that happened only now because its file is a copy: it is once it is on again.
 - An order can have come to the site, or to this PC, later than that: 1.x's file got it after the upgrade, or an old file was taken over.
   When one side has old orders that the other doesn't, all months are read, not only those up to March 2022 (`OLD_LATE`).
 - An order can go back to an id it had: the site lost the account, and another PC with the same file sent it anew. The last id counts

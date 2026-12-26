@@ -4428,7 +4428,7 @@ public final class LedgerSync implements SyncLedger
 			{
 				waits |= comparedSoFar.contains(hash);
 			}
-			else
+			else if (!runtime.leftOut().contains(hash)) // (it can have been switched off by that, as a copy: compared once it is on again)
 			{
 				any |= reconcile(hash);
 			}
