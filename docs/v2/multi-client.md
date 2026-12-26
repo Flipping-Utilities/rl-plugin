@@ -100,7 +100,8 @@ flushes its coalescer into the inbox and releases the lease.
 
 **Two clients on one account.** The second one waits for the player lease as above. Once the first lets go, the
 second records, its pending snapshots included. The fill coalescer's identity rules (storage.md, "The same order?") make the
-two views of one GE slot a single trade.
+two views of one GE slot a single trade. When the client that syncs finds that the order the other one plays is recorded as another PC's, it
+says so in `account.json` (`wentOn`), and judges what still comes under the old id (sync.md, "Two orders under one id").
 
 **A restart overlapping the old process.** The new process is a follower until the old one exits, then promotes.
 Offers it sees meanwhile go to its inbox if it holds the player lease, or wait in `pending-<client>.json` until it

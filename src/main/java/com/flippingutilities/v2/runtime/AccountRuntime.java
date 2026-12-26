@@ -261,6 +261,11 @@ final class AccountRuntime
 	/** Something asked that and was told so: it is looked at again when it is over. */
 	volatile boolean fillsWait;
 
+	private String otherOrder(String trade)
+	{
+		return LateUnits.otherId(store.state(), trade);
+	}
+
 	private boolean fillsComing(String trade)
 	{
 		boolean more = siteHasMore.test(trade);
@@ -294,6 +299,7 @@ final class AccountRuntime
 				{
 					FillCoalescer left = new FillCoalescer(log);
 					left.setFillsComing(this::fillsComing);
+					left.setOtherOrder(this::otherOrder);
 					left.recover();
 				}
 			}
@@ -307,24 +313,29 @@ final class AccountRuntime
 	/**
 	 * The order open here under this id is another one than the journal has there. Also when the player has logged out since: what it had
 	 * seen of the order waits in its file.
+	 *
+	 * @return false: another client of this PC can still write under the first id ({@link LateUnits})
 	 */
-	void goesOnAs(String trade, TradeRecord as) throws IOException
+	boolean goesOnAs(String trade, TradeRecord as) throws IOException
 	{
-		if (player != null)
+		if (player != null && player.leased)
 		{
 			player.coalescer.goesOnAs(trade, as);
+			return true;
 		}
-		else if (store.tryAcquirePlayer())
+		if (store.tryAcquirePlayer())
 		{
 			try
 			{
 				new FillCoalescer(new InboxFactLog(store, inbox, null)).leftGoesOnAs(trade, as);
+				return inboxPos != null && !inbox.hasMore(inboxPos); // (else it wrote more before it let go)
 			}
 			finally
 			{
 				store.releasePlayer();
 			}
 		}
+		return false;
 	}
 
 	/**
@@ -589,6 +600,7 @@ final class AccountRuntime
 			coalescer = new FillCoalescer(new InboxFactLog(store, inbox, afterAppend, direct));
 			coalescer.setPartsOf(partsOf);
 			coalescer.setFillsComing(AccountRuntime.this::fillsComing);
+			coalescer.setOtherOrder(AccountRuntime.this::otherOrder);
 			coalescer.setListener(new FillCoalescer.FillListener()
 			{
 				@Override

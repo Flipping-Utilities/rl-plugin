@@ -237,6 +237,7 @@ public class MigrationWizardTest
 			w.open(FILE);
 			String t = all(w.texts());
 			assertTrue(t, t.contains(MigrationWizard.FIXED));
+			assertEquals(t, now == MigrationMode.RECALC, t.contains(MigrationWizard.GONE));
 			assertEquals(t, now == MigrationMode.RECALC, t.contains("The 2.0 way"));
 			assertEquals(t, now == MigrationMode.HYBRID, t.contains("As 1.x showed it"));
 			assertEquals(t, now == MigrationMode.FRESH, t.contains("Start at zero"));

@@ -82,6 +82,8 @@ public final class FillCoalescer
 	private IntFunction<? extends java.util.Collection<Integer>> partsOf = item -> Collections.emptyList();
 	/** Orders some of whose fills sync still brings ({@link #setFillsComing}). */
 	private java.util.function.Predicate<String> fillsComing = id -> false;
+	/** {@link #setOtherOrder}. */
+	private java.util.function.UnaryOperator<String> otherOrder = id -> null;
 	/** Sights of recorded orders that lack units while their fills are coming, by order: looked at again after that ({@link #complete}). */
 	private final Map<String, OfferSeen> torn = new LinkedHashMap<>();
 	/** What {@link #knows} read of an id, for the {@link #observe} that follows. */
@@ -123,6 +125,15 @@ public final class FillCoalescer
 	public void setFillsComing(java.util.function.Predicate<String> fillsComing)
 	{
 		this.fillsComing = fillsComing;
+	}
+
+	/**
+	 * The client that syncs found that another PC's order has this id: the one recorded here under it is another, the one this gives. Else
+	 * null.
+	 */
+	public void setOtherOrder(java.util.function.UnaryOperator<String> otherOrder)
+	{
+		this.otherOrder = otherOrder;
 	}
 
 	/** One active trade. */
@@ -499,6 +510,12 @@ public final class FillCoalescer
 	 */
 	private boolean follow(Pending p) throws IOException
 	{
+		String as = otherOrder.apply(p.trade.getId());
+		TradeRecord other = as == null ? null : journaled(as, p.trade.getItemId()).trade;
+		if (other != null)
+		{
+			goesOnAs(p, other);
+		}
 		if (waits(p, journaled(p.trade.getId(), p.trade.getItemId())))
 		{
 			return false;
@@ -527,6 +544,10 @@ public final class FillCoalescer
 			p.trade = covered.trade;
 		}
 		p.covers(covered); // (an unchanged trade isn't journaled again)
+		if (other != null)
+		{
+			p.journaledLine = null; // (but this one is: it tells that nothing more comes under the first id)
+		}
 		p.resync = false;
 		return true;
 	}
@@ -534,6 +555,10 @@ public final class FillCoalescer
 	private List<LedgerRecord> flush(String id) throws IOException
 	{
 		Pending p = pending.get(id);
+		if (p != null && otherOrder.apply(id) != null)
+		{
+			p.resync = true;
+		}
 		if (p == null || p.trade == null || (p.resync ? !follow(p) : fillsComing.test(id) && waits(p, journaled(id, p.trade.getItemId()))))
 		{
 			return Collections.emptyList();
