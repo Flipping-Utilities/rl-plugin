@@ -3,15 +3,18 @@ package com.flippingutilities.v2.runtime;
 import com.flippingutilities.v2.ledger.LedgerEngine;
 import com.flippingutilities.v2.ledger.StoredRecord;
 import com.flippingutilities.v2.migration.MigrationBuild;
+import com.flippingutilities.v2.model.DecisionOp;
 import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.MovementRecord;
 import com.flippingutilities.v2.model.Origin;
 import com.flippingutilities.v2.model.PolicyRecord;
+import com.flippingutilities.v2.model.RecipeNode;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.storage.AccountStore;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -21,6 +24,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.UUID;
 import lombok.extern.slf4j.Slf4j;
 
 /**
@@ -35,11 +39,15 @@ final class CarriedChoices
 	private final Map<String, Integer> items = new HashMap<>();
 	/** The recipes and pools this history got from the 1.x file: what they say, and their ids. */
 	private final Map<String, String> made = new HashMap<>();
+	/** Those recipes by their sale, and the units of the sales. */
+	private final Map<String, List<DecisionRecord>> recipes = new HashMap<>();
+	private final Map<String, Long> units = new HashMap<>();
 
-	private CarriedChoices(AccountStore store, List<StoredRecord> choices) throws IOException
+	private CarriedChoices(AccountStore store, List<StoredRecord> choices, List<StoredRecord> again) throws IOException
 	{
 		Set<String> named = new HashSet<>();
 		choices.forEach(c -> named.addAll(names(c.getRecord())));
+		again.forEach(c -> named.addAll(names(c.getRecord())));
 		store.loadAll(e ->
 		{
 			LedgerRecord r = e.getRecord();
@@ -50,6 +58,10 @@ final class CarriedChoices
 			else if (r instanceof FillRecord)
 			{
 				note(named, "f:" + ((FillRecord) r).getTradeId() + ':' + ((FillRecord) r).getSeq(), ((FillRecord) r).getItemId());
+				if (named.contains(((FillRecord) r).ref()))
+				{
+					units.put(((FillRecord) r).ref(), ((FillRecord) r).getQty());
+				}
 			}
 			else if (r instanceof MovementRecord)
 			{
@@ -58,6 +70,10 @@ final class CarriedChoices
 			else if (r instanceof DecisionRecord && ofTheFile((DecisionRecord) r))
 			{
 				made.put(content((DecisionRecord) r), ((DecisionRecord) r).getId());
+				if (((DecisionRecord) r).getOp() == DecisionOp.RECIPE)
+				{
+					recipes.computeIfAbsent(((DecisionRecord) r).getRef(), k -> new ArrayList<>()).add((DecisionRecord) r);
+				}
 			}
 		});
 	}
@@ -92,16 +108,25 @@ final class CarriedChoices
 	 * Ledger thread. {@code store} has the trades already.
 	 *
 	 * @param choices in the order they were made, as their lines were
+	 * @param again   the upgrade's own for recipe flips that the file has lost since ({@link CarriedRecipes})
 	 * @return the choices in force that don't fit this history: they are logged, and stay in its journal without effect
 	 */
-	static Set<String> apply(LedgerEngine engine, AccountStore store, String hash, List<StoredRecord> choices) throws IOException
+	static Set<String> apply(LedgerEngine engine, AccountStore store, String hash, List<StoredRecord> choices, List<StoredRecord> again) throws IOException
 	{
-		if (choices.isEmpty())
+		if (choices.isEmpty() && again.isEmpty())
 		{
 			return Collections.emptySet();
 		}
-		CarriedChoices known = new CarriedChoices(store, choices);
+		CarriedChoices known = new CarriedChoices(store, choices, again);
 		List<StoredRecord> lines = new ArrayList<>();
+		for (StoredRecord recipe : again)
+		{
+			DecisionRecord d = known.placed((DecisionRecord) recipe.getRecord());
+			if (d != null)
+			{
+				lines.add(known.line(StoredRecord.of(recipe.getArrivedAt(), recipe.getItems(), d)));
+			}
+		}
 		// a choice is written once per change of it: the last one counts
 		Map<String, LedgerRecord> last = new HashMap<>();
 		for (StoredRecord choice : choices)
@@ -144,6 +169,44 @@ final class CarriedChoices
 			return made.containsValue(d.getId()) ? null : c;
 		}
 		return id.equals(d.getId()) ? c : StoredRecord.of(c.getArrivedAt(), c.getItems(), d.toBuilder().id(id).build());
+	}
+
+	/**
+	 * A recipe flip the file has lost, beside those it has: one of the same sale can have its units by now, as they are counted from the
+	 * first one, or its id. Null: there is no room for it.
+	 */
+	private DecisionRecord placed(DecisionRecord d)
+	{
+		List<DecisionRecord> others = recipes.computeIfAbsent(d.getRef(), k -> new ArrayList<>());
+		long n = d.getTo() - d.getFrom();
+		List<Long> starts = new ArrayList<>(Collections.singletonList(d.getFrom()));
+		starts.add(0L);
+		others.forEach(o -> starts.add(o.getTo()));
+		for (long at : starts)
+		{
+			if (at + n <= units.getOrDefault(d.getRef(), 0L) && others.stream().noneMatch(o -> o.getFrom() < at + n && at < o.getTo()))
+			{
+				DecisionRecord p = d.toBuilder().from(at).to(at + n).build();
+				p = made.containsValue(d.getId()) ? underAnotherId(p) : p;
+				others.add(p);
+				made.put(content(p), p.getId());
+				return p;
+			}
+		}
+		log.warn("account {}: no units of {} are left for the recipe flip {}", d.getAccount(), d.getRef(), d.getId());
+		return null;
+	}
+
+	private static DecisionRecord underAnotherId(DecisionRecord d)
+	{
+		String id = "rd-" + UUID.nameUUIDFromBytes(("kept|" + d.getId() + "|" + content(d)).getBytes(StandardCharsets.UTF_8));
+		RecipeNode.RecipeNodeBuilder tree = d.getTree().toBuilder().clearCoProducts();
+		int n = 0;
+		for (RecipeNode.CoProduct c : d.getTree().getCoProducts())
+		{
+			tree.coProduct(new RecipeNode.CoProduct(c.getItemId(), c.getQty(), "m:" + id + ".co" + n++, c.getWeight()));
+		}
+		return d.toBuilder().id(id).tree(tree.build()).build();
 	}
 
 	private StoredRecord line(StoredRecord c)
