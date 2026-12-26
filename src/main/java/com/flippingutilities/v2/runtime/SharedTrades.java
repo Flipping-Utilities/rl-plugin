@@ -265,11 +265,12 @@ final class SharedTrades
 	}
 
 	/**
-	 * Reads what the accounts got since the last time, until the deadline; one line at least.
+	 * Reads what the accounts got since the last time, for so long from the first line on: with years of history, looking which months have
+	 * something new alone can take that long, and each time then read one line.
 	 *
 	 * @return whether all of it was read
 	 */
-	boolean read(Function<AccountRuntime, Lines> linesOf, long deadline) throws IOException
+	boolean read(Function<AccountRuntime, Lines> linesOf, long forNanos) throws IOException
 	{
 		if (accounts.keySet().removeIf(h -> !runtime.isHere(h)))
 		{
@@ -281,6 +282,7 @@ final class SharedTrades
 			return true;
 		}
 		boolean[] some = {false};
+		long[] first = {0};
 		for (String hash : open)
 		{
 			AccountRuntime a = runtime.accountRuntime(hash);
@@ -333,7 +335,11 @@ final class SharedTrades
 				a.store.scanMonthFrom(month, from, en ->
 				{
 					long p = en.getPosition();
-					if (some[0] && System.nanoTime() > deadline)
+					if (!some[0])
+					{
+						first[0] = System.nanoTime();
+					}
+					else if (System.nanoTime() - first[0] > forNanos)
 					{
 						stopped[0] = JournalLines.offsetOf(p);
 						throw AccountStore.StopScan.INSTANCE;
