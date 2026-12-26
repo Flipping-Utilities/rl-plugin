@@ -186,6 +186,12 @@ public final class AccountState
 	public static final String BY_NAME = "byName";
 	/** {@code migration} key: the 1.x file it was made of said that it is this account's. */
 	public static final String NAMED = "named";
+	/**
+	 * {@code migration} key: the name of the 1.x file it was made of, and the names 1.x wrote to the items in it, in lower case. 1.x writes
+	 * the account's name to an item once, when it first sees it, so in a copy of another account's file they are still that one's:
+	 * {@code {"file": "alt", "names": ["main"]}}.
+	 */
+	public static final String RECORDED_AS = "recordedAs";
 	/** {@code migration} key beside {@link #BY_NAME}: true, no other account has these trades. Or {@link #OTHERS_TOO}, {@link #KEPT_ON}. */
 	public static final String OWN = "own";
 	/** Another account has them, so this one was switched off. */
@@ -209,10 +215,13 @@ public final class AccountState
 		{
 			m.add(BY_NAME, was.get(BY_NAME).deepCopy());
 		}
-		m.remove(NAMED);
-		if (was.has(NAMED))
+		for (String key : new String[]{NAMED, RECORDED_AS})
 		{
-			m.add(NAMED, was.get(NAMED).deepCopy());
+			m.remove(key);
+			if (was.has(key))
+			{
+				m.add(key, was.get(key).deepCopy());
+			}
 		}
 		m.remove(OWN);
 	}

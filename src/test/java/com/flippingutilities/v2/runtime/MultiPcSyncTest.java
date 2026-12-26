@@ -43,6 +43,7 @@ import com.flippingutilities.v2.sync.SyncResult;
 import com.flippingutilities.v2.sync.SyncTransport;
 import com.flippingutilities.v2.sync.SyncV2Engine;
 import com.flippingutilities.v2.sync.SyncV2Host;
+import com.flippingutilities.v2.sync.SyncV2Status;
 import com.flippingutilities.v2.sync.SyncWire;
 import com.flippingutilities.v2.unresolved.Guesses;
 import com.flippingutilities.v2.unresolved.RecipeIndex;
@@ -1550,9 +1551,9 @@ public class MultiPcSyncTest
 			assertFalse(a.rt.leftOut().contains(m) || a.rt.leftOut().contains(z));
 			assertEquals(2, fillsOf(m, z));
 			assertEquals(2, fillsOf(z, m));
-			Map<String, String> both = new TreeMap<>();
-			both.put(m, z);
-			both.put(z, m);
+			Map<String, SyncV2Status.Shared> both = new TreeMap<>();
+			both.put(m, new SyncV2Status.Shared(z, SyncV2Status.Shared.Why.ASK));
+			both.put(z, new SyncV2Status.Shared(m, SyncV2Status.Shared.Why.ASK));
 			assertEquals(both, a.engine.status().getShares());
 			assertEquals(Collections.emptySet(), a.engine.status().getSending());
 			a.stop();
@@ -1579,7 +1580,7 @@ public class MultiPcSyncTest
 			site.advance(LEASE_OVER_MS);
 			settle();
 			assertEquals(new ArrayList<>(), new ArrayList<>(refusals));
-			assertEquals(Collections.emptyMap(), a.engine.status().getShares());
+			assertEquals(off ? "{Alt=SYNCED Main}" : "{}", shares(a, m, z));
 			assertEquals(Collections.emptySet(), a.engine.status().getSending());
 			assertEquals(a.rt.read(() -> liveFills(a, m)).join().intValue(), fillsOf(m, z));
 			Pc b = pc("New");
@@ -1592,25 +1593,315 @@ public class MultiPcSyncTest
 		}
 	}
 
-	/** After a rename the player copied the file to the new name: the old one waits for a login, and holds nothing back. */
+	/**
+	 * After a rename the player copied the file to the new name: the old one waits for a login, and holds nothing back once 1.x went on under
+	 * the new name. When both files are the same, it could be another character's too: the player is asked, and "Renamed?" answers it.
+	 */
 	@Test
 	public void aFileCopiedAfterARename() throws Exception
 	{
-		String x = h("7161");
-		Pc a = pc("A");
-		String name = a.seedFuzz(7_160, 40, x);
-		copiedFile(a, name, "New name", x, 1_000);
-		forgetId(a, name);
-		a.start();
-		a.login(x, "New name");
+		for (String how : new String[]{"went on", "added", "gone"})
+		{
+			String x = h("7161");
+			Pc a = pc("A");
+			String name = a.seedFuzz(7_160, 40, x);
+			copiedFile(a, name, "New name", x, 1_000);
+			forgetId(a, name);
+			boolean asked = !how.equals("went on");
+			if (!asked)
+			{
+				goesOn(a, "New name", 2);
+			}
+			a.start();
+			a.login(x, "New name");
+			awaitTrue("opened", () -> a.rt.upgraded(x));
+			a.awaitWaiting(name);
+			a.flip(x, LOGS, 2, 900, 950);
+			rounds(6, 60_000);
+			assertEquals(how, asked ? "{" + x + "=FILE " + name + ".json}" : "{}", shares(a, "-", "-"));
+			assertEquals(Collections.emptySet(), a.engine.status().getSending());
+			if (asked)
+			{
+				assertEquals("only what it traded itself", 2, siteState().fills.size());
+				if (how.equals("added"))
+				{
+					a.rt.claim(name + ".json", x).join();
+				}
+				else
+				{
+					Files.delete(a.root.resolve(name + ".json"));
+				}
+				rounds(6, 60_000);
+			}
+			assertEquals(new ArrayList<>(), new ArrayList<>(refusals));
+			assertEquals(ids(x), siteState().accounts);
+			assertEquals(how, a.rt.read(() -> liveFills(a, x)).join().intValue(), siteState().fills.size());
+			assertEquals(Collections.emptySet(), a.engine.status().getSending());
+			assertEquals(how, "{}", shares(a, "-", "-"));
+			anotherUser();
+		}
+	}
+
+	/** 1.x went on with the file: n items more, first seen under its name. */
+	private static void goesOn(Pc a, String name, int n) throws IOException
+	{
+		Path file = a.root.resolve(name + ".json");
+		JsonObject o = new JsonParser().parse(new String(Files.readAllBytes(file), StandardCharsets.UTF_8)).getAsJsonObject();
+		com.google.gson.JsonArray all = new com.google.gson.JsonArray();
+		JsonObject like = null;
+		for (com.google.gson.JsonElement t : o.getAsJsonArray("trades"))
+		{
+			like = like == null && t.getAsJsonObject().getAsJsonObject("h").getAsJsonArray("sO").size() > 0 ? t.getAsJsonObject() : like;
+		}
+		for (int i = 0; i < n; i++)
+		{
+			JsonObject item = new JsonParser().parse(like.toString()).getAsJsonObject();
+			int id = 28_100 + i + (name.hashCode() & 0xff) * 10;
+			com.google.gson.JsonArray offers = new com.google.gson.JsonArray();
+			for (boolean buy : new boolean[]{true, false})
+			{
+				JsonObject of = new JsonParser().parse(like.getAsJsonObject("h").getAsJsonArray("sO").get(0).toString()).getAsJsonObject();
+				of.addProperty("uuid", UUID.randomUUID().toString());
+				of.addProperty("b", buy);
+				of.addProperty("id", id);
+				of.addProperty("cQIT", 10);
+				of.addProperty("tQIT", 10);
+				of.addProperty("p", buy ? 1_000 : 1_100);
+				of.addProperty("st", buy ? "BOUGHT" : "SOLD");
+				offers.add(of);
+			}
+			item.addProperty("id", id);
+			item.addProperty("name", "More " + i);
+			item.addProperty("fB", name);
+			item.getAsJsonObject("h").add("sO", offers);
+			all.add(item);
+		}
+		all.addAll(o.getAsJsonArray("trades"));
+		o.add("trades", all);
+		Files.write(file, o.toString().getBytes(StandardCharsets.UTF_8));
+	}
+
+	/** What the osrs.cloud page says of shared trades. */
+	private static String shares(Pc a, String m, String z)
+	{
+		Map<String, String> out = new TreeMap<>();
+		a.engine.status().getShares().forEach((x, s) -> out.put(x.equals(m) ? "Main" : x.equals(z) ? "Alt" : x,
+			s.getWhy() + " " + (s.getWith().equals(m) ? "Main" : s.getWith().equals(z) ? "Alt" : s.getWith())));
+		return out.toString();
+	}
+
+	/** x logs in, trades and logs out. */
+	private static void loginAndTrade(Pc a, String x, String name) throws Exception
+	{
+		a.login(x, name);
 		awaitTrue("opened", () -> a.rt.upgraded(x));
 		a.flip(x, LOGS, 2, 900, 950);
-		rounds(6, 60_000);
+		a.logout(x);
+	}
+
+	/**
+	 * Alt.json was made by copying Main.json, and 1.x went on with it. That it has more trades doesn't make Main's trades Alt's: neither
+	 * sends them until the player says whose they are, and everything else of both goes up.
+	 */
+	@Test
+	public void theCopyWentOn() throws Exception
+	{
+		for (int n = 0; n < 8; n++)
+		{
+			boolean swap = (n & 1) != 0, ids = (n & 2) != 0, both = (n & 4) != 0;
+			String what = (swap ? "Main has the larger id" : "Main has the smaller id") + (ids ? ", both files name their account" : ", no file has an id")
+				+ (both ? ", 1.x went on with both" : ", 1.x went on with the copy");
+			String m = h(swap ? "7182" : "7181"), z = h(swap ? "7181" : "7182");
+			Pc a = pc("A");
+			String name = a.seedFuzz(7_180, 40, m);
+			copiedFile(a, name, "Aaa Alt", z, 1_000);
+			goesOn(a, "Aaa Alt", 30);
+			if (both)
+			{
+				goesOn(a, name, 2);
+			}
+			if (ids)
+			{
+				Path f = a.root.resolve("Aaa Alt.json");
+				JsonObject o = new JsonParser().parse(new String(Files.readAllBytes(f), StandardCharsets.UTF_8)).getAsJsonObject();
+				o.addProperty("accountId", z);
+				Files.write(f, o.toString().getBytes(StandardCharsets.UTF_8));
+			}
+			else
+			{
+				forgetId(a, name);
+			}
+			a.net.offline = true;
+			a.start();
+			loginAndTrade(a, m, name);
+			loginAndTrade(a, z, "Aaa Alt");
+			a.net.offline = false;
+			rounds(8, 60_000);
+			assertEquals(what, "{Alt=ASK Main, Main=ASK Alt}", shares(a, m, z));
+			assertEquals(what, both ? 2 + 4 : 2, fillsOf(m, z));
+			assertEquals(what, 2 + 60, fillsOf(z, m));
+			assertEquals(what, Collections.emptySet(), a.engine.status().getSending());
+			a.rt.keepHere(z, true).join();
+			rounds(6, 60_000);
+			a.rt.keepHere(z, false).join();
+			rounds(6, 60_000);
+			assertEquals(what, "{Alt=SYNCED Main}", shares(a, m, z));
+			assertEquals(what, new ArrayList<>(), new ArrayList<>(refusals));
+			assertEquals(what, a.rt.read(() -> liveFills(a, m)).join().intValue(), fillsOf(m, z));
+			assertEquals(what, 2 + 60, fillsOf(z, m));
+			assertEquals(what, Collections.emptySet(), a.engine.status().getSending());
+			anotherUser();
+		}
+	}
+
+	/** Nobody knows yet whose Main.json is, and Alt logs in with the copy: its row asks, and Main gets its trades when it logs in. */
+	@Test
+	public void theOriginalWaitsForItsLogin() throws Exception
+	{
+		for (int n = 0; n < 6; n++)
+		{
+			boolean known = (n & 1) != 0;
+			int more = n / 2;
+			String what = (known ? "RuneLite knows Main" : "RuneLite doesn't know Main") + (more == 0 ? ", the same file" : more == 1 ? ", Main went on" : ", both went on");
+			String m = h("7191"), z = h("7192");
+			Pc a = pc("A");
+			String name = a.seedFuzz(7_190, 40, m);
+			copiedFile(a, name, "Aaa Alt", z, 1_000);
+			forgetId(a, name);
+			if (more > 0)
+			{
+				goesOn(a, name, 2);
+			}
+			if (more > 1)
+			{
+				goesOn(a, "Aaa Alt", 3);
+			}
+			a.start();
+			loginAndTrade(a, z, "Aaa Alt");
+			if (known)
+			{
+				a.characters.put(V2Runtime.nameKey(name), ids(m));
+			}
+			rounds(6, 60_000);
+			assertEquals(what, "{Alt=FILE " + name + ".json}", shares(a, m, z));
+			assertEquals(what, more > 1 ? 8 : 2, siteState().fills.size());
+			assertEquals(what, Collections.emptySet(), a.engine.status().getSending());
+			loginAndTrade(a, m, name);
+			rounds(6, 60_000);
+			if (more != 1)
+			{
+				assertEquals(what, "{Alt=ASK Main, Main=ASK Alt}", shares(a, m, z));
+				a.rt.keepHere(z, true).join();
+				rounds(6, 60_000);
+				a.rt.keepHere(z, false).join();
+				rounds(6, 60_000);
+			}
+			assertEquals(what, "{Alt=SYNCED Main}", shares(a, m, z));
+			assertEquals(what, new ArrayList<>(), new ArrayList<>(refusals));
+			assertEquals(what, a.rt.read(() -> liveFills(a, m)).join().intValue(), fillsOf(m, z));
+			assertEquals(what, more > 1 ? 8 : 2, fillsOf(z, m));
+			assertEquals(what, Collections.emptySet(), a.engine.status().getSending());
+			anotherUser();
+		}
+	}
+
+	/** The original's upgrade failed, or its folder can't be opened: the copy's shared trades wait for it, and its row says so. */
+	@Test
+	public void theOriginalCantBeRead() throws Exception
+	{
+		for (boolean named : new boolean[]{true, false})
+		{
+			String what = named ? "Main's file names it" : "no file has an id";
+			String m = h("7201"), z = h("7202");
+			Pc a = pc("A");
+			String name = a.seedFuzz(7_200, 40, m);
+			copiedFile(a, name, "Aaa Alt", z, 1_000);
+			Path file = a.root.resolve(name + ".json");
+			if (!named)
+			{
+				forgetId(a, name);
+			}
+			byte[] whole = Files.readAllBytes(file);
+			String cut = new String(whole, StandardCharsets.UTF_8);
+			Files.write(file, (cut.substring(0, cut.length() * 9 / 10) + ",,," + (named ? "\"accountId\":\"" + m + "\"}" : "")).getBytes(StandardCharsets.UTF_8));
+			a.start();
+			if (!named)
+			{
+				a.login(m, name);
+				a.logout(m);
+			}
+			awaitTrue("failed", () -> a.rt.statuses().get(name + ".json") != null
+				&& a.rt.statuses().get(name + ".json").getState() == MigrationStatus.State.FAILED && a.rt.statuses().get(name + ".json").getAccountHash() != null);
+			loginAndTrade(a, z, "Aaa Alt");
+			rounds(6, 60_000);
+			assertEquals(what, "{Alt=" + (named ? "FAILED" : "FAILED_ASK") + " Main}", shares(a, m, z));
+			int its = fillsOf(z, m);
+			assertTrue(what + ": " + its, its < 2 + 0.2 * a.rt.read(() -> liveFills(a, z)).join());
+			assertEquals(what, Collections.emptySet(), a.engine.status().getSending());
+			Files.write(file, whole);
+			site.advance(120_000);
+			a.rt.retry(name + ".json");
+			awaitTrue("upgraded", () -> a.rt.statuses().get(name + ".json").getState() == MigrationStatus.State.MIGRATED);
+			rounds(6, 60_000);
+			if (named)
+			{
+				assertEquals(what, a.rt.read(() -> liveFills(a, m)).join() - its + 2, fillsOf(m, z));
+				// a recalculation that can't put the folder in its place, also at the next start
+				try (com.flippingutilities.v2.storage.DirFaults f = com.flippingutilities.v2.storage.DirFaults.refuse((from, to) -> to.equals(m)))
+				{
+					try
+					{
+						a.rt.rebuild(m, MigrationMode.RECALC, null, null).join();
+						fail("the folder was put in its place");
+					}
+					catch (java.util.concurrent.CompletionException e)
+					{
+						assertEquals(V2Runtime.AWAY, e.getCause().getMessage());
+					}
+					a.stop();
+					a.restart();
+					awaitTrue("again", () -> a.rt.upgraded(z));
+					rounds(3, 60_000);
+					assertEquals("{Alt=CLOSED Main}", shares(a, m, z));
+				}
+			}
+			else
+			{
+				assertEquals(what, "{Alt=ASK Main, Main=ASK Alt}", shares(a, m, z));
+			}
+			assertEquals(what, new ArrayList<>(), new ArrayList<>(refusals));
+			anotherUser();
+		}
+	}
+
+	/** Three files, and one names its account: that one sends the trades, and the copies' rows don't ask for anything. */
+	@Test
+	public void twoCopies() throws Exception
+	{
+		String m = h("7211"), y = h("7212"), z = h("7213");
+		Pc a = pc("A");
+		String name = a.seedFuzz(7_210, 40, m);
+		copiedFile(a, name, "Aaa Alt", y, 1_000);
+		copiedFile(a, name, "Bbb Alt", z, 1_000);
+		a.net.offline = true;
+		a.start();
+		loginAndTrade(a, m, name);
+		loginAndTrade(a, y, "Aaa Alt");
+		loginAndTrade(a, z, "Bbb Alt");
+		a.net.offline = false;
+		a.tick();
+		a.rt.read(() -> null).join();
+		assertFalse(shares(a, m, z), shares(a, m, z).contains("ASK"));
+		rounds(8, 60_000);
+		assertEquals(sorted("{Alt=SYNCED Main, " + y + "=SYNCED Main}"),
+			sorted(shares(a, m, z)));
 		assertEquals(new ArrayList<>(), new ArrayList<>(refusals));
-		assertEquals(ids(x), siteState().accounts);
-		assertEquals(a.rt.read(() -> liveFills(a, x)).join().intValue(), siteState().fills.size());
-		assertEquals(Collections.emptySet(), a.engine.status().getSending());
-		assertEquals(Collections.emptyMap(), a.engine.status().getShares());
+		assertEquals(a.rt.read(() -> liveFills(a, m)).join() + 4, siteState().fills.size());
+	}
+
+	private static String sorted(String shares)
+	{
+		return new TreeSet<>(Arrays.asList(shares.substring(1, shares.length() - 1).split(", "))).toString().replace('[', '{').replace(']', '}');
 	}
 
 	/** The one whose file is known by its name only goes off by itself. The player says it is that one's: the other off, this one on. */
@@ -1675,7 +1966,7 @@ public class MultiPcSyncTest
 		assertEquals(its, fillsOf(z, m));
 		assertEquals(a.rt.read(() -> liveFills(a, m)).join() - (its - 2), fillsOf(m, z));
 		assertEquals(Collections.emptySet(), a.engine.status().getSending());
-		assertEquals(Collections.emptyMap(), a.engine.status().getShares());
+		assertEquals("{Main=SYNCED Alt}", shares(a, m, z));
 		// deleted on this computer only: they are still Alt's there
 		a.rt.deleteAccount(z, false).join();
 		rounds(6, 60_000);
