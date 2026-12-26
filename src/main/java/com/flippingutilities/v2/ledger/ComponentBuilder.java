@@ -698,6 +698,18 @@ final class ComponentBuilder
 		l.state.lostPurchase = old.lost();
 		legacy.sort(ComponentBuilder::compareFacts);
 		l.claimLegacy(legacy.stream().map(o -> LedgerEngine.withAccount((TransactionRecord) o.line.getRecord(), o.account)).collect(Collectors.toList()));
+		List<DecisionRecord> held = new ArrayList<>();
+		for (JournalLine o : v.choiceLines.values())
+		{
+			DecisionRecord d = Edits.isStillHeld(o.line.getRecord()) ? (DecisionRecord) o.line.getRecord() : null;
+			Long past = d == null || !d.isActive() ? null : l.state.freezeOf(d.getAccount() == null ? o.account : d.getAccount());
+			if (past != null && d.getMadeAt() > past)
+			{
+				held.add(d);
+			}
+		}
+		held.sort(Comparator.comparingLong(DecisionRecord::getMadeAt).thenComparing(DecisionRecord::getId));
+		held.forEach(l::claimHeld);
 		// a void ends its transaction whatever the order: the replay goes by arrival time, and a void journaled after its
 		// transaction can carry an earlier arrival (the late fact that caused it), or sit in another account's journal
 		Set<String> voided = new HashSet<>();
@@ -753,7 +765,13 @@ final class ComponentBuilder
 			}
 			for (; next < v.facts.size() && c.after(v.facts.get(next)); next++)
 			{
+				release(l, held, v.facts.get(next).line.getArrivedAt());
 				applyFact(l, v, v.facts.get(next), waiting, skipped);
+			}
+			if (!held.isEmpty() && held.get(0).getMadeAt() < c.at)
+			{
+				applyRun(l, v, runAccount, run, runAt, waiting);
+				release(l, held, c.at);
 			}
 			l.arrives(Edits.idOf(r), c.line.line.getArrivedAt());
 			if (r instanceof DecisionRecord)
@@ -780,9 +798,11 @@ final class ComponentBuilder
 		applyRun(l, v, runAccount, run, runAt, waiting);
 		for (; next < v.facts.size(); next++)
 		{
+			release(l, held, v.facts.get(next).line.getArrivedAt());
 			applyFact(l, v, v.facts.get(next), waiting, skipped);
 			lastAt = Math.max(lastAt, v.facts.get(next).line.getArrivedAt());
 		}
+		release(l, held, Long.MAX_VALUE);
 		skipped[0] += waiting.size();
 		l.releaseClaims();
 		Reconciler.Reconcile rec = l.adoptStoredIds(stored.values());
@@ -826,6 +846,15 @@ final class ComponentBuilder
 			c.noteChoice(o.line.getRecord(), o.line.getArrivedAt());
 		}
 		return c;
+	}
+
+	/** Old stock the player said before this moment to have still is there from then on. */
+	private static void release(Ledger l, List<DecisionRecord> held, long now)
+	{
+		while (!held.isEmpty() && held.get(0).getMadeAt() < now)
+		{
+			l.releaseHeld(held.remove(0));
+		}
 	}
 
 	/** One of {@link LastVersions#facts}. What came late can make a choice possible. */

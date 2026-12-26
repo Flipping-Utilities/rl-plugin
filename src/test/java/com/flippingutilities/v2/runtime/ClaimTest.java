@@ -715,11 +715,26 @@ public class ClaimTest extends ClaimFixture
 				assertEquals(what, mode, w.rt.statusOf(A).getMode());
 				assertEquals(what, held, held(w));
 				assertEquals(what, profit, profit(w));
+				// now of the file's too: that answer goes with it, the one about the account's own stock stays
+				Map<Integer, Map<Pool, Long>> both = new HashMap<>(held);
+				both.put(2434, Collections.singletonMap(pool, 5L));
+				assertTrue(w.rt.rebuild(A, mode, Collections.singletonMap(2434, new MigrationBuild.CarryIn(5, pool)), null).join());
+				settle();
+				assertEquals(what, both, held(w));
 				w.rt.unclaim(A).join();
 				settle();
 				assertEquals(what + ", given back", mode, w.rt.statusOf(A).getMode());
 				assertEquals(what + ", given back", held, held(w));
 				assertEquals(what + ", given back", profit, profit(w));
+				assertTrue(w.rt.rebuild(A, mode, null, null).join());
+				settle();
+				assertEquals(what + ", rebuilt", held, held(w));
+				w.rt.claim("Old Name.json", A).join();
+				settle();
+				assertEquals(what + ", taken again", held, held(w));
+				assertTrue(w.rt.rebuild(A, mode, Collections.singletonMap(2434, new MigrationBuild.CarryIn(5, pool)), null).join());
+				settle();
+				assertEquals(what + ", taken again and said again", both, held(w));
 			}
 		}
 	}

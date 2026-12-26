@@ -574,7 +574,7 @@ final class TradeEdits
 			TransactionRecord left = LedgerSync.withoutTaken(x, used, "");
 			for (Leg in : left == null ? Collections.<Leg>emptyList() : left.getInputs())
 			{
-				for (Leg l : Refs.isFill(in.getRef()) && counts(Refs.id(in.getRef())) ? notChosen(in, DecisionOp.WRITEOFF) : Collections.<Leg>emptyList())
+				for (Leg l : Refs.isFill(in.getRef()) && counts(Refs.id(in.getRef())) ? toClose(in) : Collections.<Leg>emptyList())
 				{
 					out.add(DecisionRecord.builder().id(Recipes1x.id(ownId(x), l)).account(account).type(DecisionType.EDIT).op(DecisionOp.WRITEOFF)
 						.ref(l.getRef()).from(l.getFrom()).to(l.getTo()).writeoffMode(x.getWriteoffMode()).reason(x.getReason()).pinned(true)
@@ -665,6 +665,25 @@ final class TradeEdits
 				}
 			}
 			return free.stream().map(u -> Leg.of(l.getRef(), u[0], u[1])).collect(java.util.stream.Collectors.toList());
+		}
+
+		/** Of the units that were closed: not those the player had still, on this PC or another one. */
+		private List<Leg> toClose(Leg in)
+		{
+			List<LedgerRecord> choices = new ArrayList<>();
+			items.values().forEach(i -> choices.addAll(i.choices));
+			List<long[]> held = StillHeld.units(StillHeld.notes(choices)).getOrDefault(in.getRef(), Collections.emptyList());
+			List<Leg> out = new ArrayList<>();
+			for (Leg l : notChosen(in, DecisionOp.WRITEOFF))
+			{
+				List<long[]> free = Collections.singletonList(new long[]{l.getFrom(), l.getTo()});
+				for (long[] u : held)
+				{
+					free = StillHeld.without(free, u[0], u[1]);
+				}
+				free.forEach(u -> out.add(Leg.of(l.getRef(), u[0], u[1])));
+			}
+			return out;
 		}
 
 		private boolean on(DecisionRecord d, Leg l)

@@ -102,6 +102,15 @@ final class Copied1x
 		for (StoredRecord s : results.values())
 		{
 			TransactionRecord x = (TransactionRecord) s.getRecord();
+			if (x.getType() == TxKind.WRITEOFF && isStuffOf1x(x) && allCount(x))
+			{
+				List<Leg> closed = placed(x, choices::now).getInputs();
+				TradeEdits.tradesOf(x).forEach(id -> choices.heldAsSaidLater(id, closed));
+			}
+		}
+		for (StoredRecord s : results.values())
+		{
+			TransactionRecord x = (TransactionRecord) s.getRecord();
 			if (x.getType() == TxKind.WRITEOFF && isStuffOf1x(x) && allCount(x) && (namesACopy(x) || isIn(x, made)))
 			{
 				closed(placed(x, choices::now), at(x), made).forEach(d -> choices.add(d, s));

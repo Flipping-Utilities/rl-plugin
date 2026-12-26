@@ -146,7 +146,7 @@ stale and refused their choices.
   results used, once those are kept) stays in the journal without effect, and counts again after a rebuild it does fit. The log
   has a warning for each, and the player gets their number as a notice until it is dismissed; the same ones aren't told again
   (`choicesLostAre`). An error other than that, such as a full disk, stops the rebuild and puts the old history back.
-  What the upgrade decided by itself (1.x's recipes, ticked units) is made again from the file, unless the player changed it
+  What the upgrade decided by itself (1.x's recipes, the pool of ticked units) is made again from the file, unless the player changed it
   since: a recipe taken apart stays apart, found by its sale, as ids follow the file's order. The answer about old stock given in
   the wizard stays too, unless this rebuild has another one. The
   sync section is kept, to be reconciled again, and the PC asks for the account's lease (`LedgerEngine.askForWriter`): what it
@@ -193,11 +193,27 @@ All v1 files in the background, one at a time, with progress (offers converted /
 The window ("Compare with 1.x", or the Data screen's "Review…") is one page: how the past counts (**The 2.0 way**
 recalculates, **As 1.x showed it** is the hybrid, **Start at zero** counts from the upgrade on), each with its all-time
 total and a mark on the one that counts now; 1.x next to 2.0 (All time, Last 90 days, Last 30 days, Flips, the
-difference); the biggest differences; and, when the past isn't recalculated, "Which of these do you still have?" with nothing
-ticked (untouched items go to To review, From before 2.0). "Leave it as it is" and closing the window change nothing
+difference); the biggest differences; and, when the past isn't recalculated, "Which of these do you still have?" with what
+was ticked before (see "What the player still has"; untouched items go to To review, From before 2.0). "Leave it as it is" and closing the window change nothing
 (`V2Runtime.cancelReview`, also while the numbers are still being computed); Apply rebuilds the account (see "Review and
 rebuild" above). For an account osrs.cloud has, the window shows only the way that counts now and that osrs.cloud keeps it
-(`MigrationStatus.onSite`, set when the window's figures are published and sync runs, and when the account gets there while the window is open); only the old stock can be answered. Offers that arrive during a conversion or rebuild wait in `.pending`.
+(`MigrationStatus.onSite`, set when the window's figures are published and sync runs, and when the account gets there while the window is
+open); only what is left of the old stock can be answered,
+in every one of the three ways. Offers that arrive during a conversion or rebuild wait in `.pending`.
+
+**What the player still has.** 1.x's list of what was never sold is mostly wrong, so "As 1.x showed it" and "Start at zero" close all of it,
+unless the player ticks it. That can be said, changed and taken back at any time, also when osrs.cloud has the account: Data screen,
+"Compare with 1.x". The window shows what was ticked before, and Apply is off until something differs. Apply makes the account again, and changes only the
+items that were ticked or unticked there.
+- **The note.** Per purchase, one choice says which units are still there (`Edits.isStillHeld`: an EDIT without an operation, origin
+  `migration`, id `sh-…` of account, purchase and first unit). It changes no figure by itself. Without it, that units are open would only
+  show in what isn't closed, and another PC that closes the same old stock couldn't know. A tick taken back reverts the note.
+- **Ticked later, open from then on.** A replay leaves the units reserved until the time the player said so (`LegacyFreeze.claimHeld`,
+  `releaseHeld`). Then the sales since the upgrade that had no purchase take them, oldest first, and To review doesn't ask about those
+  any more. A sale that has a purchase already keeps it.
+- **Taken back**: only what is open then is closed again. What a sale took stays with that sale.
+- **A closing has a new id** when its units changed or it ended (`MigrationBuild.Closings`: `lc-…`, `lc-….1`, …), as osrs.cloud keeps
+  what an id stood for. Two PCs: [sync.md](sync.md), "What the player still has".
 
 **Old stock at upgrade time** (W4, `OldStock`): with "The 2.0 way" chosen, the window has one optional row
 when at least 10 items were bought over a year ago and never sold (by the recalculation). The row is "Bought over a year
@@ -359,8 +375,8 @@ read). Files that belong to another account, `accountwide.json`, backups and "(e
   - An order that both files have under different ids, with 4 of 10 units in the own file and all 10 in the other, counts 4 of them
     twice: a purchase only shows as 4 more units held, 1.x's results are right. It takes a file that was copied to the new name
     while the order ran, and 1.x going on with the old one.
-- **What the player still had** (ticked in the window after the account's own upgrade) stays open: `StillHeld` finds the units in the
-  journal, purchase by purchase, as what no 1.x result and no close has. Nothing of the claimed file stays open: nobody was asked.
+- **What the player still had** (ticked in the window after the account's own upgrade) stays open ("What the player still has"). Nothing of the claimed file
+  stays open: nobody was asked.
 - **Its file.** An account without a 1.x file gets this one, renamed to the account's name when no other file has it. An account
   with a file of its own keeps it: a compressed copy of the claimed one stands in (`.1x/`), as if 1.x had started its file since,
   and the claimed file stays where it is. While the claim stands, an offer the user removes in 1.x isn't asked about then: what the
@@ -433,6 +449,8 @@ that go.
   then. `Claimable.notOf` names the accounts that gave it back; they can still claim it.
 - **The player's choices** about trades that go end. Those of another account, linked to this one, that are about such units have no
   effect any more; that account is calculated again and its player told (`CHOICES_LOST`).
+- **What the player still has** is noted per purchase: the notes about the file's purchases go with them, those about the account's own stay,
+  so that stock is open as before the claim (`whatWasStillHeldStays`, `whatIsStillThereWhenAFileIsGivenBack`).
 - **Accounts stay linked** after a transfer between them is taken back. When the other one gets the file, the trades are in both
   journals, and only the copy that isn't given back counts (`ComponentBuilder.withoutGivenBack`).
 - **A rebuild later** leaves the given back trades out, whatever name their file lies under then, and doesn't take them for orders the

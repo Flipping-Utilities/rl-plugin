@@ -238,6 +238,12 @@ final class SameOrders
 		}
 	}
 
+	/** Whether what the player still has of old stock is said of other units now. */
+	boolean heldMoved()
+	{
+		return choices.heldMoved();
+	}
+
 	/** Items whose lines have to come too, for what 1.x made of these. */
 	Set<Integer> itemsOf1x()
 	{

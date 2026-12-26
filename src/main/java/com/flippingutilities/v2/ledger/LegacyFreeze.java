@@ -1,6 +1,7 @@
 package com.flippingutilities.v2.ledger;
 
 import com.flippingutilities.v2.model.AccountRecord;
+import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.Method;
 import com.flippingutilities.v2.model.Pool;
 import com.flippingutilities.v2.model.TransactionRecord;
@@ -34,7 +35,10 @@ public final class LegacyFreeze
 	private final Map<String, List<Object[]>> legacyClaims = new HashMap<>();
 	/** The same for the units they sold: such a sale can come before its result, and isn't frozen on every PC. */
 	private final Map<String, List<Object[]>> soldClaims = new HashMap<>();
+	/** Old stock the player says later to have still ({@link Edits#isStillHeld}). */
+	private final Map<String, List<Object[]>> heldClaims = new HashMap<>();
 	static final String CLAIM = "legacy:";
+	private static final String HELD = CLAIM + "held:";
 
 	LegacyFreeze(LedgerState state, LotIndex lots, Sources sources)
 	{
@@ -161,6 +165,49 @@ public final class LegacyFreeze
 		}
 	}
 
+	/** Its units wait until the replay reaches it ({@link #releaseHeld}). After {@link #claimLegacy}: what a result has isn't free. */
+	void claimHeld(DecisionRecord d)
+	{
+		for (String ref : d.getRefs())
+		{
+			heldClaims.computeIfAbsent(ref, k -> new ArrayList<>()).add(new Object[]{HELD + d.getId(), d.getFrom(), d.getTo()});
+			Src s = sources.src(ref);
+			if (s != null)
+			{
+				applyClaims(s);
+			}
+		}
+	}
+
+	/** @return the purchases with units that are free from here on */
+	List<Src> releaseHeld(DecisionRecord d)
+	{
+		List<Src> out = new ArrayList<>();
+		String by = HELD + d.getId();
+		for (String ref : d.getRefs())
+		{
+			heldClaims.getOrDefault(ref, new ArrayList<>()).removeIf(c -> c[0].equals(by));
+			Src s = sources.src(ref);
+			boolean any = false;
+			for (Seg g : s == null ? new ArrayList<Seg>() : s.segs)
+			{
+				if (g.owner == null && by.equals(g.reservedBy))
+				{
+					state.touch(s);
+					g.reservedBy = null;
+					lots.index(g);
+					any = true;
+				}
+			}
+			if (any)
+			{
+				lots.merge(s);
+				out.add(s);
+			}
+		}
+		return out;
+	}
+
 	/** {@code ranges} of a sale without the units that a result still to be applied sold. */
 	List<long[]> unclaimed(Src sale, List<long[]> ranges)
 	{
@@ -228,10 +275,29 @@ public final class LegacyFreeze
 	void applyClaims(Src s)
 	{
 		List<Object[]> claims = s.inflow && !legacyClaims.isEmpty() ? legacyClaims.get(s.ref) : null;
-		if (claims == null)
+		if (claims != null)
 		{
-			return;
+			claim(s, claims);
 		}
+		List<Object[]> held = s.inflow && !heldClaims.isEmpty() ? heldClaims.get(s.ref) : null;
+		for (Object[] c : held == null ? new ArrayList<Object[]>() : held)
+		{
+			for (Seg g : lots.cut(s, Math.max(0, (Long) c[1]), Math.min(s.qty, (Long) c[2])))
+			{
+				if (g.free())
+				{
+					g.reservedBy = (String) c[0];
+				}
+				else if (g.owner != null)
+				{
+					lots.index(g);
+				}
+			}
+		}
+	}
+
+	private void claim(Src s, List<Object[]> claims)
+	{
 		for (Object[] c : claims)
 		{
 			if (state.active.containsKey((String) c[0]))

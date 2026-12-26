@@ -188,6 +188,12 @@ final class LatestEdits
 			|| ((TradeRecord) e.best).isExcluded())) ? LedgerSync.End.BY_TRADE : LedgerSync.End.NO;
 	}
 
+	/** Whether the result names an order that is the copy of another record ({@link SameOrders}). */
+	boolean namesACopy(TransactionRecord x)
+	{
+		return TradeEdits.tradesOf(x).stream().map(id -> all.get("t:" + id)).anyMatch(e -> e != null && ((TradeRecord) e.best).copyOf() != null);
+	}
+
 	/** What the engine has otherwise than the latest edit: the lines that put it right. */
 	List<Again> overruled()
 	{

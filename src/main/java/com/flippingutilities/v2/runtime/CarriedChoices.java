@@ -2,6 +2,7 @@ package com.flippingutilities.v2.runtime;
 
 import com.flippingutilities.v2.ledger.LedgerEngine;
 import com.flippingutilities.v2.ledger.StoredRecord;
+import com.flippingutilities.v2.migration.MigrationBuild;
 import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
@@ -64,11 +65,11 @@ final class CarriedChoices
 
 	/**
 	 * Whether a rebuild has to carry it: not what the upgrade makes of the 1.x file by itself, as long as the player left it alone. An
-	 * answer about old stock, given in the upgrade's wizard, is the player's too.
+	 * answer about old stock, given in the upgrade's wizard, is the player's too, and what they had still ({@link StillHeld}).
 	 */
 	static boolean isPlayers(DecisionRecord d)
 	{
-		return d.getOrigin() != Origin.MIGRATION || d.getModifiedAt() != null;
+		return d.getOrigin() != Origin.MIGRATION || d.getModifiedAt() != null || com.flippingutilities.v2.ledger.Edits.isStillHeld(d);
 	}
 
 	/** An answer about old stock, given in the upgrade's wizard. */
@@ -105,7 +106,7 @@ final class CarriedChoices
 	/** A recipe or a pool as 1.x had it, whether the player changed it since or not. */
 	static boolean ofTheFile(DecisionRecord d)
 	{
-		return d.getOrigin() == Origin.MIGRATION && d.getKey() == null;
+		return d.getOrigin() == Origin.MIGRATION && d.getKey() == null && !com.flippingutilities.v2.ledger.Edits.isStillHeld(d);
 	}
 
 	private static String content(DecisionRecord d)

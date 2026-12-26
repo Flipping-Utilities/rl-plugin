@@ -3,7 +3,6 @@ package com.flippingutilities.v2.runtime;
 import com.flippingutilities.v2.ledger.Edits;
 import com.flippingutilities.v2.ledger.LegacyFreeze;
 import com.flippingutilities.v2.ledger.StoredRecord;
-import com.flippingutilities.v2.migration.MigrationBuild;
 import com.flippingutilities.v2.migration.MigrationMode;
 import com.flippingutilities.v2.migration.Migrator;
 import com.flippingutilities.v2.model.AccountRecord;
@@ -81,7 +80,6 @@ final class GivenBack
 	private MigrationMode mode = MigrationMode.RECALC;
 	/** 2.0 had picked that mode. */
 	private boolean auto;
-	private Map<Integer, MigrationBuild.CarryIn> stillHeld;
 	/** The account's freeze cutover before the claim, 0: none. */
 	private long frozenBefore;
 	/** The player had confirmed that upgrade, and when (0: 2.0 had). */
@@ -197,7 +195,6 @@ final class GivenBack
 				JsonObject m = s.state().section("migration");
 				b.mode = m.has(Migrator.MODE) ? MigrationMode.fromWire(m.get(Migrator.MODE).getAsString()) : MigrationMode.RECALC;
 				b.auto = m.has(Migrator.AUTO) && m.get(Migrator.AUTO).getAsBoolean();
-				b.stillHeld = StillHeld.before(s);
 				b.confirmed = m.has(V1Sync.CONFIRMED_AT);
 				b.confirmedByUserAt = !b.confirmed || m.has(V1Sync.CONFIRMED_BY_2) ? 0 : m.get(V1Sync.CONFIRMED_AT).getAsLong();
 				b.frozenBefore = acct[0] == null || acct[0].getFrozenBefore() == null ? 0 : acct[0].getFrozenBefore();
@@ -226,12 +223,6 @@ final class GivenBack
 	MigrationMode mode()
 	{
 		return own == null ? MigrationMode.RECALC : mode;
-	}
-
-	/** What the player had said to have still before the claim. Null: all is open. */
-	Map<Integer, MigrationBuild.CarryIn> stillHeld()
-	{
-		return stillHeld;
 	}
 
 	boolean auto()

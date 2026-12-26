@@ -118,7 +118,7 @@ public class DataScreen extends Screen
 	private static final String ONE_ACCOUNT = "Pick one account at the top";
 	private static final String CSV = "Your flips or offers, of any period";
 	private static final String GO_BACK = "Take your 2.0 trades along";
-	private static final String COMPARE = "What 2.0 counts differently";
+	private static final String COMPARE = "And what you still have of old stock";
 	private static final String HELP = "Save your history without names";
 	private static final String WAIT = "Wait until it's done";
 	/** {@link SidebarController#busy} while an old name's history is added. */
