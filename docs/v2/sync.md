@@ -201,7 +201,9 @@ from rev 0, as a repair does (`held`), and until it has all of it nothing of it 
   under those numbers are dropped, and what it saw beyond them becomes one more fill (`LedgerSync.overtaken`: 100 before the backup,
   300 on the site since, 1,000 seen here: a fill of 600). Until the last page is in,
   the order's fills are fewer than its line says, and nothing is recorded for it: an offer the game shows in between is kept in
-  `slots.json` and looked at after the pull, also when the pull breaks off or RuneLite is closed (`FillCoalescer.waits`). What this PC
+  `slots.json` and looked at after the pull, also when the pull breaks off or RuneLite is closed (`FillCoalescer.waits`). A client that
+  doesn't sync reads what sync says and the order's lines one after the other, and the other client can finish between the two: it reads
+  both again then (`FillCoalescer.follow`), or units of the next order would count as this one's and go. What this PC
   records of an open order after lines of it came goes behind them (`journalChanges`): the numbers it knew are taken. A fill of this
   PC that the site did take, after refusing the one before it, stays. The same holds for two PCs that recorded one order without
   knowing of each other's fills, when it has one id on both. And for an order 1.x saved more of after the upgrade, when an

@@ -2975,6 +2975,8 @@ public final class LedgerSync implements SyncLedger
 
 	/** Test hook: runs on the sync thread between the look at pulled lines and their journaling. */
 	volatile Runnable beforeJournalForTest;
+	/** Test hook: the orders whose fills had made way are settled, and that is saved. Ledger thread. */
+	volatile Runnable settledForTest;
 	/** Test hook: runs after a refused result was dropped, before anything is calculated again. */
 	volatile Runnable beforeReloadForTest;
 
@@ -3417,7 +3419,7 @@ public final class LedgerSync implements SyncLedger
 	{
 		TwoUnderOneId own = new TwoUnderOneId();
 		long[] units = {0, 0, 0, 0};
-		long says = 0;
+		long says = 0, cost = 0;
 		Set<Integer> seqs = new HashSet<>();
 		for (JournalEntry e : seen)
 		{
@@ -3426,6 +3428,7 @@ public final class LedgerSync implements SyncLedger
 			if (e.getRecord() instanceof TradeRecord)
 			{
 				says = ((TradeRecord) e.getRecord()).getFilledQty();
+				cost = ((TradeRecord) e.getRecord()).getSpent();
 			}
 			else if (seqs.add(((FillRecord) e.getRecord()).getSeq()))
 			{
@@ -3434,6 +3437,12 @@ public final class LedgerSync implements SyncLedger
 				units[1] += f.getSpent();
 				units[2] = Math.max(units[2], f.getAtMax());
 			}
+		}
+		boolean adds = says == units[0];
+		if (says > 0 && says < units[0])
+		{
+			units[0] = says; // (some of them were counted from fills that aren't here any more)
+			units[1] = cost;
 		}
 		JsonObject o = new JsonObject();
 		o.addProperty("it", fill.getItemId());
@@ -3445,7 +3454,7 @@ public final class LedgerSync implements SyncLedger
 		o.addProperty("at", units[3]);
 		o.addProperty("ql", fill.getQuality().wire());
 		JsonObject section = state.section(SECTION);
-		if (whole(section) && says == units[0])
+		if (whole(section) && adds)
 		{
 			own.save(o);
 		}
@@ -3618,6 +3627,11 @@ public final class LedgerSync implements SyncLedger
 			section.remove(OVERTAKEN);
 			section.remove(FIRST_PARTS);
 			mergeCount(a, "overtaken", 1);
+			Runnable hook = settledForTest;
+			if (hook != null)
+			{
+				hook.run();
+			}
 			openOrders.add(hash);
 			return !lines.isEmpty();
 		}).join();

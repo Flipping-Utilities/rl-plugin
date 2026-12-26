@@ -15705,7 +15705,8 @@ public class MultiPcSyncTest
 	{
 		int n = 7890;
 		for (String how : new String[]{"6, plays on", "9, plays on, no break", "9, logs out", "6, closes", "9, killed", "6, the one that syncs is killed",
-			"one order, plays on", "one order, closes", "6, their numbers are taken meanwhile"})
+			"one order, plays on", "one order, closes", "6, their numbers are taken meanwhile", "6, plays on, seen while it waits", "9, plays on, seen while it waits",
+			"6, seen while it waits, completes just after", "9, seen while it waits, completes just after", "9, completes just after"})
 		{
 			String x = h(String.valueOf(n++));
 			Pc a = pc("A"), b = pc("B");
@@ -15762,7 +15763,7 @@ public class MultiPcSyncTest
 			site.advanceQuietly(3_600_000);
 			int[] pages = {0};
 			int next = one ? 8 : 7;
-			boolean goesOff = !how.endsWith("no break") && !taken;
+			boolean goesOff = !how.endsWith("no break") && !taken, later = how.contains("while it waits");
 			a.net.pageLimit = 1;
 			a.net.afterPull = () ->
 			{
@@ -15773,8 +15774,11 @@ public class MultiPcSyncTest
 				}
 				if (pages[0] == (taken ? 4 : 2))
 				{
-					plays.rt.observe(x, upTo(order, next, TradeState.ACTIVE), site.now(), site.now(), Quality.LIVE).join();
-					recordedBy(plays, a);
+					if (!later)
+					{
+						plays.rt.observe(x, upTo(order, next, TradeState.ACTIVE), site.now(), site.now(), Quality.LIVE).join();
+						recordedBy(plays, a);
+					}
 					a.net.offline = goesOff;
 				}
 			};
@@ -15810,6 +15814,23 @@ public class MultiPcSyncTest
 					plays.login(x, "Torn");
 				}
 			}
+			boolean[] after = {false};
+			if (later)
+			{
+				// (the first one ended with as many units or more, so this can look like the order that ended)
+				site.advanceQuietly(3_600_000);
+				plays.rt.observe(x, upTo(order, next, TradeState.ACTIVE), site.now(), site.now(), Quality.LIVE).join();
+				recordedBy(plays, a);
+			}
+			if (how.endsWith("just after"))
+			{
+				// (before the client that plays has looked at the files again)
+				a.ledger.settledForTest = () ->
+				{
+					after[0] = true;
+					plays.rt.observe(x, upTo(order, 9, TradeState.COMPLETE), site.now(), site.now(), Quality.LIVE).join();
+				};
+			}
 			for (Pc p : pcs)
 			{
 				p.net.offline = false;
@@ -15818,10 +15839,24 @@ public class MultiPcSyncTest
 			for (int i = 0; i < 3; i++)
 			{
 				site.advance(LEASE_OVER_MS);
-				settle();
+				if (later || how.endsWith("just after"))
+				{
+					settle(a, b); // (the client that plays looks by its own timer, which can be long after this)
+				}
+				else
+				{
+					settle();
+				}
 			}
-			int units = next;
-			if (pcs.contains(plays) && !how.endsWith("logs out"))
+			int units = after[0] ? 9 : next;
+			assertEquals(how, how.endsWith("just after"), after[0]);
+			if (later || after[0])
+			{
+				// (nothing more is seen of it)
+				plays.logout(x);
+				recordedBy(plays, a);
+			}
+			else if (pcs.contains(plays) && !how.endsWith("logs out"))
 			{
 				units = 9;
 				Quality seen = how.endsWith("killed") ? Quality.OFFLINE : Quality.LIVE;
@@ -15929,6 +15964,88 @@ public class MultiPcSyncTest
 		assertEquals(Long.valueOf(6), b.localState(Collections.singleton(x)).fills.get(order.getId()));
 		assertEquals(Long.valueOf(8), b.localState(Collections.singleton(x)).fills.get(own));
 		assertEquals(calculatedFresh(a, x), calculated(a, x));
+	}
+
+	/**
+	 * One order that both PCs saw units of. The other client of this PC counted from the fills of it that made way for the site's, and writes
+	 * what it saw beyond them just after they are settled: the order has as many units as its line says, whatever number the fill has.
+	 */
+	@Test
+	public void whatAnotherClientCountedFromFillsThatMadeWay() throws Exception
+	{
+		int n = 7_990;
+		// who plays first, what this PC saw, what the other one saw: the first of the second one is what its login found
+		for (Object[] saw : new Object[][]{{"this one", new int[]{3, 4}, new int[]{4, 5}}, {"this one", new int[]{3, 4}, new int[]{5}},
+			{"the other one", new int[]{4, 5}, new int[]{2, 3}}})
+		{
+			String how = saw[0] + " first, " + Arrays.toString((int[]) saw[1]) + " and " + Arrays.toString((int[]) saw[2]), x = h(String.valueOf(n++));
+			Pc a = pc("A"), b = pc("B");
+			for (Pc p : pcs)
+			{
+				p.seedEmpty("Late", x);
+				p.start();
+				p.awaitUpgraded("Late");
+				p.rt.otherPcsMs = 1;
+			}
+			settle();
+			a.login(x, "Late");
+			long at = site.now();
+			TradeRecord order = TradeRecord.builder().id(UUID.randomUUID().toString()).account(x).itemId(4151).buy(true).slot(5).offerPrice(900L)
+				.totalQty(9).filledQty(1).spent(900).state(TradeState.ACTIVE).createdAt(at - 1_000).updatedAt(at).source("plugin").build();
+			a.rt.observe(x, order, at, at, Quality.LIVE).join();
+			a.logout(x);
+			settle();
+			site.advance(LEASE_OVER_MS);
+			settle();
+			a.net.offline = true;
+			long had = 0, out = 0;
+			for (Pc p : saw[0].equals("this one") ? new Pc[]{a, b} : new Pc[]{b, a})
+			{
+				p.login(x, "Late");
+				boolean login = had > 0;
+				for (int units : (int[]) saw[p == a ? 1 : 2])
+				{
+					site.advanceQuietly(3_700_000);
+					p.rt.observe(x, upTo(order, units, TradeState.ACTIVE), login ? at + 1 : site.now(), site.now(), login ? Quality.OFFLINE : Quality.LIVE).join();
+					site.advanceQuietly(3_700_000);
+					p.rt.tickNow().join();
+					had = Math.max(had, units);
+					login = false;
+				}
+				p.logout(x);
+				out = p == a ? site.now() : out;
+				site.advance(LEASE_OVER_MS);
+				settle(b);
+			}
+			site.advance(LEASE_OVER_MS);
+			settle(b);
+			a.net.offline = false;
+			settle(a);
+			assertEquals(how, Collections.singletonMap(order.getId(), had), a.localState(Collections.singleton(x)).fills);
+			int[] mine = (int[]) saw[1];
+			long more = 7 - mine[mine.length - 1];
+			site.advanceQuietly(3_600_000);
+			List<LedgerRecord> seven = Arrays.asList(upTo(order, 7, TradeState.ACTIVE), FillRecord.builder().tradeId(order.getId()).seq(3).account(x)
+				.itemId(4151).buy(true).qty(more).spent(900 * more).atMin(out).atMax(site.now()).quality(Quality.OFFLINE).build());
+			for (int i = 0; i < 2; i++)
+			{
+				late(a, x, seven); // (a batch can be read twice)
+				site.advance(600_000);
+				settle(a);
+				assertEquals(how, Collections.singletonMap(order.getId(), 7L), a.localState(Collections.singleton(x)).fills);
+			}
+			site.advance(LEASE_OVER_MS);
+			settle();
+			rounds();
+			refusals.clear();
+			check(how);
+			for (Pc p : Arrays.asList(a, b))
+			{
+				assertEquals(how + ", " + p, Collections.singletonMap(order.getId(), 7L), p.localState(Collections.singleton(x)).fills);
+				assertEquals(how + ", " + p, calculatedFresh(p, x), calculated(p, x));
+			}
+			startOver();
+		}
 	}
 
 	/** A batch of another client, as the inbox brings it: what is journaled of it now. */

@@ -261,17 +261,37 @@ final class AccountRuntime
 	/** Something asked that and was told so: it is looked at again when it is over. */
 	volatile boolean fillsWait;
 
-	private String otherOrder(String trade)
+	private final FillCoalescer.Synced synced = new FillCoalescer.Synced()
 	{
-		return LateUnits.otherId(store.state(), trade);
-	}
+		@Override
+		public boolean fillsComing(String trade)
+		{
+			boolean more = siteHasMore.test(trade);
+			fillsWait |= more;
+			return more;
+		}
 
-	private boolean fillsComing(String trade)
-	{
-		boolean more = siteHasMore.test(trade);
-		fillsWait |= more;
-		return more;
-	}
+		@Override
+		public boolean madeWay(String trade)
+		{
+			boolean more = LedgerSync.fillsComing(store.state(), trade);
+			fillsWait |= more;
+			return more;
+		}
+
+		@Override
+		public String otherOrder(String trade)
+		{
+			return LateUnits.otherId(store.state(), trade);
+		}
+
+		@Override
+		public Object look()
+		{
+			store.refreshState();
+			return store.state();
+		}
+	};
 
 	/**
 	 * Before a 1.x save is imported: fills still buffered go to the inbox, those of the player here, or of one that crashed.
@@ -298,8 +318,7 @@ final class AccountRuntime
 				if (buffered)
 				{
 					FillCoalescer left = new FillCoalescer(log);
-					left.setFillsComing(this::fillsComing);
-					left.setOtherOrder(this::otherOrder);
+					left.setSynced(synced);
 					left.recover();
 				}
 			}
@@ -599,8 +618,7 @@ final class AccountRuntime
 			inbox.forgetWriteSegment();
 			coalescer = new FillCoalescer(new InboxFactLog(store, inbox, afterAppend, direct));
 			coalescer.setPartsOf(partsOf);
-			coalescer.setFillsComing(AccountRuntime.this::fillsComing);
-			coalescer.setOtherOrder(AccountRuntime.this::otherOrder);
+			coalescer.setSynced(synced);
 			coalescer.setListener(new FillCoalescer.FillListener()
 			{
 				@Override

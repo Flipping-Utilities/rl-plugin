@@ -80,10 +80,9 @@ public final class FillCoalescer
 	private final Set<String> sells = new HashSet<>();
 	private final Set<Integer> sold = new HashSet<>();
 	private IntFunction<? extends java.util.Collection<Integer>> partsOf = item -> Collections.emptyList();
-	/** Orders some of whose fills sync still brings ({@link #setFillsComing}). */
-	private java.util.function.Predicate<String> fillsComing = id -> false;
-	/** {@link #setOtherOrder}. */
-	private java.util.function.UnaryOperator<String> otherOrder = id -> null;
+	private Synced synced = new Synced()
+	{
+	};
 	/** Sights of recorded orders that lack units while their fills are coming, by order: looked at again after that ({@link #complete}). */
 	private final Map<String, OfferSeen> torn = new LinkedHashMap<>();
 	/** What {@link #knows} read of an id, for the {@link #observe} that follows. */
@@ -118,22 +117,40 @@ public final class FillCoalescer
 		this.partsOf = partsOf;
 	}
 
-	/**
-	 * Whether sync brings the fills of an order page by page, at this moment or since it was cut off: what its fills lack can be on the next
-	 * page. {@link #catchUp} looks at it again after that.
-	 */
-	public void setFillsComing(java.util.function.Predicate<String> fillsComing)
+	/** What sync says about the orders that are open here. Another client of this PC can be the one that syncs. */
+	public interface Synced
 	{
-		this.fillsComing = fillsComing;
+		/**
+		 * It brings the fills of an order page by page, at this moment or since it was cut off: what its fills lack can be on the next page.
+		 * {@link #catchUp} looks at it again after that.
+		 */
+		default boolean fillsComing(String id)
+		{
+			return false;
+		}
+
+		/** Fills of this order made way for the site's, and not all of those are here: what the journal has of it now says nothing. */
+		default boolean madeWay(String id)
+		{
+			return false;
+		}
+
+		/** Another PC's order has this id: the one recorded here under it is another, the one this gives. Else null. */
+		default String otherOrder(String id)
+		{
+			return null;
+		}
+
+		/** Looks again. The same object as the last time: the answers are the same ones, and no lines came that go with others. */
+		default Object look()
+		{
+			return this;
+		}
 	}
 
-	/**
-	 * The client that syncs found that another PC's order has this id: the one recorded here under it is another, the one this gives. Else
-	 * null.
-	 */
-	public void setOtherOrder(java.util.function.UnaryOperator<String> otherOrder)
+	public void setSynced(Synced synced)
 	{
-		this.otherOrder = otherOrder;
+		this.synced = synced;
 	}
 
 	/** One active trade. */
@@ -341,13 +358,11 @@ public final class FillCoalescer
 		{
 			return Collections.emptyList(); // open here: its next record has them
 		}
-		if (fillsComing.test(id))
+		OfferSeen sight = new OfferSeen(seen.toBuilder().id(id).build(), atMin, atMax, quality, OfferSeen.Start.RUNNING);
+		if (synced.fillsComing(id))
 		{
 			// (they can be on the next page, or are what the site's fills replaced, which sync records itself when it has them all)
-			if (this.torn.putIfAbsent(id, new OfferSeen(seen.toBuilder().id(id).build(), atMin, atMax, quality, OfferSeen.Start.RUNNING)) == null)
-			{
-				persist();
-			}
+			later(id, sight);
 			return Collections.emptyList();
 		}
 		log.warn("trade {} was recorded with {} units and {} of them in its fills: the others are recorded now", id, torn.trade.getFilledQty(),
@@ -361,14 +376,32 @@ public final class FillCoalescer
 		long from = Math.max(seen.getFilledQty() > torn.qty ? atMin : atMax, Math.max(torn.filledTo, torn.trade.getCreatedAt()));
 		p.bufMin = Math.min(from, p.bufMax);
 		p.bufQuality = quality;
+		p.resync = true; // (sync can have brought them since that was read)
 		pending.put(id, p);
 		try
 		{
-			return flush(id);
+			List<LedgerRecord> out = flush(id);
+			if (p.resync)
+			{
+				later(id, sight);
+			}
+			else
+			{
+				this.torn.remove(id);
+			}
+			return out;
 		}
 		finally
 		{
-			pending.remove(id); // (it isn't what the slot shows now; a failed write is tried again with the offer)
+			pending.values().remove(p); // (it isn't what the slot shows now; a failed write is tried again with the offer)
+		}
+	}
+
+	private void later(String id, OfferSeen sight) throws IOException
+	{
+		if (torn.putIfAbsent(id, sight) == null)
+		{
+			persist();
 		}
 	}
 
@@ -487,7 +520,8 @@ public final class FillCoalescer
 	 */
 	private boolean waits(Pending p, Journaled covered)
 	{
-		boolean waits = (p.resync || covered.isTorn() || covered.qty < p.journaledQty) && fillsComing.test(p.trade.getId());
+		String id = p.trade.getId();
+		boolean waits = synced.madeWay(id) || (p.resync || covered.isTorn() || covered.qty < p.journaledQty) && synced.fillsComing(id);
 		// (whatever comes until then takes numbers)
 		p.resync |= waits;
 		return waits;
@@ -510,20 +544,38 @@ public final class FillCoalescer
 	 */
 	private boolean follow(Pending p) throws IOException
 	{
-		String as = otherOrder.apply(p.trade.getId());
-		TradeRecord other = as == null ? null : journaled(as, p.trade.getItemId()).trade;
-		if (other != null)
+		TradeRecord other = null;
+		Journaled covered = null;
+		// (the other client can finish with the order in the middle of this: lines from after that, with an answer from before it, are another
+		// order's)
+		for (int i = 0; covered == null; i++)
 		{
-			goesOnAs(p, other);
-		}
-		if (waits(p, journaled(p.trade.getId(), p.trade.getItemId())))
-		{
-			return false;
-		}
-		Journaled covered = goOnAsTheFirst(p);
-		if (waits(p, covered))
-		{
-			return false;
+			Object asOf = synced.look();
+			String as = synced.otherOrder(p.trade.getId());
+			TradeRecord to = as == null ? null : journaled(as, p.trade.getItemId()).trade;
+			if (to != null)
+			{
+				goesOnAs(p, to);
+				other = to;
+			}
+			if (waits(p, journaled(p.trade.getId(), p.trade.getItemId())))
+			{
+				return false;
+			}
+			covered = goOnAsTheFirst(p);
+			if (waits(p, covered))
+			{
+				return false;
+			}
+			if (synced.look() != asOf)
+			{
+				covered = null;
+				p.resync = true;
+				if (i == 8)
+				{
+					return false; // the next time
+				}
+			}
 		}
 		if (p.trade.getState() == TradeState.ACTIVE && covered.trade != null && covered.trade.getState() != TradeState.ACTIVE
 			&& covered.qty >= p.trade.getFilledQty() && !covered.isTorn())
@@ -552,14 +604,24 @@ public final class FillCoalescer
 		return true;
 	}
 
+	/** There is nothing to record of an order now. */
+	private boolean holdsBack(Pending p) throws IOException
+	{
+		String id = p.trade.getId();
+		boolean changed = synced.madeWay(id) || synced.otherOrder(id) != null;
+		if (!changed && !p.resync && synced.fillsComing(id) && waits(p, journaled(id, p.trade.getItemId())))
+		{
+			return true;
+		}
+		// (that read what the client that syncs saved since)
+		p.resync |= changed || synced.madeWay(id) || synced.otherOrder(id) != null;
+		return p.resync && !follow(p);
+	}
+
 	private List<LedgerRecord> flush(String id) throws IOException
 	{
 		Pending p = pending.get(id);
-		if (p != null && otherOrder.apply(id) != null)
-		{
-			p.resync = true;
-		}
-		if (p == null || p.trade == null || (p.resync ? !follow(p) : fillsComing.test(id) && waits(p, journaled(id, p.trade.getItemId()))))
+		if (p == null || p.trade == null || holdsBack(p))
 		{
 			return Collections.emptyList();
 		}
@@ -1216,14 +1278,17 @@ public final class FillCoalescer
 			String id = s.getTrade().getId();
 			try
 			{
-				if (!fillsComing.test(id))
+				if (!synced.fillsComing(id))
 				{
 					Journaled j = journaled(id, s.getTrade().getItemId());
-					if (j.isTorn())
+					if (j.isTorn() && !pending.containsKey(id))
 					{
-						out.addAll(complete(j, s.getTrade(), s.getAtMin(), s.getAtMax(), s.getQuality()));
+						out.addAll(complete(j, s.getTrade(), s.getAtMin(), s.getAtMax(), s.getQuality())); // (it can have to wait again)
 					}
-					torn.remove(id);
+					else
+					{
+						torn.remove(id);
+					}
 				}
 			}
 			catch (IOException | RuntimeException e)

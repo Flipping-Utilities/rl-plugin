@@ -38,6 +38,8 @@ final class LateUnits
 	/** {@code {<the first id>: <the order's own>}}, until the client that plays writes under the second. */
 	private static final String WENT_ON = "wentOn";
 	private static final String LINES = "w";
+	/** {@link #numberTaken}: that was settled already, and the batch is read again. */
+	private static final JsonObject SETTLED = new JsonObject();
 
 	private LateUnits()
 	{
@@ -100,6 +102,11 @@ final class LateUnits
 			if (waits == null && as == null && !here)
 			{
 				waits = numberTaken(a, dead, trade, e.getValue());
+				if (waits == SETTLED)
+				{
+					waits = null;
+					as = trade;
+				}
 			}
 			if (waits != null)
 			{
@@ -149,48 +156,92 @@ final class LateUnits
 	}
 
 	/**
-	 * The site's fills came between the other client's last look at the journal and this batch: one of them has the number of the batch's
-	 * fill, which would count for nothing. It is as if it had been journaled before they came ({@link LedgerSync#OVERTAKEN}).
+	 * The site's fills came between the other client's last look at the journal and this batch. One can have the number of the batch's fill,
+	 * which would count for nothing. Or that number is free, and the units it is counted from aren't the ones that are here: the order would
+	 * have more than its line says. It is as if it had been journaled before they came ({@link LedgerSync#OVERTAKEN}).
 	 *
-	 * @return null: there is no such fill
+	 * @return null: it goes on after what is here
 	 */
 	private static JsonObject numberTaken(AccountRuntime a, Set<Long> dead, String trade, List<AccountStore.Append> batch) throws IOException
 	{
 		FillRecord fill = null;
+		TradeRecord line = null;
+		long more = 0;
 		for (AccountStore.Append x : batch)
 		{
-			fill = fill == null && x.getRecord() instanceof FillRecord ? (FillRecord) x.getRecord() : fill;
+			if (x.getRecord() instanceof FillRecord)
+			{
+				fill = fill == null ? (FillRecord) x.getRecord() : fill;
+				more += ((FillRecord) x.getRecord()).getQty();
+			}
+			else
+			{
+				line = (TradeRecord) x.getRecord();
+			}
 		}
 		if (fill == null)
 		{
 			return null;
 		}
 		FillRecord first = fill;
-		List<JournalEntry> seen = new ArrayList<>();
-		List<FillRecord> there = new ArrayList<>();
-		boolean[] remote = {false};
-		lines(a, dead, trade, first.getItemId(), e ->
+		TradeRecord says = line;
+		List<JournalEntry> seen = new ArrayList<>(), own = new ArrayList<>();
+		Map<Integer, FillRecord> there = new LinkedHashMap<>();
+		boolean[] remote = {false}, read = {false};
+		a.store.loadItem(first.getItemId(), e ->
 		{
+			if (!trade.equals(tradeOf(e.getRecord())))
+			{
+				return;
+			}
 			FillRecord f = e.getRecord() instanceof FillRecord ? (FillRecord) e.getRecord() : null;
-			if (f == null || f.getSeq() < first.getSeq())
+			boolean before = f == null || f.getSeq() < first.getSeq(), counts = !dead.contains(e.getPosition());
+			if (before && !e.isRemote())
+			{
+				own.add(e);
+				read[0] |= f == null && says != null && counts && !isOlder((TradeRecord) e.getRecord(), says)
+					&& ((TradeRecord) e.getRecord()).getUpdatedAt() >= says.getUpdatedAt();
+			}
+			if (before && counts)
 			{
 				seen.add(e);
 			}
-			else if (f.getSeq() == first.getSeq())
+			if (f != null && counts)
 			{
-				remote[0] |= there.isEmpty() && e.isRemote();
-				there.add(f);
+				remote[0] |= e.isRemote();
+				there.putIfAbsent(f.getSeq(), f);
 			}
 		});
-		if (!remote[0] || there.get(0).equals(first))
+		FillRecord taken = there.get(first.getSeq());
+		long units = there.values().stream().mapToLong(FillRecord::getQty).sum();
+		if (!remote[0] || (taken != null ? taken.equals(first) : line == null || units + more <= line.getFilledQty()))
 		{
 			return null;
 		}
+		if (read[0])
+		{
+			return SETTLED; // (its line is here)
+		}
+		// (it can have counted from the fills of this PC that made way)
+		List<JournalEntry> from = line != null && units(seen) + more != line.getFilledQty() && units(own) + more == line.getFilledQty() ? own : seen;
 		for (AccountStore.Append x : batch)
 		{
-			seen.add(new JournalEntry(Months.of(x.getArrivedAt()), -1, x.getArrivedAt(), new int[]{first.getItemId()}, x.getRecord(), false));
+			from.add(new JournalEntry(Months.of(x.getArrivedAt()), -1, x.getArrivedAt(), new int[]{first.getItemId()}, x.getRecord(), false));
 		}
-		return LedgerSync.overtaken(a.store.state(), first, seen);
+		return LedgerSync.overtaken(a.store.state(), first, from);
+	}
+
+	private static long units(List<JournalEntry> lines)
+	{
+		Map<Integer, Long> out = new LinkedHashMap<>();
+		for (JournalEntry e : lines)
+		{
+			if (e.getRecord() instanceof FillRecord)
+			{
+				out.putIfAbsent(((FillRecord) e.getRecord()).getSeq(), ((FillRecord) e.getRecord()).getQty());
+			}
+		}
+		return out.values().stream().mapToLong(Long::longValue).sum();
 	}
 
 	private static void lines(AccountRuntime a, Set<Long> dead, String trade, int item, AccountStore.Sink sink) throws IOException
