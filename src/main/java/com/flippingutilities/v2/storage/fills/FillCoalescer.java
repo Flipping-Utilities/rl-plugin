@@ -145,7 +145,7 @@ public final class FillCoalescer
 		/**
 		 * The last append of this trade threw: it may have reached the journal or not, so what is covered (and the next
 		 * fill seq) is read back from the journal before the next flush (review M8: a retry reusing the seq lost the
-		 * difference to the engine's first-wins dedupe).
+		 * difference to the engine's first-wins dedupe). Or lines of it came from elsewhere, or are still coming.
 		 */
 		boolean resync;
 
@@ -270,6 +270,10 @@ public final class FillCoalescer
 		{
 			// how a login found the order is a record of its own: when another PC has the order too, it tells that they are one
 			found = flush(snapshot.getId());
+			if (!p.trade.getId().equals(snapshot.getId()))
+			{
+				snapshot = snapshot.toBuilder().id(p.trade.getId()).createdAt(p.trade.getCreatedAt()).build();
+			}
 			pending.put(snapshot.getId(), p);
 		}
 		long prevQty = p.trade == null ? p.journaledQty : p.trade.getFilledQty();
@@ -466,25 +470,76 @@ public final class FillCoalescer
 		return out;
 	}
 
-	/** The journal has fewer units of the order than were written there: what is missing comes with the next pages, or after them. */
+	/**
+	 * Lines of the order came with this pull, or the journal has fewer units of it than were written there: what is missing comes with the
+	 * next pages, or after them.
+	 */
 	private boolean waits(Pending p, Journaled covered)
 	{
-		return (covered.isTorn() || covered.qty < p.journaledQty) && fillsComing.test(p.trade.getId());
+		boolean waits = (p.resync || covered.isTorn() || covered.qty < p.journaledQty) && fillsComing.test(p.trade.getId());
+		// (whatever comes until then takes numbers)
+		p.resync |= waits;
+		return waits;
+	}
+
+	/** Lines of an order that is open here come from elsewhere: its next record goes after what the journal has by then. */
+	public void journalChanges(String id)
+	{
+		Pending p = pending.get(id);
+		if (p != null)
+		{
+			p.resync = true;
+		}
+	}
+
+	/**
+	 * Goes on with an open order from what the journal has of it now.
+	 *
+	 * @return false: there is nothing to record of it, or not yet
+	 */
+	private boolean follow(Pending p) throws IOException
+	{
+		if (waits(p, journaled(p.trade.getId(), p.trade.getItemId())))
+		{
+			return false;
+		}
+		Journaled covered = goOnAsTheFirst(p);
+		if (waits(p, covered))
+		{
+			return false;
+		}
+		if (p.trade.getState() == TradeState.ACTIVE && covered.trade != null && covered.trade.getState() != TradeState.ACTIVE
+			&& covered.qty >= p.trade.getFilledQty() && !covered.isTorn())
+		{
+			// it ended since this file was written (another PC finished it): the file's older state isn't put back
+			pending.remove(p.trade.getId());
+			return false;
+		}
+		if (covered.trade != null && covered.trade.getFilledQty() > p.trade.getFilledQty())
+		{
+			// it went on elsewhere since (a 1.x client's save was imported), or this client was killed before the fill's line
+			if (covered.isTorn() && !p.hasBufferedFill())
+			{
+				p.bufMin = Math.min(Math.max(p.trade.getUpdatedAt(), covered.filledTo), covered.trade.getUpdatedAt());
+				p.bufMax = covered.trade.getUpdatedAt();
+				p.bufQuality = Quality.OFFLINE;
+			}
+			p.trade = covered.trade;
+		}
+		p.covers(covered); // (an unchanged trade isn't journaled again)
+		p.resync = false;
+		return true;
 	}
 
 	private List<LedgerRecord> flush(String id) throws IOException
 	{
 		Pending p = pending.get(id);
-		if (p == null || p.trade == null || fillsComing.test(id) && waits(p, journaled(id, p.trade.getItemId())))
+		if (p == null || p.trade == null || (p.resync ? !follow(p) : fillsComing.test(id) && waits(p, journaled(id, p.trade.getItemId()))))
 		{
 			return Collections.emptyList();
 		}
+		id = p.trade.getId();
 		TradeRecord t = p.trade;
-		if (p.resync)
-		{
-			p.covers(journaled(id, t.getItemId()));
-			p.resync = false;
-		}
 		FillRecord fill = null;
 		if (p.hasBufferedFill())
 		{
@@ -1094,34 +1149,10 @@ public final class FillCoalescer
 		{
 			try
 			{
-				if (waits(p, journaled(p.trade.getId(), p.trade.getItemId())))
+				if (!follow(p))
 				{
 					continue;
 				}
-				Journaled covered = goOnAsTheFirst(p);
-				if (waits(p, covered))
-				{
-					continue;
-				}
-				if (p.trade.getState() == TradeState.ACTIVE && covered.trade != null && covered.trade.getState() != TradeState.ACTIVE
-					&& covered.qty >= p.trade.getFilledQty() && !covered.isTorn())
-				{
-					// it ended since this file was written (another PC finished it): the file's older state isn't put back
-					pending.remove(p.trade.getId());
-					continue;
-				}
-				if (covered.trade != null && covered.trade.getFilledQty() > p.trade.getFilledQty())
-				{
-					// it went on elsewhere since (a 1.x client's save was imported), or this client was killed before the fill's line
-					if (covered.isTorn() && !p.hasBufferedFill())
-					{
-						p.bufMin = Math.min(Math.max(p.trade.getUpdatedAt(), covered.filledTo), covered.trade.getUpdatedAt());
-						p.bufMax = covered.trade.getUpdatedAt();
-						p.bufQuality = Quality.OFFLINE;
-					}
-					p.trade = covered.trade;
-				}
-				p.covers(covered); // (an unchanged trade isn't journaled again)
 				if (p.hasBufferedFill())
 				{
 					store.health().count(StorageHealth.Event.FILLS_RECOVERED);

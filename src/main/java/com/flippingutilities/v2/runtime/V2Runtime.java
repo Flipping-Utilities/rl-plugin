@@ -4601,6 +4601,18 @@ public final class V2Runtime implements AutoCloseable
 		}).join();
 	}
 
+	/**
+	 * Lines of this order come from sync: until {@link #openOrdersChanged} looks at them, what the player's client records of it goes after
+	 * them. Ledger thread.
+	 */
+	void openOrderChanges(AccountRuntime a, String trade)
+	{
+		if (a.player != null)
+		{
+			a.player.coalescer.journalChanges(trade);
+		}
+	}
+
 	/** Lines of orders the account's player has open came from sync, or replaced its own. Ledger thread. */
 	void openOrdersChanged(AccountRuntime a)
 	{

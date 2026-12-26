@@ -2342,6 +2342,8 @@ public final class LedgerSync implements SyncLedger
 							&& open.contains(((TradeRecord) r.getRecord()).getId()))
 						{
 							openOrders.add(e.getKey());
+							runtime.openOrderChanges(a, r.getRecord() instanceof FillRecord ? ((FillRecord) r.getRecord()).getTradeId()
+								: ((TradeRecord) r.getRecord()).getId());
 						}
 					}
 				}
@@ -2722,6 +2724,8 @@ public final class LedgerSync implements SyncLedger
 			{
 				runtime.ledgerStore().markDead(hash, replaced);
 			}
+			section.getAsJsonObject(OVERTAKEN).keySet().forEach(id -> runtime.openOrderChanges(a, id));
+			a.fillsWait = true; // (RuneLite can have been closed since: what waited is in slots.json, and the account may not be played here again)
 			// after the lines: a stop in between finds nothing more to add
 			section.remove(OVERTAKEN);
 			section.remove(FIRST_PARTS);

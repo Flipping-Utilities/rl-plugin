@@ -11409,6 +11409,129 @@ public class MultiPcSyncTest
 		}
 	}
 
+	/**
+	 * The same order goes on here to its end just before the pull breaks off, and then something happens to this PC. What waited has a number
+	 * the site gave to another fill by then.
+	 */
+	@Test
+	public void thePullBreaksOffWhereTheOrderEnds() throws Exception
+	{
+		int n = 7820;
+		for (String then : new String[]{"", "killed", "closed for days", "signed out for days", "never logged in again"})
+		{
+			for (int page = 1; page <= 3; page++)
+			{
+				String when = "page " + page + ", " + then, x = h(String.valueOf(n++));
+				Pc a = pc("A"), b = pc("B");
+				for (Pc p : pcs)
+				{
+					p.seedEmpty("Torn", x);
+					p.start();
+					p.awaitUpgraded("Torn");
+					p.rt.otherPcsMs = 1;
+				}
+				settle();
+				a.login(x, "Torn");
+				settle();
+				long at = site.now();
+				TradeRecord order = TradeRecord.builder().id(UUID.randomUUID().toString()).account(x).itemId(4151).buy(true).slot(5).offerPrice(900L).totalQty(9)
+					.filledQty(1).spent(900).state(TradeState.ACTIVE).createdAt(at - 1_000).updatedAt(at).source("plugin").build();
+				a.rt.observe(x, order, at, at, Quality.LIVE).join();
+				a.logout(x);
+				settle();
+				site.advance(LEASE_OVER_MS);
+				settle();
+				a.net.offline = true;
+				b.login(x, "Torn");
+				settle();
+				for (int units = 2; units <= 4; units++)
+				{
+					site.advance(3_600_000);
+					b.rt.observe(x, order.toBuilder().filledQty(units).spent(900 * units).updatedAt(site.now()).build(), site.now(), site.now(), Quality.LIVE).join();
+					settle(b);
+				}
+				b.logout(x);
+				settle(b);
+				site.advance(LEASE_OVER_MS);
+				settle(b);
+
+				a.login(x, "Torn");
+				a.rt.observe(x, order.toBuilder().filledQty(5).spent(4_500).updatedAt(site.now()).build(), 0, site.now(), Quality.OFFLINE).join();
+				site.advanceQuietly(60_000);
+				int[] pages = {0};
+				int stop = page;
+				a.net.pageLimit = 1;
+				a.net.afterPull = () ->
+				{
+					if (++pages[0] == stop)
+					{
+						a.rt.observe(x, order.toBuilder().filledQty(9).spent(8_100).state(TradeState.COMPLETE).updatedAt(site.now()).build(), site.now(), site.now(),
+							Quality.LIVE).join();
+						a.net.offline = true;
+					}
+				};
+				a.net.offline = false;
+				site.advance(600_000);
+				settle(a);
+				assertTrue(when + ": " + pages[0], pages[0] >= stop);
+				a.net.afterPull = null;
+				String next = null;
+				if (then.startsWith("signed out"))
+				{
+					a.engine.logout();
+					a.signedIn = false;
+					site.advanceQuietly(60_000);
+					next = UUID.randomUUID().toString();
+					a.rt.observe(x, order.toBuilder().id(next).createdAt(site.now()).filledQty(3).spent(2_700).updatedAt(site.now()).build(), site.now(), site.now(),
+						Quality.LIVE).join();
+				}
+				if (then.equals("killed"))
+				{
+					a.crash();
+					a.restart();
+					a.login(x, "Torn");
+				}
+				else if (then.startsWith("never"))
+				{
+					a.logout(x);
+					settle(a);
+					a.stop();
+					a.restart();
+				}
+				for (int day = 0; then.endsWith("days") && day < 3; day++)
+				{
+					a.stop();
+					site.advance(24 * 3_600_000L);
+					a.restart();
+					a.login(x, "Torn");
+					settle(a);
+				}
+				a.signedIn = true;
+				a.net.offline = false;
+				a.net.pageLimit = Integer.MAX_VALUE;
+				for (int i = 0; i < 4; i++)
+				{
+					site.advance(LEASE_OVER_MS);
+					settle();
+					if (i == 1 && !then.startsWith("never"))
+					{
+						a.logout(x);
+					}
+				}
+				refusals.clear();
+				check(when);
+				for (Pc p : pcs)
+				{
+					Map<String, Long> units = p.localState(Collections.singleton(x)).fills;
+					assertEquals(when + ", on " + p, Long.valueOf(9), units.get(order.getId()));
+					assertEquals(when + ", the next order, on " + p, next == null ? null : (Long) 3L, next == null ? null : units.get(next));
+					assertEquals(when + ", on " + p, calculatedFresh(p, x), calculated(p, x));
+				}
+				startOver();
+			}
+		}
+	}
+
 	private static Path journalOf(Pc p, String account) throws IOException
 	{
 		try (java.util.stream.Stream<Path> s = Files.list(p.root.resolve("accounts").resolve(account)))
