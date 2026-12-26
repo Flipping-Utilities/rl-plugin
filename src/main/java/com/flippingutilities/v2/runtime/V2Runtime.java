@@ -6094,7 +6094,7 @@ public final class V2Runtime implements AutoCloseable
 				JsonObject v1 = a.store.state().v1() == null ? new JsonObject() : a.store.state().v1();
 				r.orderIds = v1.get(V1Sync.ALIASES);
 				r.takenIds = a.v1.takenIds();
-				r.takenIds.putAll(ids);
+				OldOrders.take(r.takenIds, ids);
 				r.orderIdsByFile = V1Sync.targets(r.orderIds, r.takenIds);
 				r.kept = v1.get(V1Sync.KEPT);
 				r.remirror = v1.get(V1Sync.REMIRROR);

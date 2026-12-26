@@ -11082,6 +11082,24 @@ public class MultiPcSyncTest
 					b.tick();
 					a.net.offline = false;
 				}
+				else
+				{
+					// the first will not come back soon: this one sends the rest by itself, about a minute after the last one came
+					b.tick();
+					int s = 0;
+					for (; s < 300 && siteState().fills.size() < orders.size(); s += 5)
+					{
+						while (b.rt.statuses().values().stream().anyMatch(r -> r.getState() == MigrationStatus.State.RUNNING))
+						{
+							Thread.sleep(20);
+						}
+						site.advance(5_000);
+						b.rt.syncNow().join();
+						b.engine.tick();
+						b.rt.read(() -> null).join();
+					}
+					assertTrue(when + ": sent after " + s + " s", s >= 30 && s <= 90);
+				}
 			}
 			renamed(a, b);
 			a.net.offline = false;
@@ -11200,6 +11218,140 @@ public class MultiPcSyncTest
 		check("the one that did");
 		assertEquals("", lineDiff(lines(was.fills), lines(siteState().fills)));
 		sameOnANewPc("a new PC", a, x);
+	}
+
+	/**
+	 * This PC's orders took the site's ids, then the site has them under this PC's first ones: it lost the account, and another PC with a copy
+	 * of the same file sent it anew. They go back to those, once. A question the player had dismissed about one of them stays away.
+	 */
+	@Test
+	public void oldOrdersGoBackToAnIdTheyHad() throws Exception
+	{
+		Assume.assumeTrue("the site loses the account", isFake());
+		Pc a = pc("A"), b = pc("B"), c = pc("C");
+		String x = h("8097"), name = a.seedFuzz(141, 60, x), bought = UUID.randomUUID().toString();
+		addItemOffer(a.root.resolve(name + ".json"), bought, true, 5, 1_000_000, 1_600_000_000_000L + 730 * 86_400_000L);
+		beforeIds(a, name);
+		Files.write(a.root.resolve(name + ".json"), new String(Files.readAllBytes(a.root.resolve(name + ".json")), StandardCharsets.UTF_8)
+			.replace("\"uuid\":\"" + bought + "\"", "\"was\":0").getBytes(StandardCharsets.UTF_8));
+		Files.copy(a.root.resolve(name + ".json"), b.root.resolve(name + ".json"));
+		giveIds(a, name);
+		giveIds(b, name);
+		Files.copy(b.root.resolve(name + ".json"), c.root.resolve(name + ".json"));
+		upgradedAs(a, x, name, MigrationMode.RECALC);
+		rounds();
+		Map<String, Long> first = siteState().fills;
+		b.net.offline = true;
+		b.start();
+		b.awaitUpgraded(name);
+		if (b.rt.statusOf(x).getMode() != MigrationMode.RECALC)
+		{
+			assertTrue(b.rt.rebuild(x, MigrationMode.RECALC, null, null).join());
+		}
+		String asks = probeQuestions(b);
+		assertTrue(asks, asks.contains(":" + PROBE_ITEM + ":") && !asks.contains(" "));
+		b.rt.engine().apply(x, decision(x, DecisionOp.NONE).type(DecisionType.DISMISS).key(asks).itemId(PROBE_ITEM).build(), PROBE_ITEM).join();
+		assertEquals("", probeQuestions(b));
+		Filepath before = Filepath.Unchecked.getRooted(b.root).joinSegment("before.jsonl");
+		b.rt.backupTo(x, before).join();
+		java.util.concurrent.atomic.AtomicInteger made = new java.util.concurrent.atomic.AtomicInteger();
+		b.rt.beforeRebuildDoneForTest = hash -> made.incrementAndGet();
+		b.net.offline = false;
+		renamed(b);
+		check("the first's ids");
+		assertEquals("", lineDiff(lines(first), lines(siteState().fills)));
+		assertEquals(1, made.get());
+		assertEquals("dismissed before", "", probeQuestions(b));
+		assertEquals("dismissed on the other PC too", "", probeQuestions(a));
+		b.rt.restoreFrom(x, before).join();
+		renamed(b);
+		check("a backup with its own ids restored");
+		assertEquals("", lineDiff(lines(first), lines(siteState().fills)));
+		assertEquals("dismissed, restored", "", probeQuestions(b));
+		made.set(0);
+
+		b.net.offline = true;
+		a.dispose();
+		pcs.remove(a);
+		fake().forget(user);
+		upgradedAs(c, x, name, MigrationMode.RECALC);
+		rounds();
+		Map<String, Long> second = siteState().fills;
+		assertFalse("the old ones have other ids", first.keySet().equals(second.keySet()));
+		b.net.offline = false;
+		renamed(b);
+		check("its own ids again");
+		assertEquals("", lineDiff(lines(second), lines(siteState().fills)));
+		assertEquals("", probeQuestions(b));
+		int then = made.get();
+		assertTrue("made again " + then + " times", then <= 3);
+		b.login(x, name);
+		b.flip(x, 561, 10, 119, 127);
+		b.logout(x);
+		renamed(b);
+		assertEquals("made again and again", then, made.get());
+		check("played");
+		sameOnANewPc("a new PC", b, x);
+	}
+
+	/** The key of what "To review" asks about {@link #PROBE_ITEM}. */
+	private String probeQuestions(Pc p)
+	{
+		try (UnresolvedService review = new UnresolvedService(p.rt.engine(), UnresolvedService.Options.builder().clock(site::now).inline(true)
+			.recipes(new RecipeIndex(() -> null)).build()))
+		{
+			review.start();
+			review.fullPass();
+			return review.view().getSuggestions().stream().filter(s -> s.getItemId() == PROBE_ITEM).map(s -> s.getKey()).sorted()
+				.collect(java.util.stream.Collectors.joining(" "));
+		}
+	}
+
+	/** 1.x's file got such an order after the upgrade, on the PC that synced first or on the other: it is one order all the same. */
+	@Test
+	public void anOldOrderThatCameLateIsTheSameToo() throws Exception
+	{
+		int n = 0;
+		for (boolean firstPc : new boolean[]{true, false})
+		{
+			String msg = firstPc ? "late on the first PC: " : "late on the second PC: ";
+			Pc a = pc("A"), b = pc("B");
+			String x = h(String.valueOf(8098 + n)), name = a.seedFuzz(143 + n++, 40, x);
+			beforeIds(a, name);
+			giveIds(a, name);
+			Files.copy(a.root.resolve(name + ".json"), b.root.resolve(name + ".json"));
+			long at = 1_600_000_000_000L;
+			Pc late = firstPc ? a : b, inTime = firstPc ? b : a;
+			String lateId = UUID.randomUUID().toString();
+			addItemOffer(inTime.root.resolve(name + ".json"), UUID.randomUUID().toString(), true, 10, 1_500_000, at);
+			if (!firstPc)
+			{
+				upgradedAs(a, x, name, MigrationMode.RECALC);
+			}
+			late.net.offline = true;
+			late.start();
+			late.awaitUpgraded(name);
+			assertTrue(late.rt.rebuild(x, MigrationMode.RECALC, null, null).join());
+			addItemOffer(late.root.resolve(name + ".json"), lateId, true, 10, 1_500_000, at);
+			late.rt.checkV1Soon();
+			for (int i = 0; i < 200 && late.trades(x).stream().noneMatch(t -> t.getId().equals(lateId)); i++)
+			{
+				Thread.sleep(50);
+			}
+			assertTrue(msg + "imported", late.trades(x).stream().anyMatch(t -> t.getId().equals(lateId)));
+			late.net.offline = false;
+			rounds();
+			if (firstPc)
+			{
+				upgradedAs(b, x, name, MigrationMode.RECALC);
+			}
+			renamed(late, inTime);
+			check(msg + "synced on both");
+			assertEquals(msg + "units", 10, a.rt.snapshot().position(x, PROBE_ITEM).getHeldQty());
+			assertEquals(msg + "units", 10, b.rt.snapshot().position(x, PROBE_ITEM).getHeldQty());
+			sameOnANewPc(msg + "a new PC", a, x);
+			startOver();
+		}
 	}
 
 	/** Not when it isn't certain: another number of equal orders on the two sides, or a time from when 1.x gave ids. */
@@ -15004,11 +15156,14 @@ public class MultiPcSyncTest
 			{
 				com.google.gson.JsonObject o = new com.google.gson.Gson().fromJson(new String(Files.readAllBytes(f), java.nio.charset.StandardCharsets.UTF_8),
 					com.google.gson.JsonObject.class);
-				com.google.gson.JsonArray dead = o.getAsJsonObject("sync").getAsJsonArray("dead");
-				if (dead != null)
+				com.google.gson.JsonObject sync = o.getAsJsonObject("sync");
+				com.google.gson.JsonArray dead = sync.has("dead") ? sync.getAsJsonArray("dead") : new com.google.gson.JsonArray();
+				if (sync.has("deadFile")) // (more than a thousand: in a file of their own)
 				{
-					dead.forEach(x -> out.add(x.getAsLong()));
+					dead.addAll(new JsonParser().parse(new String(com.flippingutilities.v2.storage.AtomicFiles.gunzip(Files.readAllBytes(
+						f.resolveSibling("dead-" + sync.get("deadFile").getAsInt() + ".json.gz"))), StandardCharsets.UTF_8)).getAsJsonObject().getAsJsonArray("dead"));
 				}
+				dead.forEach(x -> out.add(x.getAsLong()));
 			}
 		}
 		return out;

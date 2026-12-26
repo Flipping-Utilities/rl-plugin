@@ -9,6 +9,7 @@ import com.flippingutilities.v2.storage.AccountStore;
 import com.flippingutilities.v2.storage.JournalEntry;
 import com.flippingutilities.v2.storage.JournalLines;
 import com.flippingutilities.v2.storage.LongIntMap;
+import com.flippingutilities.v2.storage.Months;
 import java.io.IOException;
 import java.time.YearMonth;
 import java.util.ArrayList;
@@ -27,7 +28,9 @@ import java.util.stream.Collectors;
  * are, and the site has as many of them as this PC: a slot holds one order at a time. Later orders are never compared: their id is
  * their own.
  * <p>
- * Read in two rounds over the months of that time: which ids are on one side only, and only then what those orders say.
+ * Read in two rounds over the months of that time: which ids are on one side only, and only then what those orders say. An order can have
+ * come later than that, to the site or to this PC (imported late, taken over with an old file): when one side has some that the other
+ * doesn't, all months are read.
  */
 final class OldOrders
 {
@@ -45,10 +48,22 @@ final class OldOrders
 	private final List<Long> idsThere = new ArrayList<>();
 	/** The site has orders this PC doesn't: otherwise there is nothing to compare, only to count. */
 	private boolean compared;
+	private boolean allMonths;
 	private int unmatched;
 	private boolean second;
 	private int month;
 	private long resume = -1;
+
+	/** @param allMonths the site has old orders that came after that time ({@link #isLate}) */
+	OldOrders(boolean allMonths)
+	{
+		this.allMonths = allMonths;
+	}
+
+	static boolean isLate(long arrivedAt)
+	{
+		return Months.of(arrivedAt).isAfter(LAST);
+	}
 
 	static boolean isOld(TradeRecord t)
 	{
@@ -58,7 +73,7 @@ final class OldOrders
 	/** One slice; true when there is more. {@code sent}: the site has this line of the PC. Ledger thread. */
 	boolean read(AccountStore store, Set<Long> dead, Predicate<JournalEntry> sent, long deadline) throws IOException
 	{
-		List<YearMonth> months = store.months().stream().filter(m -> !m.isAfter(LAST)).collect(Collectors.toList());
+		List<YearMonth> months = store.months().stream().filter(m -> allMonths || !m.isAfter(LAST)).collect(Collectors.toList());
 		for (; month < months.size(); month++, resume = -1)
 		{
 			long[] stoppedAt = {-1};
@@ -122,10 +137,15 @@ final class OldOrders
 		{
 			return false;
 		}
-		second = true;
-		compared = idsThere.stream().anyMatch(id -> here.get(id, 0) == 0);
 		month = 0;
 		resume = -1;
+		compared = idsThere.stream().anyMatch(id -> here.get(id, 0) == 0);
+		if (compared && !allMonths)
+		{
+			allMonths = true; // the first round once more, with the later months
+			return true;
+		}
+		second = true;
 		return true;
 	}
 
@@ -162,6 +182,14 @@ final class OldOrders
 		return unmatched > 0 || ours.keySet().stream().anyMatch(says -> !theirs.containsKey(says));
 	}
 
+	/** The ids an account's orders took, with those they take now: an order that goes back to an id it had before keeps that one. */
+	static void take(Map<String, String> taken, Map<String, String> ids)
+	{
+		taken.replaceAll((id, to) -> ids.getOrDefault(to, to));
+		taken.putAll(ids);
+		taken.keySet().removeAll(ids.values());
+	}
+
 	/** The record with those ids for the orders it is, or is about. */
 	static LedgerRecord renamed(LedgerRecord r, Map<String, String> ids)
 	{
@@ -183,9 +211,18 @@ final class OldOrders
 		{
 			DecisionRecord d = (DecisionRecord) r;
 			return d.toBuilder().tradeId(d.getTradeId() == null ? null : ids.getOrDefault(d.getTradeId(), d.getTradeId())).ref(ref(d.getRef(), ids))
+				.key(key(d.getKey(), ids))
 				.clearRefs().refs(d.getRefs().stream().map(x -> ref(x, ids)).collect(Collectors.toList())).build();
 		}
 		return r;
+	}
+
+	/** {@code SuggestionRecord.key}: detector, item, then what the question is about, sorted. An answered question isn't asked again by it. */
+	private static String key(String key, Map<String, String> ids)
+	{
+		int at = key == null ? -1 : key.indexOf(':', key.indexOf(':') + 1);
+		return at < 0 ? key : key.substring(0, at + 1) + java.util.Arrays.stream(key.substring(at + 1).split("\\+"))
+			.map(name -> Refs.isFill(name) ? ref(name, ids) : ids.getOrDefault(name, name)).sorted().collect(Collectors.joining("+"));
 	}
 
 	private static String ref(String ref, Map<String, String> ids)

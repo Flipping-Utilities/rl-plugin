@@ -120,8 +120,13 @@ public final class LedgerSync implements SyncLedger
 	static final String RECONCILED = JournalLedgerStore.RECONCILED;
 	/** This PC has orders from before 1.x gave them ids that aren't on the site yet: they wait while it is {@link #behind}. */
 	static final String OLD_UNSENT = "oldUnsent";
-	/** So long after the last line of another PC's old orders this one waits for more of them before it sends its own. */
-	static final long STILL_SENDING_MS = 3 * 60_000;
+	/** The site has orders from before 1.x gave them ids that came there later: they are looked for in all months ({@link OldOrders}). */
+	static final String OLD_LATE = "oldLate";
+	/**
+	 * Another PC that is still sending its old orders sends them one push after the other: when none came for so long, and the site says
+	 * that nobody wrote since, this one sends its own.
+	 */
+	static final long STILL_SENDING_MS = 30_000;
 	/**
 	 * This PC plays the account (logged in here, or an offer recorded here): only then may it hold the account's lease
 	 * and push its results ({@link #playedHere}). Set once, never cleared.
@@ -2395,6 +2400,12 @@ public final class LedgerSync implements SyncLedger
 						section.addProperty(LOOK, look);
 						s.dirty = true;
 					}
+					if (!section.has(OLD_LATE) && out.get(hash).stream().anyMatch(x -> x.getRecord() instanceof TradeRecord
+						&& OldOrders.isOld((TradeRecord) x.getRecord()) && OldOrders.isLate(x.getArrivedAt())))
+					{
+						section.addProperty(OLD_LATE, true);
+						s.dirty = true;
+					}
 					save(a, s);
 				}
 			}
@@ -3555,10 +3566,19 @@ public final class LedgerSync implements SyncLedger
 				takesTheirIds(hash);
 			}
 		}
+		boolean waits = false;
 		for (String hash : new ArrayList<>(unreconciled))
 		{
-			any |= !takesTheirIds(hash) && reconcile(hash);
+			if (takesTheirIds(hash))
+			{
+				waits |= comparedSoFar.contains(hash);
+			}
+			else
+			{
+				any |= reconcile(hash);
+			}
 		}
+		waitsForOthers = waits;
 		if (oneOfTwoCopies())
 		{
 			runtime.engine().settleRemote().join();
@@ -4236,19 +4256,38 @@ public final class LedgerSync implements SyncLedger
 
 	// ------------------------------------------------------------------ old orders under two ids
 
-	/** Accounts another PC sent old orders of since this one compared its own with them; when the last such line came. */
+	/** Accounts another PC sent old orders of since this one compared its own with them. */
 	private final Set<String> oldOrders = ConcurrentHashMap.newKeySet();
-	private final Map<String, Long> theirLines = new ConcurrentHashMap<>();
+	/** Accounts another PC sends right now, perhaps: the round ({@link #rounds}) the last such line came in, and when the last old order did (or 0). */
+	private final Map<String, long[]> theirLines = new ConcurrentHashMap<>();
+	/** Accounts that wait for more of them, and were compared with all that came so far. */
+	private final Set<String> comparedSoFar = ConcurrentHashMap.newKeySet();
 	/** Accounts being made again with the site's ids; how often that failed. */
 	private final Set<String> renaming = ConcurrentHashMap.newKeySet();
 	private final Map<String, Integer> notRenamed = new ConcurrentHashMap<>();
+	/** The orders this client gave the site's ids (account, own id and the site's), and how often: again after a restore, but not for ever. */
+	private final Map<String, Integer> madeAgain = new ConcurrentHashMap<>();
+
+	private volatile boolean waitsForOthers;
+
+	@Override
+	public boolean waitsForOthers()
+	{
+		return waitsForOthers;
+	}
 
 	private volatile boolean othersWrote;
+	/** How often the site said that this PC has everything, or this PC pulled what was missing: once in a round. */
+	private volatile long rounds;
 
 	@Override
 	public void behind(boolean others)
 	{
 		othersWrote = others;
+		if (!others)
+		{
+			rounds++;
+		}
 	}
 
 	/** Pulled lines of the account that this PC didn't have. */
@@ -4258,11 +4297,31 @@ public final class LedgerSync implements SyncLedger
 		if (old)
 		{
 			oldOrders.add(hash);
+			comparedSoFar.remove(hash);
 		}
-		if (old || lines.stream().anyMatch(l -> l.getRecord() instanceof AccountRecord))
+		// (what this PC sent itself comes back too, after a rebuild: nobody else sends then)
+		if (othersWrote && (old || lines.stream().anyMatch(l -> l.getRecord() instanceof AccountRecord)))
 		{
-			theirLines.put(hash, runtime.options().now());
+			long[] last = theirLines.get(hash);
+			theirLines.put(hash, new long[]{rounds, old ? runtime.options().now() : last == null ? 0 : last[1]});
 		}
+	}
+
+	/** Whether more old orders of the account can be on their way from another PC. */
+	private boolean stillSending(String hash)
+	{
+		long[] last = theirLines.get(hash);
+		if (last == null)
+		{
+			return false;
+		}
+		// the round they came in counts itself, the next one says whether anything came after them
+		if (rounds < last[0] + 2 || Math.abs(runtime.options().now() - last[1]) < STILL_SENDING_MS) // (the clock can be set back meanwhile)
+		{
+			return true;
+		}
+		theirLines.remove(hash);
+		return false;
 	}
 
 	@Override
@@ -4276,11 +4335,11 @@ public final class LedgerSync implements SyncLedger
 				AccountRuntime a = g.getRecord() instanceof AccountRecord ? writable(g.getAccount()) : null;
 				if (a != null && !registered(a.store.state().section(SECTION)))
 				{
-					// this PC found no such account there, and another one wrote since: it can have been first
+					// this PC found no such account there, and another one wrote since: it can have been first. Its lines come with the
+					// next pull then; when none do, it wrote something else, and this PC goes on
 					a.store.state().section(SECTION).addProperty(RECONCILED, false);
 					a.store.saveState();
 					unreconciled.add(g.getAccount());
-					theirLines.put(g.getAccount(), runtime.options().now());
 				}
 			}
 			return null;
@@ -4297,7 +4356,16 @@ public final class LedgerSync implements SyncLedger
 		{
 			return true;
 		}
-		OldOrders orders = new OldOrders();
+		if (comparedSoFar.contains(hash) && stillSending(hash))
+		{
+			return true; // (not read again in every round: once more when the wait is over)
+		}
+		comparedSoFar.remove(hash);
+		OldOrders orders = new OldOrders(runtime.read(() ->
+		{
+			AccountRuntime a = writable(hash);
+			return a != null && a.store.state().section(SECTION).has(OLD_LATE);
+		}).join());
 		do
 		{
 			sliced(() ->
@@ -4309,6 +4377,7 @@ public final class LedgerSync implements SyncLedger
 		}
 		while (orders.readAgain());
 		Map<String, String> ids = orders.ids();
+		ids.entrySet().removeIf(e -> madeAgain.getOrDefault(hash + "|" + e, 0) >= 3); // (and it has its own id again each time)
 		if (ids.isEmpty() || notRenamed.getOrDefault(hash, 0) >= 3)
 		{
 			boolean unsent = orders.unmatched();
@@ -4322,8 +4391,12 @@ public final class LedgerSync implements SyncLedger
 				}
 				return null;
 			}).join();
-			Long last = theirLines.get(hash);
-			return unsent && last != null && runtime.options().now() - last < STILL_SENDING_MS;
+			boolean waits = unsent && stillSending(hash);
+			if (waits)
+			{
+				comparedSoFar.add(hash);
+			}
+			return waits;
 		}
 		log.info("sync v2: {}: {} orders from before 1.x gave them ids are on the site under others; made again with the site's", hash,
 			ids.size());
@@ -4334,6 +4407,10 @@ public final class LedgerSync implements SyncLedger
 			{
 				notRenamed.merge(hash, 1, Integer::sum);
 				log.warn("sync v2: {}: its old orders keep their ids for now", hash, e);
+			}
+			else
+			{
+				ids.entrySet().forEach(x -> madeAgain.merge(hash + "|" + x, 1, Integer::sum));
 			}
 			renaming.remove(hash);
 		});

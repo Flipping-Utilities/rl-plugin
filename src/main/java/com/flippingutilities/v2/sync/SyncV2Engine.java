@@ -959,6 +959,7 @@ public class SyncV2Engine
 		{
 			int before = counts.pulled;
 			boolean elsewhere = latest == null || latest > known;
+			ledger.behind(elsewhere);
 			complete = pullAll(counts);
 			if (elsewhere && counts.pulled > before)
 			{
@@ -968,7 +969,6 @@ public class SyncV2Engine
 			{
 				latest = known;
 				pullAnyway = false;
-				ledger.behind(false);
 			}
 		}
 		else
@@ -984,6 +984,10 @@ public class SyncV2Engine
 		pullNewFoldersAgain(); // those the pull created, for another PC's lines
 		int behind = held.size();
 		boolean caughtUp = catchUpHeld(counts);
+		if (complete)
+		{
+			ledger.behind(false);
+		}
 		ledger.pullDone();
 		if (complete && caughtUp)
 		{
@@ -1004,6 +1008,10 @@ public class SyncV2Engine
 			}
 		}
 
+		if (ledger.waitsForOthers())
+		{
+			nextCheckAt = Math.min(nextCheckAt, now + SYNC_INTERVAL_MS);
+		}
 		unreconciled = ledger.unreconciled();
 		if (complete)
 		{

@@ -169,6 +169,12 @@ public interface SyncLedger
 	{
 	}
 
+	/** Whether an account sends nothing yet, as another PC can still be sending its orders: the site is asked again soon. */
+	default boolean waitsForOthers()
+	{
+		return false;
+	}
+
 	/** Whether another PC wrote to the site since this one last pulled, as far as is known when a round starts or has pulled. */
 	default void behind(boolean others)
 	{

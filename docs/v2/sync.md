@@ -676,9 +676,19 @@ orders.)
   once (`V2Runtime.renameOrders`, a rebuild in the mode it has). The player's choices about those orders go along, and offers made
   meanwhile wait and are recorded after it, as in any rebuild. A client that dies meanwhile finds the old folder at the next start and
   does it again. After three failures the orders keep their ids.
-- Two PCs at once: the answer to the account record says if another PC wrote since the last pull (`sentBehind`). This PC then pulls and
-  compares first. It sends its remaining old orders once none of the other's has come for 3 minutes (`STILL_SENDING_MS`). A PC that
-  went away halfway through its first upload compares again before it sends the rest (`OLD_UNSENT`, `behind`).
+- An order can have come to the site, or to this PC, later than that: 1.x's file got it after the upgrade, or an old file was taken over.
+  When one side has old orders that the other doesn't, all months are read, not only those up to March 2022 (`OLD_LATE`).
+- An order can go back to an id it had: the site lost the account, and another PC with the same file sent it anew. The last id counts
+  (`OldOrders.take`). A restored backup can bring the earlier id back, and then this PC takes the site's once more, three times at most
+  until the client is restarted.
+- The key of a question names the orders it is about, so it changes too: what the player dismissed isn't asked again.
+- Two PCs at once: the answer to the account record says if somebody wrote since the last pull (`sentBehind`). That can be about another
+  account of the user, so this PC pulls first. It waits with its old orders only when that brought lines of this account, and only until
+  a round brings no more of them, 30 s after the other's last old order at least (`stillSending`, `STILL_SENDING_MS`). It asks the site
+  every 30 s meanwhile (`waitsForOthers`), so that is about a minute after that order. What the other plays meanwhile doesn't make it
+  longer: only old orders do, and those end. What this PC sent
+  itself comes back after a rebuild, a claim or a restore: nobody is waited for then. A PC that went away halfway through its first upload
+  compares again before it sends the rest (`OLD_UNSENT`, `behind`).
 
 A choice in another account's journal about units of such an order doesn't go along.
 
