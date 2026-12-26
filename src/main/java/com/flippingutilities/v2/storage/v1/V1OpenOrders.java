@@ -28,13 +28,15 @@ public final class V1OpenOrders
 	 * The last order of each slot, by slot, where it was open still.
 	 *
 	 * @param ids gets the id of every order in the file
+	 * @param held only those the slot held still when 1.x looked last
 	 */
-	private static Map<Integer, V1Offer> of(V1Source file, Set<String> ids) throws IOException
+	private static Map<Integer, V1Offer> of(V1Source file, Set<String> ids, boolean held) throws IOException
 	{
 		Map<Integer, V1Offer> last = new HashMap<>();
+		V1Reader.Summary s;
 		try (InputStream in = file.open())
 		{
-			V1Reader.read(in, (itemId, name, by, offers) ->
+			s = V1Reader.read(in, (itemId, name, by, offers) ->
 			{
 				for (V1Offer o : offers)
 				{
@@ -44,7 +46,7 @@ public final class V1OpenOrders
 				}
 			});
 		}
-		last.values().removeIf(o -> !o.isActive());
+		last.values().removeIf(o -> !o.isActive() || held && !s.stillThere(o));
 		return last;
 	}
 
@@ -76,7 +78,7 @@ public final class V1OpenOrders
 	{
 		Map<String, String> out = new HashMap<>();
 		Set<String> inFile = new HashSet<>();
-		Map<Integer, V1Offer> open = of(file, inFile);
+		Map<Integer, V1Offer> open = of(file, inFile, true);
 		inFile.addAll(inFile.stream().map(orderIds::get).filter(Objects::nonNull).collect(Collectors.toList()));
 		if (open.isEmpty())
 		{
@@ -156,7 +158,7 @@ public final class V1OpenOrders
 	 */
 	static boolean share(V1Source open, V1Source file) throws IOException
 	{
-		return share(of(open, new HashSet<>()), file);
+		return share(of(open, new HashSet<>(), false), file);
 	}
 
 	/** @param last the open orders, by slot */

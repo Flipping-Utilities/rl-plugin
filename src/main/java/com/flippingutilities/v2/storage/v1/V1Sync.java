@@ -85,6 +85,14 @@ public final class V1Sync
 	 */
 	private java.util.function.Supplier<List<TradeRecord>> unfilled = Collections::emptyList;
 
+	/** When 2.0 last saw an offer being placed in a slot, 0: not known. Of one that never filled, that is all it keeps. */
+	private java.util.function.IntToLongFunction placedAt = slot -> 0;
+
+	public void setPlacedAt(java.util.function.IntToLongFunction placedAt)
+	{
+		this.placedAt = placedAt;
+	}
+
 	public void setUnfilled(java.util.function.Supplier<List<TradeRecord>> unfilled)
 	{
 		this.unfilled = unfilled;
@@ -486,7 +494,7 @@ public final class V1Sync
 		data.setLastModifiedAt(Instant.ofEpochMilli(stamp));
 		new TradePersister(gson, gameRoot).writeToFile(baseName(), data);
 		fromFile.clear();
-		recordFile(v1, file, null);
+		recordFile(v1, Seen.of(file));
 		addBase(v1, stamp, ends, next);
 		saveCursor(next);
 		v1.remove(REMIRROR);
@@ -595,7 +603,7 @@ public final class V1Sync
 			fromFile.clear();
 		}
 		Filepath file = gameRoot.joinSegment(fileName());
-		recordFile(v1, file, new Seen(file.size(), file.getLastModifiedTime().toMillis(), sha));
+		recordFile(v1, new Seen(file.size(), file.getLastModifiedTime().toMillis(), sha));
 		v1.remove(SHRANK_AT);
 		v1.remove(KEPT);
 		v1.remove(IMPORTED);
@@ -647,7 +655,8 @@ public final class V1Sync
 
 	/**
 	 * How many finished trades that came from the 1.x file {@code now} lacks: a rebuild from it would drop them. Trades deleted
-	 * in 2.0 don't count, nor those from the upgrade ({@code after}) on, which a rebuild carries over.
+	 * in 2.0 don't count, nor those from the upgrade ({@code after}) on, which a rebuild carries over. One that was removed in 1.x and
+	 * brought back in 2.0 is one of these: after a rebuild it has the upgrade's line and the last one, and no deletion in between.
 	 */
 	public int missingFrom(V1BackupFile.Content now, long after) throws IOException
 	{
@@ -657,11 +666,11 @@ public final class V1Sync
 			if (e.getRecord() instanceof TradeRecord && !e.isRemote()) // the site's come back from there
 			{
 				TradeRecord t = (TradeRecord) e.getRecord();
-				if (t.isDeleted())
+				if (t.isDeleted() || e.getArrivedAt() >= after)
 				{
 					missing.remove(t.getId());
 				}
-				else if (e.getArrivedAt() < after && t.getState() != TradeState.ACTIVE && t.getFilledQty() > 0
+				else if (t.getState() != TradeState.ACTIVE && t.getFilledQty() > 0
 					&& !now.has(t.getId(), t.getItemId(), t.isBuy(), t.getUpdatedAt(), t.getFilledQty(), t.getSpent() / t.getFilledQty()))
 				{
 					missing.add(t.getId());
@@ -669,6 +678,66 @@ public final class V1Sync
 			}
 		});
 		return missing.size();
+	}
+
+	/**
+	 * Whether {@code copy} can stand for the account's own 1.x file next to {@code claimed}, the one it took over: the two have every trade
+	 * that came from them, with all the units recorded here. And at least one of these only the copy has whole: else nothing says that
+	 * it is this account's, as another one can have the name by now.
+	 */
+	public boolean isOwnCopy(V1BackupFile.Content copy, V1BackupFile.Content claimed, long after) throws IOException
+	{
+		if (copy.isAnothers(store.accountHash()))
+		{
+			return false;
+		}
+		Map<String, TradeRecord> was = new HashMap<>();
+		Set<String> deleted = new HashSet<>(), since = new HashSet<>();
+		store.loadAll(e ->
+		{
+			if (e.getRecord() instanceof TradeRecord)
+			{
+				TradeRecord t = (TradeRecord) e.getRecord();
+				if (e.getArrivedAt() < after)
+				{
+					was.put(t.getId(), t);
+				}
+				else
+				{
+					since.add(t.getId());
+				}
+				if (t.isDeleted())
+				{
+					deleted.add(t.getId());
+				}
+				else
+				{
+					deleted.remove(t.getId());
+				}
+			}
+		});
+		boolean says = false;
+		for (TradeRecord t : was.values())
+		{
+			if (t.getFilledQty() <= 0 || deleted.contains(t.getId()))
+			{
+				continue;
+			}
+			boolean finished = t.getState() != TradeState.ACTIVE;
+			if (claimed.hasUnitsOf(t))
+			{
+				continue;
+			}
+			if (copy.hasUnitsOf(t))
+			{
+				says |= finished;
+			}
+			else if (finished && !since.contains(t.getId()) || copy.has(t.getId()) || claimed.has(t.getId()))
+			{
+				return false; // (what neither has is carried over: an open order, which 1.x can have under another id, or one 2.0 brought back)
+			}
+		}
+		return says;
 	}
 
 	/** Links an account that has no v1 file to a new one under its current name (the escape hatch creates it). */
@@ -966,11 +1035,33 @@ public final class V1Sync
 		Filepath file = name == null ? null : gameRoot.joinSegment(name);
 		if (file != null && file.exists())
 		{
-			JsonObject v1 = store.state().v1();
-			v1.addProperty("size", file.size());
-			v1.addProperty("mtime", file.getLastModifiedTime().toMillis());
-			store.saveState();
+			markSeen(file.size(), file.getLastModifiedTime().toMillis());
 		}
+	}
+
+	private void markSeen(long size, long mtime) throws IOException
+	{
+		JsonObject v1 = store.state().v1();
+		v1.addProperty("size", size);
+		v1.addProperty("mtime", mtime);
+		store.saveState();
+	}
+
+	/** Size and mtime of the file when {@link #checkForExternalChanges} began to read it. */
+	private long[] reading;
+
+	/**
+	 * The file couldn't be imported, and counts as read as it was then. Not as it is now: 1.x can have been writing it, and be done with it
+	 * by now.
+	 */
+	public void markFailed() throws IOException
+	{
+		if (reading == null)
+		{
+			markSeen();
+			return;
+		}
+		markSeen(reading[0], reading[1]);
 	}
 
 	/** Trades the escape hatch writes back besides the new ones (kept by the user, or missing from an older 1.x copy). */
@@ -1277,6 +1368,7 @@ public final class V1Sync
 		{
 			return null;
 		}
+		reading = new long[]{size, mtime};
 		if (archived() && names.anothers(fileName()))
 		{
 			// the account's own file is the copy; whoever has the name now started this one
@@ -1307,7 +1399,7 @@ public final class V1Sync
 			}
 			// its history came from the copy that stands in; the file is looked at again once 1.x has saved it
 			log.info("{} is damaged: nothing is imported from it", fileName());
-			markSeen();
+			markSeen(size, mtime);
 			return null;
 		}
 	}
@@ -1329,6 +1421,11 @@ public final class V1Sync
 			this.size = size;
 			this.mtime = mtime;
 			this.sha256 = sha256;
+		}
+
+		static Seen of(Filepath file) throws IOException
+		{
+			return new Seen(file.size(), file.getLastModifiedTime().toMillis(), V1Converter.sha256(file));
 		}
 	}
 
@@ -1465,6 +1562,10 @@ public final class V1Sync
 		report.file = file.getFileName();
 		report.fileBytes = file.size();
 		long mtime = file.getLastModifiedTime().toMillis();
+		if (seen == null)
+		{
+			seen = Seen.of(file); // (before it is read: 1.x can save it again meanwhile)
+		}
 
 		Map<String, Known> known = new HashMap<>();
 		Map<YearMonth, Long> held = mirrored == null ? Collections.emptyMap() : mirrored;
@@ -1535,9 +1636,10 @@ public final class V1Sync
 		Long[] stamp = {null};
 		// newest snapshot time in each GE slot: an order 1.x dropped from a slot a newer order took ended there
 		long[] slotNewest = new long[8];
+		V1Reader.Summary summary;
 		try (InputStream in = file.openInputStream())
 		{
-			V1Reader.Summary s = V1Reader.read(in, (itemId, name, by, list) ->
+			V1Reader.Summary s = summary = V1Reader.read(in, (itemId, name, by, list) ->
 			{
 				report.items++;
 				for (V1Offer o : list)
@@ -1585,11 +1687,11 @@ public final class V1Sync
 			report.fileVersion = s.version;
 			report.newestRecipe = s.newestRecipe;
 			stamp[0] = s.lastModifiedAt;
-			// (one of another name the account had is what 1.x goes on in, when it looked later than in any other)
-			if (latest || !linked && Math.max(newest(slotNewest), V1LastOffers.newest(s.lastOffers)) >= Math.max(lastLook(),
-				V1LastOffers.newest(store.state().v1())))
+			String of = linked ? "" : file.getFileName();
+			if ((latest || !linked) && V1LastOffers.isNewest(store.state().v1(), of, Math.max(newest(slotNewest), V1LastOffers.newest(s.lastOffers)),
+				lastLook()))
 			{
-				V1LastOffers.keep(store.state().v1(), s.lastOffers, fileIds::contains);
+				V1LastOffers.keep(store.state().v1(), of, s.lastOffers, fileIds::contains);
 			}
 		}
 		store.state().v1().addProperty(LAST_LOOK, Math.max(lastLook(), newest(slotNewest)));
@@ -1632,7 +1734,7 @@ public final class V1Sync
 				news.add(en.getKey());
 			}
 		}
-		continueOrders(offers, known, slots, report, news);
+		continueOrders(offers, known, slots, summary, report, news);
 
 		Map<String, String> duplicates = V1Converter.duplicatesOf(offers, id -> !known.containsKey(id) || known.get(id).state == null);
 		Set<String> stuck = V1Converter.stuck(offers);
@@ -1925,7 +2027,7 @@ public final class V1Sync
 		if (linked)
 		{
 			JsonObject v1 = store.state().v1();
-			recordFile(v1, file, seen);
+			recordFile(v1, seen);
 			v1.addProperty("importedAt", store.options().now());
 			store.state().section("migration").add("lastReimport", report.toJson());
 		}
@@ -1933,9 +2035,9 @@ public final class V1Sync
 		{
 			JsonObject imports = store.state().section(AccountState.IMPORTS);
 			JsonObject one = report.toJson();
-			one.addProperty("size", report.fileBytes);
-			one.addProperty("mtime", mtime);
-			one.addProperty("sha256", V1Converter.sha256(file));
+			one.addProperty("size", seen.size);
+			one.addProperty("mtime", seen.mtime);
+			one.addProperty("sha256", seen.sha256);
 			one.addProperty("at", store.options().now());
 			one.add(MARKS, marks);
 			imports.add(file.getFileName(), one);
@@ -1957,8 +2059,8 @@ public final class V1Sync
 	 * So does one under the id of an order that had ended when another was placed after it in the slot: a slot holds one order,
 	 * and a client that found the same offer there again took it for the first.
 	 */
-	private void continueOrders(Map<String, V1Offer> offers, Map<String, Known> known, Slots slots, ConversionReport report, Set<String> news)
-		throws IOException
+	private void continueOrders(Map<String, V1Offer> offers, Map<String, Known> known, Slots slots, V1Reader.Summary file, ConversionReport report,
+		Set<String> news) throws IOException
 	{
 		// a slot holds one order at a time: one that another was recorded in its slot after isn't there any more
 		Known[] newest = new Known[8];
@@ -2005,7 +2107,7 @@ public final class V1Sync
 			for (String id : open)
 			{
 				Known k = known.get(id);
-				if (taken.contains(id) || !recorded && startedLater(o, k) || recorded && k.createdAt <= self.createdAt
+				if (taken.contains(id) || !recorded && (isLaterThan(k, o, slots) || !endsOnce(o, k)) || recorded && k.createdAt <= self.createdAt
 					|| !SameOrder.fits(k.seen(), seen(o)))
 				{
 					continue;
@@ -2024,7 +2126,7 @@ public final class V1Sync
 			}
 			if (best == null && !recorded)
 			{
-				best = wentOn(o, offers, slots);
+				best = wentOn(o, offers, slots, file);
 			}
 			if (best != null)
 			{
@@ -2080,10 +2182,10 @@ public final class V1Sync
 	 * collected, and 1.x records whatever a login shows that isn't the last thing it saw there. So the last order of the slot is
 	 * asked whether it is this one ({@link SameOrder#underItsId}, as for a login in 2.0). Null: another order.
 	 */
-	private static String endedBefore(String fileId, V1Offer o, Map<String, V1Offer> offers, Slots slots)
+	private String endedBefore(String fileId, V1Offer o, Map<String, V1Offer> offers, Slots slots) throws IOException
 	{
 		Known l = slots.lastEnded(o.slot, o.time);
-		if (l == null || startedLater(o, l))
+		if (l == null || isLaterThan(l, o, slots) || l.updatedAt > o.time && !o.isActive() && !unitsAt(l, o.time).fit(o.filled))
 		{
 			return null;
 		}
@@ -2112,37 +2214,104 @@ public final class V1Sync
 	/**
 	 * The file is read after 2.0 went on with the order (it was locked, or it has another name and waited for a login): what it has is an
 	 * earlier sight. Of the order 2.0 had in the slot at that time; or, when 1.x saw nothing in the slot after it, of the first one 2.0
-	 * saw there since ({@link V1OpenOrders#goesOn}). Null: another order. So is one that runs, or has more units, after the file's had ended.
+	 * saw there since ({@link V1OpenOrders#goesOn}), unless somebody saw something else in the slot in between. Null: another order.
 	 */
-	private String wentOn(V1Offer o, Map<String, V1Offer> offers, Slots slots) throws IOException
+	private String wentOn(V1Offer o, Map<String, V1Offer> offers, Slots slots, V1Reader.Summary file) throws IOException
 	{
 		List<Known> started = slots.started.of(o.slot);
 		int next = slots.started.firstAt(started, o.time + 1);
 		Known there = next == 0 ? null : started.get(next - 1);
-		if (there != null && there.updatedAt > o.time && !offers.containsKey(there.id) && !startedLater(o, there)
-			&& SameOrder.fits(seen(o), there.seen()) && (o.isActive() || there.state != TradeState.ACTIVE && there.filled <= o.filled)
-			&& filledBy(there, o.time) <= o.filled)
+		if (there != null && there.updatedAt > o.time && !offers.containsKey(there.id) && !isLaterThan(there, o, slots) && SameOrder.fits(seen(o), there.seen()) && endsOnce(o, there)
+			&& (o.isActive() ? unitsAt(there, o.time).then <= o.filled : unitsAt(there, o.time).fit(o.filled)))
 		{
 			return there.id;
 		}
 		Known since = next == started.size() ? null : started.get(next);
 		return since != null && since.filledAt > 0 && o.isActive() && !offers.containsKey(since.id) && slots.offers.next(o.slot, o.time) == null
-			&& V1OpenOrders.goesOn(seen(o), since.seen(), since.createdAt, since.filledFrom, since.firstQty) ? since.id : null;
+			&& V1OpenOrders.goesOn(seen(o), since.seen(), since.createdAt, since.filledFrom, since.firstQty) && file.stillThere(o)
+			&& !(placedAt.applyAsLong(o.slot) > o.time && placedAt.applyAsLong(o.slot) < since.createdAt) ? since.id : null;
 	}
 
-	/** The units 2.0 knew of at that time. */
-	private long filledBy(Known k, long at) throws IOException
+	/** {@code o} was placed after 2.0's order had fills ({@link #startedLater}), and that isn't the next one by now ({@link #wentPast}). */
+	private boolean isLaterThan(Known k, V1Offer o, Slots slots) throws IOException
 	{
-		Map<String, Long> fills = new HashMap<>();
+		return startedLater(o, k) && !(o.time >= k.createdAt && wentPast(k, o, slots));
+	}
+
+	/**
+	 * The file has an end of 2.0's order from before {@code o}, and that went on: 2.0 didn't see it end, and what it has of it since is
+	 * the next one like it. It goes on with more units than the end had, or it is open later; or 2.0 looked next when the next one had
+	 * fewer or more than that.
+	 */
+	private boolean wentPast(Known there, V1Offer o, Slots slots) throws IOException
+	{
+		for (V1Offer f : slots.offers.between(o.slot, there.createdAt, o.time))
+		{
+			if (f.isActive())
+			{
+				continue;
+			}
+			if (SameOrder.fits(seen(f), there.seen()) && !endsOnce(f, there))
+			{
+				return true;
+			}
+			if (there.updatedAt > f.time && (SameOrder.fits(seen(f), there.seen()) || SameOrder.fits(there.seen(), seen(f))))
+			{
+				Units u = unitsAt(there, f.time);
+				if (u.then <= f.filled && !u.fit(f.filled))
+				{
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	/** 2.0's order can be the file's as far as that ended, see {@link SameOrder#endsOnce}. */
+	private static boolean endsOnce(V1Offer o, Known k)
+	{
+		return SameOrder.endsOnce(seen(o), !o.isActive(), o.time, k.seen(), k.state == TradeState.ACTIVE, k.updatedAt);
+	}
+
+	/** The units 2.0 knew of an order at some time, and with the first ones it saw after that. */
+	private static final class Units
+	{
+		long then;
+		/** 0: it saw none. */
+		long next;
+
+		/** An order that had ended with so many units: 2.0 can have known fewer then, and all of them when it looked next. */
+		boolean fit(long ended)
+		{
+			return then <= ended && (next == 0 || next == ended);
+		}
+	}
+
+	private Units unitsAt(Known k, long at) throws IOException
+	{
+		Map<String, FillRecord> fills = new HashMap<>();
 		store.loadItem(k.itemId, e ->
 		{
 			if (e.getRecord() instanceof FillRecord && ((FillRecord) e.getRecord()).getTradeId().equals(k.id))
 			{
-				FillRecord f = (FillRecord) e.getRecord();
-				fills.put(f.ref(), f.getAtMax() <= at ? f.getQty() : 0);
+				fills.put(((FillRecord) e.getRecord()).ref(), (FillRecord) e.getRecord());
 			}
 		});
-		return fills.values().stream().mapToLong(q -> q).sum();
+		Units u = new Units();
+		List<FillRecord> inOrder = new ArrayList<>(fills.values());
+		inOrder.sort(java.util.Comparator.comparingInt(FillRecord::getSeq));
+		for (FillRecord f : inOrder)
+		{
+			if (f.getAtMax() <= at)
+			{
+				u.then += f.getQty();
+			}
+			else if (u.next == 0)
+			{
+				u.next = u.then + f.getQty();
+			}
+		}
+		return u;
 	}
 
 	/**
@@ -2330,13 +2499,8 @@ public final class V1Sync
 		}
 	}
 
-	/** @param seen the file as already hashed, or null to look at it now */
-	private void recordFile(JsonObject v1, Filepath file, Seen seen) throws IOException
+	private void recordFile(JsonObject v1, Seen seen)
 	{
-		if (seen == null)
-		{
-			seen = new Seen(file.size(), file.getLastModifiedTime().toMillis(), V1Converter.sha256(file));
-		}
 		v1.addProperty("size", seen.size);
 		v1.addProperty("mtime", seen.mtime);
 		v1.addProperty("sha256", seen.sha256);

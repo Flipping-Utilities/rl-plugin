@@ -168,7 +168,8 @@ public final class V1BackupFile
 						for (V1Offer o : offers)
 						{
 							f.rename(o, itemId);
-							known.put(LongIntMap.hash(V1Mapping.tradeId(o, itemId)), 1);
+							long id = LongIntMap.hash(V1Mapping.tradeId(o, itemId));
+							known.put(id, (int) Math.max(known.get(id, 0), 1 + Math.min(Math.max(o.filled, 0), Integer.MAX_VALUE - 1)));
 							known.put(content(itemId, o.buy, o.time, o.filled, o.price), 1);
 							if (o.spentIsEstimate())
 							{
@@ -188,6 +189,19 @@ public final class V1BackupFile
 		public boolean has(String tradeId)
 		{
 			return known.get(LongIntMap.hash(tradeId), 0) != 0;
+		}
+
+		/** It has this order with all of its units, under its id or another one. */
+		boolean hasUnitsOf(TradeRecord t)
+		{
+			return known.get(LongIntMap.hash(t.getId()), 0) > t.getFilledQty()
+				|| known.get(content(t.getItemId(), t.isBuy(), t.getUpdatedAt(), t.getFilledQty(), t.getSpent() / t.getFilledQty()), 0) != 0;
+		}
+
+		/** It says that it is another account's. Files of older versions of 1.x say nothing. */
+		public boolean isAnothers(String hash)
+		{
+			return summary.accountId != null && !summary.accountId.equals(hash);
 		}
 
 		/** The file has this order with as many units, and an average price without the fraction this one has. */
