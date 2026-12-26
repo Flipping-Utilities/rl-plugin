@@ -343,7 +343,8 @@ it is taken back (`MovedChoices.withoutOlderDeletes`).
 
 **Two orders under one id** (`TwoUnderOneId`). Both PCs knew an open order; it ended on one of them, offline, and the same was placed again;
 the other one takes that for the order it knew. The site has the fills of the PC that came first. The other PC's are an order of their own
-then, `<id>.<time>`, with the choices made about them. What both knew is of the order that ended first (`RecordedTwice.withoutTheOneBefore`).
+then, `<id>.<time>`, with the choices made about them, and what waited in `slots.json` (`AccountRuntime.goesOnAs`): the player can have
+logged out before the pull was complete. What both knew is of the order that ended first (`RecordedTwice.withoutTheOneBefore`).
 Not in a folder that doesn't have all of the site's lines yet: after a restored backup it is this PC's own order that the site has.
 
 **A PC that was away pulls before it pushes** (the first round after a hello): the site keeps the units a trade once had, so what this PC saw
