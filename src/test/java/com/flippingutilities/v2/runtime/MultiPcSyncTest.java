@@ -21126,6 +21126,125 @@ public class MultiPcSyncTest
 		}
 	}
 
+	/**
+	 * The purchase of a sale is deleted on one PC, on the other the player says what the units cost, and then the purchase comes back, on either.
+	 * The sale has it again on both PCs, the site and a new one, and the cost is gone: nothing is in stock for good.
+	 */
+	@Test
+	public void aPurchaseIsBackAndItsCostWasEntered() throws Exception
+	{
+		int id = 7_700;
+		for (boolean backOnB : new boolean[]{false, true})
+		{
+			for (boolean undone : new boolean[]{false, true})
+			{
+				String msg = "back on " + (backOnB ? "B" : "A") + (undone ? ", undone: " : ": ");
+				linkedPcs(id += 10, true);
+				one.login(main, "Name " + main);
+				String bought = trades(one, main, WHIP, true, 5, 1_600, site.now() - 60_000);
+				trades(one, main, WHIP, false, 5, 2_000, site.now() - 30_000);
+				settle();
+				assertEquals(msg, 5 * (2_000 - 40 - 1_600), whipsMade());
+				site.advance(60_000);
+				one.rt.engine().append(main, Collections.singletonList(decision(main, DecisionOp.DELETE_TRADE).tradeId(bought).madeAt(site.now()).build())).join();
+				settle();
+				assertEquals(msg, 0, whipsMade());
+				site.advance(60_000);
+				assertTrue(msg, answered(other, AnswerId.COST, "1500"));
+				settle();
+				assertEquals(msg, 5 * (2_000 - 40 - 1_500), whipsMade());
+				Runnable undo = back(backOnB ? other : one, main, bought);
+				settle();
+				if (undone)
+				{
+					site.advance(60_000);
+					undo.run();
+					settle();
+				}
+				rounds(2, 20_000);
+				for (Pc p : Arrays.asList(one, other))
+				{
+					assertEquals(msg + p, "0 asked, 0 waiting, " + (undone ? 1 : 0) + " answers", asks(p));
+					assertEquals(msg + p, 0, heldWhips(p));
+				}
+				assertEquals(msg, 5 * (2_000 - 40 - (undone ? 1_500 : 1_600)), whipsMade());
+				linkedAgree(msg + "in the end");
+				startOver();
+			}
+		}
+	}
+
+	/**
+	 * A trade is left out in the site's editor and taken in again, while nobody plays. The site has the whole profit again without that, and
+	 * both PCs. Also a trade whose result was 1.x's.
+	 */
+	@Test
+	public void leftOutAndTakenInAgainOnTheSite() throws Exception
+	{
+		String suffix = folderSuffix;
+		StringBuilder bad = new StringBuilder();
+		long day = 86_400_000L;
+		for (MigrationMode mode : new MigrationMode[]{MigrationMode.RECALC, MigrationMode.HYBRID})
+		{
+			for (String what : new String[]{"a purchase of 1.x", "a sale of 1.x", "a purchase", "a sale"})
+			{
+				for (boolean seen : new boolean[]{true, false})
+				{
+					folderSuffix = String.valueOf(folderRun++);
+					String x = h(NEW_FOLDER), name = "Editor" + folderSuffix, msg = mode + ", " + what + (seen ? ": " : ", both at once: ");
+					try
+					{
+						Pc a = pc("A"), b = pc("B");
+						long t = site.now() - 3 * day;
+						file(a, name, x, "", 4151, offerOf("b1", 4151, true, 10, 10, 1_000, t, 1) + "," + offerOf("s1", 4151, false, 10, 10, 2_000, t + day, 1));
+						upgradedAs(a, x, name, mode);
+						b.start();
+						rounds();
+						a.login(x, name);
+						String b2 = trades(a, x, 4161, true, 5, 1_000, site.now() - 60_000), s2 = trades(a, x, 4161, false, 5, 1_500, site.now() - 30_000);
+						settle();
+						a.logout(x);
+						rounds();
+						site.advance(LEASE_OVER_MS);
+						rounds();
+						long all = totalOf(a, x), without = what.endsWith("1.x") ? 5 * (1_500 - 30 - 1_000) : 10 * (2_000 - 40 - 1_000);
+						assertEquals(msg, 10 * (2_000 - 40 - 1_000) + 5 * (1_500 - 30 - 1_000), all);
+						check(msg + "before");
+						String id = what.equals("a purchase") ? b2 : what.equals("a sale") ? s2 : what.contains("purchase") ? "b1" : "s1";
+						for (int i = 0; i < 2; i++)
+						{
+							for (boolean out : new boolean[]{true, false})
+							{
+								site.advance(60_000);
+								site.v1Push(user, a.trade(x, id).toBuilder().account(x).excluded(out).modifiedAt(site.now()).build());
+								if (out && !seen)
+								{
+									continue;
+								}
+								rounds();
+								String then = msg + (out ? "out " : "in again ") + i;
+								check(then);
+								assertEquals(then, out ? without : all, siteState().profit);
+								assertEquals(then, out ? without : all, totalOf(a, x));
+								assertEquals(then, out ? without : all, totalOf(b, x));
+								assertEquals(then, out && id.startsWith("s") | id.equals(s2) ? id.equals(s2) ? 5 : 10 : 0, held(b, x));
+							}
+						}
+						sameOnANewPc(msg, a, x);
+					}
+					catch (AssertionError e)
+					{
+						bad.append(e.getMessage(), 0, Math.min(1_200, e.getMessage().length())).append(NL);
+						refusals.clear();
+					}
+					startOver();
+				}
+			}
+		}
+		folderSuffix = suffix;
+		assertEquals("", bad.toString());
+	}
+
 	private long heldWhips(Pc p)
 	{
 		com.flippingutilities.v2.ledger.LedgerPosition at = p.rt.snapshot().position(main, WHIP);
