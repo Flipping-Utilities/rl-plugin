@@ -375,6 +375,8 @@ of the next order would stay on the one that ended. It is the pull the round mak
   of the answer. When the order had become that record in between, all of it is deleted, until "Bring it back".
 - An order of a 1.x file has no listed price until it fills further, so one that two PCs' files have with the same units, and that fills
   further on one of them only, isn't matched, and nothing asks.
+- An order that was open at the upgrade from 1.x ends on one PC, and the other one finds the next one just like it under the same id. 1.x's part
+  of it has no times to tell the two apart by (`TwoUnderOneId.exact`), so they stay one, and the units of the second one are missing.
 - Two orders under one id, when the first one's end reaches the site between the second PC's pull and its push, so within one round of
   both: the second PC's line replaces that end before anybody reads it, and the two stay one.
 
