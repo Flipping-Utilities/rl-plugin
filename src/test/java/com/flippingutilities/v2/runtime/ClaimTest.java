@@ -886,6 +886,63 @@ public class ClaimTest extends ClaimFixture
 		assertTrue("and the next one: " + now2, now2.containsValue(25L));
 	}
 
+	/** The same when that one was over before the history was made again: recalculated, or with another file, or without that one again. */
+	@Test
+	public void anOrder1xHadOpenIsNotAskedAboutLater() throws Exception
+	{
+		List<String> asked = new ArrayList<>();
+		for (String how : new String[]{"recalculated", "claimed", "claimed and given back"})
+		{
+			file(9003);
+			expected();
+			V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+			x.startEmpty(NEW);
+			x.place(1333, true, 4, 9_000, 4, now.addAndGet(60_000));
+			x.logout();
+			Client w = waiting();
+			w.rt.onLogin(A, NEW, now.addAndGet(60_000));
+			await("open", () -> w.rt.upgraded(A));
+			long placed = now.addAndGet(60_000);
+			w.rt.observe(A, running(40, TradeState.ACTIVE, placed), now.get(), now.get(), Quality.LIVE).join();
+			w.rt.onLogout(A);
+			settle();
+			x.login(NEW);
+			x.snapshot(x.found(3, 1333, true, 100, 9_000, 40), 0, now.addAndGet(60_000));
+			x.logout();
+			w.rt.checkV1Soon();
+			settle();
+			w.rt.onLogin(A, NEW, now.addAndGet(60_000));
+			w.rt.observe(A, running(40, TradeState.CANCELLED, placed), now.addAndGet(60_000), now.get(), Quality.LIVE).join();
+			w.rt.onLogout(A);
+			settle();
+			if (how.equals("recalculated"))
+			{
+				assertTrue(w.rt.rebuild(A, MigrationMode.RECALC, null, null).join());
+			}
+			else
+			{
+				w.rt.claim(old + ".json", A).join();
+				settle();
+				if (!how.equals("claimed"))
+				{
+					w.rt.unclaim(A).join();
+				}
+			}
+			settle();
+			x.login(NEW);
+			x.snapshot(x.found(3, 1333, true, 80, 9_000, 0), 25, now.addAndGet(60_000));
+			x.logout();
+			w.rt.checkV1Soon();
+			settle();
+			w.rt.pendingDeletions(A).join().getTrades().forEach(t -> asked.add(how + ": " + t));
+			Map<String, Long> after = filled(w.rt, A);
+			assertEquals(how, Long.valueOf(40), after.get("running"));
+			assertTrue(how + ", the next one: " + after, after.containsValue(25L));
+			again();
+		}
+		assertEquals(Collections.emptyList(), asked);
+	}
+
 	private static FillRecord fill(TradeRecord t)
 	{
 		return FillRecord.builder().tradeId(t.getId()).seq(0).itemId(t.getItemId()).buy(t.isBuy()).qty(t.getFilledQty()).spent(t.getSpent())

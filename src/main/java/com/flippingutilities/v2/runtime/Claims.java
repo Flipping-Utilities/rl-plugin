@@ -63,6 +63,8 @@ public final class Claims
 		int staying;
 		/** The player's own choices about trades that leave: they are lost with it. */
 		int choices;
+		/** Of those it keeps, the file's that another PC had sent before: they leave when that one gives the file back. */
+		int sentBefore;
 	}
 
 	/** The history an account took over ({@link V2Runtime#takenOver}). */

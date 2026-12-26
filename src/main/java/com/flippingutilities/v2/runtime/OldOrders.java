@@ -4,8 +4,10 @@ import com.flippingutilities.v2.ledger.Edits;
 import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
+import com.flippingutilities.v2.model.Leg;
 import com.flippingutilities.v2.model.Refs;
 import com.flippingutilities.v2.model.TradeRecord;
+import com.flippingutilities.v2.model.TransactionRecord;
 import com.flippingutilities.v2.storage.AccountStore;
 import com.flippingutilities.v2.storage.JournalEntry;
 import com.flippingutilities.v2.storage.JournalLines;
@@ -247,7 +249,17 @@ final class OldOrders
 				.key(key(d.getKey(), ids))
 				.clearRefs().refs(d.getRefs().stream().map(x -> ref(x, ids)).collect(Collectors.toList())).build();
 		}
+		if (r instanceof TransactionRecord)
+		{
+			TransactionRecord x = (TransactionRecord) r;
+			return x.toBuilder().clearInputs().inputs(renamed(x.getInputs(), ids)).clearOutputs().outputs(renamed(x.getOutputs(), ids)).build();
+		}
 		return r;
+	}
+
+	private static List<Leg> renamed(List<Leg> legs, Map<String, String> ids)
+	{
+		return legs.stream().map(l -> Leg.of(ref(l.getRef(), ids), l.getFrom(), l.getTo())).collect(Collectors.toList());
 	}
 
 	/** {@code SuggestionRecord.key}: detector, item, then what the question is about, sorted. An answered question isn't asked again by it. */

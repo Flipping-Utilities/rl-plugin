@@ -723,6 +723,12 @@ public class DataScreen extends Screen
 			facts.with(fact("Your answers taken out with them", Txt.small(UiFormat.exact(b.getChoices()), Theme.WARN)));
 		}
 		oldName.card.add(facts);
+		if (b.getAddedElsewhere() > 0)
+		{
+			oldName.card.add(WrapText.small((b.getTrades() == 0 ? "Another computer added these trades first, so they stay."
+				: "Another computer added " + UiFormat.plural(b.getAddedElsewhere(), "trade", "trades") + " of it first, so "
+				+ (b.getAddedElsewhere() == 1 ? "that one stays." : "those stay.")) + " Take the history out there too.", Theme.WARN));
+		}
 		oldName.card.add(WrapText.small("It then waits for " + a.getOldName() + " to log in. You can also add it here again.", Theme.LIGHT));
 		oldName.card.add(Ui.buttons(new FlatButton("Take it out", FlatButton.Style.WARN).onClick(() ->
 		{
