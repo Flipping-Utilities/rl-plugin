@@ -173,10 +173,16 @@ final class MovedChoices
 			&& (isOn(c.d, op, l) || now(l).stream().anyMatch(n -> isOn(c.d, op, n))));
 	}
 
-	/** Whether a choice says already what 1.x's result said of some of these units. */
-	boolean standsForOne(DecisionOp op, Leg l)
+	/**
+	 * Adds the units that a choice of the player's writes off or moves, and those of which one says already that they are 1.x's old stock, or
+	 * said so until it was taken back.
+	 */
+	void addTaken(Map<String, List<long[]>> units)
 	{
-		return choices.values().stream().anyMatch(c -> Edits.standsForOne(c.d) && isOn(c.d, op, l));
+		choices.values().stream().filter(c -> c.d.getOrigin() != Origin.MIGRATION && takesUnits(c.d)
+			|| Edits.standsForOne(c.d) && c.d.getOp() == DecisionOp.WRITEOFF)
+			.flatMap(c -> now(Leg.of(c.d.getRef(), c.d.getFrom(), c.d.getTo())).stream())
+			.forEach(l -> units.computeIfAbsent(l.getRef(), k -> new ArrayList<>()).add(new long[]{l.getFrom(), l.getTo()}));
 	}
 
 	private static boolean isOn(DecisionRecord d, DecisionOp op, Leg l)

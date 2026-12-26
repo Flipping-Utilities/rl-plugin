@@ -592,6 +592,17 @@ public class SameOrdersTest
 		assertEquals("[f:a:0 50-99, f:a:1 1-200]", closings());
 	}
 
+	/** The other PC was upgraded with a copy of the file too, and closed the same stock, with some more: every unit is closed once. */
+	@Test
+	public void twoPcsClosedTheSameStock()
+	{
+		of1x();
+		journal(StoredRecord.of(64, new int[]{ITEM}, result("old2", TxKind.WRITEOFF).input(Leg.of("f:b:0", 50, 99)).input(Leg.of("f:b:0", 101, 300))
+			.input(Leg.of("f:b:1", 0, 10)).build()));
+		mergedForGood();
+		assertEquals("[f:a:0 0-99, f:a:1 1-200, f:a:2 0-10]", closings());
+	}
+
 	/** The player's word about the same units stays, and so does a flip that was taken apart. A result that ended before makes nothing. */
 	@Test
 	public void aResultOf1xIsNotMadeAgain()

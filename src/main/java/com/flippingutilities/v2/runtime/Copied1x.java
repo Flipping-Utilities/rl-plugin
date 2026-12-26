@@ -87,8 +87,7 @@ final class Copied1x
 		for (StoredRecord s : results.values())
 		{
 			TransactionRecord x = (TransactionRecord) s.getRecord();
-			Set<String> trades = isStuffOf1x(x) ? TradeEdits.tradesOf(x) : Collections.emptySet();
-			if (trades.stream().allMatch(id -> choices.of(id).equals(id)) || !trades.stream().allMatch(this::counts))
+			if (!isStuffOf1x(x) || !namesACopy(x) || !TradeEdits.tradesOf(x).stream().allMatch(this::counts))
 			{
 				continue;
 			}
@@ -100,6 +99,11 @@ final class Copied1x
 				choices.add(d, s);
 			}
 		}
+	}
+
+	private boolean namesACopy(TransactionRecord x)
+	{
+		return TradeEdits.tradesOf(x).stream().anyMatch(id -> !choices.of(id).equals(id));
 	}
 
 	/** The result with its units where they are now. */
@@ -123,25 +127,28 @@ final class Copied1x
 			: Collections.singletonList(l), at);
 	}
 
-	/** What is left of the stock: the other PC can have sold units of the first record. */
+	/**
+	 * What is left of the stock: the other PC can have sold units of the first record. Two PCs that were each upgraded can both have closed
+	 * it; the second one finds the choice made of the first.
+	 */
 	private List<DecisionRecord> closed(TransactionRecord x, long at)
 	{
 		Map<String, List<long[]>> used = new HashMap<>();
 		for (StoredRecord s : results.values())
 		{
 			TransactionRecord o = (TransactionRecord) s.getRecord();
-			if (!o.getId().equals(x.getId()))
+			if (!isStuffOf1x(o) || !namesACopy(o))
 			{
 				o.getInputs().forEach(l -> choices.now(l).forEach(n -> used.computeIfAbsent(n.getRef(), k -> new ArrayList<>())
 					.add(new long[]{n.getFrom(), n.getTo()})));
 			}
 		}
+		choices.addTaken(used);
 		TransactionRecord left = LedgerSync.withoutTaken(x, used, "");
 		List<DecisionRecord> out = new ArrayList<>();
 		for (Leg l : left == null ? Collections.<Leg>emptyList() : left.getInputs())
 		{
-			// (what the player wrote off or moved of it since stays that: MovedChoices.lastWord)
-			if (Refs.isFill(l.getRef()) && !choices.standsForOne(DecisionOp.WRITEOFF, l))
+			if (Refs.isFill(l.getRef()))
 			{
 				out.add(DecisionRecord.builder().id(Recipes1x.id(TradeEdits.ownId(x), l)).account(x.getAccount()).type(DecisionType.EDIT)
 					.op(DecisionOp.WRITEOFF).ref(l.getRef()).from(l.getFrom()).to(l.getTo()).writeoffMode(x.getWriteoffMode()).reason(x.getReason())

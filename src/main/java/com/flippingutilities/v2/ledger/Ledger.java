@@ -570,11 +570,8 @@ public final class Ledger
 		}
 		else if (r instanceof AccountRecord)
 		{
-			AccountRecord old = state.accounts.get(((AccountRecord) r).getId());
-			if (!LegacyFreeze.stale((AccountRecord) r, old))
-			{
-				state.accounts.put(((AccountRecord) r).getId(), LegacyFreeze.withFreeze((AccountRecord) r, old));
-			}
+			String id = ((AccountRecord) r).getId();
+			state.accounts.put(id, LegacyFreeze.latest((AccountRecord) r, state.accounts.get(id)));
 		}
 		else if (r instanceof GroupRecord)
 		{
@@ -933,6 +930,12 @@ public final class Ledger
 	Map<String, GroupRecord> groups()
 	{
 		return state.groups;
+	}
+
+	/** An account's record, whatever was there. */
+	void accountIs(AccountRecord r)
+	{
+		state.accounts.put(r.getId(), r);
 	}
 
 	Map<String, AccountRecord> accounts()

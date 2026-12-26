@@ -651,13 +651,15 @@ final class TradeEdits
 		private List<Leg> notChosen(Leg l, DecisionOp op)
 		{
 			List<long[]> free = Collections.singletonList(new long[]{l.getFrom(), l.getTo()});
-			for (Item i : items.values())
+			// (each of two PCs can have closed the same stock: once is enough)
+			for (List<DecisionRecord> some : java.util.stream.Stream.concat(items.values().stream().map(i -> i.choices), java.util.stream.Stream.of(choices))
+				.collect(java.util.stream.Collectors.toList()))
 			{
-				for (DecisionRecord d : i.choices)
+				for (DecisionRecord d : some)
 				{
 					if (d.getOp() == op && d.getOrigin() != Origin.MIGRATION && on(d, l))
 					{
-						free = without(free, d.getFrom(), d.getTo());
+						free = StillHeld.without(free, d.getFrom(), d.getTo());
 					}
 				}
 			}
@@ -683,23 +685,6 @@ final class TradeEdits
 			}
 			return null;
 		}
-	}
-
-	private static List<long[]> without(List<long[]> ranges, long from, long to)
-	{
-		List<long[]> out = new ArrayList<>();
-		for (long[] u : ranges)
-		{
-			if (u[0] < Math.min(u[1], from))
-			{
-				out.add(new long[]{u[0], Math.min(u[1], from)});
-			}
-			if (Math.max(u[0], to) < u[1])
-			{
-				out.add(new long[]{Math.max(u[0], to), u[1]});
-			}
-		}
-		return out;
 	}
 
 	/** Without the suffix of a copy that keeps its numbers only, or that was moved to other units ({@link LedgerSync}): that is it, too. */
