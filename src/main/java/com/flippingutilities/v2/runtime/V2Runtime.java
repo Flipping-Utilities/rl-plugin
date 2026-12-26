@@ -3006,6 +3006,7 @@ public final class V2Runtime implements AutoCloseable
 			boolean wasPlaying = a.player != null;
 			stopPlaying(a, options.now());
 			Set<String> linked = engine.journalsOf(hash);
+			List<StoredRecord> owed = GivenBack.owed(a.store);
 			Filepath[] before = {null};
 			com.flippingutilities.v2.storage.export.BackupService.Summary[] s = {null};
 			try
@@ -3034,7 +3035,17 @@ public final class V2Runtime implements AutoCloseable
 						}
 					}
 					a.close();
-					s[0] = com.flippingutilities.v2.storage.export.BackupService.restore(profile, src, Collections.singleton(hash));
+					s[0] = com.flippingutilities.v2.storage.export.BackupService.restore(profile, src, Collections.singleton(hash), (state, to) ->
+					{
+						for (StoredRecord o : owed)
+						{
+							to.add(o.getRecord(), o.getArrivedAt(), o.getItems());
+						}
+						if (!owed.isEmpty())
+						{
+							state.section(LedgerSync.SECTION).addProperty(LedgerSync.GIVES_BACK, true);
+						}
+					});
 					String aside = s[0].keptAside.get(hash);
 					if (aside != null)
 					{
@@ -7776,11 +7787,13 @@ public final class V2Runtime implements AutoCloseable
 				continue;
 			}
 			LiveTrades live = new LiveTrades();
+			Set<String> there = new HashSet<>();
 			eachMonth(other, e ->
 			{
 				if (e.getRecord() instanceof TradeRecord && orders.contains(((TradeRecord) e.getRecord()).getId()))
 				{
 					live.add((TradeRecord) e.getRecord());
+					there.add(((TradeRecord) e.getRecord()).getId());
 				}
 			});
 			if (out.addAll(live.ids()) && has == null)
@@ -7793,6 +7806,7 @@ public final class V2Runtime implements AutoCloseable
 				// (what went on in 2.0 has another id there)
 				Set<String> kept = LeftOut.ids(g.getAsJsonObject().getAsJsonArray(LeftOut.KEPT));
 				kept.retainAll(orders);
+				kept.removeAll(there); // (its line says it: another PC can have given it back since)
 				out.addAll(kept);
 			}
 		}
@@ -7969,7 +7983,20 @@ public final class V2Runtime implements AutoCloseable
 			link[0] = a.v1.fileName();
 			return new HashMap<>(a.v1.orderIds());
 		});
-		return GivenBack.read(profile, claim[0], link[0], ids);
+		GivenBack back = GivenBack.read(profile, claim[0], link[0], ids);
+		if (back.hadSome())
+		{
+			Set<String> once = new HashSet<>();
+			eachMonth(hash, e ->
+			{
+				if (e.getRecord() instanceof TradeRecord && ((TradeRecord) e.getRecord()).wasGivenBack())
+				{
+					once.add(((TradeRecord) e.getRecord()).getId());
+				}
+			});
+			back.notItsOwn(once);
+		}
+		return back;
 	}
 
 	/** What is left to do with a file the account gave back; done again every minute until it works. False: it isn't done yet. */

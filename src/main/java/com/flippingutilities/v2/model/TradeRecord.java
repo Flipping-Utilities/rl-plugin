@@ -60,6 +60,12 @@ public class TradeRecord implements LedgerRecord
 		return toBuilder().deleted(true).sameAs(null).modifiedAt(at).extra(noted(extra, GIVEN_BACK, at)).build();
 	}
 
+	/** The account gave it back once, whether it has it again or not: it had it from a 1.x file it took over. */
+	public boolean wasGivenBack()
+	{
+		return extra != null && (extra.contains("\"" + GIVEN_BACK + "\":") || extra.contains("\"" + TAKEN + "\":"));
+	}
+
 	/** The account has it (again). */
 	public TradeRecord taken(long at)
 	{

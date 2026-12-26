@@ -4333,6 +4333,13 @@ public final class LedgerSync implements SyncLedger
 		return MADE_SINCE.matcher(id).replaceFirst("");
 	}
 
+	/** A 1.x result that was made again after the account had given its file back ({@link #madeAgain}). */
+	static boolean isMadeAgain(String id)
+	{
+		return MADE_AGAIN.matcher(id).find();
+	}
+
+	private static final java.util.regex.Pattern MADE_AGAIN = java.util.regex.Pattern.compile("\\.r\\d+(\\.[mn])?$");
 	private static final java.util.regex.Pattern MADE_SINCE = java.util.regex.Pattern.compile("(\\.r\\d+)?(\\.[mn])?$");
 
 	/** Whether the first pull brought this fill of ours. False too when that isn't known any more (2.0 stopped right after it). */

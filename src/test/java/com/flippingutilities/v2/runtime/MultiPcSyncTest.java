@@ -7651,6 +7651,113 @@ public class MultiPcSyncTest
 		}
 	}
 
+	/** A backup from before the claim is restored before the site has heard that the file was given back: it hears it all the same. */
+	@Test
+	public void aFileIsGivenBackAndABackupRestored() throws Exception
+	{
+		for (String how : new String[]{"offline", "offline, own file", "known there"})
+		{
+			ownFileToo = how.endsWith("own file");
+			Pc a = withAnOldName(281, true);
+			claimsWrongly(a);
+			later();
+			a.net.offline = how.startsWith("offline");
+			a.rt.unclaim(wrong).join();
+			later();
+			Filepath backup = a.rt.automaticBackups(wrong).stream().filter(b -> b.getReason().equals("before-claim")).findFirst().get().getFile();
+			for (int i = 0; i < 2; i++)
+			{
+				a.rt.restoreFrom(wrong, backup).join();
+				later();
+				assertEquals(how, plus(wrongHad, false), counted(a.rt, wrong));
+			}
+			a.stop();
+			a.restart();
+			a.net.offline = false;
+			later();
+			later();
+			hasTheFile(how + ", restored", null);
+			a.rt.claim(oldFile, right, "Right").join();
+			later();
+			hasTheFile(how + ", the right one", right);
+			brandNew();
+			hasTheFile(how + ", a new PC", right);
+			check(how);
+			ownFileToo = false;
+			anotherUser();
+		}
+	}
+
+	/**
+	 * One PC gives the file back, and another one that hasn't heard of it claims it for the same account later. That counts, as the last word;
+	 * and it can be given back there, though the account had the trades there already when it was claimed.
+	 */
+	@Test
+	public void aFileIsGivenBackHereAndClaimedThere() throws Exception
+	{
+		for (String how : new String[]{"the claim last", "the undo last", "rebuilt in between", "both give it back"})
+		{
+			ownFileToo = false;
+			Pc a = withAnOldName(291, true);
+			Pc b = pc("B");
+			b.waitsForOthers = true;
+			Files.copy(a.root.resolve(oldFile), b.root.resolve(oldFile));
+			b.start();
+			settle();
+			readsTheFile(b);
+			claimsWrongly(a);
+			later();
+			a.net.offline = b.net.offline = true;
+			boolean undoLast = how.equals("the undo last");
+			int all = a.rt.unclaimPreview(wrong).join().getTrades();
+			assertTrue(all >= fromFile.size());
+			if (!undoLast)
+			{
+				a.rt.unclaim(wrong).join();
+				site.advance(60_000);
+			}
+			b.rt.claim(oldFile, wrong, "Wrong").join();
+			if (undoLast)
+			{
+				site.advance(60_000);
+				a.rt.unclaim(wrong).join();
+			}
+			if (how.startsWith("both"))
+			{
+				site.advance(60_000);
+				b.rt.unclaim(wrong).join();
+			}
+			later();
+			a.net.offline = b.net.offline = false;
+			later();
+			later();
+			boolean has = !undoLast && !how.startsWith("both");
+			hasTheFile(how, has ? wrong : null);
+			if (how.startsWith("rebuilt"))
+			{
+				assertTrue(b.rt.rebuild(wrong, MigrationMode.RECALC, null, null).join());
+				later();
+				hasTheFile(how, wrong);
+			}
+			if (b.rt.takenOver(wrong).join() != null)
+			{
+				assertEquals(how, has ? all : 0, b.rt.unclaimPreview(wrong).join().getTrades());
+				b.rt.unclaim(wrong).join();
+				later();
+				hasTheFile(how + ", given back there", null);
+			}
+			b.rt.claim(oldFile, right, "Right").join();
+			later();
+			hasTheFile(how + ", the right one", right);
+			playsBoth(a);
+			playsBoth(b);
+			brandNew();
+			hasTheFile(how + ", a new PC", right);
+			check(how);
+			anotherUser();
+		}
+	}
+
 	private void days(int n) throws Exception
 	{
 		for (int i = 0; i < n; i++)

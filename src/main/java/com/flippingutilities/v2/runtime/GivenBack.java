@@ -1,6 +1,7 @@
 package com.flippingutilities.v2.runtime;
 
 import com.flippingutilities.v2.ledger.Edits;
+import com.flippingutilities.v2.ledger.StoredRecord;
 import com.flippingutilities.v2.migration.MigrationBuild;
 import com.flippingutilities.v2.migration.MigrationMode;
 import com.flippingutilities.v2.migration.Migrator;
@@ -177,6 +178,11 @@ final class GivenBack
 		return b;
 	}
 
+	private boolean hadResult(String id)
+	{
+		return resultsBefore.contains(LedgerSync.isMadeAgain(id) ? id : LedgerSync.upgradeId(id));
+	}
+
 	String own()
 	{
 		return own;
@@ -228,6 +234,66 @@ final class GivenBack
 		}
 		Filepath f = profile.gameRoot().joinSegment(own);
 		return !f.exists() || f.size() != size || f.getLastModifiedTime().toMillis() != mtime;
+	}
+
+	/** The account had trades of the file before it took it over: from its own 1.x file, or from another PC that had given it this one. */
+	boolean hadSome()
+	{
+		return inFile.keySet().stream().anyMatch(before::contains);
+	}
+
+	/** The account gave these back once ({@link TradeRecord#wasGivenBack}), so it had them from this file, whichever PC took it over first. */
+	void notItsOwn(Set<String> gaveBack)
+	{
+		before.removeIf(id -> inFile.containsKey(id) && gaveBack.contains(id));
+	}
+
+	/**
+	 * What osrs.cloud has to hear still ({@link LedgerSync#GIVES_BACK}): it goes along when the account's history is replaced by an older one,
+	 * or the next pull would bring the trades back, and nothing here would know that they came from a claim.
+	 */
+	static List<StoredRecord> owed(AccountStore account) throws IOException
+	{
+		List<StoredRecord> out = new ArrayList<>();
+		JsonObject sync = account.state().json().has(LedgerSync.SECTION) ? account.state().section(LedgerSync.SECTION) : null;
+		if (sync == null || !sync.has(LedgerSync.GIVES_BACK))
+		{
+			return out;
+		}
+		Map<String, StoredRecord> latest = new LinkedHashMap<>(), voids = new LinkedHashMap<>();
+		Set<String> results = new HashSet<>();
+		account.loadAll(e ->
+		{
+			LedgerRecord r = e.getRecord();
+			StoredRecord s = StoredRecord.of(e.getArrivedAt(), e.getItems(), r);
+			if (r instanceof TradeRecord)
+			{
+				latest.merge("t" + ((TradeRecord) r).getId(), s,
+					(x, y) -> Edits.markedAt((TradeRecord) x.getRecord()) > Edits.markedAt((TradeRecord) y.getRecord()) ? x : y);
+			}
+			else if (r instanceof DecisionRecord)
+			{
+				latest.merge("d" + ((DecisionRecord) r).getId(), s, (x, y) -> Edits.changedAt(x.getRecord()) > Edits.changedAt(y.getRecord()) ? x : y);
+			}
+			else if (r instanceof VoidRecord)
+			{
+				voids.put(((VoidRecord) r).getTransactionId(), s);
+			}
+			else if (r instanceof TransactionRecord)
+			{
+				results.add(((TransactionRecord) r).getId());
+			}
+		});
+		voids.keySet().removeAll(results); // (those are about what this history has: the older one has its own)
+		out.addAll(voids.values());
+		for (StoredRecord s : latest.values())
+		{
+			if (s.getRecord() instanceof TradeRecord ? ((TradeRecord) s.getRecord()).isGivenBack() : ((DecisionRecord) s.getRecord()).isGivenBack())
+			{
+				out.add(s);
+			}
+		}
+		return out;
 	}
 
 	/** Told every line of a trade before {@link #goes} is asked. True when it turns out that this one stays. */
@@ -296,7 +362,7 @@ final class GivenBack
 				else if (e.getRecord() instanceof TransactionRecord)
 				{
 					TransactionRecord x = (TransactionRecord) e.getRecord();
-					if (x.getMethod() == Method.LEGACY && x.getInputs().isEmpty() && x.getOutputs().isEmpty() && !resultsBefore.contains(LedgerSync.upgradeId(x.getId())))
+					if (x.getMethod() == Method.LEGACY && x.getInputs().isEmpty() && x.getOutputs().isEmpty() && !hadResult(x.getId()))
 					{
 						numbers.put(x.getId(), e);
 					}
