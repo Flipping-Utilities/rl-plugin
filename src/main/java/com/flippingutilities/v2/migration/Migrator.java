@@ -229,6 +229,16 @@ public final class Migrator
 		MigrationMode mode, Map<Integer, MigrationBuild.CarryIn> carryIn, long cutover, Gson gson, Baseline baseline,
 		boolean auto, java.util.function.LongConsumer progress, boolean byMonth, OldStock.Plan oldStock) throws IOException
 	{
+		return migrate(profile, source, hash, displayName, game, mode, carryIn, cutover, gson, baseline, auto, progress, byMonth, oldStock,
+			null);
+	}
+
+	/** @param also lines the history gets with it, or null */
+	public static Outcome migrate(ProfileStore profile, V1Source source, String hash, String displayName, String game,
+		MigrationMode mode, Map<Integer, MigrationBuild.CarryIn> carryIn, long cutover, Gson gson, Baseline baseline,
+		boolean auto, java.util.function.LongConsumer progress, boolean byMonth, OldStock.Plan oldStock, MigrationBuild.Also also)
+		throws IOException
+	{
 		long started = System.currentTimeMillis();
 		if (baseline == null)
 		{
@@ -249,6 +259,7 @@ public final class Migrator
 		build.setExact(baseline.getExact());
 		build.setClosings(baseline.getClosings());
 		build.setProgress(progress);
+		build.setAlso(also);
 		ConversionReport report = V1Converter.convert(profile, source, hash, displayName, game, build);
 		try
 		{

@@ -1,6 +1,7 @@
 package com.flippingutilities.v2.runtime;
 
 import com.flippingutilities.v2.storage.AccountStore;
+import com.flippingutilities.v2.storage.Asides;
 import com.flippingutilities.v2.storage.Dirs;
 import com.flippingutilities.v2.storage.Inbox;
 import com.flippingutilities.v2.storage.ProfileStore;
@@ -41,7 +42,7 @@ final class ProfileCleanup
 
 	/** Folders set aside: {@code <hash>.<why>-<ms>[-n]}. */
 	private static final Pattern ASIDE = Pattern.compile(
-		"([A-Za-z0-9_-]{1,64})\\.(rebuild|before-restore|failed|stale|replaced)-(\\d+)(?:-(\\d+))?");
+		"([A-Za-z0-9_-]{1,64})\\.(rebuild|before-restore|before-unclaim|failed|stale|replaced)-(\\d+)(?:-(\\d+))?");
 	private static final String DELETING = ".deleting-";
 
 	/** The runtime's side: which accounts are open, and folder moves that can't race a rebuild. */
@@ -243,7 +244,7 @@ final class ProfileCleanup
 		{
 			return;
 		}
-		boolean history = rebuild || "before-restore".equals(why);
+		boolean history = rebuild || Asides.RESTORE.equals(why) || Asides.UNCLAIM.equals(why);
 		if (!redundant(folder, hash, history, old, at))
 		{
 			return;

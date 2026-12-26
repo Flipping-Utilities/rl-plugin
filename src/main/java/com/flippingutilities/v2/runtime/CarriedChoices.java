@@ -9,6 +9,7 @@ import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.MovementRecord;
 import com.flippingutilities.v2.model.Origin;
 import com.flippingutilities.v2.model.PolicyRecord;
+import com.flippingutilities.v2.model.Refs;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.storage.AccountStore;
 import java.io.IOException;
@@ -77,8 +78,33 @@ final class CarriedChoices
 		return r instanceof DecisionRecord && ((DecisionRecord) r).getOrigin() == Origin.MIGRATION && ((DecisionRecord) r).getKey() != null;
 	}
 
+	/** What this history got from the 1.x file, for those of its choices the account had given back: later than that ({@code again}, by id). */
+	static List<StoredRecord> takenAgain(AccountStore store, Map<String, Long> again) throws IOException
+	{
+		List<StoredRecord> out = new ArrayList<>();
+		if (!again.isEmpty())
+		{
+			store.loadAll(e ->
+			{
+				LedgerRecord r = e.getRecord();
+				if (r instanceof DecisionRecord && ofTheFile((DecisionRecord) r) && again.containsKey(((DecisionRecord) r).getId()))
+				{
+					out.add(takenAgain(StoredRecord.of(e.getArrivedAt(), e.getItems(), r), again));
+				}
+			});
+		}
+		return out;
+	}
+
+	/** The same choice, later than when the account gave it back. */
+	static StoredRecord takenAgain(StoredRecord choice, Map<String, Long> again)
+	{
+		DecisionRecord d = (DecisionRecord) choice.getRecord();
+		return again.containsKey(d.getId()) ? StoredRecord.of(choice.getArrivedAt(), choice.getItems(), d.taken(again.get(d.getId()))) : choice;
+	}
+
 	/** A recipe or a pool as 1.x had it, whether the player changed it since or not. */
-	private static boolean ofTheFile(DecisionRecord d)
+	static boolean ofTheFile(DecisionRecord d)
 	{
 		return d.getOrigin() == Origin.MIGRATION && d.getKey() == null && !com.flippingutilities.v2.ledger.Edits.isStillHeld(d);
 	}
@@ -174,6 +200,32 @@ final class CarriedChoices
 	private static String id(LedgerRecord r)
 	{
 		return r instanceof DecisionRecord ? ((DecisionRecord) r).getId() : r instanceof PolicyRecord ? ((PolicyRecord) r).getId() : "";
+	}
+
+	/** The ids of the trades a choice is about. */
+	static Set<String> trades(LedgerRecord choice)
+	{
+		Set<String> out = new HashSet<>();
+		if (choice instanceof DecisionRecord)
+		{
+			DecisionRecord d = (DecisionRecord) choice;
+			if (d.getTradeId() != null)
+			{
+				out.add(d.getTradeId());
+			}
+			for (String ref : d.getRefs())
+			{
+				if (Refs.isFill(ref))
+				{
+					out.add(Refs.id(ref));
+				}
+			}
+			if (d.getRef() != null && Refs.isFill(d.getRef()))
+			{
+				out.add(Refs.id(d.getRef()));
+			}
+		}
+		return out;
 	}
 
 	/** The trades ({@code f:<id>}), fills ({@code f:<id>:<n>}) and movements ({@code m:<id>}) a choice is about. */
