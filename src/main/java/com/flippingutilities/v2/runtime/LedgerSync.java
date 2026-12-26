@@ -3834,6 +3834,8 @@ public final class LedgerSync implements SyncLedger
 		Set<String> asked = runtime.engine().waitingForWriter();
 		runtime.engine().settleRemote().join();
 		asked.removeAll(runtime.engine().waitingForWriter());
+		takenAgain.forEach(hash -> runtime.engine().askForWriter(hash).join());
+		takenAgain.clear();
 		for (String hash : asked)
 		{
 			// a new folder without all of the site's lines has nothing to repair yet: whether something waits shows with the rest of them
@@ -4339,6 +4341,9 @@ public final class LedgerSync implements SyncLedger
 		setFlag(hash, EDITS, 1);
 	}
 
+	/** Accounts {@link #takeAgain} brought trades back to: their results are this PC's to write, whether somebody plays them or not. Sync thread. */
+	private final Set<String> takenAgain = new TreeSet<>();
+
 	/**
 	 * The account took over a 1.x file here that it had given back on another PC, which this one didn't know then: the claim is later, so
 	 * the trades are its own again. Sync thread.
@@ -4397,6 +4402,7 @@ public final class LedgerSync implements SyncLedger
 		if (!taken.isEmpty())
 		{
 			runtime.engine().appendImported(hash, lines(taken)).join();
+			takenAgain.add(hash);
 			log.info("sync v2: {}: {} trades and recipes of the 1.x file it took over had been given back before", hash, taken.size());
 		}
 	}
