@@ -299,6 +299,12 @@ public final class LedgerSync implements SyncLedger
 	private volatile long settledVoids;
 	private volatile long orphanVoids;
 
+	private LedgerSync(V2Runtime runtime, SharedTrades shared)
+	{
+		this.runtime = runtime;
+		this.shared = shared;
+	}
+
 	public LedgerSync(V2Runtime runtime)
 	{
 		this.runtime = runtime;
@@ -2977,6 +2983,8 @@ public final class LedgerSync implements SyncLedger
 
 	/** Test hook: runs on the sync thread between the look at pulled lines and their journaling. */
 	volatile Runnable beforeJournalForTest;
+	/** Test hook: the orders whose fills had made way are settled, and that is saved. Ledger thread. */
+	volatile Runnable settledForTest;
 	/** Test hook: runs after a refused result was dropped, before anything is calculated again. */
 	volatile Runnable beforeReloadForTest;
 
@@ -3411,6 +3419,60 @@ public final class LedgerSync implements SyncLedger
 		log.info("sync v2: {}: the site has other fills of trade {}: they stand", a.hash, site.getTradeId());
 	}
 
+	/**
+	 * The same for a fill of another client of this PC that comes after the site's one with its number ({@link LateUnits}).
+	 *
+	 * @param seen the order's lines as that client had them, with those that come now
+	 * @return the order's entry; its lines aren't kept when they don't add up to what the client had seen
+	 */
+	static JsonObject overtaken(com.flippingutilities.v2.storage.AccountState state, FillRecord fill, List<JournalEntry> seen)
+	{
+		TwoUnderOneId own = new TwoUnderOneId();
+		long[] units = {0, 0, 0, 0};
+		long says = 0, cost = 0;
+		Set<Integer> seqs = new HashSet<>();
+		for (JournalEntry e : seen)
+		{
+			own.line(e);
+			units[3] = Math.max(units[3], e.getArrivedAt());
+			if (e.getRecord() instanceof TradeRecord)
+			{
+				says = ((TradeRecord) e.getRecord()).getFilledQty();
+				cost = ((TradeRecord) e.getRecord()).getSpent();
+			}
+			else if (seqs.add(((FillRecord) e.getRecord()).getSeq()))
+			{
+				FillRecord f = (FillRecord) e.getRecord();
+				units[0] += f.getQty();
+				units[1] += f.getSpent();
+				units[2] = Math.max(units[2], f.getAtMax());
+			}
+		}
+		boolean adds = says == units[0];
+		if (says > 0 && says < units[0])
+		{
+			units[0] = says; // (some of them were counted from fills that aren't here any more)
+			units[1] = cost;
+		}
+		JsonObject o = new JsonObject();
+		o.addProperty("it", fill.getItemId());
+		o.addProperty("b", fill.isBuy());
+		o.addProperty("q", units[0]);
+		o.addProperty("sp", units[1]);
+		o.addProperty("a0", fill.getAtMin());
+		o.addProperty("a1", units[2]);
+		o.addProperty("at", units[3]);
+		o.addProperty("ql", fill.getQuality().wire());
+		JsonObject section = state.section(SECTION);
+		if (whole(section) && adds)
+		{
+			own.save(o);
+		}
+		cursors(section, OVERTAKEN).add(fill.getTradeId(), o);
+		log.info("sync v2: the site has other fills of trade {} than another client of this PC: they stand", fill.getTradeId());
+		return o;
+	}
+
 	/** Fills of this order made way for the site's, and not all of those are here yet. */
 	static boolean fillsComing(com.flippingutilities.v2.storage.AccountState state, String trade)
 	{
@@ -3493,6 +3555,7 @@ public final class LedgerSync implements SyncLedger
 				return false;
 			}
 			overtaken.remove(hash);
+			runtime.consumeUnlessSettling(a); // (what another client recorded of them so far)
 			JsonObject section = a.store.state().section(SECTION);
 			if (!section.has(OVERTAKEN))
 			{
@@ -3544,20 +3607,41 @@ public final class LedgerSync implements SyncLedger
 				runtime.engine().appendImported(hash, lines).join();
 			}
 			// (before anything is recorded of what waited, and once more when RuneLite is killed in between)
+			Map<String, String> elsewhere = new LinkedHashMap<>();
 			for (Map.Entry<String, TradeRecord> e : others.entrySet())
 			{
-				a.goesOnAs(e.getKey(), e.getValue());
+				if (!a.goesOnAs(e.getKey(), e.getValue()))
+				{
+					elsewhere.put(e.getKey(), e.getValue().getId());
+				}
 			}
 			if (!replaced.isEmpty())
 			{
 				runtime.ledgerStore().markDead(hash, replaced);
 			}
+			List<StoredRecord> waited = new ArrayList<>();
+			for (Map.Entry<String, JsonElement> e : section.getAsJsonObject(OVERTAKEN).entrySet())
+			{
+				waited.addAll(LateUnits.under(a, runtime.ledgerStore().dead(hash), others.containsKey(e.getKey()) ? others.get(e.getKey()).getId() : e.getKey(),
+					LateUnits.waiting(e.getValue().getAsJsonObject())));
+			}
+			if (!waited.isEmpty())
+			{
+				runtime.engine().appendImported(hash, waited).join();
+				lines.addAll(waited);
+			}
+			elsewhere.forEach((id, as) -> LateUnits.note(a.store.state(), id, as));
 			section.getAsJsonObject(OVERTAKEN).keySet().forEach(id -> runtime.openOrderChanges(a, id));
 			a.fillsWait = true; // (RuneLite can have been closed since: what waited is in slots.json, and the account may not be played here again)
 			// after the lines: a stop in between finds nothing more to add
 			section.remove(OVERTAKEN);
 			section.remove(FIRST_PARTS);
 			mergeCount(a, "overtaken", 1);
+			Runnable hook = settledForTest;
+			if (hook != null)
+			{
+				hook.run();
+			}
 			openOrders.add(hash);
 			return !lines.isEmpty();
 		}).join();
@@ -4389,6 +4473,11 @@ public final class LedgerSync implements SyncLedger
 			for (String hash : runtime.upgradedAccounts())
 			{
 				more |= becomesWhole(hash, BY_CURSOR);
+				AccountRuntime a = runtime.accountRuntime(hash);
+				if (a != null && a.store.state().section(SECTION).has(OVERTAKEN))
+				{
+					overtaken.add(hash); // (also one that came through the inbox)
+				}
 			}
 			return more;
 		}).join();
@@ -4541,12 +4630,13 @@ public final class LedgerSync implements SyncLedger
 
 	/**
 	 * An account's sync state in a folder made anew from its 1.x file and what 2.0 recorded: without what names a place in the old
-	 * journal. What was sent, refused or replaced there is found out again: the lines are others, at other places.
+	 * journal. What was sent, refused or replaced there is found out again: the lines are others, at other places. The orders of which the
+	 * site's fills are still coming ({@link #OVERTAKEN}) go along: only there is how many units this PC saw of them.
 	 */
 	static JsonObject forNewFolder(JsonObject section)
 	{
 		JsonObject out = section.deepCopy();
-		for (String key : new String[]{PULL, OVERTAKEN, PUSHED, PUSHED_DERIVED, ACKED, RETRY, REFUSED, KEEP, KEEP_SET, KEEP_NOT, PLAYED_SCAN,
+		for (String key : new String[]{PULL, PUSHED, PUSHED_DERIVED, ACKED, RETRY, REFUSED, KEEP, KEEP_SET, KEEP_NOT, PLAYED_SCAN,
 			REPAIRS, LATER, LINKED, SCHEMA, EDITS, LOOK, SAME, VERIFIED,
 			JournalLedgerStore.DEAD, JournalLedgerStore.DEAD_FILE})
 		{
@@ -4680,12 +4770,28 @@ public final class LedgerSync implements SyncLedger
 	 */
 	private boolean reconcile(String hash)
 	{
+		return reconcile(hash, null);
+	}
+
+	/**
+	 * {@link #reconcile} for an account made anew, with what its old folder had of the site's: its figures are right before the next pull,
+	 * which finds out the same once more with everything the site has. Ledger thread.
+	 *
+	 * @param theirSales the live results 2.0 made elsewhere, which aren't in the new folder
+	 */
+	static void reconcileKnown(V2Runtime runtime, String hash, java.util.Collection<TransactionRecord> theirSales)
+	{
+		new LedgerSync(runtime, null).reconcile(hash, theirSales);
+	}
+
+	private boolean reconcile(String hash, java.util.Collection<TransactionRecord> known)
+	{
 		Survey sv = new Survey();
 		boolean[] ok = {true};
 		sliced(() ->
 		{
 			AccountRuntime a = writable(hash);
-			if (a == null || !whole(a.store.state().section(SECTION)))
+			if (a == null || known == null && !whole(a.store.state().section(SECTION)))
 			{
 				ok[0] = false;
 				return false;
@@ -4707,6 +4813,10 @@ public final class LedgerSync implements SyncLedger
 			{
 				drop.add(own);
 			}
+		}
+		if (known != null)
+		{
+			known.forEach(x -> claim(x, sv.claimed));
 		}
 		Set<String> liveThere = new HashSet<>(sv.remoteLive.keySet());
 		sv.remoteLive.clear();
@@ -4835,7 +4945,7 @@ public final class LedgerSync implements SyncLedger
 		int[] counts = runtime.read(() ->
 		{
 			AccountRuntime a = writable(hash);
-			if (a == null || !whole(a.store.state().section(SECTION)))
+			if (a == null || known == null && !whole(a.store.state().section(SECTION)))
 			{
 				return null; // its folder was replaced meanwhile: what was read isn't its own
 			}
@@ -4872,6 +4982,11 @@ public final class LedgerSync implements SyncLedger
 				s.refused.addAll(ended.keySet());
 				s.dirty = true;
 			}
+			if (known != null)
+			{
+				a.store.saveState();
+				return new int[]{drop.size()};
+			}
 			a.store.state().section(SECTION).addProperty(RECONCILED, true);
 			if (!held.isEmpty())
 			{
@@ -4899,10 +5014,15 @@ public final class LedgerSync implements SyncLedger
 		if (counts[0] > 0)
 		{
 			dropped += counts[0];
-			log.info("sync v2: {} was on osrs.cloud already: {} lines of this PC's upgrade replaced ({} 1.x results moved onto"
+			log.info("sync v2: {} is on osrs.cloud: {} lines of this PC's upgrade replaced ({} 1.x results moved onto"
 				+ " free units, {} of them on no lot)", hash, counts[0], moved.size(), noLots);
 			reload(hash, Collections.emptySet());
 			runtime.engine().settleRemote().join();
+		}
+		if (known != null)
+		{
+			runtime.engine().settleRemote().join(); // (what was added)
+			return true;
 		}
 		if (isWriter(hash))
 		{

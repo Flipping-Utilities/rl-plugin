@@ -539,6 +539,96 @@ public class FillCoalescerTest
 		}
 	}
 
+	/**
+	 * An order lacks units, and the client that syncs brings them between two reads of the one that looks: they aren't recorded twice. Or its
+	 * pull just starts then: they wait for its end.
+	 */
+	@Test
+	public void theMissingFillsComeInTheMiddle() throws Exception
+	{
+		for (String how : new String[]{"they came", "they are coming", "they were coming, and are again"})
+		{
+			try (AccountStore s = open(tempRoot("fc")))
+			{
+				TradeRecord t = snap("a", 1, 10, 1_000, TradeState.COMPLETE, T0 + MIN);
+				FillRecord six = FillRecord.builder().tradeId("a").seq(0).account(t.getAccount()).itemId(t.getItemId()).buy(t.isBuy()).qty(6).spent(600)
+					.atMin(T0).atMax(T0).quality(Quality.LIVE).build();
+				FillRecord four = six.toBuilder().seq(1).qty(4).spent(400).atMax(T0 + MIN).build();
+				s.append(Arrays.asList(t, six));
+				boolean[] coming = {how.startsWith("they were")};
+				AtomicInteger asked = new AtomicInteger();
+				FillCoalescer c = new FillCoalescer(s);
+				c.recover();
+				c.setSynced(new FillCoalescer.Synced()
+				{
+					@Override
+					public boolean fillsComing(String id)
+					{
+						boolean now = coming[0];
+						if (asked.incrementAndGet() == 1)
+						{
+							coming[0] = how.endsWith("coming"); // (from right after the answer on)
+							if (how.equals("they came"))
+							{
+								appended(s, four);
+							}
+						}
+						return now;
+					}
+
+					@Override
+					public boolean madeWay(String id)
+					{
+						return coming[0];
+					}
+				});
+				c.observe(t, T0 + MIN, T0 + MIN, Quality.LIVE, true);
+				if (how.startsWith("they were"))
+				{
+					assertEquals(how, 1, fills(s).size());
+					coming[0] = false;
+					c.setSynced(new FillCoalescer.Synced()
+					{
+						@Override
+						public boolean fillsComing(String id)
+						{
+							boolean now = coming[0];
+							coming[0] = true;
+							return now;
+						}
+					});
+					c.catchUp();
+				}
+				if (!how.equals("they came"))
+				{
+					assertEquals(how, 1, fills(s).size());
+					coming[0] = false;
+					c.setSynced(new FillCoalescer.Synced()
+					{
+					});
+					c.catchUp();
+				}
+				assertTiles(s);
+				assertEquals(how, 2, fills(s).size());
+				c.catchUp();
+				c.flushAll();
+				assertEquals(how + ", once", 2, fills(s).size());
+			}
+		}
+	}
+
+	private static void appended(AccountStore s, LedgerRecord r)
+	{
+		try
+		{
+			s.append(Collections.singletonList(r));
+		}
+		catch (IOException e)
+		{
+			throw new java.io.UncheckedIOException(e);
+		}
+	}
+
 	/** Another PC's line of the order says more than the fills that came: those come from the site. */
 	@Test
 	public void theOtherPcsFillsAreOnTheirWay() throws Exception
