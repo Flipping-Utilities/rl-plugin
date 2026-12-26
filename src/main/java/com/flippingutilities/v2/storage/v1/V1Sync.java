@@ -1999,7 +1999,7 @@ public final class V1Sync
 			for (String id : open)
 			{
 				Known k = known.get(id);
-				if (taken.contains(id) || !recorded && (startedLater(o, k) || !endsOnce(o, k)) || recorded && k.createdAt <= self.createdAt
+				if (taken.contains(id) || !recorded && (isLaterThan(k, o, slots) || !endsOnce(o, k)) || recorded && k.createdAt <= self.createdAt
 					|| !SameOrder.fits(k.seen(), seen(o)))
 				{
 					continue;
@@ -2077,7 +2077,7 @@ public final class V1Sync
 	private String endedBefore(String fileId, V1Offer o, Map<String, V1Offer> offers, Slots slots) throws IOException
 	{
 		Known l = slots.lastEnded(o.slot, o.time);
-		if (l == null || startedLater(o, l) || l.updatedAt > o.time && !o.isActive() && !unitsAt(l, o.time).fit(o.filled))
+		if (l == null || isLaterThan(l, o, slots) || l.updatedAt > o.time && !o.isActive() && !unitsAt(l, o.time).fit(o.filled))
 		{
 			return null;
 		}
@@ -2113,8 +2113,7 @@ public final class V1Sync
 		List<Known> started = slots.started.of(o.slot);
 		int next = slots.started.firstAt(started, o.time + 1);
 		Known there = next == 0 ? null : started.get(next - 1);
-		if (there != null && there.updatedAt > o.time && !offers.containsKey(there.id) && (!startedLater(o, there) || wentPast(there, o, slots))
-			&& SameOrder.fits(seen(o), there.seen()) && endsOnce(o, there)
+		if (there != null && there.updatedAt > o.time && !offers.containsKey(there.id) && !isLaterThan(there, o, slots) && SameOrder.fits(seen(o), there.seen()) && endsOnce(o, there)
 			&& (o.isActive() ? unitsAt(there, o.time).then <= o.filled : unitsAt(there, o.time).fit(o.filled)))
 		{
 			return there.id;
@@ -2125,14 +2124,36 @@ public final class V1Sync
 			&& !(placedAt.applyAsLong(o.slot) > o.time && placedAt.applyAsLong(o.slot) < since.createdAt) ? since.id : null;
 	}
 
-	/** The file has an end of 2.0's order from before {@code o}, and that went on: since then it is the next one like it. */
-	private static boolean wentPast(Known there, V1Offer o, Slots slots)
+	/** {@code o} was placed after 2.0's order had fills ({@link #startedLater}), and that isn't the next one by now ({@link #wentPast}). */
+	private boolean isLaterThan(Known k, V1Offer o, Slots slots) throws IOException
+	{
+		return startedLater(o, k) && !(o.time >= k.createdAt && wentPast(k, o, slots));
+	}
+
+	/**
+	 * The file has an end of 2.0's order from before {@code o}, and that went on: 2.0 didn't see it end, and what it has of it since is
+	 * the next one like it. It goes on with more units than the end had, or it is open later; or 2.0 looked next when the next one had
+	 * fewer or more than that.
+	 */
+	private boolean wentPast(Known there, V1Offer o, Slots slots) throws IOException
 	{
 		for (V1Offer f : slots.offers.between(o.slot, there.createdAt, o.time))
 		{
-			if (!f.isActive() && SameOrder.fits(seen(f), there.seen()) && !endsOnce(f, there))
+			if (f.isActive())
+			{
+				continue;
+			}
+			if (SameOrder.fits(seen(f), there.seen()) && !endsOnce(f, there))
 			{
 				return true;
+			}
+			if (there.updatedAt > f.time && (SameOrder.fits(seen(f), there.seen()) || SameOrder.fits(there.seen(), seen(f))))
+			{
+				Units u = unitsAt(there, f.time);
+				if (u.then <= f.filled && !u.fit(f.filled))
+				{
+					return true;
+				}
 			}
 		}
 		return false;

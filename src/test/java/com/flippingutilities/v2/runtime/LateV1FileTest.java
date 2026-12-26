@@ -383,6 +383,85 @@ public class LateV1FileTest extends MultiClientFixture
 		assertStays(w, name, 13L);
 	}
 
+	/**
+	 * The first one completes in 1.x, and 2.0 goes on with the second under the first one's id, up to as many units: that id can be the
+	 * first one's as well as the second's. The first one was over with more than 2.0 saw next, so it is the second's.
+	 */
+	@Test
+	public void theOrderCompletedIn1xAndTheNextOneCompletesHere() throws Exception
+	{
+		String name = seed(611, 10, A);
+		Client w = client();
+		awaitUpgraded(w, name);
+		login(w, name);
+		long[] placed = new long[5];
+		for (int i = 0; i < 5; i++)
+		{
+			placed[i] = now.get() + 600;
+			placed(w, "mine" + i, item(i), i, 3);
+		}
+		logout(w);
+		GameSim.Order[] game = new GameSim.Order[8];
+		byte[] saved = unreadable(name, x ->
+		{
+			for (int i = 0; i < 5; i++)
+			{
+				game[i] = new GameSim.Order(item(i), true, 10, 50);
+				for (int filled : i == 3 ? new int[]{3, 10, 0, 10, 0, 6} : new int[]{3, 10, 0, 6}) // one more in between
+				{
+					if (filled == 0)
+					{
+						x.changed(i, null, now.addAndGet(600), false);
+						game[i] = new GameSim.Order(item(i), true, 10, 50);
+					}
+					filled(game[i], filled);
+					x.changed(i, game[i], now.addAndGet(60_000), filled == 3);
+				}
+			}
+		});
+		login(w, name);
+		for (int i = 0; i < 5; i++)
+		{
+			filled(game[i], 9);
+			w.rt.observe(A, seen("mine" + i, item(i), i, 9, TradeState.ACTIVE, placed[i], now.addAndGet(600), Quality.OFFLINE,
+				OfferSeen.Start.PLACED)).join();
+		}
+		looks(w);
+		live(w, "mine0", item(0), 0, 10, placed[0]);
+		live(w, "mine3", item(3), 3, 10, placed[3]);
+		w.rt.observe(A, seen("mine2", item(2), 2, 9, TradeState.CANCELLED, placed[2], now.addAndGet(600), Quality.LIVE,
+			OfferSeen.Start.RUNNING)).join();
+		readable(w, name, saved);
+		assertUnits("read while two are running", w, 20L, 19L, 19L, 30L, 19L);
+		live(w, "mine1", item(1), 1, 10, placed[1]);
+		logout(w);
+		assertUnits("and completed", w, 20L, 20L, 19L, 30L, 19L);
+
+		// 1.x is shown how they ended, and goes on with the last one
+		V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+		x.login(name);
+		for (int i : new int[]{0, 1, 3, 4})
+		{
+			filled(game[i], 10);
+		}
+		game[2] = null;
+		x.shows(game, now.addAndGet(60_000));
+		x.logout();
+		v1MayChange(root.resolve(name + ".json"));
+		looks(w);
+		assertStays(w, name, 20L, 20L, 19L, 30L, 20L);
+	}
+
+	private static void filled(GameSim.Order o, int units)
+	{
+		o.filled = units;
+		o.spent = 50L * units;
+		if (units == o.total)
+		{
+			o.state = net.runelite.api.GrandExchangeOfferState.BOUGHT;
+		}
+	}
+
 	/** 1.x's order was over, and somebody saw another item in the slot, before the same was placed again: 1.x or 2.0. Nothing of it filled. */
 	@Test
 	public void anotherItemWasInTheSlotInBetween() throws Exception
