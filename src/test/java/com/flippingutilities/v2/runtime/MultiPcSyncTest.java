@@ -14633,7 +14633,8 @@ public class MultiPcSyncTest
 				{
 					assertTrue(b.rt.rebuild(x, mode, null, null).join());
 				}
-				TradeRecord gone = b.trades(x).stream().filter(t -> !t.isBuy() && t.getFilledQty() > 0 && t.getState() != TradeState.ACTIVE)
+				Set<String> same = trades(a, x).keySet();
+				TradeRecord gone = b.trades(x).stream().filter(t -> !same.contains(t.getId()) && !t.isBuy() && t.getFilledQty() > 0 && t.getState() != TradeState.ACTIVE)
 					.min(java.util.Comparator.comparingLong(TradeRecord::getUpdatedAt)).get();
 				site.advance(86_400_000L);
 				removeOffer(b.root.resolve(name + ".json"), gone.getId());
@@ -14847,6 +14848,73 @@ public class MultiPcSyncTest
 			{
 				assertFalse(what, b.rt.read(() -> b.rt.accountRuntime(x).store.state().section(LedgerSync.SECTION).has(LedgerSync.OLD_UNSENT)).join());
 			}
+			startOver();
+		}
+	}
+
+	/**
+	 * Main and Alt have equal files here, so Alt is switched off as the copy. But the site has those old orders as Alt's, from another PC. The
+	 * player switches Main off, or deletes it, and Alt on, as the page says: Alt is compared then, and takes the ids they have there.
+	 */
+	@Test
+	public void theCopySwitchedOffWasTheOneTheSiteHas() throws Exception
+	{
+		int n = 0;
+		for (String main : new String[]{"off", "off before the first sync", "deleted"})
+		{
+			String m = h("814" + n), z = h("815" + n), what = main + ": ";
+			Pc a = pc("A"), b = pc("B");
+			String name = a.seedFuzz(170 + n++, 60, z);
+			beforeIds(a, name);
+			Files.copy(a.root.resolve(name + ".json"), b.root.resolve(name + ".json"));
+			giveIds(a, name);
+			giveIds(b, name);
+			copiedFile(b, name, "Zzz Alt", z, 1_000);
+			forgetId(b, name);
+			upgradedAs(a, z, name, MigrationMode.RECALC);
+			rounds();
+			check(what + "synced");
+			State was = siteState();
+			b.net.offline = true;
+			b.start();
+			b.login(m, name);
+			awaitTrue("opened", () -> b.rt.upgraded(m));
+			b.logout(m);
+			b.login(z, "Zzz Alt");
+			awaitTrue("opened", () -> b.rt.upgraded(z));
+			b.flip(z, LOGS, 2, 900, 950);
+			b.logout(z);
+			if (main.endsWith("sync"))
+			{
+				b.rt.keepHere(m, true).join();
+			}
+			b.net.offline = false;
+			renamed(b);
+			if (main.equals("deleted"))
+			{
+				b.rt.deleteAccount(m, false).join();
+			}
+			else
+			{
+				b.rt.keepHere(m, true).join();
+			}
+			for (int i = 0; i < 4; i++)
+			{
+				b.rt.keepHere(z, false).join();
+				renamed(b);
+			}
+			site.advance(LEASE_OVER_MS);
+			settle();
+			State is = siteState();
+			Set<String> more = new TreeSet<>(is.fills.keySet());
+			more.removeAll(was.fills.keySet());
+			assertEquals(what + "only what Alt did since", 2, more.size());
+			is.fills.keySet().removeAll(more);
+			assertEquals(what, "", lineDiff(lines(was.fills), lines(is.fills)));
+			assertEquals(what + "none of it is Main's", Collections.emptyMap(), siteState(Collections.singleton(z)).fills);
+			assertEquals(what, Collections.emptySet(), b.engine.status().getSending());
+			assertEquals(what, totalOf(a, z), totalOf(b, z));
+			sameOnANewPc(what, a, z);
 			startOver();
 		}
 	}
