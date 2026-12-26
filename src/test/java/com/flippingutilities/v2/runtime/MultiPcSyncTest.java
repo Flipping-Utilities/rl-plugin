@@ -1609,9 +1609,9 @@ public class MultiPcSyncTest
 	@Test
 	public void offByItselfUntilItLogsIn() throws Exception
 	{
-		for (String how : new String[]{"logs in", "logs in while its past is counted anew", "the player switched it off"})
+		for (String how : new String[]{"logs in", "logs in while its past is counted anew", "the player switched it off", "logs in under another name"})
 		{
-			boolean player = how.startsWith("the player");
+			boolean player = how.startsWith("the player"), off = player || how.endsWith("another name");
 			String m = h("7221"), z = h("7222");
 			Pc a = pc("A");
 			a.waitsForOthers = true;
@@ -1645,13 +1645,19 @@ public class MultiPcSyncTest
 			{
 				a.stop();
 				a.restart();
-				a.login(z, "Aaa Alt");
+				a.login(z, off && !player ? "Renamed" : "Aaa Alt");
 			}
 			awaitTrue("opened", () -> a.rt.upgraded(z));
 			a.flip(z, LOGS, 2, 900, 950);
 			rounds(6, 60_000);
-			assertEquals(how, player, a.rt.leftOut().contains(z));
-			assertEquals(player ? 0 : 2, fillsOf(z, m));
+			if (off && !player)
+			{
+				a.logout(z); // (the file has that name now)
+				a.login(z, "Renamed");
+				rounds(6, 60_000);
+			}
+			assertEquals(how, off, a.rt.leftOut().contains(z));
+			assertEquals(off ? 0 : 2, fillsOf(z, m));
 			assertEquals(a.rt.read(() -> liveFills(a, m)).join().intValue(), fillsOf(m, z));
 			assertEquals(new ArrayList<>(), new ArrayList<>(refusals));
 			assertEquals(Collections.emptySet(), a.engine.status().getSending());
@@ -1659,7 +1665,7 @@ public class MultiPcSyncTest
 			a.stop();
 			a.restart();
 			settle();
-			assertEquals("after a restart", player, a.rt.leftOut().contains(z));
+			assertEquals("after a restart", off, a.rt.leftOut().contains(z));
 			anotherUser();
 		}
 	}

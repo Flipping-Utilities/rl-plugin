@@ -4167,11 +4167,17 @@ public final class V2Runtime implements AutoCloseable
 			return;
 		}
 		loggedInUnder.remove(hash);
-		if (a == null || !a.store.holdsLease() || !(name + ".json").equalsIgnoreCase(a.v1.fileName()))
+		if (a == null || !a.store.holdsLease())
 		{
 			return;
 		}
 		JsonObject m = a.store.state().section("migration");
+		// (the name it had then: a login under another one moves the file there)
+		JsonObject as = m.has(AccountState.RECORDED_AS) ? m.getAsJsonObject(AccountState.RECORDED_AS) : null;
+		if (as == null ? !(name + ".json").equalsIgnoreCase(a.v1.fileName()) : !as.get("file").getAsString().equals(nameKey(name)))
+		{
+			return;
+		}
 		String own = a.store.state().own();
 		if (!m.has(AccountState.BY_NAME) || AccountState.KEPT_ON.equals(own))
 		{
