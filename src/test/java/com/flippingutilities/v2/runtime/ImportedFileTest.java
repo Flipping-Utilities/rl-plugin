@@ -422,6 +422,7 @@ public class ImportedFileTest extends ClaimFixture
 			w.rt.onLogin(A, NEW, now.addAndGet(60_000));
 			settle();
 		}
+		looksAgain(w); // (now and then the first look comes too early: about 1 in 500 on Linux)
 		assertIts("let go", w);
 	}
 
