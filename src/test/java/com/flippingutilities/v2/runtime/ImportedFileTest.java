@@ -538,7 +538,7 @@ public class ImportedFileTest extends ClaimFixture
 
 	/** The file 2.0 took in before is damaged now: it is read again when it changes, not every minute and at every login. */
 	@Test
-	public void aDamagedFileIsReadOnce() throws Exception
+	public void aDamagedFileIsReadOnceItIsWhole() throws Exception
 	{
 		Client w = imported();
 		Map<String, Long> before = new HashMap<>(all);
@@ -552,15 +552,13 @@ public class ImportedFileTest extends ClaimFixture
 		v1MayChange(f);
 		looksAgain(w);
 		assertEquals(before, filled(w.rt, A));
-		// whole again, but it doesn't show: whoever reads it now, reads it every time
+		login(w, A, NEW);
+		assertEquals(before, filled(w.rt, A));
+		// put back with the same size and time
 		Files.write(f, saved);
 		Files.setLastModifiedTime(f, then);
-		looksAgain(w);
-		login(w, A, NEW);
-		assertEquals("read again", before, filled(w.rt, A));
-		Files.setLastModifiedTime(f, java.nio.file.attribute.FileTime.fromMillis(then.toMillis() + 5_000));
 		v1MayChange(f);
-		assertIts("changed", w);
+		assertIts("whole again", w);
 	}
 
 	/** Another program holds the file for a moment, just when the login would read it. */

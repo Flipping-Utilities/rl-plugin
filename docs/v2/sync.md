@@ -224,7 +224,9 @@ from rev 0, as a repair does (`held`), and until it has all of it nothing of it 
   under those numbers are dropped, and what it saw beyond them becomes one more fill (`LedgerSync.overtaken`: 100 before the backup,
   300 on the site since, 1,000 seen here: a fill of 600). Until the last page is in,
   the order's fills are fewer than its line says, and nothing is recorded for it: an offer the game shows in between is kept in
-  `slots.json` and looked at after the pull, also when the pull breaks off or RuneLite is closed (`FillCoalescer.waits`). What this PC
+  `slots.json` and looked at after the pull, also when the pull breaks off or RuneLite is closed (`FillCoalescer.waits`). A client that
+  doesn't sync reads what sync says and the order's lines one after the other, and the other client can finish between the two: it reads
+  both again then (`FillCoalescer.follow`), or units of the next order would count as this one's and go. What this PC
   records of an open order after lines of it came goes behind them (`journalChanges`): the numbers it knew are taken. A fill of this
   PC that the site did take, after refusing the one before it, stays. The same holds for two PCs that recorded one order without
   knowing of each other's fills, when it has one id on both. And for an order 1.x saved more of after the upgrade, when an
@@ -372,6 +374,17 @@ the other one takes that for the order it knew. The site has the fills of the PC
 then, `<id>.<time>`, with the choices made about them, and what waited in `slots.json` (`AccountRuntime.goesOnAs`): the player can have
 logged out before the pull was complete. What both knew is of the order that ended first (`RecordedTwice.withoutTheOneBefore`).
 Not in a folder that doesn't have all of the site's lines yet: after a restored backup it is this PC's own order that the site has.
+
+*When another client of this PC plays that order*, it goes on writing under the first id, with numbers and units counted from what it had
+seen. The client that syncs can't change the other one's `slots.json`, so it judges what comes through the inbox before it is journaled
+(`LateUnits`). While the site's fills are still coming, the lines wait in `account.json` with what the PC had seen of the order, and they
+also help to tell the two orders apart. After that, `wentOn` in `account.json` says which order the first id stands for here: later lines go
+to that one, and the other client reads it, saves the right id (`slots.json`: the note goes with the first line under it, and a client that
+is killed right then goes on under what it saved), and writes the order's line once under it. When the client that syncs saves the account
+again at each look, it records nothing and looks again at the next round of what the other one wrote (`AccountRuntime.looksAgain`). When it
+takes over from the one that syncs, the fills that came in just before have the numbers of its next ones, so it reads its open orders again
+(`V2Runtime.promote`). An order's line says how many units it has, so a batch that is read again after a kill adds nothing. A fill whose number the
+site has another fill under is judged the same way when it comes after the site's: without that it counted for nothing.
 
 **A PC that was away pulls before it pushes** (the first round after a hello): the site keeps the units a trade once had, so what this PC saw
 of the next order would stay on the one that ended. It is the pull the round makes anyway.
@@ -808,18 +821,24 @@ orders.)
   once (`V2Runtime.renameOrders`, a rebuild in the mode it has). The player's choices about those orders go along, and offers made
   meanwhile wait and are recorded after it, as in any rebuild. A client that dies meanwhile finds the old folder at the next start and
   does it again. After three failures the orders keep their ids.
+- 1.x can have removed one of these orders from the file since the upgrade. A rebuild is refused then otherwise, as it would lose the order;
+  here it comes from the journal, as the upgrade read it. The question about it stays (`V1Sync.PENDING_DELETIONS`), and so does the
+  answer, both under the new id.
+- An account switched off here isn't compared, also when that happened only now because its file is a copy: it is once it is on again.
 - An order can have come to the site, or to this PC, later than that: 1.x's file got it after the upgrade, or an old file was taken over.
   When one side has old orders that the other doesn't, all months are read, not only those up to March 2022 (`OLD_LATE`).
 - An order can go back to an id it had: the site lost the account, and another PC with the same file sent it anew. The last id counts
-  (`OldOrders.take`). A restored backup can bring the earlier id back, and then this PC takes the site's once more, three times at most
-  until the client is restarted.
+  (`OldOrders.take`). A restored backup can bring the earlier id back, and then this PC takes the site's once more, after every restore.
+  Without one, an order takes the same id three times at most until the client is restarted.
 - The key of a question names the orders it is about, so it changes too: what the player dismissed isn't asked again.
 - Two PCs at once: the answer to the account record says if somebody wrote since the last pull (`sentBehind`). That can be about another
   account of the user, so this PC pulls first. It waits with its old orders only when that brought lines of this account, and only until
   a round brings no more of them, 30 s after the other's last old order at least (`stillSending`, `STILL_SENDING_MS`). It asks the site
   every 30 s meanwhile (`waitsForOthers`), so that is about a minute after that order. What the other plays meanwhile doesn't make it
   longer: only old orders do, and those end. What this PC sent
-  itself comes back after a rebuild, a claim or a restore: nobody is waited for then. A PC that went away halfway through its first upload
+  itself comes back after a rebuild, a claim or a restore: nobody is waited for then. The account record alone starts the wait as well, if
+  this PC didn't know the account was there: another PC can have registered it this moment. (With the same file on both, the record is the
+  same, so it isn't new to this PC.) When no orders follow, that wait ends after two rounds. A PC that went away halfway through its first upload
   compares again before it sends the rest (`OLD_UNSENT`, `behind`).
 
 A choice in another account's journal about units of such an order doesn't go along.
@@ -847,11 +866,12 @@ are dropped, and when the site lacks one of those sales, or the recipe flip of o
 (`migration.siteWay`), as an upgrade "The 2.0 way" would have: the sales are matched by 2.0, 1.x's recipe flips become choices, and what the
 player chose or 2.0 recorded here is carried over. Without that, the recipe flips were gone: their products counted as sold without a
 purchase (`theLargeHistoryComesToARecalculatedSite`). The profit from before the upgrade is 2.0's then, not what 1.x showed; "Compare with
-1.x" has both. Old stock that the upgrade had closed is in stock again, also when the player had said how much of it is left: 2.0 can have
-sold other units of it than 1.x, so that answer has to be given once more. A player who only chooses another way for an account whose sales
-are on the site gets the site's results back, without another calculation (`anotherWayWhileSyncWasOff`). Not found: this PC started at zero,
-both 1.x files have the same sales, and only this one's has a recipe flip. An upgrade that starts at zero doesn't write down 1.x's recipe
-flips, so nothing here says that one is missing; "The 2.0 way" chosen on this PC brings it in.
+1.x" has both. Old stock that the upgrade had closed is in stock again, all of it: an answer about how much is left isn't kept, as 2.0 can
+have sold other units of it than 1.x, and nothing asks for it again. The player takes out what is gone with "Gone…" under Holdings; the
+setup window says so where it says how the past counts (`MigrationWizard.GONE`). A player who only chooses another way for an account whose
+sales are on the site gets the site's results back, without another calculation (`anotherWayWhileSyncWasOff`). Not found: this PC started at
+zero, both 1.x files have the same sales, and only this one's has a recipe flip. An upgrade that starts at zero doesn't write down 1.x's
+recipe flips, so nothing here says that one is missing. The player can say it with "Made from parts…" on the sale.
 
 The reconcile only knows what the site has at that pull. When the other PC's first upload was cut short (RuneLite
 closed, offline) and resumes after this one reconciled, its pushes are answered by the refusal rules above: a 1.x result
@@ -887,15 +907,24 @@ changes nothing.
 - It is looked for when a note was pulled, and after the first comparison (bit `HELD_UNITS` of `look` in account.json), not at every pull.
 - **An answer is about the items that were ticked or unticked in the window**, not about the others: the other PC's file can have items this
   one's lacks, or the player answered there while the window was open here. `V2Runtime.rebuild` leaves the notes of every other item alone.
-- A tick taken back on a PC whose upgrade was later than the site's: its closings don't count, except for units that were opened that way,
-  or ticked before the first sync and so never closed on the site. Those it closes, at the site's cutover (`closedAgain`), also where the
-  past starts at zero.
+- **A tick taken back closes what it opened**, whichever PC it is said on and whatever that one's 1.x file has. A rebuild only closes what
+  its own file has, and a later upgrade's closings don't count. So the closing is made from the note (`StillHeld.closings`, called by
+  `openHeld`): the units of notes taken back that no result uses, no closing has, and that weren't opened for another reason. The writer
+  makes it, at the site's cutover. Its id is that of the purchase, so two PCs that both make it make the same one. A note that only gets
+  shorter leaves notes of their own for the units that are gone (`StillHeld.answered`), or the other PC wouldn't see which those are.
+- **Sold here, opened elsewhere.** One PC sells units offline that count as closed, and the player ticks them on the other one. The PC that
+  opened them doesn't know the sale, and may not write the account any more when it does. So the PC that made the sale asks for the lease
+  when it pulls the note, or nobody would write what the sale made.
+- **What was used was there.** One PC, offline, uses some of these units (a sale, a recipe flip, a loss, a move to another account), and the
+  player says on the other PC that none are there. When the first one pulls that, it notes the used units again (`StillHeld.usedHere`), so
+  the closing yields to them as above, and the rest is closed. Units used after the untick count too.
+- The closing of the rest goes up only once the site has the void (`saysTheRest`). Else the site finds its units taken and refuses it.
 - A push can be cut between the void and the closing of the rest. The site then has more units open until the next round.
 - One order that both PCs recorded: the note goes to the same units of the first record. It wins over a closing there too, and yields to
   the units a recipe flip has (`MovedChoices.lastWord`). When both PCs were asked and the later upgrade closed units the earlier answer
   names, the later answer is about the whole order and the earlier one ends (`heldAsSaidLater`): the same six aren't there twice.
 - Tests: `whatOnePcStillHadStaysOpen`, `tickedAfterTheFirstSync`, `aRecipeOf1xAndTheOtherPcsOldStock`, `whatIsStillThereIsAnsweredByItem`,
-  `notThereAnyMoreIsSaidOnEitherPc`.
+  `notThereAnyMoreIsSaidOnEitherPc`, `whatWasUsedWhileTheOtherPcClosedIt`, `whatIsThereIsSaidOnBothPcs`.
 
 The other order: an account that came from the site first, then its 1.x file appears on this PC. The upgrade converts
 the file in a throwaway folder, appends the lines the journal lacks (by sync identity, derived lines left out) as this
