@@ -268,6 +268,7 @@ final class SyncV2Wiring implements AutoCloseable, SyncControl, V2Runtime.OtherP
 		{
 			engine.beginStop();
 			http.beginStop();
+			runtime.beforeLastPush();
 			engine.logout();
 		}
 		catch (RuntimeException e)

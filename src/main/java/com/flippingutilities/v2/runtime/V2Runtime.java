@@ -2739,6 +2739,21 @@ public final class V2Runtime implements AutoCloseable
 		}
 	}
 
+	/** The client closes while an account plays: sync sends its last lines before that is saved ({@link #close}), these too. */
+	public void beforeLastPush()
+	{
+		engine.submit(() ->
+		{
+			AccountRuntime a = loggedIn == null ? null : accounts.get(loggedIn);
+			if (a != null && a.player != null)
+			{
+				a.player.unfilled(options.now());
+				consumeUnlessSettling(a);
+			}
+			return null;
+		}).whenComplete((v, e) -> logged("orders with nothing filled, for the other PCs", e)).handle((v, e) -> null).join();
+	}
+
 	/** Logout or switch: buffered fills go to the inbox, the lease goes; the writer journals it at once. */
 	private void stopPlaying(AccountRuntime a, long now)
 	{
@@ -3319,6 +3334,7 @@ public final class V2Runtime implements AutoCloseable
 		a.partsOf = new com.flippingutilities.v2.unresolved.RecipeIndex(host::recipeCatalog)::inputsOf;
 		a.mayFold = () -> mayFold(hash);
 		a.fileWaits = () -> unread.contains(hash);
+		a.syncs = () -> engine.isSyncFollow() && !leftOut.contains(hash);
 		a.v1.setNames(new V1Sync.Names()
 		{
 			@Override
@@ -5293,7 +5309,8 @@ public final class V2Runtime implements AutoCloseable
 		for (TradeRecord t : engine.everInSlots(a.hash))
 		{
 			int i = t.getSlot();
-			if (i < 8 && (last[i] == null || t.getCreatedAt() > last[i].getCreatedAt()) && t.copyOf() == null)
+			// (one with nothing filled is recorded for the other PCs: the one before it is meant)
+			if (i < 8 && t.getFilledQty() > 0 && (last[i] == null || t.getCreatedAt() > last[i].getCreatedAt()) && t.copyOf() == null)
 			{
 				last[i] = t;
 			}

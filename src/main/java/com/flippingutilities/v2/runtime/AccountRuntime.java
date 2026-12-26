@@ -2,6 +2,7 @@ package com.flippingutilities.v2.runtime;
 
 import com.flippingutilities.v2.storage.Dirs;
 import com.flippingutilities.v2.ledger.LedgerEngine;
+import com.flippingutilities.v2.live.GeOfferTracker;
 import com.flippingutilities.v2.live.SessionState;
 import com.flippingutilities.v2.migration.LiveSeed;
 import com.flippingutilities.v2.ledger.StoredRecord;
@@ -106,6 +107,8 @@ final class AccountRuntime
 	String fileAtLogin;
 	/** A 1.x file of this account couldn't be read yet, though a login brought it in. */
 	java.util.function.BooleanSupplier fileWaits = () -> false;
+	/** Other PCs get the account's lines: they are told of running orders with nothing filled too ({@link Player#stop}). */
+	java.util.function.BooleanSupplier syncs = () -> false;
 	/**
 	 * {@code session.json} key: orders that were over when a login showed them first, seen while {@link #fileWaits}. Nobody knows of them;
 	 * the file can, when 1.x had them open ({@link Player#overAgain}). The newest {@link #MAX_OVER}.
@@ -1196,6 +1199,10 @@ final class AccountRuntime
 						failed = e;
 					}
 				}
+				if (failed == null)
+				{
+					unfilled(now);
+				}
 			}
 			finally
 			{
@@ -1207,6 +1214,28 @@ final class AccountRuntime
 			if (failed != null)
 			{
 				throw failed;
+			}
+		}
+
+		/**
+		 * The orders that run with nothing filled are recorded too, once each: one can finish while the account is logged out, and be
+		 * collected on another PC, which would only see an order that is over and nobody knows of. One that ended with nothing ends here.
+		 */
+		void unfilled(long now) throws IOException
+		{
+			if (!leased || !geRead || foldOnly || !syncs.getAsBoolean())
+			{
+				return;
+			}
+			Map<Integer, TradeRecord> running = new HashMap<>();
+			unfilledSlots().forEach(t -> running.put(t.getSlot(), t));
+			List<TradeRecord> elsewhere = slotTrades.get();
+			for (int slot = 0; slot < 8; slot++)
+			{
+				TradeRecord t = running.get(slot);
+				// (as the live tracker records it with its first fill: from when it was placed, seen until now)
+				coalescer.unfilled(slot, t == null ? null : t.toBuilder().createdAt(Math.min(t.getUpdatedAt(), now)).updatedAt(now)
+					.source(GeOfferTracker.SOURCE).build(), elsewhere, now);
 			}
 		}
 

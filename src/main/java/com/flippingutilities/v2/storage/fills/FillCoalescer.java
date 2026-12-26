@@ -1104,6 +1104,31 @@ public final class FillCoalescer
 		}
 	}
 
+	/**
+	 * The player leaves a slot with an order that has nothing filled ({@code running}), or without one (null): it is recorded, unless one
+	 * that can be it is, and the others with nothing filled that are open there ended.
+	 */
+	public void unfilled(int slot, TradeRecord running, List<TradeRecord> elsewhere, long at) throws IOException
+	{
+		boolean known = false;
+		for (TradeRecord t : openIn(slot, elsewhere))
+		{
+			if (running != null && SameOrder.fits(SameOrder.of(t), SameOrder.of(running)))
+			{
+				known = true;
+			}
+			else if (t.getFilledQty() == 0)
+			{
+				endUnseen(t, at, at);
+			}
+		}
+		if (running != null && !known)
+		{
+			observe(running, at, at, Quality.LIVE, false);
+			flush(running.getId());
+		}
+	}
+
 	private List<LedgerRecord> endUnseen(TradeRecord t, long lastWatched, long at) throws IOException
 	{
 		Journaled j = journaled(t.getId(), t.getItemId());
