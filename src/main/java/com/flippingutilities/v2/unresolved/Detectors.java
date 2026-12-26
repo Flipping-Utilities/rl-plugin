@@ -292,9 +292,10 @@ public final class Detectors
 			&& (o.getCreatedAt() > from && o.getCreatedAt() < to || o.getUpdatedAt() > from && o.getUpdatedAt() < to));
 		for (List<RecordedTwice.Order> alike : lists)
 		{
+			List<int[]> near = RecordedTwice.near(alike);
 			for (int i = 0; i < alike.size(); i++)
 			{
-				for (int k = i + 1; k < alike.size(); k++)
+				for (int k : near.get(i))
 				{
 					TradeRecord a = alike.get(i).trade, b = alike.get(k).trade;
 					if (flagged.contains(a.getId()) || flagged.contains(b.getId()) || !f.usable(a.getId(), a) || !f.usable(b.getId(), b)
