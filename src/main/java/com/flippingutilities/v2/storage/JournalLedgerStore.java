@@ -250,9 +250,31 @@ public final class JournalLedgerStore implements LedgerStore
 
 	/**
 	 * Per account: dead positions, read from the account state once per opened store (a Redo or Restore opens a new
-	 * one), then kept up to date by {@link #markDead}.
+	 * one), then kept up to date by {@link #markDead}. A client that follows reads them again when the one that writes saved others.
 	 */
-	private final java.util.Map<String, Object[]> dead = new java.util.concurrent.ConcurrentHashMap<>();
+	private final java.util.Map<String, Dead> dead = new java.util.concurrent.ConcurrentHashMap<>();
+
+	private static final class Dead
+	{
+		AccountStore store;
+		AccountState state;
+		JsonElement few, file;
+		final java.util.Set<Long> positions = java.util.concurrent.ConcurrentHashMap.newKeySet();
+		/** Read again from a state another client saved, and not asked for yet ({@link #takeDied}). */
+		final java.util.Set<Long> died = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+		/** False when the state names the same ones as before. */
+		boolean of(AccountState now)
+		{
+			JsonObject sync = now.json().has(SYNC_SECTION) && now.json().get(SYNC_SECTION).isJsonObject() ? now.json().getAsJsonObject(SYNC_SECTION)
+				: new JsonObject();
+			boolean same = state != null && java.util.Objects.equals(few, sync.get(DEAD)) && java.util.Objects.equals(file, sync.get(DEAD_FILE));
+			state = now;
+			few = sync.get(DEAD);
+			file = sync.get(DEAD_FILE);
+			return !same;
+		}
+	}
 
 	/** The account's folder doesn't hold what sync gave it, or won't for long: its history is pulled again from the start. */
 	public static void forgetPull(AccountState state)
@@ -303,19 +325,42 @@ public final class JournalLedgerStore implements LedgerStore
 	}
 
 	/** Positions of the account's journal no read returns any more (see {@link #DEAD}). */
-	@SuppressWarnings("unchecked")
 	public java.util.Set<Long> dead(String account) throws IOException
 	{
 		AccountStore store = profile.account(account);
-		Object[] d = dead.get(account);
-		if (d != null && d[0] == store)
+		Dead d = dead.get(account);
+		boolean opened = d == null || d.store != store;
+		if (!opened && d.state == store.state())
 		{
-			return (java.util.Set<Long>) d[1];
+			return d.positions;
 		}
-		java.util.Set<Long> loaded = java.util.concurrent.ConcurrentHashMap.newKeySet();
-		loaded.addAll(deadIn(store));
-		dead.put(account, new Object[]{store, loaded});
-		return loaded;
+		if (opened)
+		{
+			d = new Dead();
+			d.store = store;
+		}
+		if (d.of(store.state()))
+		{
+			for (long p : deadIn(store))
+			{
+				if (d.positions.add(p) && !opened)
+				{
+					d.died.add(p);
+				}
+			}
+		}
+		dead.put(account, d);
+		return d.positions;
+	}
+
+	/** Positions that died in a state another client saved, since this was asked last: their items are to be read again. */
+	public java.util.Set<Long> takeDied(String account) throws IOException
+	{
+		dead(account);
+		java.util.Set<Long> died = dead.get(account).died;
+		java.util.Set<Long> out = new java.util.TreeSet<>(died);
+		died.removeAll(out);
+		return out;
 	}
 
 	/** Marks lines dead (saved in the account state at once). Ledger thread; the engine reloads their items. */

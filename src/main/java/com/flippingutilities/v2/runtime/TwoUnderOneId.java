@@ -11,6 +11,7 @@ import com.flippingutilities.v2.model.Refs;
 import com.flippingutilities.v2.model.SameOrder;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TradeState;
+import com.flippingutilities.v2.storage.AccountStore;
 import com.flippingutilities.v2.storage.JournalEntry;
 import com.flippingutilities.v2.storage.fills.FillCoalescer;
 import com.google.gson.JsonArray;
@@ -105,13 +106,40 @@ final class TwoUnderOneId
 			}
 		}
 		withoutMine(site, mine);
-		if (mine.isEmpty() || site.isEmpty() || !SameOrder.alike(own, theirs) || !exact(mine.values()) || !exact(site.values())
-			|| RecordedTwice.stillOne(own, new ArrayList<>(mine.values()), upTo(theirs, site, theirs != own), new ArrayList<>(site.values())))
+		if (mine.isEmpty())
+		{
+			return null;
+		}
+		long last = mine.lastEntry().getValue().getAtMax();
+		TradeRecord seen = withWhatWaits(own, mine, LateUnits.waiting(saved));
+		if (site.isEmpty() || !SameOrder.alike(own, theirs) || !exact(mine.values()) || !exact(site.values())
+			|| RecordedTwice.stillOne(seen, new ArrayList<>(mine.values()), upTo(theirs, site, theirs != own), new ArrayList<>(site.values())))
 		{
 			return null;
 		}
 		// (what the site has isn't the same any more when this is looked at again after a kill: the id is, and it is written once)
-		return FillCoalescer.anotherId(own.getId(), mine.lastEntry().getValue().getAtMax());
+		return FillCoalescer.anotherId(own.getId(), last);
+	}
+
+	/** Adds what another client recorded since: it can tell the two orders apart. The order as it was seen last. */
+	private static TradeRecord withWhatWaits(TradeRecord own, TreeMap<Integer, FillRecord> mine, List<AccountStore.Append> waiting)
+	{
+		TradeRecord out = own;
+		for (AccountStore.Append x : waiting)
+		{
+			long units = mine.values().stream().mapToLong(FillRecord::getQty).sum(), spent = mine.values().stream().mapToLong(FillRecord::getSpent).sum();
+			if (x.getRecord() instanceof TradeRecord)
+			{
+				TradeRecord t = (TradeRecord) x.getRecord();
+				out = t.getFilledQty() < units ? out : t;
+			}
+			else if (x.getRecord() instanceof FillRecord && out.getFilledQty() > units)
+			{
+				int seq = mine.lastKey() + 1;
+				mine.put(seq, ((FillRecord) x.getRecord()).toBuilder().seq(seq).qty(out.getFilledQty() - units).spent(Math.max(0, out.getSpent() - spent)).build());
+			}
+		}
+		return out;
 	}
 
 	private static TreeMap<Integer, FillRecord> fills(JsonObject saved)
