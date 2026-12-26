@@ -454,15 +454,16 @@ public final class V1Baseline
 			sold.get(sold.size() - 1).forEach((id, n) -> free.merge(id, -n, Long::sum));
 			bought.get(bought.size() - 1).forEach((id, n) -> free.merge(id, -n, Long::sum));
 		}
-		// (a sale can be in several made of the same purchases: first the one that was made at that time)
-		for (boolean sameTime : new boolean[]{true, false})
+		// (a sale can be in several made of the same purchases: first the one that was made at that time, then one of as many units)
+		for (int like = 2; like >= (all.isLost() ? 1 : 0); like--)
 		{
+			boolean sameTime = like == 2, sameUnits = like == 1;
 			rest.removeIf(k ->
 			{
 				for (int i = 0; i < flips.size(); i++)
 				{
 					Instant at = flips.get(i).getTimeOfCreation();
-					if ((!sameTime || at != null && at.toEpochMilli() == k.getTime()) && isIn(k, sold.get(i), bought.get(i)))
+					if ((!sameTime || at != null && at.toEpochMilli() == k.getTime()) && isIn(k, sold.get(i), bought.get(i), sameUnits))
 					{
 						return true;
 					}
@@ -485,13 +486,13 @@ public final class V1Baseline
 	}
 
 	/** @param sold the units a recipe flip of the file has of each sale: without this one's, when it is that one or a part of it */
-	private static boolean isIn(KeptRecipe k, Map<String, Long> sold, Map<String, Long> bought)
+	private static boolean isIn(KeptRecipe k, Map<String, Long> sold, Map<String, Long> bought, boolean sameUnits)
 	{
 		java.util.Set<String> parts = new java.util.HashSet<>();
 		k.getBought().values().forEach(m -> parts.addAll(m.keySet()));
 		Map<String, Long> of = new HashMap<>();
 		k.getSold().values().forEach(of::putAll);
-		if (of.entrySet().stream().anyMatch(e -> sold.getOrDefault(e.getKey(), 0L) < e.getValue())
+		if (of.entrySet().stream().anyMatch(e -> sold.getOrDefault(e.getKey(), 0L) < e.getValue() || sameUnits && !sold.get(e.getKey()).equals(e.getValue()))
 			|| !bought.isEmpty() && !parts.isEmpty() && Collections.disjoint(parts, bought.keySet()))
 		{
 			return false;

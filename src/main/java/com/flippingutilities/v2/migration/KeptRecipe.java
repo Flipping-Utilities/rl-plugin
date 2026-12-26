@@ -51,7 +51,7 @@ public class KeptRecipe
 	@Value
 	public static class All
 	{
-		public static final All NONE = new All(Collections.emptyList(), Collections.emptyMap(), Collections.emptyMap());
+		public static final All NONE = new All(Collections.emptyList(), Collections.emptyMap(), Collections.emptyMap(), false);
 
 		/** In the order they were made. */
 		List<KeptRecipe> recipes;
@@ -59,6 +59,8 @@ public class KeptRecipe
 		Map<String, String> repeats;
 		/** The units their orders filled. */
 		Map<String, Long> filled;
+		/** An earlier rebuild noted that the file had lost them: those the file has aren't among them. */
+		boolean lost;
 	}
 
 	/** What tells it from the others, wherever it is among them. */

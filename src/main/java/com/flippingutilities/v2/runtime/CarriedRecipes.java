@@ -84,15 +84,11 @@ final class CarriedRecipes
 	KeptRecipe.All of(AccountStore store, Set<Long> dead, V1BackupFile.Content file, JsonElement before, boolean fresh, Map<String, String> ids) throws IOException
 	{
 		choices.keySet().removeAll(changed);
-		Map<String, KeptRecipe> byResult = new LinkedHashMap<>(), byChoice = new HashMap<>();
+		Map<String, KeptRecipe> byResult = new LinkedHashMap<>();
 		for (JsonElement e : before != null && before.isJsonArray() ? before.getAsJsonArray() : new JsonArray())
 		{
 			KeptRecipe k = KeptRecipe.fromJson(e.getAsJsonObject());
 			byResult.put(k.getResult(), k);
-			if (k.getChoice() != null)
-			{
-				byChoice.put(((DecisionRecord) k.getChoice().getRecord()).getId(), k);
-			}
 		}
 		Map<String, Long> sold = new HashMap<>();
 		choices.values().forEach(s -> soldBy(s).forEach((id, n) -> sold.merge(id, n, Long::sum)));
@@ -109,15 +105,14 @@ final class CarriedRecipes
 		{
 			return KeptRecipe.All.NONE;
 		}
-		Journal j = new Journal(store, dead);
+		Journal j = new Journal(store, dead, found);
 		for (TransactionRecord x : results.values())
 		{
 			add(found, byResult.containsKey(x.getId()) ? byResult.get(x.getId()) : j.of(x));
 		}
 		for (StoredRecord s : choices.values())
 		{
-			String id = ((DecisionRecord) s.getRecord()).getId();
-			add(found, byChoice.containsKey(id) ? byChoice.get(id) : j.of(s));
+			add(found, j.of(s));
 		}
 		Map<String, Long> filled = new HashMap<>();
 		List<KeptRecipe> out = new ArrayList<>();
@@ -132,7 +127,7 @@ final class CarriedRecipes
 		}
 		Map<String, String> repeats = new HashMap<>();
 		j.repeats.forEach((id, of) -> repeats.put(ids.getOrDefault(id, id), ids.getOrDefault(of, of)));
-		return new KeptRecipe.All(out, repeats, filled);
+		return new KeptRecipe.All(out, repeats, filled, fresh);
 	}
 
 	private static void add(List<KeptRecipe> found, KeptRecipe k)
@@ -195,7 +190,7 @@ final class CarriedRecipes
 		/** The results of 2.0 that sold what such a choice made: by its sale, and by the lot of another product. */
 		private final Map<String, List<TransactionRecord>> made = new HashMap<>();
 
-		private Journal(AccountStore store, Set<Long> dead) throws IOException
+		private Journal(AccountStore store, Set<Long> dead, List<KeptRecipe> found) throws IOException
 		{
 			Set<String> refs = new HashSet<>(), orders = new HashSet<>();
 			for (StoredRecord s : choices.values())
@@ -207,6 +202,7 @@ final class CarriedRecipes
 				d.getRefs().forEach(ref -> addOrder(orders, ref));
 			}
 			results.values().forEach(x -> orders.addAll(TradeEdits.tradesOf(x)));
+			found.forEach(k -> orders.addAll(k.units().keySet()));
 			Set<String> more = new HashSet<>();
 			store.loadAll(e ->
 			{
