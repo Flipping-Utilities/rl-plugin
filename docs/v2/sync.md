@@ -903,12 +903,17 @@ trade id under one account, so it has to hear of that before another account can
 - **Trades the site has under another account** (`isElsewhere`: the other PC hasn't sent its lines yet): they are tried again, up to
   once a day, never given up, and don't count as repairs.
 - **A PC that was away** pulls the trades under their new account and never sees the `gb` line, since the site sends each trade's last
-  version only. The account that had them on the site gives them back here too (`leaveMoved`).
+  version only. The account that had them on the site gives them back here too (`leaveMoved`). So it does when the new account gave them
+  back as well by then. A PC on which the new account is switched off hears of neither, and shows them until it is switched on.
 - **The site's older lines of them** can still come with the pull after that, as long as the site hasn't heard of it. They aren't journaled
   (`LatestEdits.gaveBack`), like 1.x's results on those trades. Everything that takes a trade's last line would have it back otherwise: an
   offer that was open in the file came to life in the wrong account's slot, ended there with its next login, and that end was refused for good
   (`openOffersOfAFileThatIsGivenBack`). Those that came before the undo stay in the journal, and a rebuild carries them over as the site's:
   as this account's own they went up once more, and were refused once another account had the trades.
+- **Once the site knows that they were given back**, a line that has them as the account's own again is newer, whatever its mark says. The
+  site keeps one line a trade: after another account had the file and gave it back too, nothing on the site says that the first one ever
+  gave it back, and a PC on which it takes the file again can't know. The PCs that do know mark the line as taken since
+  (`LedgerSync.takenSince`; `theFirstOneTakesTheFileAgainAfterAnother`).
 - **Claimed again by the account that gave it back.** The upgrade reads the file's trades as they were before. The journal has them as given
   back, without units for an upgrade: their results had numbers only, and what the player ticked as still there was closed again
   (`V2Runtime.noteThen`, `noteExact`; `whatIsStillThereWhenAFileIsGivenBack`).
