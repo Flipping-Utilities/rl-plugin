@@ -249,6 +249,8 @@ public final class V2Runtime implements AutoCloseable
 	 * offers wait in {@link #pre}.
 	 */
 	private final java.util.Set<String> converting = ConcurrentHashMap.newKeySet();
+	/** The accounts {@link #countTheSitesWay} asked for in this session. Ledger thread. */
+	private final java.util.Set<String> siteWayAsked = new HashSet<>();
 	/** Accounts whose folder a rebuild that runs has set aside, until one is opened again ({@link #heldAside}: one that couldn't). */
 	private final java.util.Set<String> away = ConcurrentHashMap.newKeySet();
 	/** Files without an account id, waiting for a login: display name (lower case) → file. */
@@ -755,12 +757,77 @@ public final class V2Runtime implements AutoCloseable
 		}
 	}
 
+	/** {@code v1} key: when 1.x made the newest recipe flip that was imported ({@link #recipesOf1x}). */
+	private static final String RECIPES_SEEN = "recipesSeen";
+
+	/**
+	 * A recipe flip the player made in a 1.x client since the upgrade is one here too: it becomes the decision that a recalculation of the
+	 * file makes of it, whatever way the account counts. One that is here already, also changed or undone by the player, stays as it is.
+	 * Ledger thread, once the trades of the file are in.
+	 *
+	 * @param newest when 1.x made the newest one of the file
+	 */
+	private void recipesOf1x(AccountRuntime a, long newest) throws IOException
+	{
+		JsonObject v1 = a.store.state().v1();
+		JsonObject m = a.store.state().section("migration");
+		if (!m.has("cutover") || newest < m.get("cutover").getAsLong() || v1.has(RECIPES_SEEN) && newest <= v1.get(RECIPES_SEEN).getAsLong())
+		{
+			return;
+		}
+		recipesOf1x(a, Migrator.shownNow(Claims.history(profile.gameRoot(), a.hash, a.v1.fileName(), a.v1.orderIds(), a.store.state().claim(),
+			LeftOut.of(a.store.state(), profile.gameRoot())), host.gson()), Collections.emptyMap());
+		v1.addProperty(RECIPES_SEEN, newest);
+		a.store.saveState();
+	}
+
+	/** @param again {@link Rebuild#choicesAgain} */
+	private void recipesOf1x(AccountRuntime a, com.flippingutilities.v2.migration.V1Baseline.Result file, Map<String, Long> again) throws IOException
+	{
+		long cutover = a.store.state().section("migration").get("cutover").getAsLong();
+		Set<String> orders = MigrationBuild.ordersOfRecipesSince(file, cutover);
+		if (orders.isEmpty())
+		{
+			return;
+		}
+		Map<String, StoredRecord> facts = new LinkedHashMap<>();
+		Set<String> had = new HashSet<>();
+		Set<Long> dead = ledgerStore().dead(a.hash);
+		a.store.loadAll(e ->
+		{
+			LedgerRecord r = e.getRecord();
+			if (r instanceof DecisionRecord)
+			{
+				had.add(((DecisionRecord) r).getId());
+			}
+			else if (!dead.contains(e.getPosition()) && (r instanceof TradeRecord && orders.contains(((TradeRecord) r).getId())
+				|| r instanceof FillRecord && orders.contains(((FillRecord) r).getTradeId())))
+			{
+				facts.put(r instanceof FillRecord ? ((FillRecord) r).ref() : ((TradeRecord) r).getId(), StoredRecord.of(e.getArrivedAt(), e.getItems(), r));
+			}
+		});
+		List<StoredRecord> made = MigrationBuild.recipesSince(modeOf(a), file, a.hash, cutover, options.now(), new ArrayList<>(facts.values()));
+		made.removeIf(d -> had.contains(((DecisionRecord) d.getRecord()).getId()));
+		made.replaceAll(d -> CarriedChoices.takenAgain(d, again));
+		if (!made.isEmpty())
+		{
+			// (one whose ingredients aren't in stock, as the upgrade closed them, has no effect until they are: its sale counts as without it)
+			Map<String, String> waiting = engine.carryChoices(a.hash, made).join();
+			log.info("account {}: {} recipe flips made in 1.x since the upgrade, {} of them without their ingredients {}", a.hash, made.size(),
+				waiting.size(), waiting.keySet());
+		}
+	}
+
 	/**
 	 * A 1.x save was imported: the first time it brought something, the sidebar asks once whether to write 2.0's trades
 	 * into the file (the user may be going back to 1.x).
 	 */
 	private void oneXSaved(AccountRuntime a, com.flippingutilities.v2.storage.v1.ConversionReport r) throws IOException
 	{
+		if (r != null)
+		{
+			recipesOf1x(a, r.newestRecipe);
+		}
 		if (r == null || r.newTrades + r.filledMore + r.userEdits + r.stateChanges + r.deletionsHeld == 0)
 		{
 			return;
@@ -6626,6 +6693,10 @@ public final class V2Runtime implements AutoCloseable
 		});
 		trades.forEach((id, t) ->
 		{
+			if (r.then.get(id) == MigrationBuild.Then.NOT_YET)
+			{
+				return; // (what is here from before the upgrade is what a rebuild made of it, not the upgrade)
+			}
 			FillRecord f = fills.get(id);
 			if (t.getFilledQty() == (f == null ? 0 : f.getQty()))
 			{
@@ -7039,6 +7110,10 @@ public final class V2Runtime implements AutoCloseable
 		int facts = carryFacts(a, r.facts);
 		r.choices.addAll(CarriedChoices.takenAgain(a.store, r.choicesAgain));
 		Set<String> lost = CarriedChoices.apply(engine, a.store, r.hash, r.choices);
+		if (base != null) // (else it gave its only 1.x file back)
+		{
+			recipesOf1x(a, base.getResult(), r.choicesAgain);
+		}
 		if (!lost.isEmpty())
 		{
 			String are = Long.toHexString(LedgerSync.fnv(String.join(" ", lost)));
@@ -8546,6 +8621,30 @@ public final class V2Runtime implements AutoCloseable
 	{
 		JsonObject m = a.store.state().section("migration");
 		return m.has(Migrator.MODE) ? MigrationMode.fromWire(m.get(Migrator.MODE).getAsString()) : MigrationMode.RECALC;
+	}
+
+	/** Calculates the accounts with {@link Migrator#SITE_WAY} again. One that can't be now is tried at the next start. Any thread. */
+	void countTheSitesWay()
+	{
+		engine.submit(() ->
+		{
+			for (AccountRuntime a : new ArrayList<>(accounts.values()))
+			{
+				if (a.store.state().section("migration").has(Migrator.SITE_WAY) && !converting.contains(a.hash) && a.store.holdsLease()
+					&& !a.store.isReadOnly() && siteWayAsked.add(a.hash))
+				{
+					log.info("account {}: osrs.cloud counts it as 1.x did, so its 1.x file is read once more that way", a.hash);
+					rebuild(a.hash, null, null, null, false).whenComplete((v, e) ->
+					{
+						if (e != null)
+						{
+							log.warn("account {} couldn't be calculated the way osrs.cloud has it", a.hash, e);
+						}
+					});
+				}
+			}
+			return null;
+		});
 	}
 
 	/** Sync: the account's past counts the way the site has it, not the way its upgrade here chose. Ledger thread. */

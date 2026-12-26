@@ -88,11 +88,18 @@ final class CarriedChoices
 				LedgerRecord r = e.getRecord();
 				if (r instanceof DecisionRecord && ofTheFile((DecisionRecord) r) && again.containsKey(((DecisionRecord) r).getId()))
 				{
-					out.add(StoredRecord.of(e.getArrivedAt(), e.getItems(), ((DecisionRecord) r).taken(again.get(((DecisionRecord) r).getId()))));
+					out.add(takenAgain(StoredRecord.of(e.getArrivedAt(), e.getItems(), r), again));
 				}
 			});
 		}
 		return out;
+	}
+
+	/** The same choice, later than when the account gave it back. */
+	static StoredRecord takenAgain(StoredRecord choice, Map<String, Long> again)
+	{
+		DecisionRecord d = (DecisionRecord) choice.getRecord();
+		return again.containsKey(d.getId()) ? StoredRecord.of(choice.getArrivedAt(), choice.getItems(), d.taken(again.get(d.getId()))) : choice;
 	}
 
 	/** A recipe or a pool as 1.x had it, whether the player changed it since or not. */
