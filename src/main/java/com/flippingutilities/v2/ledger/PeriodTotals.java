@@ -110,6 +110,13 @@ public class PeriodTotals
 		return null;
 	}
 
+	/** The same totals without anything per item: a history of years has some thousand items in each month. */
+	public PeriodTotals withoutItems()
+	{
+		return new PeriodTotals(from, to, total, Collections.emptyMap(), byKind, byPool, byAccount, loadedFromDisk,
+			Collections.emptyMap(), Collections.emptyMap(), Collections.emptyMap(), investments, firstMs, across);
+	}
+
 	/** Two reports added up: of different accounts, or of times that follow each other, cut at the start of a month. */
 	public PeriodTotals plus(PeriodTotals o)
 	{

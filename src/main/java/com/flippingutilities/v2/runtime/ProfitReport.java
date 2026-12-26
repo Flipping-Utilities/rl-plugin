@@ -52,18 +52,18 @@ final class ProfitReport
 		if (range.getFromMs() <= 0)
 		{
 			// "All": the chart begins with the first sale, which the totals know
-			totals = totals(spans);
+			totals = totals(spans, 1);
 			long first = totals.get(0).getFirstMs();
 			bars = first == 0 ? ProfitBars.NONE : ProfitBars.of(period, new Period.Range(first, range.getToMs()), nowMs, zone, hotStart());
 			totals = new ArrayList<>(totals);
-			totals.addAll(totals(bars.spans()));
+			totals.addAll(totals(bars.spans(), 0));
 		}
 		else
 		{
 			// the range and its bars in one call: the old months they cut are read once
 			bars = ProfitBars.of(period, range, nowMs, zone, hotStart());
 			spans.addAll(bars.spans());
-			totals = totals(spans);
+			totals = totals(spans, 1);
 		}
 		PeriodTotals t = totals.get(0);
 		PeriodTotals.Row all = t.getTotal();
@@ -125,9 +125,9 @@ final class ProfitReport
 		return runtime.snapshot().getHotStart();
 	}
 
-	private List<PeriodTotals> totals(List<TimeSpan> spans)
+	private List<PeriodTotals> totals(List<TimeSpan> spans, int withItems)
 	{
-		return oldTotals.since(runtime.engine(), spans, byCutOff);
+		return oldTotals.since(runtime.engine(), spans, withItems, byCutOff);
 	}
 
 	/** Sales without a buy have no transaction: the totals don't have them. */

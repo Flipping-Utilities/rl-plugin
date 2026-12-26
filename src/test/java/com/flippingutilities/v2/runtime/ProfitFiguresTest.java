@@ -1,5 +1,7 @@
 package com.flippingutilities.v2.runtime;
 
+import com.flippingutilities.v2.ledger.PeriodTotals;
+import com.flippingutilities.v2.ledger.TimeSpan;
 import com.flippingutilities.v2.model.ApplyTo;
 import com.flippingutilities.v2.model.DecisionOp;
 import com.flippingutilities.v2.model.DecisionRecord;
@@ -22,14 +24,17 @@ import com.flippingutilities.v2.ui.model.Period;
 import com.flippingutilities.v2.ui.model.ProfitBar;
 import com.flippingutilities.v2.ui.model.ProfitRow;
 import com.flippingutilities.v2.ui.model.ProfitSnapshot;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.LongStream;
 import java.util.stream.Stream;
 import org.junit.Test;
@@ -50,7 +55,7 @@ public class ProfitFiguresTest extends MultiClientFixture
 	private static final ZoneId ZONE = ZoneId.of("America/Toronto");
 	/** Items the seeded 1.x files don't have. */
 	private static final int PLATE = 30_001, BOW = 30_002, ARROW = 30_003, HILT = 30_004, BLADE = 30_005, SWORD = 30_006,
-		LOST = 30_007, BOND = 30_008, GEM = 30_009;
+		LOST = 30_007, BOND = 30_008, GEM = 30_009, RUNE = 30_010;
 
 	/** Partly sold: 4 of 10 at 110,000 (tax 2,200 each) that cost 100,000: 4 x 7,800. */
 	private static final long PLATE_PROFIT = 31_200, PLATE_TAX = 8_800;
@@ -359,6 +364,138 @@ public class ProfitFiguresTest extends MultiClientFixture
 		assertEquals(Long.valueOf(at(12, 11, 0, 0)), both.getHiddenBeforeMs());
 	}
 
+	/** 5 x (1,200 - 24 tax - 1,000) in March, a recipe in May, an investment in July, and one sale from October into November. */
+	private static final long MARCH = 880, MAY = SWORD_PROFIT, JULY = 9_000_000 - 180_000 - 8_000_000, OCTOBER = 4 * 176;
+
+	private void oldMonths()
+	{
+		trade(A, "r1", RUNE, true, 1_000, at(3, 10, 10, 0), 5);
+		trade(A, "r2", RUNE, false, 1_200, at(3, 12, 10, 0), 2, 3);
+		trade(A, "h2", HILT, true, 2_000_000, at(5, 10, 3, 0), 1);
+		trade(A, "l2", BLADE, true, 1_000_000, at(5, 10, 3, 1), 1);
+		trade(A, "sw2", SWORD, false, 3_500_000, at(5, 10, 4, 0), 1);
+		RecipeNode tree = RecipeNode.builder().itemId(SWORD).qty(1L).child(RecipeNode.builder().itemId(HILT).qty(1L).build())
+			.child(RecipeNode.builder().itemId(BLADE).qty(1L).build()).build();
+		c.rt.engine().apply(A, DecisionRecord.builder().id("made2").account(A).type(DecisionType.EDIT).op(DecisionOp.RECIPE)
+			.ref("f:sw2:0").from(0L).to(1L).pinned(true).madeAt(at(5, 10, 5, 0)).origin(Origin.USER).tree(tree).build(), SWORD).join();
+		trade(A, "i1", BOND, true, 8_000_000, at(7, 5, 5, 0), 2);
+		c.rt.engine().apply(A, DecisionRecord.builder().id("invest").account(A).type(DecisionType.EDIT).op(DecisionOp.MOVE).pool(Pool.MERCH)
+			.ref("f:i1:0").from(0L).to(2L).pinned(true).madeAt(at(7, 5, 7, 0)).origin(Origin.USER).build(), BOND).join();
+		c.rt.engine().append(A, Arrays.asList(PolicyRecord.builder().id("next").account(A).itemId(BOND).type(PolicyType.MERCH_NEXT)
+			.count(1L).since(at(7, 6, 0, 0)).applyTo(ApplyTo.FUTURE).modifiedAt(at(7, 6, 0, 0)).build())).join();
+		trade(A, "i2", BOND, false, 9_000_000, at(7, 7, 8, 0), 1);
+		// two parts in the last old month, two in the first recent one (midnight UTC is 20:00 here), all on 31 October
+		trade(A, "o3", GEM, true, 1_000, at(10, 31, 10, 0), 4);
+		trade(A, "o4", GEM, false, 1_200, at(10, 31, 18, 30), 1, 1, 1, 1);
+		trade(B, "y1", RUNE, true, 10_000, at(3, 11, 10, 0), 1);
+		trade(B, "y2", RUNE, false, 12_000, at(3, 11, 11, 0), 1);
+	}
+
+	/** {@link #of}, and again from what is kept. */
+	private ProfitSnapshot twice(AccountScope scope, Period period)
+	{
+		ProfitSnapshot p = of(scope, period);
+		assertEquals("asked again", p, of(scope, period));
+		return p;
+	}
+
+	private static ProfitBar bar(ProfitSnapshot p, int month)
+	{
+		return p.getBars().stream().filter(b -> b.getStart().equals(LocalDate.of(2026, month, 1).atStartOfDay())).findFirst().get();
+	}
+
+	/** What is kept of old months has no items for the bars: every figure stays the same, in the list too. */
+	@Test
+	public void oldMonthsByHand() throws Exception
+	{
+		begin();
+		oldMonths();
+		long december = PLATE_PROFIT + TODAY;
+		Period thisYear = Period.of(Period.Kind.THIS_YEAR);
+		ProfitSnapshot year = twice(MAIN, thisYear);
+		assertEquals(MARCH + MAY + JULY + OCTOBER + december, year.getProfit());
+		assertEquals("rune, sword, bond, gem; plate, bow, arrows, sword", 8, year.getFlips());
+		assertEquals(MARCH, bar(year, 3).getFlips());
+		assertEquals(MAY, bar(year, 5).getRecipes());
+		assertEquals(0, bar(year, 5).getFlips());
+		assertEquals(JULY, bar(year, 7).getInvestments());
+		assertEquals(0, bar(year, 7).getFlips());
+		assertEquals(OCTOBER, bar(year, 10).getFlips());
+		assertEquals(december, bar(year, 12).total());
+		assertEquals(MARCH, row(year.getItems(), RUNE).getProfit());
+		assertEquals("one offer in two months", 1, row(year.getItems(), GEM).getFlips());
+		assertEquals(2 * SWORD_PROFIT, row(year.getRecipes(), SWORD).getProfit());
+
+		assertEquals(december, twice(MAIN, Period.of(Period.Kind.THIS_MONTH)).getProfit());
+		ProfitSnapshot range = twice(MAIN, Period.custom(LocalDate.of(2026, 3, 11), LocalDate.of(2026, 7, 31)));
+		assertEquals(MARCH + MAY + JULY, range.getProfit());
+		assertEquals(3, range.getFlips());
+
+		ProfitSnapshot both = twice(BOTH, thisYear);
+		assertEquals("12,000 - 240 tax - 10,000", 1_760 + ALT_PROFIT, both.getProfit() - year.getProfit());
+		assertEquals(MARCH + 1_760, bar(both, 3).getFlips());
+		assertNull("both traded it", row(both.getItems(), RUNE).getAccountName());
+
+		ProfitSnapshot all = twice(MAIN, Period.ALL);
+		assertEquals("in years, the 1.x trades are from 2020 on", ProfitBar.Unit.YEARS, all.getBars().get(0).getUnit());
+		ProfitBar thatYear = bar(all, 1);
+		assertEquals(year.getProfit(), thatYear.total());
+		assertEquals(MAY + SWORD_PROFIT, thatYear.getRecipes());
+		assertEquals(JULY, thatYear.getInvestments());
+		twice(BOTH, Period.ALL);
+
+		// an old trade is taken back, and put back
+		String sold = s.item(MAIN, RUNE, ItemQuery.all(Period.ALL), now.get()).entries().stream()
+			.filter(e -> e.getKind() == HistoryKind.FLIP).findFirst().get().getKey();
+		String sale = s.tradesOf(MAIN, RUNE, sold).stream().filter(x -> x.getText().startsWith("Sold")).findFirst().get().getKey();
+		ActionResult r = s.takeBack(RUNE, sale);
+		assertTrue(r.getMessage(), r.isOk());
+		ProfitSnapshot without = twice(MAIN, thisYear);
+		assertEquals(year.getProfit() - MARCH, without.getProfit());
+		assertEquals(0, bar(without, 3).total());
+		assertNull(row(without.getItems(), RUNE));
+		r.getUndo().run();
+		assertEquals(year, twice(MAIN, thisYear));
+		assertEquals(all, twice(MAIN, Period.ALL));
+
+		// one account from April on, the other whole
+		assertTrue(s.hideHistoryBefore(MAIN, LocalDate.of(2026, 4, 1)).isOk());
+		assertEquals(year.getProfit() - MARCH, twice(MAIN, Period.ALL).getProfit());
+		assertEquals(year.getProfit() - MARCH + of(ALT, Period.ALL).getProfit(), twice(BOTH, Period.ALL).getProfit());
+	}
+
+	/** A chart of years has some thousand items in every bar, which nobody reads: they stayed in memory for the session. */
+	@Test
+	public void barsAreKeptWithoutTheirItems() throws Exception
+	{
+		begin();
+		oldMonths();
+		OldTotals kept = new OldTotals();
+		Map<Long, Set<String>> main = Collections.singletonMap(0L, Collections.singleton(A));
+		// midnight UTC: months of the index
+		TimeSpan march = new TimeSpan(Instant.parse("2026-03-01T00:00:00Z").toEpochMilli(), Instant.parse("2026-04-01T00:00:00Z").toEpochMilli());
+		PeriodTotals whole = c.rt.engine().totals(Collections.singletonList(march), main.get(0L)).join().get(0);
+		assertEquals(Collections.singleton(RUNE), whole.getByItem().keySet());
+		for (int i = 0; i < 2; i++)
+		{
+			PeriodTotals bar = kept.since(c.rt.engine(), Collections.singletonList(march), 0, main).get(0);
+			assertTrue(bar.getByItem().isEmpty());
+			assertTrue(bar.getKindsByItem().isEmpty());
+			assertTrue(bar.getAccountsByItem().isEmpty());
+			assertTrue(bar.getLastByItem().isEmpty());
+			assertEquals(whole.getTotal(), bar.getTotal());
+			assertEquals(whole.getByKind(), bar.getByKind());
+			assertEquals(whole.getInvestments(), bar.getInvestments());
+			// the same span as a period's own: that one has its items, whichever was asked first
+			PeriodTotals period = kept.since(c.rt.engine(), Collections.singletonList(march), 1, main).get(0);
+			assertEquals(whole.getByItem(), period.getByItem());
+			assertEquals(whole.getKindsByItem(), period.getKindsByItem());
+			List<PeriodTotals> two = kept.since(c.rt.engine(), Arrays.asList(march, march), 1, main);
+			assertEquals(whole.getByItem(), two.get(0).getByItem());
+			assertTrue(two.get(1).getByItem().isEmpty());
+		}
+	}
+
 	@Test
 	public void noTradesYetAndNotReadYet() throws Exception
 	{
@@ -387,7 +524,7 @@ public class ProfitFiguresTest extends MultiClientFixture
 			{
 				return true;
 			}
-		}, AccountScope.of(fresh), java.util.Collections.singleton(fresh));
+		}, AccountScope.of(fresh), Collections.singleton(fresh));
 		for (Period p : Arrays.asList(Period.SESSION, Period.TODAY, Period.ALL))
 		{
 			ProfitSnapshot none = r.of(p, now.get(), now.get() - 1000, com.flippingutilities.v2.live.LiveSnapshot.EMPTY,
