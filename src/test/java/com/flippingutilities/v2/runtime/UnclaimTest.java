@@ -853,8 +853,8 @@ public class UnclaimTest extends ClaimFixture
 		assertTrue(refused(undone).contains("being calculated again right now"));
 		assertTrue(rebuilt.join());
 		settle();
-		List<String> folders = folders().stream().filter(n -> !n.contains("unclaim")).collect(Collectors.toList());
-		assertEquals(folders, folders());
+		// (looked at once: the folder from before the calculation is being cleaned up meanwhile)
+		assertEquals(Collections.emptyList(), folders().stream().filter(n -> n.contains("unclaim")).collect(Collectors.toList()));
 		assertEquals(all, filled(w.rt, A));
 		w.rt.unclaim(A).join();
 		settle();
