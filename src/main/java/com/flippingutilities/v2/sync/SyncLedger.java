@@ -29,7 +29,32 @@ import lombok.Value;
 public interface SyncLedger
 {
 	/**
-	 * Up to {@code max} local lines not yet accepted by the server, oldest first. {@code derivedOf} null: facts and
+	 * A round starts: nothing of {@code leftOut} is offered by {@link #pending} or taken by {@link #applyRemote} from now on. An
+	 * account that isn't left out any more is one of {@link #newFolders}: what the site got meanwhile was let pass.
+	 */
+	void round(Set<String> leftOut);
+
+	/** In the middle of a round, or without one: nothing of these is offered from now on. The rest is as {@link #round} left it. */
+	void leaveOut(Set<String> leftOut);
+
+	/**
+	 * After a round: the accounts with something that is due and didn't go. Not what waits for a set time after a refusal, nor for an account
+	 * that is left out.
+	 */
+	Set<String> sending();
+
+	/** Accounts with trades another one has too, where nothing tells whose they are, so neither sends them; with that one. */
+	java.util.Map<String, String> shares();
+
+	/** Results that stay on this PC because they use items bought on an account that is left out (status). */
+	int linkedWaiting();
+
+	/** The round had more lines of accounts nobody plays now than it may offer ({@link #pending}): the next one goes on. */
+	boolean laneFull();
+
+	/**
+	 * Up to {@code max} local lines not yet accepted by the server, oldest first, those of the accounts played now before all
+	 * others. {@code derivedOf} null: facts and
 	 * choices of every account (no derived line); otherwise the derived lines of those accounts only.
 	 */
 	List<Outgoing> pending(int max, Set<String> derivedOf);
@@ -171,6 +196,9 @@ public interface SyncLedger
 	 * stored (a choice or a fact no writer handled). The sync client asks for their lease.
 	 */
 	Set<String> needsWriter();
+
+	/** The site answered a lease of the account, held or not: it knows now that a plugin writes its results. */
+	void leased(String account);
 
 	/**
 	 * Another device writes {@code account}: its derived lines this client hasn't had accepted are dropped locally
