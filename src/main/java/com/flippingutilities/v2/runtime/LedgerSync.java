@@ -3281,6 +3281,10 @@ public final class LedgerSync implements SyncLedger
 					{
 						continue; // 1.x's result on a trade that went from here: the site voids it once it hears of that
 					}
+					if (r.getRecord() instanceof TradeRecord && known.edits.gaveBack((TradeRecord) r.getRecord()))
+					{
+						continue; // as the site has it until it hears of that: whoever takes a trade's last line would have it here again
+					}
 					if (r.getRecord() instanceof AccountRecord)
 					{
 						setRegistered(a);

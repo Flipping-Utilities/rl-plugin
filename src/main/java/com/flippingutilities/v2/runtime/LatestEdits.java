@@ -159,6 +159,13 @@ final class LatestEdits
 		return out.build();
 	}
 
+	/** The account gave the trade back later than this line of it was marked. */
+	boolean gaveBack(TradeRecord t)
+	{
+		Versions e = all.get("t:" + t.getId());
+		return e != null && ((TradeRecord) e.best).isGivenBack() && Edits.markedAt(t) < e.bestAt;
+	}
+
 	/** How a result of 1.x ended with what the player said of its trades and units; {@code NO}: it didn't. */
 	LedgerSync.End ends(TransactionRecord x)
 	{

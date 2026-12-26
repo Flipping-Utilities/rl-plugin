@@ -880,6 +880,10 @@ trade id under one account, so it has to hear of that before another account can
   once a day, never given up, and don't count as repairs.
 - **A PC that was away** pulls the trades under their new account and never sees the `gb` line, since the site sends each trade's last
   version only. The account that had them on the site gives them back here too (`leaveMoved`).
+- **The site's older lines of them** can still come with the pull after that, as long as the site hasn't heard of it. They aren't journaled
+  (`LatestEdits.gaveBack`), like 1.x's results on those trades. Everything that takes a trade's last line would have it back otherwise: an
+  offer that was open in the file came to life in the wrong account's slot, ended there with its next login, and that end was refused for good
+  (`openOffersOfAFileThatIsGivenBack`).
 - **Given back on one PC, claimed later for the same account on another.** The last word counts. A trade that was given back once is the
   file's on every PC (`TradeRecord.wasGivenBack`), not one the account had before, so the new claim can be undone as well
   (`aFileIsGivenBackHereAndClaimedThere`).

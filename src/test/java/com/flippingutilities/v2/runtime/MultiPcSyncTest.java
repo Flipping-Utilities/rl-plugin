@@ -37,6 +37,7 @@ import com.flippingutilities.v2.model.TxKind;
 import com.flippingutilities.v2.model.VoidRecord;
 import com.flippingutilities.v2.selfcheck.SelfCheckMetrics;
 import com.flippingutilities.v2.storage.StoreOptions;
+import com.flippingutilities.v2.storage.export.CsvExporter;
 import com.flippingutilities.v2.sync.DeviceIdentity;
 import com.flippingutilities.v2.sync.FakeSyncServer;
 import com.flippingutilities.v2.sync.HttpSyncTransport;
@@ -5705,6 +5706,23 @@ public class MultiPcSyncTest
 	/** A 1.x offer of PROBE_ITEM (an item of its own, so its stock is only what the probe adds). */
 	private static void addItemOffer(Path file, String uuid, boolean buy, int qty, int price, long at) throws IOException
 	{
+		addItemOffer(file, uuid, buy, qty, price, at, o -> { });
+	}
+
+	/** 1.x saw {@code filled} of {@code qty} units bought so far. */
+	private static void addOpenOffer(Path file, String uuid, int slot, int filled, int qty, int price, long at) throws IOException
+	{
+		addItemOffer(file, uuid, true, filled, price, at, o ->
+		{
+			o.setSlot(slot);
+			o.setTotalQuantityInTrade(qty);
+			o.setState(net.runelite.api.GrandExchangeOfferState.BUYING);
+		});
+	}
+
+	private static void addItemOffer(Path file, String uuid, boolean buy, int qty, int price, long at,
+		java.util.function.Consumer<com.flippingutilities.model.OfferEvent> as) throws IOException
+	{
 		AccountData d = RuntimeFixture.GSON.fromJson(new String(Files.readAllBytes(file), StandardCharsets.UTF_8), AccountData.class);
 		com.flippingutilities.model.FlippingItem src = d.getTrades().get(0);
 		com.flippingutilities.model.FlippingItem it = d.getTrades().stream().filter(i -> i.getItemId() == PROBE_ITEM).findFirst()
@@ -5725,6 +5743,7 @@ public class MultiPcSyncTest
 		o.setTime(java.time.Instant.ofEpochMilli(at));
 		o.setTradeStartedAt(java.time.Instant.ofEpochMilli(at - 60_000));
 		o.setState(buy ? net.runelite.api.GrandExchangeOfferState.BOUGHT : net.runelite.api.GrandExchangeOfferState.SOLD);
+		as.accept(o);
 		it.getHistory().getCompressedOfferEvents().add(o);
 		Files.write(file, RuntimeFixture.GSON.toJson(d).getBytes(StandardCharsets.UTF_8));
 	}
@@ -6025,6 +6044,8 @@ public class MultiPcSyncTest
 	private String oldFile;
 	/** The id of a last purchase in the file, nothing of it sold; null: none. */
 	private String heldInTheFile;
+	/** The file has an offer open in every slot, with and without units so far. */
+	private boolean openInTheFile;
 
 	private void oldName(Pc p, long seed) throws Exception
 	{
@@ -6033,6 +6054,10 @@ public class MultiPcSyncTest
 		if (heldInTheFile != null)
 		{
 			RuntimeFixture.addV1Offer(f, heldInTheFile, 0, true, 10, 1_000, 1_796_990_000_000L);
+		}
+		for (int slot = 0; openInTheFile && slot < 8; slot++)
+		{
+			addOpenOffer(f, run + "-open" + slot + "-" + seed, slot, slot % 3, 5, 1_000, 1_796_990_000_000L + slot);
 		}
 		if (fromBeforeIds)
 		{
@@ -6112,8 +6137,14 @@ public class MultiPcSyncTest
 		fromFile = counted(a.rt, wrong);
 		fromFile.keySet().removeAll(had.keySet());
 		soldOfFile = soldOfFile(a.localState(Collections.singleton(wrong)));
+		Set<Integer> own = new TreeSet<>(), its = new TreeSet<>();
+		a.rt.recentTrades(wrong, 0).join().forEach(t -> (fromFile.containsKey(t.getId()) ? its : own).add(t.getItemId()));
+		its.removeAll(own);
+		itemsOfFile = its;
 	}
 
+	/** The items of its trades that the account didn't trade itself. */
+	private Set<Integer> itemsOfFile = Collections.emptySet();
 	/** Units of the file's purchases that results have, as the claim left it. */
 	private long soldOfFile;
 
@@ -6761,6 +6792,122 @@ public class MultiPcSyncTest
 				check(what);
 				anotherUser();
 			}
+		}
+	}
+
+	/**
+	 * Offers were open in every slot when 1.x saved the file. The wrong account gave them back, and plays in those slots since: that doesn't
+	 * end them as its own, before the right one has the file or after it, or while the right one gets it on another PC.
+	 */
+	@Test
+	public void openOffersOfAFileThatIsGivenBack() throws Exception
+	{
+		openInTheFile = true;
+		for (boolean own : new boolean[]{false, true})
+		{
+			for (String when : new String[]{"online", "signed out", "started again", "played before", "away", "away since the undo"})
+			{
+				ownFileToo = own;
+				String what = when + (own ? ", own file" : "");
+				Pc a = withAnOldName(221, true);
+				Pc b = pc("B");
+				b.waitsForOthers = true;
+				Files.copy(a.root.resolve(oldFile), b.root.resolve(oldFile));
+				b.start();
+				readsTheFile(b);
+				claimsWrongly(a);
+				later();
+				hasTheFile(what, wrong);
+				a.signedIn = !when.equals("signed out");
+				a.net.offline = when.equals("away since the undo");
+				a.rt.unclaim(wrong).join();
+				later();
+				if (a.net.offline)
+				{
+					inEverySlot(a);
+					a.net.offline = false;
+				}
+				a.signedIn = true;
+				later();
+				if (when.equals("started again"))
+				{
+					a.stop();
+					a.restart();
+					later();
+				}
+				hasTheFile(what + ", given back", null);
+				showsNothingOfTheFile(what, a);
+				a.net.offline = when.equals("away");
+				if (when.equals("played before"))
+				{
+					inEverySlot(a);
+					hasTheFile(what, null);
+				}
+				Pc claims = when.startsWith("away") ? b : a;
+				claims.rt.claim(oldFile, right, "Right").join();
+				later();
+				if (a.net.offline)
+				{
+					inEverySlot(a);
+					a.net.offline = false;
+					later();
+				}
+				hasTheFile(what + ", taken", right);
+				showsNothingOfTheFile(what, a);
+				inEverySlot(a);
+				hasTheFile(what + ", the right one", right);
+				inEverySlot(b);
+				hasTheFile(what + ", played on the other PC", right);
+				a.stop();
+				a.restart();
+				later();
+				assertTrue(claims.rt.rebuild(right, MigrationMode.RECALC, null, null).join());
+				later();
+				assertEquals(own, a.rt.rebuild(wrong, MigrationMode.RECALC, null, null).join());
+				later();
+				inEverySlot(a);
+				hasTheFile(what + ", rebuilt", right);
+				showsNothingOfTheFile(what, a);
+				assertEquals(what, 1, a.rt.writeV1Copy(wrong).join().getWritten());
+				String written = new String(Files.readAllBytes(a.root.resolve(a.rt.read(() -> a.rt.accountRuntime(wrong).v1.fileName()).join())),
+					StandardCharsets.UTF_8);
+				assertTrue(what, wrongHad.keySet().stream().allMatch(written::contains));
+				assertTrue(what, fromFile.keySet().stream().noneMatch(written::contains));
+				brandNew();
+				hasTheFile(what + ", a new PC", right);
+				check(what);
+				anotherUser();
+			}
+		}
+	}
+
+	/** What reads the wrong account's journal by itself doesn't have what was given back, though the site's older lines of it came after that. */
+	private void showsNothingOfTheFile(String when, Pc p) throws Exception
+	{
+		for (CsvExporter.Kind kind : new CsvExporter.Kind[]{CsvExporter.Kind.TRADES, CsvExporter.Kind.FILLS})
+		{
+			java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+			p.rt.exportCsv(wrong, kind, null, null, null, out).join();
+			String csv = new String(out.toByteArray(), StandardCharsets.UTF_8);
+			assertTrue(when, wrongHad.keySet().stream().allMatch(csv::contains));
+			assertEquals(when + ": in the spreadsheet of " + kind, 0, fromFile.keySet().stream().filter(csv::contains).count());
+		}
+		assertEquals(when + ": known to the GE history", 0,
+			p.rt.latestTrades(wrong, 100_000).join().stream().filter(t -> fromFile.containsKey(t.getId())).count());
+		assertEquals(when + ": recent", 0,
+			p.rt.recentTrades(wrong, 0).join().stream().filter(t -> !t.isDeleted() && fromFile.containsKey(t.getId())).count());
+		for (int item : itemsOfFile)
+		{
+			assertNull(when + ": a last price of " + item + " in " + p.rt.snapshot().lastPrices(wrong, item) + NL + p.dumpItem(wrong, item),
+				p.rt.lastPrices(wrong, item).join().lastBuyPrice());
+		}
+	}
+
+	private void inEverySlot(Pc p) throws Exception
+	{
+		for (int i = 0; i < 4; i++)
+		{
+			playsBoth(p);
 		}
 	}
 
