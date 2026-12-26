@@ -159,12 +159,14 @@ public final class LedgerSync implements SyncLedger
 	static final String SCHEMA = "schema";
 	/** The journal was looked over for marks and choices an older line of the site had replaced ({@link #keepLatestEdits}). */
 	static final String EDITS = "edits";
-	/** What is still to do about pulled lines in the journal: {@link #KEEP_EDITS}, {@link #CHECK}. */
+	/** What is still to do about pulled lines in the journal: {@link #KEEP_EDITS}, {@link #CHECK}, {@link #HELD_UNITS}. */
 	static final String LOOK = "look";
 	/** {@link #keepLatestEdits}. */
 	private static final int KEEP_EDITS = 1;
 	/** {@link #verify}: there were voids, or a refused result was dropped. */
 	private static final int CHECK = 2;
+	/** Whether a closing has units the player still has ({@link #openHeld}). */
+	private static final int HELD_UNITS = 4;
 	/** The whole history was looked over for orders that two PCs recorded ({@link #oneOfTwoCopies}). */
 	static final String SAME = "same";
 	/** The results were compared with what they are made from, once ({@link #verify}). */
@@ -3185,7 +3187,8 @@ public final class LedgerSync implements SyncLedger
 					// (on disk before the lines: a client killed in between looks at nothing new, one killed after them at all of them)
 					JsonObject section = a.store.state().section(SECTION);
 					int look = look(section) | (out.get(hash).isEmpty() ? 0 : KEEP_EDITS)
-						| (out.get(hash).stream().anyMatch(x -> x.getRecord() instanceof VoidRecord) ? CHECK : 0);
+						| (out.get(hash).stream().anyMatch(x -> x.getRecord() instanceof VoidRecord) ? CHECK : 0)
+						| (out.get(hash).stream().anyMatch(x -> Edits.isStillHeld(x.getRecord())) ? HELD_UNITS : 0);
 					if (look != look(section))
 					{
 						section.addProperty(LOOK, look);
@@ -3225,6 +3228,7 @@ public final class LedgerSync implements SyncLedger
 			noteTheirs(e.getKey(), e.getValue());
 			if (e.getValue().stream().anyMatch(s -> s.getRecord() instanceof VoidRecord))
 			{
+				heldClosed.remove(e.getKey());
 				toVerify.add(e.getKey());
 			}
 		}
@@ -3970,6 +3974,12 @@ public final class LedgerSync implements SyncLedger
 		{
 			writingCopies = false;
 		}
+		if (orders.heldMoved())
+		{
+			// (the first record's upgrade can have closed those)
+			a.store.state().section(SECTION).addProperty(LOOK, look(a.store.state().section(SECTION)) | HELD_UNITS);
+			a.store.saveState();
+		}
 		// (the next fill of an order that is open here goes to the trade that has its units)
 		runtime.openOrdersChanged(a);
 		if (orders.found() > 0)
@@ -4433,6 +4443,10 @@ public final class LedgerSync implements SyncLedger
 			runtime.engine().settleRemote().join();
 			any = true;
 		}
+		for (String hash : runtime.read(runtime::upgradedAccounts).join())
+		{
+			any |= openHeld(hash);
+		}
 		runtime.countTheSitesWay(renaming);
 		return any;
 	}
@@ -4609,8 +4623,13 @@ public final class LedgerSync implements SyncLedger
 		/** The site's results not voided (so far): every one holds its units, 2.0 ones included (N1). */
 		final Map<String, TransactionRecord> remoteLive = new HashMap<>();
 		final Set<String> remoteVoided = new HashSet<>();
+		/** What an upgrade closed of the old stock, and those of them that ended because the player had it still ({@link #openHeld}). */
+		final Map<String, TransactionRecord> closings = new HashMap<>();
+		final Set<String> opened = new HashSet<>();
 		final List<Long> ownAcct = new ArrayList<>();
 		final Map<Long, JournalEntry> ownLegacy = new LinkedHashMap<>();
+		/** Old stock the player still has, by what was said on this PC or another one ({@link StillHeld}). */
+		final List<LedgerRecord> held = new ArrayList<>();
 		/** When the first sale was that only this PC has; not looked for when both have 1.x's results. */
 		long firstOnlyHere = Long.MAX_VALUE;
 		/** This PC's upgrade counted "The 2.0 way". */
@@ -4639,7 +4658,8 @@ public final class LedgerSync implements SyncLedger
 	 * <li>Its 1.x results sold at or after the site's cutover, or all of them when the site has none: dropped, 2.0 matches
 	 * those sales (they aren't frozen). Not those of the upgrade the site has, made again by a rebuild (the same cutover): the pull
 	 * skipped the site's copies of them, and old stock is closed at that very moment. Old stock whose trade was deleted meanwhile stays
-	 * as an ended result: "Bring it back" may need it, and the site may have none.</li>
+	 * as an ended result: "Bring it back" may need it, and the site may have none. Old stock that was opened for the player, who doesn't
+	 * have it any more, is closed again.</li>
 	 * <li>Its 1.x flips and recipes when the past counts from zero on the site ({@link MigrationBuild#STARTS_AT_ZERO}): dropped. The old
 	 * stock it closed by starting at zero while sync was off, when the site has the same upgrade in another way: dropped too.</li>
 	 * <li>A 1.x result under an id the site has (the same sale, from the shared part of both files): dropped, the site's
@@ -4688,7 +4708,9 @@ public final class LedgerSync implements SyncLedger
 				drop.add(own);
 			}
 		}
+		Set<String> liveThere = new HashSet<>(sv.remoteLive.keySet());
 		sv.remoteLive.clear();
+		Map<String, List<long[]>> held = StillHeld.units(StillHeld.notes(sv.held));
 		// what has to move, and the sizes of the fills it could move on
 		Map<Long, TransactionRecord> overlapping = new LinkedHashMap<>();
 		Set<Long> closedLater = new HashSet<>();
@@ -4709,8 +4731,12 @@ public final class LedgerSync implements SyncLedger
 				{
 					drop.add(e.getKey()); // moved, and stopped before the one it was moved from died: once more
 				}
+				else if (!again && (!fresh || fresh(x)) && sv.siteFz != null && closed(x) && x.getClosedAt() >= sv.siteFz && closedAgain(x, sv) != null)
+				{
+					overlapping.put(e.getKey(), closedAgain(x, sv));
+				}
 				else if (sv.siteFz == null || !again && x.getClosedAt() >= sv.siteFz || fresh && !closed(x) || again && !fresh && fresh(x) && (sv.remoteKept || sv.remoteClosed)
-					|| sv.remoteTxIds.contains(x.getId()))
+					|| sv.remoteTxIds.contains(x.getId()) && !(closed(x) && !liveThere.contains(x.getId())))
 				{
 					drop.add(e.getKey());
 					if (closed(x) && !again && !fresh && sv.siteFz != null && !sv.remoteTxIds.contains(x.getId()))
@@ -4718,7 +4744,8 @@ public final class LedgerSync implements SyncLedger
 						closedLater.add(e.getKey());
 					}
 				}
-				else if (overlaps(x, sv.claimed))
+				// (closed there once and opened again, as the player had it still: under another id, if that was taken back since)
+				else if (overlaps(x, sv.claimed) || closed(x) && (overlaps(x, held) || sv.remoteTxIds.contains(x.getId())))
 				{
 					overlapping.put(e.getKey(), x);
 				}
@@ -4750,12 +4777,27 @@ public final class LedgerSync implements SyncLedger
 		Set<Long> canEnd = new HashSet<>(overlapping.keySet());
 		canEnd.addAll(closedLater);
 		Map<Long, End> ended = endedOf(hash, canEnd, sv.ownLegacy);
+		// (it doesn't count, as it is later than the site's upgrade. That its order is another record's doesn't change that: Copied1x would
+		// say it again)
+		Set<Long> ofCopies = closedLater.isEmpty() ? closedLater : runtime.read(() ->
+		{
+			AccountRuntime a = writable(hash);
+			Set<Long> out = new HashSet<>();
+			for (long p : closedLater)
+			{
+				if (a != null && ended.containsKey(p) && hashesNow(hash, a).edits.namesACopy((TransactionRecord) sv.ownLegacy.get(p).getRecord()))
+				{
+					out.add(p);
+				}
+			}
+			return out;
+		}).join();
 		overlapping.keySet().removeAll(ended.keySet());
 		// (old stock both PCs closed, and then a trade of it was deleted before the site got the other one's line: this one says it now)
 		drop.removeAll(ended.keySet());
 		ended.forEach((p, end) ->
 		{
-			if (end == End.BY_CHOICE || !staysWhenEnded(sv.ownLegacy.get(p).getRecord()))
+			if (end == End.BY_CHOICE || ofCopies.contains(p) || !staysWhenEnded(sv.ownLegacy.get(p).getRecord()))
 			{
 				drop.add(p);
 			}
@@ -4765,7 +4807,12 @@ public final class LedgerSync implements SyncLedger
 		for (Map.Entry<Long, TransactionRecord> e : overlapping.entrySet())
 		{
 			boolean numbers = hasNumbers(e.getValue());
-			TransactionRecord x = numbers ? moveOnFreeUnits(e.getValue(), sv) : withoutTaken(e.getValue(), sv.claimed, ".m");
+			TransactionRecord open = numbers ? null : withoutTaken(e.getValue(), held, "");
+			TransactionRecord x = numbers ? moveOnFreeUnits(e.getValue(), sv) : open == null ? null : withoutTaken(open, sv.claimed, "");
+			if (x != null && !numbers)
+			{
+				x = x.toBuilder().id(MigrationBuild.Closings.next(x.getId(), sv.remoteTxIds)).build();
+			}
 			drop.add(e.getKey());
 			if (x == null && !numbers || soldThere(e.getValue(), sv.claimed))
 			{
@@ -4826,6 +4873,10 @@ public final class LedgerSync implements SyncLedger
 				s.dirty = true;
 			}
 			a.store.state().section(SECTION).addProperty(RECONCILED, true);
+			if (!held.isEmpty())
+			{
+				a.store.state().section(SECTION).addProperty(LOOK, look(a.store.state().section(SECTION)) | HELD_UNITS);
+			}
 			if (sv.remoteAcct)
 			{
 				// the past counts as the site has it, whatever this PC's upgrade chose
@@ -4866,6 +4917,107 @@ public final class LedgerSync implements SyncLedger
 	{
 		return s.onSite != null && (s.onSite.contains(hash(fill)) || s.onSiteOtherwise.contains(hash(fill)));
 	}
+
+	/**
+	 * What the player still has of the old stock ({@link StillHeld}) is open, also where the site has it closed: another PC upgraded the
+	 * same file and nobody ticked it there, or it was ticked after the first sync. That closing ends, and one of its other units takes its
+	 * place. The account's writer does that; a PC that isn't it asks for the lease as long as there is something to open. Sync thread.
+	 */
+	private boolean openHeld(String hash)
+	{
+		if (leftOut.contains(hash) || heldClosed.contains(hash) && !isWriter(hash))
+		{
+			return false; // (once it is on again; or looked at already)
+		}
+		Survey sv = new Survey();
+		boolean[] here = {false};
+		sliced(() ->
+		{
+			AccountRuntime a = writable(hash);
+			JsonObject section = a == null ? null : a.store.state().section(SECTION);
+			here[0] = a != null && whole(section) && !unreconciled.contains(hash) && (look(section) & HELD_UNITS) != 0
+				&& V2Runtime.modeOf(a) != MigrationMode.RECALC;
+			return here[0] && survey(hash, a, sv, deadline(), null);
+		});
+		if (!here[0])
+		{
+			return false;
+		}
+		java.util.Collection<DecisionRecord> notes = StillHeld.notes(sv.held);
+		Map<String, List<long[]>> held = StillHeld.units(notes);
+		List<TransactionRecord> closings = new ArrayList<>(sv.remoteLive.values());
+		sv.ownLegacy.values().forEach(e -> closings.add((TransactionRecord) e.getRecord()));
+		closings.removeIf(x -> x.getMethod() != Method.LEGACY || !closed(x) || !overlaps(x, held));
+		Set<String> ids = new HashSet<>(sv.remoteTxIds);
+		sv.ownLegacy.values().forEach(e -> ids.add(((TransactionRecord) e.getRecord()).getId()));
+		int[] items = notes.stream().mapToInt(DecisionRecord::getItemId).distinct().toArray();
+		if (!closings.isEmpty() && !runtime.read(() -> runtime.engine().writesResults(hash, items)).join())
+		{
+			heldClosed.add(hash);
+			return false;
+		}
+		heldClosed.remove(hash);
+		boolean any = !closings.isEmpty() && runtime.read(() ->
+		{
+			AccountRuntime a = writable(hash);
+			boolean ends = false;
+			for (TransactionRecord x : a == null ? Collections.<TransactionRecord>emptyList() : closings)
+			{
+				if (ended(hash, a, x) != End.NO)
+				{
+					continue;
+				}
+				// (a closing is of one item)
+				int[] item = notes.stream().filter(d -> x.getInputs().stream().anyMatch(l -> l.getRef().equals(d.getRefs().get(0))))
+					.mapToInt(DecisionRecord::getItemId).distinct().toArray();
+				long now = runtime.options().now();
+				List<StoredRecord> lines = new ArrayList<>();
+				lines.add(StoredRecord.of(now, item, VoidRecord.builder().transactionId(x.getId()).at(now).reason(STILL_HELD).build()));
+				TransactionRecord left = withoutTaken(x, held, "");
+				if (left != null)
+				{
+					String id = MigrationBuild.Closings.next(x.getId(), ids);
+					ids.add(id);
+					lines.add(StoredRecord.of(now, item, left.toBuilder().id(id).build()));
+				}
+				runtime.engine().appendImported(hash, lines).join();
+				ends = true;
+			}
+			return ends;
+		}).join();
+		if (any)
+		{
+			log.info("sync v2: {}: old stock the player still has is open again", hash);
+			hashes.remove(hash);
+			reload(hash, Collections.emptySet());
+			runtime.engine().settleRemote().join();
+		}
+		looked(hash, HELD_UNITS);
+		return any;
+	}
+
+	/** Why a closing ended: the player has the stock still. */
+	private static final String STILL_HELD = "held";
+
+	/**
+	 * What this PC closed of the units that were opened for the player, or never closed on the site as the player had them already, and doesn't
+	 * have any more by what was said last. This PC's upgrade was later than the site's, so its closings don't count otherwise. Null: nothing.
+	 */
+	private static TransactionRecord closedAgain(TransactionRecord x, Survey sv)
+	{
+		Map<String, List<long[]>> opened = StillHeld.takenBack(sv.held), others = new HashMap<>();
+		sv.closings.values().stream().filter(c -> sv.opened.contains(c.getId())).forEach(c -> claim(c, opened));
+		TransactionRecord rest = opened.isEmpty() ? x : withoutTaken(x, opened, "");
+		if (rest != null)
+		{
+			claim(rest, others);
+		}
+		TransactionRecord out = withoutTaken(x, others, "");
+		return out == null ? null : out.toBuilder().closedAt(sv.siteFz).build();
+	}
+
+	/** Accounts whose site has units closed that the player still has, and which another PC writes. */
+	private final Set<String> heldClosed = ConcurrentHashMap.newKeySet();
 
 	/** Closed by an upgrade that starts at zero. */
 	private static boolean fresh(TransactionRecord x)
@@ -4925,6 +5077,10 @@ public final class LedgerSync implements SyncLedger
 						sv.firstOnlyHere = Math.min(sv.firstOnlyHere, ((FillRecord) r).getAtMin());
 					}
 				}
+				else if (Edits.isStillHeld(r))
+				{
+					sv.held.add(r);
+				}
 				else if (r instanceof DecisionRecord)
 				{
 					if (((DecisionRecord) r).getOp() == DecisionOp.RECIPE && ((DecisionRecord) r).getRef() != null)
@@ -4937,6 +5093,10 @@ public final class LedgerSync implements SyncLedger
 					if (en.isRemote())
 					{
 						sv.remoteVoided.add(((VoidRecord) r).getTransactionId());
+						if (STILL_HELD.equals(((VoidRecord) r).getReason()))
+						{
+							sv.opened.add(((VoidRecord) r).getTransactionId());
+						}
 						sv.remoteLive.remove(((VoidRecord) r).getTransactionId());
 					}
 				}
@@ -4966,6 +5126,10 @@ public final class LedgerSync implements SyncLedger
 						sv.remoteKept |= x.getMethod() == Method.LEGACY && !closed(x);
 						sv.remoteClosed |= x.getMethod() == Method.LEGACY && closed(x);
 						sv.remoteFresh |= x.getMethod() == Method.LEGACY && fresh(x);
+						if (x.getMethod() == Method.LEGACY && closed(x))
+						{
+							sv.closings.put(x.getId(), x);
+						}
 						if (!sv.remoteVoided.contains(x.getId()))
 						{
 							sv.remoteLive.put(x.getId(), x);
@@ -5787,6 +5951,10 @@ public final class LedgerSync implements SyncLedger
 			oneOfTwoCopies(account); // before its results are calculated
 		}
 		runtime.engine().startSyncWriter(account).join();
+		for (String hash : heldClosed)
+		{
+			openHeld(hash); // (it can have waited for the lease of an account it shares units with)
+		}
 		runtime.engine().settleRemote().join();
 		verify(account);
 	}
@@ -5973,6 +6141,7 @@ public final class LedgerSync implements SyncLedger
 		}
 		neverLeased.stream().filter(hash -> !out.contains(hash) && playedHere(hash)).forEach(out::add);
 		out.addAll(copiesWait);
+		out.addAll(heldClosed);
 		out.removeAll(foreign);
 		out.removeAll(leftOut);
 		out.removeAll(removed);

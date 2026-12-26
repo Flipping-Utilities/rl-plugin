@@ -540,6 +540,23 @@ public final class Ledger
 		this.legacy.claimLegacy(legacy);
 	}
 
+	/** Old stock the player says later to have still ({@link LegacyFreeze#claimHeld}). */
+	void claimHeld(DecisionRecord d)
+	{
+		legacy.claimHeld(d);
+	}
+
+	/** The player says so now: the units go to the sales that wait for a purchase, and the rest is open. */
+	void releaseHeld(DecisionRecord d)
+	{
+		state.begin(d.getMadeAt());
+		for (Src s : legacy.releaseHeld(d))
+		{
+			matcher.fillGaps(s.book, s.key);
+		}
+		txs.commit();
+	}
+
 	/** Drops claims of legacy results never applied ({@link LegacyFreeze#releaseClaims}). */
 	void releaseClaims()
 	{
