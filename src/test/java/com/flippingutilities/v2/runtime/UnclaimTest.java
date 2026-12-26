@@ -613,7 +613,7 @@ public class UnclaimTest extends ClaimFixture
 		v1MayChange(root.resolve("Third.json"));
 		looksAgain(w);
 		await("offered", () -> offered(w).contains("Third.json"));
-		assertTrue(refused(w.rt.claim("Third.json", A, NEW)).startsWith("Every trade of Third is in the history of Another already"));
+		assertTrue(refused(w.rt.claim("Third.json", A, NEW)).startsWith("Another already has every trade of Third. "));
 	}
 
 	/** A backup from the time of the claim has the file's trades in it: restored, they would count for two accounts. */
@@ -628,8 +628,8 @@ public class UnclaimTest extends ClaimFixture
 		settle();
 		assertTrue(w.rt.automaticBackups(A).stream().anyMatch(b -> b.getReason().equals("before-unclaim")));
 		List<String> folders = folders();
-		assertEquals("This backup has the history of " + old + " in it, which isn't this account's any more, so nothing changed. Add that history"
-			+ " again first", refused(w.rt.restoreFrom(A, Filepath.Unchecked.getRooted(during))));
+		assertEquals("This backup contains the history of " + old + ", which was taken out of this account. Nothing changed. Add that history"
+			+ " again first.", refused(w.rt.restoreFrom(A, Filepath.Unchecked.getRooted(during))));
 		assertEquals(folders, folders());
 		// one from before the claim is fine again
 		V2Runtime.AutomaticBackup before = w.rt.automaticBackups(A).stream().filter(b -> b.getReason().equals("before-claim")).findFirst().get();
@@ -660,7 +660,7 @@ public class UnclaimTest extends ClaimFixture
 		String original = copies().stream().filter(c -> c.startsWith("claimed-")).findFirst().get();
 		Path kept = root.resolve("accounts").resolve(".1x").resolve(original), away = root.resolve("away");
 		Files.move(kept, away);
-		assertTrue(refused(w.rt.unclaim(A)).contains("isn't here any more"));
+		assertTrue(refused(w.rt.unclaim(A)).contains("is gone from this computer"));
 		Files.move(away, kept);
 		List<String> folders = folders().stream().filter(n -> !n.contains("unclaim")).collect(Collectors.toList());
 		assertEquals(folders, folders());

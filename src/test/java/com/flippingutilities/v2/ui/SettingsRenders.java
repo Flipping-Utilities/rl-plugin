@@ -198,6 +198,9 @@ public final class SettingsRenders
 		m.put("46-old-name-back", new Shot(back, oldName, ALL, NARROW));
 		m.put("47-old-name-back-ask", new Shot(back.andThen(r -> r.data.back = new OldNameBack(null, 12_345, 678, 9)), oldName.andThen(r ->
 			SettingsPagesTest.button(r.panel.<DataScreen>screen(SidebarPanel.DATA).oldNameCard(), "Take it out…").doClick()), ALL, NARROW));
+		m.put("48-old-name-back-refused", new Shot(back.andThen(r -> r.data.back = OldNameBack.refused(
+			"The data needed to take this history out again is gone from this computer. Nothing changed.")), oldName.andThen(r ->
+			SettingsPagesTest.button(r.panel.<DataScreen>screen(SidebarPanel.DATA).oldNameCard(), "Take it out…").doClick()), ALL, NARROW));
 		m.put("44-old-name-taken", new Shot(waiting, oldName.andThen(r ->
 			SettingsPagesTest.button(r.panel.<DataScreen>screen(SidebarPanel.DATA).oldNameCard(), "Pak hem").doClick()), ALL, NARROW));
 		String[] refused = {

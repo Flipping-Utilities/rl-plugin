@@ -102,7 +102,7 @@ final class GivenBack
 		Filepath ownCopy = claim.has(Claims.OWN) ? V1Archive.ownCopy(root, claim.get(Claims.OWN).getAsString()) : null;
 		if (!copy.getFile().exists() || was != null && !was.exists() || ownCopy != null && !ownCopy.exists())
 		{
-			throw new IllegalStateException("What 2.0 kept to take this history out again isn't here any more, so nothing changed");
+			throw new IllegalStateException("The data needed to take this history out again is gone from this computer. Nothing changed.");
 		}
 		GivenBack b = new GivenBack(claim, copy.orders(), new HashSet<>(orderIds.keySet()));
 		b.ownCopy = ownCopy;

@@ -4524,7 +4524,7 @@ public class MultiPcSyncTest
 				a.rt.unclaim(wrong).join();
 				later();
 				String said = b.rt.claim(oldFile, right, "Right").handle((v, x) -> String.valueOf(x)).join();
-				assertTrue(said, said.contains("is in the history of Wrong already"));
+				assertTrue(said, said.contains("Wrong already has every trade of "));
 				assertEquals(plus(rightHad, false), counted(b.rt, right));
 				a.net.offline = false;
 				later();

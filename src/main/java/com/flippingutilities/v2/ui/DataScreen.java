@@ -701,16 +701,16 @@ public class DataScreen extends Screen
 		oldName.clear();
 		if (b.getRefused() != null)
 		{
-			oldName.card.add(new Notice().set(Glyph.ALERT, Theme.WARN, b.getRefused() + "."));
+			oldName.card.add(new Notice().set(Glyph.ALERT, Theme.WARN, b.getRefused() + (b.getRefused().endsWith(".") ? "" : ".")));
 			oldName.card.add(Ui.buttons(FlatButton.outline("Close", this::closeAll)));
 			return;
 		}
 		oldName.card.add(WrapText.small("Take the 1.x history of " + a.getOldName() + " out of " + name + "?", Theme.TEXT));
-		Stack facts = new Stack(2).with(fact("Trades that go", Txt.small(UiFormat.exact(b.getTrades()), Theme.TEXT)),
+		Stack facts = new Stack(2).with(fact("Trades taken out", Txt.small(UiFormat.exact(b.getTrades()), Theme.TEXT)),
 			fact("Trades that stay", Txt.small(UiFormat.exact(b.getStaying()), Theme.TEXT)));
 		if (b.getChoices() > 0)
 		{
-			facts.with(fact("Your answers that go", Txt.small(UiFormat.exact(b.getChoices()), Theme.WARN)));
+			facts.with(fact("Your answers taken out with them", Txt.small(UiFormat.exact(b.getChoices()), Theme.WARN)));
 		}
 		oldName.card.add(facts);
 		oldName.card.add(WrapText.small("It then waits for " + a.getOldName() + " to log in. You can also add it here again.", Theme.LIGHT));

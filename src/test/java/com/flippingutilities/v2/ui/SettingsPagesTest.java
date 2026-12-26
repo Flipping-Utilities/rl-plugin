@@ -320,7 +320,7 @@ public class SettingsPagesTest
 			r.data.backups = !r.data.backups;
 			s.refresh();
 			String t = text(s.oldNameCard());
-			assertTrue(t, t.contains("Trades that go") && t.contains("1,234") && t.contains("Trades that stay") && t.contains("Your answers that go"));
+			assertTrue(t, t.contains("Trades taken out") && t.contains("1,234") && t.contains("Trades that stay") && t.contains("Your answers taken out with them"));
 			button(s.oldNameCard(), "Take it out").doClick();
 			assertEquals("giveBack " + SampleSidebarData.PAK_HEM, r.data.calls.get(r.data.calls.size() - 1));
 		});

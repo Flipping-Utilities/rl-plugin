@@ -335,7 +335,7 @@ public final class LedgerDataSource implements DataSource
 			r.claim(file, accountId, name).join();
 			int out = r.leftOutOfClaim(accountId).join();
 			return ActionResult.done(old + "'s 1.x history is in " + name + " now" + (out == 0 ? "" : ", without "
-				+ (out == 1 ? "1 trade" : String.format(Locale.US, "%,d", out) + " trades") + " another account here has"),
+				+ (out == 1 ? "1 trade" : String.format(Locale.US, "%,d", out) + " trades") + " that another account here already has"),
 				() -> undoing(() -> running().unclaim(accountId).join()));
 		});
 	}

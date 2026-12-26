@@ -324,14 +324,14 @@ public class FirstStartTest
 		openOldName(null);
 		has(shown(), "The 1.x history of Old name was added to " + ME + ". Not the same account?");
 		press("Take it out…");
-		has(shown(), "Take the 1.x history of Old name out of " + ME + "?", "Trades that go\n100", "Trades that stay\n0", "It then waits for Old name to log in.");
+		has(shown(), "Take the 1.x history of Old name out of " + ME + "?", "Trades taken out\n100", "Trades that stay\n0", "It then waits for Old name to log in.");
 		hasNot(shown(), "answers");
 		assertNotNull("counted first", taken());
 		press("Cancel");
 		openOldName(null);
 		has(shown(), "Not the same account?");
 		press("Take it out…");
-		has(shown(), "Trades that go");
+		has(shown(), "Trades taken out");
 		press("Take it out");
 		scenes.runtime().read(() -> null).join();
 		assertNull(taken());
@@ -526,7 +526,7 @@ public class FirstStartTest
 		assertEquals("7709", state.getAccountId());
 		assertFalse(state.isAllAccounts());
 		press("Take it out…");
-		has(shown(), "Trades that go");
+		has(shown(), "Trades taken out");
 		press("Take it out");
 		assertNull(scenes.runtime().takenOver("7709").join());
 	}

@@ -2790,7 +2790,7 @@ public final class V2Runtime implements AutoCloseable
 				AccountRuntime a = accounts.get(hash);
 				if (a == null)
 				{
-					throw new IllegalStateException("This account isn't open in 2.0");
+					throw new IllegalStateException(NOT_OPEN);
 				}
 				if (a.player != null && a.player.leased)
 				{
@@ -2854,7 +2854,7 @@ public final class V2Runtime implements AutoCloseable
 			AccountRuntime a = accounts.get(hash);
 			if (a == null)
 			{
-				throw new IllegalStateException("This account isn't open in 2.0");
+				throw new IllegalStateException(NOT_OPEN);
 			}
 			acquirePrimary();
 			com.flippingutilities.v2.storage.export.BackupService.StreamSource src =
@@ -2869,13 +2869,15 @@ public final class V2Runtime implements AutoCloseable
 			{
 				// the file's trades would be imported again right away, and the restore would do nothing the player asked for
 				throw new IllegalStateException("This backup is from before the history of " + withoutJson(claim.get("file").getAsString())
-					+ " was added to this account, so nothing changed. Take that history out first. Backups made since can be restored");
+					+ " was added to this account. Nothing changed. Take that history out first, or restore a newer backup.");
 			}
 			if (claim == null && holds.claims.containsKey(hash))
 			{
 				// that file is offered to every account again, or another one has it by now: its trades would count twice
-				throw new IllegalStateException("This backup has the history of " + withoutJson(holds.claims.get(hash))
-					+ " in it, which isn't this account's any more, so nothing changed. Add that history again first");
+				String of = holds.claims.get(hash);
+				throw new IllegalStateException("This backup contains the history of " + withoutJson(of) + (GivenBack.has(a.store.state(), of)
+					? ", which was taken out of this account. Nothing changed. Add that history again first."
+					: ", which this account doesn't have here. Nothing changed. Add that history first."));
 			}
 			boolean wasPlaying = a.player != null;
 			stopPlaying(a, options.now());
@@ -5922,7 +5924,7 @@ public final class V2Runtime implements AutoCloseable
 			}
 			if (back != null && back.isStale(profile))
 			{
-				throw new IllegalStateException("A 1.x client saves this account's file just now, so nothing changed. Try again in a moment");
+				throw new IllegalStateException("1.x is saving this account's file right now. Nothing changed. Try again in a moment.");
 			}
 			backupBefore(a, r);
 			String backedUp = journalEnds(a);
@@ -6935,7 +6937,7 @@ public final class V2Runtime implements AutoCloseable
 		+ " back by itself once they are free, at the latest when RuneLite starts again.";
 
 	/** A file another program locked a part of, a full disk. */
-	private static final String NO_ACCESS = "A file of this account couldn't be read or written, so nothing changed. Try again in a moment.";
+	private static final String NO_ACCESS = "A file of this account couldn't be read or written. Nothing changed. Try again in a moment.";
 
 	/** What a failed rebuild tells the player: a file that is held open comes as a path and a Java name. */
 	private Throwable plain(String hash, Throwable e)
@@ -7485,9 +7487,9 @@ public final class V2Runtime implements AutoCloseable
 		}
 		if (!orders.isEmpty() && out.containsAll(orders))
 		{
-			String name = has == null ? "another account" : V1Files.withoutEarlier(has);
-			throw new IllegalStateException("Every trade of " + withoutJson(file) + " is in the history of " + name + " already. If that is wrong,"
-				+ " take them out of " + (has == null ? "it" : name) + " first, on the computer where they were added");
+			String name = has == null ? "Another account" : V1Files.withoutEarlier(has);
+			throw new IllegalStateException(name + " already has every trade of " + withoutJson(file) + ". If that's wrong, take them out of "
+				+ (has == null ? "it" : name) + " first, on the computer where they were added.");
 		}
 		return out;
 	}
@@ -7618,7 +7620,7 @@ public final class V2Runtime implements AutoCloseable
 		return done;
 	}
 
-	private static final String NOT_OPEN = "This account isn't open in 2.0";
+	private static final String NOT_OPEN = "This account isn't open in 2.0 on this computer.";
 
 	/** Migration thread. */
 	private GivenBack readGivenBack(String hash) throws Exception
