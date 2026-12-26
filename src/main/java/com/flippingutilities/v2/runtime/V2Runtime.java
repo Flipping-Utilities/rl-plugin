@@ -3955,6 +3955,7 @@ public final class V2Runtime implements AutoCloseable
 		{
 			namesSeen.put(nameKey(displayName), hash);
 			keepWrongName(hash, displayName);
+			isItsName(hash, displayName);
 			try
 			{
 				settleName(hash, displayName);
@@ -4056,7 +4057,7 @@ public final class V2Runtime implements AutoCloseable
 		AccountRuntime a = accounts.get(hash);
 		if (a == null || !LedgerSync.isRegistered(a.store.state()))
 		{
-			keepHere(hash, true);
+			keep(hash, true);
 		}
 	}
 
@@ -4135,8 +4136,50 @@ public final class V2Runtime implements AutoCloseable
 			{
 				log.info("{} was upgraded as account {}'s by RuneLite's list, but {} has that name: not synced unless the player wants it",
 					o.v1.fileName(), o.hash, hash);
-				keepHere(o.hash, true);
+				keep(o.hash, true);
 			}
+		}
+	}
+
+	/**
+	 * RuneLite's list gave the file of this name to the account, and it logs in under that name: the file is its own, as after a login that
+	 * came before the upgrade. If it went off by itself, as another account has the same trades ({@link #isItsOwn}), it goes on again:
+	 * those trades are looked at one by one ({@link SharedTrades}). Ledger thread.
+	 */
+	private void isItsName(String hash, String name)
+	{
+		statuses.forEach((file, s) ->
+		{
+			if (hash.equals(s.getAccountHash()) && file.equalsIgnoreCase(name + ".json"))
+			{
+				byName.remove(file); // (its upgrade can still be running)
+			}
+		});
+		AccountRuntime a = accounts.get(hash);
+		if (a == null || converting.contains(hash) || suspended.containsKey(hash) || !a.store.holdsLease() || !(name + ".json").equalsIgnoreCase(a.v1.fileName()))
+		{
+			return;
+		}
+		JsonObject m = a.store.state().section("migration");
+		String own = a.store.state().own();
+		if (!m.has(AccountState.BY_NAME) || AccountState.KEPT_ON.equals(own))
+		{
+			return;
+		}
+		m.remove(AccountState.BY_NAME);
+		m.remove(AccountState.OWN);
+		if (AccountState.OTHERS_TOO.equals(own) && leftOut.contains(hash))
+		{
+			log.info("account {} went off by itself and logged in under the name of its 1.x file: it is synced again", hash);
+			keep(hash, false);
+		}
+		try
+		{
+			a.store.saveState();
+		}
+		catch (IOException | RuntimeException e)
+		{
+			log.warn("account {}: couldn't save that its 1.x file is its own", hash, e);
 		}
 	}
 
@@ -5357,7 +5400,7 @@ public final class V2Runtime implements AutoCloseable
 		}
 		log.info("account {}: account {} has the trades of its 1.x file, so it isn't synced", a.hash, has);
 		switchedOn.remove(a.hash);
-		keepHere(a.hash, true);
+		keep(a.hash, true);
 		leftOut.save(); // before the note, which says that the player saw it off
 		m.addProperty(AccountState.OWN, AccountState.OTHERS_TOO);
 		a.store.saveState();
@@ -9016,14 +9059,29 @@ public final class V2Runtime implements AutoCloseable
 	{
 		if (!here)
 		{
-			switchedOn.add(hash); // (nothing but the player does)
+			switchedOn.add(hash);
 		}
+		return keep(hash, here, true);
+	}
+
+	private void keep(String hash, boolean here)
+	{
+		keep(hash, here, false);
+	}
+
+	private CompletableFuture<Void> keep(String hash, boolean here, boolean player)
+	{
 		leftOut.set(hash, here);
 		changed();
 		return engine.submit(() ->
 		{
 			leftOut.save();
 			AccountRuntime a = accounts.get(hash);
+			if (player && here && a != null && AccountState.OTHERS_TOO.equals(a.store.state().own()) && a.store.holdsLease())
+			{
+				a.store.state().section("migration").remove(AccountState.OWN); // it isn't off by itself any more: a login leaves it off
+				a.store.saveState();
+			}
 			if (a != null)
 			{
 				showInReview(a);
