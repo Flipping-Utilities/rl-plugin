@@ -206,7 +206,7 @@ public final class AccountState
 		return m.has(OWN) ? m.get(OWN).getAsString() : null;
 	}
 
-	/** Restored, the account has its file by name only as before, and whether that is right is asked again. */
+	/** Restored, the account has its file by name only as before, and whether that is right is asked again, unless the player said it. */
 	public void keepByName(AccountState now)
 	{
 		JsonObject m = section("migration");
@@ -224,6 +224,10 @@ public final class AccountState
 			}
 		}
 		m.remove(OWN);
+		if (now != null && KEPT_ON.equals(now.own()))
+		{
+			m.addProperty(OWN, KEPT_ON);
+		}
 	}
 
 	/** Whatever this state is of, the account has taken over what it has now: a restore changes the history, not whose file it is. */

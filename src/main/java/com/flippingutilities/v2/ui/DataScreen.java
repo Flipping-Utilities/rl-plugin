@@ -527,13 +527,19 @@ public class DataScreen extends Screen
 		String name = a.getRef().getDisplayName();
 		Integer unsent = a.getUnsent();
 		boolean off = !cloud.isSyncTrades() || cloud.getAccounts().stream().anyMatch(x -> a.getRef().getId().equals(x.getId()) && !x.isSynced());
-		if (cloud.signedIn() && (unsent == null || unsent > 0))
+		boolean unsure = unsent != null && unsent == DataSnapshot.NOT_KNOWN;
+		if (cloud.signedIn() && unsure)
+		{
+			card.add(new Notice().set(Glyph.ALERT, Theme.WARN, name + " was calculated anew and didn't sync since. Until it does, it isn't known"
+				+ " which of its trades osrs.cloud has."));
+		}
+		else if (cloud.signedIn() && (unsent == null || unsent > 0))
 		{
 			card.add(new Notice().set(Glyph.ALERT, Theme.WARN, (unsent == null ? "osrs.cloud doesn't have the trades of " + name + "."
 				: UiFormat.plural(unsent, "trade", "trades") + " of " + name + (unsent == 1 ? " isn't" : " aren't") + " on osrs.cloud.")
 				+ " Only this page can bring " + (unsent != null && unsent == 1 ? "it" : "them") + " back."));
 		}
-		card.add(WrapText.small("You can bring all of it back later, on this page." + (!cloud.signedIn() || unsent == null ? "" : off
+		card.add(WrapText.small("You can bring all of it back later, on this page." + (!cloud.signedIn() || unsent == null || unsure ? "" : off
 			? " Your copy on osrs.cloud stays." : " With sync on, osrs.cloud also brings " + (unsent > 0 ? "the rest" : "it")
 				+ " back at the next login."), Theme.LIGHT));
 		card.add(Ui.buttons(new FlatButton("Delete", FlatButton.Style.WARN).onClick(() ->

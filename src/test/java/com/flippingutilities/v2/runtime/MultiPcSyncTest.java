@@ -1338,6 +1338,46 @@ public class MultiPcSyncTest
 		}
 	}
 
+	/** Switched on by the player although another one has its history: that stays so after a restore. And after a recount, what the site has isn't known. */
+	@Test
+	public void aRestoreKeepsWhatThePlayerSwitchedOn() throws Exception
+	{
+		String m = h("7321"), z = h("7322");
+		Pc a = pc("A");
+		String name = a.seedFuzz(7_320, 40, m);
+		copiedFile(a, name, "Aaa Alt", z, 1_000);
+		a.net.offline = true;
+		a.start();
+		a.awaitUpgraded(name);
+		a.awaitUpgraded("Aaa Alt");
+		loginAndTrade(a, z, "Renamed"); // (under the name of the file, that would be its own)
+		a.net.offline = false;
+		rounds(6, 60_000);
+		assertTrue(a.rt.leftOut().contains(z));
+		a.rt.keepHere(z, false).join();
+		rounds(6, 60_000);
+		assertFalse(a.rt.leftOut().contains(z));
+		assertEquals(2, fillsOf(z, m));
+		Filepath backup = Filepath.Unchecked.getRooted(a.root).joinSegment("alt.jsonl");
+		a.rt.backupTo(z, backup).join();
+		a.rt.restoreFrom(z, backup).join();
+		rounds(3, 60_000);
+		a.stop();
+		a.restart();
+		rounds(6, 60_000);
+		assertFalse("still on", a.rt.leftOut().contains(z));
+		assertEquals(0, unsent(a, z));
+		a.net.offline = true;
+		assertTrue(a.rt.rebuild(z, MigrationMode.RECALC, null, null).join());
+		assertEquals(com.flippingutilities.v2.ui.model.DataSnapshot.NOT_KNOWN, unsent(a, z));
+		a.net.offline = false;
+		rounds(6, 60_000);
+		assertEquals(0, unsent(a, z));
+		assertFalse(a.rt.leftOut().contains(z));
+		assertEquals(2, fillsOf(z, m));
+		assertEquals(new ArrayList<>(), new ArrayList<>(refusals));
+	}
+
 	/** Alt.json, a copy of Main.json (its last items) without the account id. */
 	private static void copiedFile(Pc a, String name, String alt, String z, int items) throws IOException
 	{

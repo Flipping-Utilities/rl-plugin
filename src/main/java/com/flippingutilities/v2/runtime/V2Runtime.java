@@ -3985,7 +3985,7 @@ public final class V2Runtime implements AutoCloseable
 		{
 			leftOut.set(file, false);
 			offWithItsName(hash);
-			leftOut.save();
+			leftOut.saveSoon();
 		}
 		if (file == null && displayName != null && login != Login.CRASHED)
 		{

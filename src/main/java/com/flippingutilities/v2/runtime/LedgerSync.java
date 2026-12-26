@@ -2642,8 +2642,9 @@ public final class LedgerSync implements SyncLedger
 	}
 
 	/**
-	 * Trades of this account that osrs.cloud doesn't have, without those another account has there. Or -1: it has nothing of the account.
-	 * Ledger thread.
+	 * Trades of this account that osrs.cloud doesn't have, without those another account has there. Or -1: it has nothing of the account; or
+	 * {@link com.flippingutilities.v2.ui.model.DataSnapshot#NOT_KNOWN}, as the account was made anew and didn't hear from it since. Ledger
+	 * thread.
 	 */
 	static int unsentTrades(AccountRuntime a) throws IOException
 	{
@@ -2652,6 +2653,10 @@ public final class LedgerSync implements SyncLedger
 			return -1;
 		}
 		JsonObject section = a.store.state().section(SECTION);
+		if (!whole(section))
+		{
+			return com.flippingutilities.v2.ui.model.DataSnapshot.NOT_KNOWN;
+		}
 		Set<Long> retry = new HashSet<>(), refused = new HashSet<>();
 		readPositions(section, RETRY, retry);
 		readPositions(section, REFUSED, refused);

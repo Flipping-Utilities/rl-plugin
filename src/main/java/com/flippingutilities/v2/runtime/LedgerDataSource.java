@@ -162,7 +162,7 @@ public final class LedgerDataSource implements DataSource
 			AccountRuntime a = r.accountRuntime(hash);
 			return a == null ? -1 : LedgerSync.unsentTrades(a);
 		}).join();
-		return n < 0 ? null : n;
+		return n == -1 ? null : n;
 	}
 
 	private static String deleteBlocked(V2Runtime r, AccountRef a, MigrationStatus s)

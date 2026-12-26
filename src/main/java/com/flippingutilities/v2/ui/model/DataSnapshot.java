@@ -11,6 +11,9 @@ import net.runelite.client.util.Filepath;
 @Builder(toBuilder = true)
 public class DataSnapshot
 {
+	/** {@link Account#unsent}: osrs.cloud has the account, but what of it isn't known now. */
+	public static final int NOT_KNOWN = -2;
+
 	/** False: 2.0 isn't running (yet). */
 	boolean running;
 	/** The accounts 2.0 records, of the scope: what a backup or a spreadsheet of it holds. */
@@ -40,7 +43,7 @@ public class DataSnapshot
 		boolean canReview;
 		/** Why it can't be deleted now, or null. */
 		String deleteBlocked;
-		/** Trades of it that osrs.cloud doesn't have: none of them comes back from there. Null: osrs.cloud has nothing of the account. */
+		/** Trades of it that osrs.cloud doesn't have: none of them comes back from there. Null: osrs.cloud has nothing of the account. Or {@link #NOT_KNOWN}. */
 		@Builder.Default
 		Integer unsent = 0;
 		/** Deleting can take the 1.x file along (else it stays for a 1.x client). */

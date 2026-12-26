@@ -391,6 +391,12 @@ public class SettingsPagesTest
 			s.deleteRow().press();
 			assertTrue(text(s.deleteCard()), text(s.deleteCard()).contains("osrs.cloud doesn't have the trades of Pak hem. Only this page can bring them back."));
 			assertFalse(text(s.deleteCard()), text(s.deleteCard()).contains("next login"));
+			button(s.deleteCard(), "Cancel").doClick();
+			r.data.unsent = com.flippingutilities.v2.ui.model.DataSnapshot.NOT_KNOWN;
+			s.refresh();
+			s.deleteRow().press();
+			assertTrue(text(s.deleteCard()), text(s.deleteCard()).contains("it isn't known which of its trades osrs.cloud has"));
+			assertFalse(text(s.deleteCard()), text(s.deleteCard()).contains("next login"));
 			r.data.unsent = 0;
 			s.refresh();
 			button(s.deleteCard(), "Cancel").doClick();
