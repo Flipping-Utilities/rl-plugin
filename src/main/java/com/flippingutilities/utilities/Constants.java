@@ -28,6 +28,7 @@ public class Constants {
 	public static final Set<Integer> TAX_EXEMPT_ITEMS = ImmutableSet.of(
 		ItemID.CHISEL,
 		ItemID.GARDENING_TROWEL,
+		ItemID.GLASSBLOWINGPIPE,
 		ItemID.HAMMER,
 		ItemID.NEEDLE,
 		ItemID.OSRS_BOND,

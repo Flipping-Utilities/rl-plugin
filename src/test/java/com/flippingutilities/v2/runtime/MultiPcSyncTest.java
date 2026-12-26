@@ -8100,10 +8100,11 @@ public class MultiPcSyncTest
 		StringBuilder bad = new StringBuilder();
 		for (boolean sale : new boolean[]{false, true})
 		{
-			for (String when : new String[]{"synced", "synced, removed in 1.x", "synced after it", "synced after a rebuild"})
+			for (String when : new String[]{"synced", "synced, removed in 1.x", "synced after it", "synced after a rebuild",
+				"removed in 1.x, synced after a rebuild"})
 			{
 				{
-					boolean synced = !when.contains("after"), in1x = when.endsWith("in 1.x");
+					boolean synced = !when.contains("after"), in1x = when.contains("in 1.x");
 					folderSuffix = String.valueOf(folderRun++);
 					String msg = "a " + (sale ? "sale, " : "purchase, ") + when + ": ";
 					try
@@ -8186,7 +8187,7 @@ public class MultiPcSyncTest
 							rounds();
 							assertEquals(msg + "back and rebuilt", all, totalOf(a, x));
 							// (the site has the account as 1.x showed it: that counts again after the next pull, also what is asked about)
-							assertEquals(msg + "back and rebuilt", third, asked(a, x, null));
+							assertEquals(msg + "back and rebuilt", in1x && !synced && mode == MigrationMode.RECALC ? "missing-buy:4151:s3 3, " : third, asked(a, x, null));
 						}
 						a.stop();
 						a.signedIn = true;
