@@ -11802,7 +11802,7 @@ public class MultiPcSyncTest
 		long day = 86_400_000L;
 		for (String[] how : new String[][]{{"HYBRID", "a small file", "at once"}, {"HYBRID", "a small file with the recipe", "logged in"},
 			{"HYBRID", "an empty file", "after a failure and a start"}, {"HYBRID", "no file", "at once"}, {"FRESH", "no file", "after a failure and a start"},
-			{"FRESH", "a small file", "logged in"}})
+			{"FRESH", "a small file", "logged in"}, {"HYBRID", "the same sales without the recipe", "at once"}})
 		{
 			String msg = String.join(", ", how);
 			folderSuffix = String.valueOf(folderRun++);
@@ -11819,6 +11819,10 @@ public class MultiPcSyncTest
 			else if (how[1].equals("a small file"))
 			{
 				file(a, name, x, "", 4151, shared);
+			}
+			else if (how[1].startsWith("the same sales"))
+			{
+				file(a, name, x, "", 4151, shared + "," + offerOf("s1", 4151, false, 4, 4, 2_000, t + day, 1), 4161, parts, 4163, made);
 			}
 			else if (how[1].equals("an empty file"))
 			{
@@ -11899,6 +11903,33 @@ public class MultiPcSyncTest
 	}
 
 	/** Waits until an upgrade is calculated the site's way, if it has to be. */
+	/** What that doesn't find: this PC started at zero, and only its file says what a sale was made of. The player can bring it in. */
+	@Test
+	public void startedAtZeroWithARecipeFlipOnlyThisFileHas() throws Exception
+	{
+		long day = 86_400_000L, t = site.now() - 9 * day;
+		String x = h("9951"), name = "Zero";
+		Pc a = pc("A"), b = pc("B");
+		String parts = offerOf("p1", 4161, true, 5, 5, 1_000, t, 3), made = offerOf("m1", 4163, false, 2, 2, 9_000, t + 2 * day, 4);
+		file(a, name, x, "", 4161, parts, 4163, made);
+		file(b, name, x, recipeOf(t + 3 * day, "p1", 4161, "m1", 4163), 4161, parts, 4163, made);
+		upgradedAs(a, x, name, MigrationMode.RECALC);
+		rounds();
+		upgradedAs(b, x, name, MigrationMode.FRESH);
+		rounds();
+		check("started at zero");
+		assertEquals("no recipe flip", 5L, held(b, x));
+		assertTrue(b.rt.rebuild(x, MigrationMode.RECALC, null, null).join());
+		rounds();
+		rounds();
+		check("the 2.0 way");
+		for (Pc p : Arrays.asList(a, b))
+		{
+			assertEquals(p.toString(), 2 * (9_000 - 180 - 1_000), totalOf(p, x));
+			assertEquals(p.toString(), 3L, held(p, x));
+		}
+	}
+
 	private void inTheSitesWay(Pc p, String x) throws Exception
 	{
 		awaitTrue("in the site's way", () -> p.rt.read(() -> p.rt.accountRuntime(x) != null

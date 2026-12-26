@@ -8627,7 +8627,16 @@ public final class V2Runtime implements AutoCloseable
 							log.warn("account {} couldn't be calculated the way osrs.cloud has it", a.hash, e);
 							return;
 						}
-						engine.submit(() -> siteWayAsked.remove(a.hash)); // (another rebuild can choose another way again)
+						engine.submit(() ->
+						{
+							if (!v && a.store.holdsLease())
+							{
+								a.store.state().section("migration").remove(Migrator.SITE_WAY); // there is no 1.x file here to read
+								a.store.saveState();
+							}
+							siteWayAsked.remove(a.hash); // (another rebuild can choose another way again)
+							return null;
+						});
 					});
 				}
 			}
