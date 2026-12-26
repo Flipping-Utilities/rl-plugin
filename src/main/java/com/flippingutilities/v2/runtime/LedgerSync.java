@@ -3737,7 +3737,8 @@ public final class LedgerSync implements SyncLedger
 					a.store.state().section(SECTION).remove(SAME); // the orders around it aren't in memory
 				}
 			}
-			if (r instanceof DecisionRecord ? namesACopy((DecisionRecord) r) : r instanceof FillRecord ? isCopy(((FillRecord) r).getTradeId())
+			if (r instanceof DecisionRecord ? namesACopy((DecisionRecord) r) : r instanceof TransactionRecord ? isOf1x((TransactionRecord) r)
+				: r instanceof FillRecord ? isCopy(((FillRecord) r).getTradeId())
 				: r instanceof TradeRecord && isCopy(((TradeRecord) r).getId()))
 			{
 				compared.remove(hash);
@@ -3755,6 +3756,18 @@ public final class LedgerSync implements SyncLedger
 		return t != null && t.copyOf() != null;
 	}
 
+	/** A result of 1.x with an order that ran on: it can come after its order was found to be another record's too ({@link Copied1x}). */
+	private boolean isOf1x(TransactionRecord x)
+	{
+		return Copied1x.isStuffOf1x(x) && TradeEdits.tradesOf(x).stream().anyMatch(this::hasSlot);
+	}
+
+	private boolean hasSlot(String trade)
+	{
+		TradeRecord t = trade == null ? null : runtime.engine().hotTrade(trade);
+		return t != null && SameOrders.hasSlot(t);
+	}
+
 	private boolean isOfACopy(String ref)
 	{
 		return ref != null && com.flippingutilities.v2.model.Refs.isFill(ref) && isCopy(com.flippingutilities.v2.model.Refs.id(ref));
@@ -3763,7 +3776,8 @@ public final class LedgerSync implements SyncLedger
 	private boolean namesACopy(DecisionRecord d)
 	{
 		return isCopy(d.getTradeId()) || isOfACopy(d.getRef()) || d.getRefs().stream().anyMatch(this::isOfACopy)
-			|| d.getOp() == DecisionOp.DELETE_TRADE && d.getKey() != null; // (the player says it is one, or takes that back)
+			// (the player says it is one, or takes that back; or had deleted one of the two before)
+			|| d.getOp() == DecisionOp.DELETE_TRADE && (d.getKey() != null || hasSlot(d.getTradeId()));
 	}
 
 	/** Whether some account's orders changed ({@link SameOrders}). Sync thread. */
