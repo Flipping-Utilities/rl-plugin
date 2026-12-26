@@ -898,6 +898,11 @@ public class SyncPaceTest
 		}
 
 		@Override
+		public void pulling(boolean on)
+		{
+		}
+
+		@Override
 		public void pullDone()
 		{
 		}
