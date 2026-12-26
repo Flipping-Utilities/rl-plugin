@@ -313,8 +313,15 @@ public final class Ledger
 				}
 			}
 		}
+		addTwins(items, out);
 		addObjectLots(items, out);
 		return out;
+	}
+
+	private void addTwins(Set<Integer> items, List<OpenUnits> out)
+	{
+		state.twins.forEach((scope, its) -> its.stream().filter(i -> items == null || items.contains(i))
+			.forEach(i -> StubLots.stubOpenLots(state.books.get(Book.key(scope, i)).twins, i, out)));
 	}
 
 	private void addObjectLots(Set<Integer> items, List<OpenUnits> out)
@@ -372,6 +379,7 @@ public final class Ledger
 				}
 			}
 		}
+		addTwins(items, flat);
 		addObjectLots(items, flat);
 	}
 
@@ -595,7 +603,8 @@ public final class Ledger
 		}
 		else if (r instanceof TradeRecord)
 		{
-			state.trades.merge(((TradeRecord) r).getId(), (TradeRecord) r, Edits::latest);
+			// (another account's copy has its own marks: the command that follows on either reads its journal, needsRecalculation)
+			state.trades.merge(((TradeRecord) r).getId(), (TradeRecord) r, (a, b) -> anothers(a, b.getAccount()) ? b : Edits.latest(a, b));
 		}
 		else if (r instanceof MovementRecord && ((MovementRecord) r).getOrigin() != Origin.ENGINE)
 		{
@@ -623,6 +632,16 @@ public final class Ledger
 	 */
 	boolean needsRecalculation(String journalAccount, LedgerRecord r)
 	{
+		if (!state.twins.isEmpty() && (r instanceof FillRecord || r instanceof MovementRecord || r instanceof TransactionRecord))
+		{
+			// (a sale can use other items than its own, by a recipe)
+			String account = r instanceof FillRecord ? withAccount((FillRecord) r, journalAccount).getAccount()
+				: r instanceof MovementRecord ? withAccount((MovementRecord) r, journalAccount).getAccount() : ((TransactionRecord) r).getAccount();
+			if (state.twins.containsKey(state.scopeOf(state.accountId(account == null ? journalAccount : account))))
+			{
+				return true;
+			}
+		}
 		if (r instanceof TransactionRecord)
 		{
 			// legacy results only; on a stub book onLegacy refuses and the engine takes the component path
@@ -631,11 +650,16 @@ public final class Ledger
 		if (r instanceof FillRecord)
 		{
 			FillRecord f = withAccount((FillRecord) r, journalAccount);
-			if (sources.hasSrc(f.ref()))
+			String owner = sources.ownerOf(f.ref());
+			if (owner != null)
 			{
-				return false;
+				return !owner.equals(state.accountId(f.getAccount())); // (a copy of another account's file)
 			}
 			TradeRecord t = state.trades.get(f.getTradeId());
+			if (anothers(t, f.getAccount()))
+			{
+				return true;
+			}
 			if (t != null && (t.isExcluded() || t.isDeleted()))
 			{
 				return false;
@@ -651,8 +675,12 @@ public final class Ledger
 		}
 		if (r instanceof TradeRecord)
 		{
-			TradeRecord t = (TradeRecord) r;
+			TradeRecord t = withAccount((TradeRecord) r, journalAccount);
 			TradeRecord old = state.trades.get(t.getId());
+			if (anothers(old, t.getAccount()))
+			{
+				return true;
+			}
 			if (old == null)
 			{
 				// (an edited one isn't new: it closed too long ago to be in memory)
@@ -678,6 +706,13 @@ public final class Ledger
 		return true;
 	}
 
+	/** Whether the trade known under this id is of an account that doesn't share its stock with this one: a copy, each has its own. */
+	private boolean anothers(TradeRecord known, String account)
+	{
+		return known != null && known.getAccount() != null && account != null
+			&& !state.scopeOf(state.accountId(known.getAccount())).equals(state.scopeOf(state.accountId(account)));
+	}
+
 	/** Maps this ledger's transactions onto stored ones by content ({@link Reconciler#adoptStoredIds}). */
 	Reconciler.Reconcile adoptStoredIds(Collection<TransactionRecord> stored)
 	{
@@ -700,27 +735,14 @@ public final class Ledger
 		{
 			for (Book b : state.books.values())
 			{
-				Stubs st = b.stubs;
-				if (st == null || (bookKeys != null && !bookKeys.contains(b.key())))
+				if (b.stubs != null && (bookKeys == null || bookKeys.contains(b.key())))
 				{
-					continue;
-				}
-				for (int i = 0; i < st.rows(); i++)
-				{
-					for (int k = st.runStart[i]; k < st.runStart[i + 1]; k++)
-					{
-						Pool pool = st.pool(k);
-						if (pool == null)
-						{
-							continue;
-						}
-						out.add(DerivedState.OpenLot.builder().account(st.accounts[i]).itemId(b.item).ref(st.ref(i)).from(st.from[k])
-							.to(st.to[k]).pool(pool.wire()).availableAt(st.avail[k]).orderTime(st.orderTime[i]).sourceQty(st.qty[i])
-							.sourceTotal(st.total(i)).tieCreatedAt(st.tieCreated[i]).producer(null).build());
-					}
+					export(b.stubs, b.item, out);
 				}
 			}
 		}
+		state.twins.forEach((scope, its) -> its.stream().filter(i -> bookKeys == null || bookKeys.contains(Book.key(scope, i)))
+			.forEach(i -> export(state.books.get(Book.key(scope, i)).twins, i, out)));
 		for (Src s : state.srcs.values())
 		{
 			if (!s.inflow || !s.usable || (bookKeys != null && !bookKeys.contains(s.book.key())))
@@ -741,6 +763,24 @@ public final class Ledger
 		// whatever is compact or not, the same lots in the same order (derived state is compared across clients)
 		out.sort(EXPORT_ORDER);
 		return out;
+	}
+
+	private static void export(Stubs st, int item, List<DerivedState.OpenLot> out)
+	{
+		for (int i = 0; i < st.rows(); i++)
+		{
+			for (int k = st.runStart[i]; k < st.runStart[i + 1]; k++)
+			{
+				Pool pool = st.pool(k);
+				if (pool == null)
+				{
+					continue;
+				}
+				out.add(DerivedState.OpenLot.builder().account(st.accounts[i]).itemId(item).ref(st.ref(i)).from(st.from[k])
+					.to(st.to[k]).pool(pool.wire()).availableAt(st.avail[k]).orderTime(st.orderTime[i]).sourceQty(st.qty[i])
+					.sourceTotal(st.total(i)).tieCreatedAt(st.tieCreated[i]).producer(null).build());
+			}
+		}
 	}
 
 	private static final Comparator<DerivedState.OpenLot> EXPORT_ORDER = Comparator
@@ -822,6 +862,11 @@ public final class Ledger
 			if (b == null)
 			{
 				continue;
+			}
+			if (b.twins != null)
+			{
+				b.twins = null;
+				state.twins.computeIfPresent(b.scope, (scope, its) -> its.remove(b.item) && its.isEmpty() ? null : its);
 			}
 			if (b.stubs != null)
 			{
