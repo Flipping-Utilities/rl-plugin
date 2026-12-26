@@ -795,12 +795,14 @@ public final class V2Runtime implements AutoCloseable
 				facts.put(r instanceof FillRecord ? ((FillRecord) r).ref() : ((TradeRecord) r).getId(), StoredRecord.of(e.getArrivedAt(), e.getItems(), r));
 			}
 		});
-		List<LedgerRecord> made = MigrationBuild.recipesSince(modeOf(a), file, a.hash, cutover, options.now(), new ArrayList<>(facts.values()));
-		made.removeIf(d -> had.contains(((DecisionRecord) d).getId()));
+		List<StoredRecord> made = MigrationBuild.recipesSince(modeOf(a), file, a.hash, cutover, options.now(), new ArrayList<>(facts.values()));
+		made.removeIf(d -> had.contains(((DecisionRecord) d.getRecord()).getId()));
 		if (!made.isEmpty())
 		{
-			a.store.append(made);
-			log.info("account {}: {} recipe flips made in 1.x since the upgrade", a.hash, made.size());
+			// (one whose ingredients aren't in stock, as the upgrade closed them, has no effect until they are: its sale counts as without it)
+			Map<String, String> waiting = engine.carryChoices(a.hash, made).join();
+			log.info("account {}: {} recipe flips made in 1.x since the upgrade, {} of them without their ingredients {}", a.hash, made.size(),
+				waiting.size(), waiting.keySet());
 		}
 	}
 

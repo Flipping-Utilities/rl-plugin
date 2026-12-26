@@ -143,6 +143,18 @@ final class SyncRoles
 		}
 	}
 
+	/** What waits of these items comes from this PC's own lines, though a settle found it ({@link #waitFor}): nobody else writes it. */
+	void askForWriter(String account, Collection<Integer> items)
+	{
+		for (String a : graph.group(account))
+		{
+			if (!writes(a) && !Collections.disjoint(waitingItems.getOrDefault(a, Collections.emptySet()), items))
+			{
+				waitingAccounts.add(a);
+			}
+		}
+	}
+
 	/** A follower component now derives exactly what is stored: nothing of it waits for a writer. */
 	void waitDone(Collection<String> accts, Collection<Integer> items)
 	{

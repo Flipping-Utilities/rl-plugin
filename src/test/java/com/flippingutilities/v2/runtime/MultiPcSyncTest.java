@@ -7375,6 +7375,85 @@ public class MultiPcSyncTest
 	}
 
 	/**
+	 * A recipe flip made in 1.x after the upgrade, of items that aren't in stock here: the upgrade closed them, or the player deleted their purchase.
+	 * The trades count as without it, nothing fails, and it counts once the items are there.
+	 */
+	@Test
+	public void aRecipeOf1xWithoutItsItems() throws Exception
+	{
+		String suffix = folderSuffix;
+		long day = 86_400_000L;
+		for (boolean synced : new boolean[]{true, false})
+		{
+			for (boolean closed : new boolean[]{true, false})
+			{
+				String msg = (synced ? "synced, " : "never synced, ") + (closed ? "closed by the upgrade" : "their purchase deleted");
+				folderSuffix = String.valueOf(folderRun++);
+				String x = h(NEW_FOLDER);
+				String name = "Without" + folderSuffix;
+				Pc a = pc("A");
+				a.signedIn = synced;
+				long t = site.now() - 3 * day;
+				String others = offerOf("b1", 4151, true, 10, 10, 1_000, t, 1) + "," + offerOf("s1", 4151, false, 4, 4, 2_000, t + day, 1);
+				String p1 = offerOf("p1", 4161, true, 2, 2, 1_000, closed ? t : t + 3 * day, 3);
+				file(a, name, x, "", 4151, others, 4161, closed ? p1 : "");
+				upgradedAs(a, x, name, MigrationMode.HYBRID);
+				rounds();
+				long before = totalOf(a, x), stock = held(a, x);
+				site.advance(day);
+				if (!closed)
+				{
+					file(a, name, x, "", 4151, others, 4161, p1);
+					a.rt.checkV1Soon();
+					awaitTrue(msg, () -> held(a, x) == stock + 2);
+					marked(a, x, "p1", true);
+					rounds();
+				}
+				long now = site.now();
+				String recipe = recipeOf(now + 120_000, "p1", 4161, "m1", 4163), m1 = offerOf("m1", 4163, false, 2, 2, 9_000, now + 60_000, 4);
+				file(a, name, x, recipe, 4151, others, 4161, p1, 4163, m1);
+				site.advance(180_000);
+				a.rt.checkV1Soon();
+				awaitTrue(msg, () -> a.trades(x).stream().anyMatch(o -> o.getItemId() == 4163));
+				a.rt.syncNow().join();
+				rounds();
+				assertEquals(msg, before, totalOf(a, x));
+				assertEquals(msg, stock, held(a, x));
+				long all = before;
+				if (!closed)
+				{
+					all += 2 * (9_000 - 180 - 1_000);
+					marked(a, x, "p1", false);
+					rounds();
+					assertEquals(msg + ", there again", all, totalOf(a, x));
+					assertEquals(msg + ", there again", stock, held(a, x));
+				}
+				a.stop();
+				a.restart();
+				rounds();
+				assertEquals(msg + ", after a start", all, totalOf(a, x));
+				for (int i = 0; i < 2; i++)
+				{
+					assertTrue(msg, a.rt.rebuild(x, MigrationMode.HYBRID, null, null).join());
+					rounds();
+					assertEquals(msg + ", rebuilt", all, totalOf(a, x));
+					assertEquals(msg + ", rebuilt", stock, held(a, x));
+				}
+				a.stop();
+				a.signedIn = true;
+				a.restart();
+				rounds();
+				rounds();
+				check(msg);
+				assertEquals(msg, all, siteState().profit);
+				sameOnANewPc(msg + ", a new PC", a, x);
+				startOver();
+			}
+		}
+		folderSuffix = suffix;
+	}
+
+	/**
 	 * The site counts an account as 1.x did, and a second PC upgraded "The 2.0 way" from a file that has a sale of its own. That sale was
 	 * frozen on the site, and nobody had a result of it: this PC's upgrade makes none. It counts the same whatever way that PC picked, and
 	 * what the player did there stays.
@@ -8640,8 +8719,11 @@ public class MultiPcSyncTest
 				assertTrue(a.rt.rebuild(x, then, null, null).join());
 				a.stop();
 				a.signedIn = true;
+				java.util.concurrent.atomic.AtomicInteger rebuilds = new java.util.concurrent.atomic.AtomicInteger();
 				a.restart();
+				a.rt.beforeRebuildDoneForTest = hash -> rebuilds.incrementAndGet();
 				rounds();
+				assertEquals(msg + ", calculated by itself", 0, rebuilds.get()); // (the site has every sale)
 				same(msg, was);
 				assertEquals(msg, was.profit, siteState().profit);
 				assertEquals(msg, first, a.rt.statusOf(x).getMode());
