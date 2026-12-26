@@ -21,6 +21,7 @@ import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.PolicyRecord;
 import com.flippingutilities.v2.model.Quality;
 import com.flippingutilities.v2.model.RecordCodec;
+import com.flippingutilities.v2.model.SameOrder;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TradeState;
 import com.flippingutilities.v2.model.Refs;
@@ -375,7 +376,7 @@ public final class V2Runtime implements AutoCloseable
 		this.engine.onSettled(this::recordHeld);
 		this.olderPrices = new OlderPrices(engine::snapshot, (account, item) -> engine.itemHistory(account, item)
 			.thenApply(h -> com.flippingutilities.v2.ledger.LastPrices.of(account, item, h)));
-		this.store.onJournaled(this::noteBuys);
+		this.store.onJournaled(this::journaled);
 		this.store.setAway(this::folderAway);
 		this.store.setFoldersMade();
 		this.buyWaits = new BuyWaits(scheduler, this::changed);
@@ -1989,9 +1990,7 @@ public final class V2Runtime implements AutoCloseable
 					}
 					round.put(a.hash, stored);
 					noteBuys(a.hash, stored);
-					java.util.Set<String> open = openOrders(a);
-					if (!open.isEmpty() && lines.stream().anyMatch(e -> e.isRemote() && e.getRecord() instanceof FillRecord
-						&& open.contains(((FillRecord) e.getRecord()).getTradeId())))
+					if (a.player != null && a.player.leased && lines.stream().anyMatch(e -> a.player.coalescer.isNews(e.getRecord())))
 					{
 						wentOn = a;
 					}
@@ -2420,6 +2419,10 @@ public final class V2Runtime implements AutoCloseable
 					{
 						buys.journaled((FillRecord) s.getRecord(), now);
 					}
+					else if (s.getRecord() instanceof TradeRecord)
+					{
+						buys.trade((TradeRecord) s.getRecord(), now);
+					}
 				});
 		}
 		catch (IOException | RuntimeException e)
@@ -2429,6 +2432,24 @@ public final class V2Runtime implements AutoCloseable
 		}
 		a.recentBuys = buys;
 		publishBuys(a);
+	}
+
+	private volatile java.util.function.BiConsumer<String, List<StoredRecord>> linesListener;
+
+	/** Sync v2 looks at every line that is journaled here. On the ledger thread. */
+	void onLines(java.util.function.BiConsumer<String, List<StoredRecord>> listener)
+	{
+		linesListener = listener;
+	}
+
+	private void journaled(String hash, List<StoredRecord> lines)
+	{
+		noteBuys(hash, lines);
+		java.util.function.BiConsumer<String, List<StoredRecord>> l = linesListener;
+		if (l != null)
+		{
+			l.accept(hash, lines);
+		}
 	}
 
 	/** Lines written to an account's journal here, or followed from another client's writes. Ledger thread. */
@@ -2445,6 +2466,10 @@ public final class V2Runtime implements AutoCloseable
 			if (s.getRecord() instanceof FillRecord)
 			{
 				a.recentBuys.journaled((FillRecord) s.getRecord(), options.now());
+			}
+			else if (s.getRecord() instanceof TradeRecord)
+			{
+				a.recentBuys.trade((TradeRecord) s.getRecord(), options.now());
 			}
 		}
 		// the engine publishes its snapshot after these lines, and that tells the readers
@@ -4768,7 +4793,12 @@ public final class V2Runtime implements AutoCloseable
 			deleteClientLogin();
 			if (a != null)
 			{
+				boolean played = a.player != null && a.player.leased && a.player.geRead;
 				stopPlaying(a, at > 0 ? at : options.now());
+				if (played && a.player == null)
+				{
+					collected(a, at > 0 ? at : options.now());
+				}
 			}
 			engine.flush().join();
 			OtherPcs others = otherPcs;
@@ -4779,6 +4809,38 @@ public final class V2Runtime implements AutoCloseable
 			return null;
 		}).whenComplete((v, e) -> failed(hash, "logout save", e));
 		changed();
+	}
+
+	/**
+	 * The last orders of the slots that are without them now, and ended: noted, for the next login can be on another PC, which would take
+	 * a whole order just like one of them for it ({@link SameOrder#collectedAt}). Ledger thread.
+	 */
+	private void collected(AccountRuntime a, long now)
+	{
+		TradeRecord[] last = new TradeRecord[8];
+		for (TradeRecord t : engine.everInSlots(a.hash))
+		{
+			int i = t.getSlot();
+			if (i < 8 && (last[i] == null || t.getCreatedAt() > last[i].getCreatedAt()) && t.copyOf() == null)
+			{
+				last[i] = t;
+			}
+		}
+		com.flippingutilities.v2.live.SessionState session = session(a.hash);
+		List<LedgerRecord> out = new ArrayList<>();
+		for (int i = 0; i < 8; i++)
+		{
+			com.flippingutilities.v2.live.TrackedSlot s = session.slot(i);
+			if (last[i] != null && SameOrder.ended(last[i]) && SameOrder.collectedAt(last[i]) == null && !last[i].isDeleted()
+				&& last[i].getOfferPrice() != null && (s == null || s.isActive() && s.getFilledQty() == 0))
+			{
+				out.add(SameOrder.collected(last[i], now));
+			}
+		}
+		if (!out.isEmpty())
+		{
+			engine.append(a.hash, out).join();
+		}
 	}
 
 	// ================================================================== upgrade

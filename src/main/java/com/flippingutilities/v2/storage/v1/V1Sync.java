@@ -1485,6 +1485,8 @@ public final class V1Sync
 		boolean guessed;
 		boolean excluded;
 		boolean deleted;
+		/** Another PC's record has its units ({@link TradeRecord#copyOf}): the order is that one. */
+		boolean copy;
 		String note;
 		long updatedAt;
 		/** When its first fill was known at the latest, 0: it has none; {@link SameOrder#filledFrom} of it, and its units. */
@@ -1558,6 +1560,7 @@ public final class V1Sync
 				k.guessed = t.getState() == TradeState.CANCELLED && flagged(t, FillCoalescer.UNOBSERVED);
 				k.excluded = t.isExcluded();
 				k.deleted = t.isDeleted();
+				k.copy = t.copyOf() != null;
 				k.note = t.getNote();
 				k.updatedAt = t.getUpdatedAt();
 			}
@@ -2312,7 +2315,7 @@ public final class V1Sync
 			List<Known> over = new ArrayList<>();
 			for (Known k : known)
 			{
-				if (k.state != null && k.slot != null)
+				if (k.state != null && k.slot != null && !k.copy)
 				{
 					there.add(k);
 					if (k.state != TradeState.ACTIVE)
