@@ -28,6 +28,8 @@ comes along. With a copied file the PCs can show different profits for good, or 
   tab.
 - **RuneLite closed twice in a row before osrs.cloud answered**, and 1.x used on the same order after that: units can count twice.
 - **An order both PCs recorded is deleted on one while it runs**: it can go on as an order of its own on the other. Delete it there too.
+- **The same offer again in 1.x after the upgrade.** An offer ends in 2.0, you place exactly the same one in 1.x, and it finishes while
+  RuneLite is closed: 2.0 takes it for its own first one, and the whole second order is missing. Add it from the History tab.
 - **1.x used after the upgrade.** The last units of an order can be missing when you switch within seconds; they come at the next start. A
   1.x file that was deleted while an order was open, or that another program holds, can leave out the last units of that order.
 
