@@ -47,6 +47,8 @@ public final class V1Reader
 		public int items;
 		public int offers;
 		public int recipeFlipGroups;
+		/** When 1.x made the newest recipe flip, epoch ms; 0: none. */
+		public long newestRecipe;
 		public int encodings;
 		public Long lastStoredAt;
 		/**
@@ -105,7 +107,7 @@ public final class V1Reader
 						readLastOffers(r, s, visitor);
 						break;
 					case "recipeFlipGroups":
-						s.recipeFlipGroups = countArray(r);
+						readRecipes(r, s);
 						break;
 					default:
 						r.skipValue();
@@ -404,21 +406,64 @@ public final class V1Reader
 		return r.nextString();
 	}
 
-	private static int countArray(JsonReader r) throws IOException
+	private static void readRecipes(JsonReader r, Summary s) throws IOException
 	{
 		if (r.peek() == JsonToken.NULL)
 		{
 			r.nextNull();
-			return 0;
+			return;
 		}
-		int n = 0;
 		r.beginArray();
 		while (r.hasNext())
 		{
-			r.skipValue();
-			n++;
+			s.recipeFlipGroups++;
+			if (enters(r, "recipeFlips", JsonToken.BEGIN_ARRAY))
+			{
+				r.beginArray();
+				while (r.hasNext())
+				{
+					if (enters(r, "timeOfCreation", null))
+					{
+						Long at = instant(r, null);
+						s.newestRecipe = Math.max(s.newestRecipe, at == null ? 0 : at);
+						leave(r);
+					}
+				}
+				r.endArray();
+				leave(r);
+			}
 		}
 		r.endArray();
-		return n;
+	}
+
+	/** At the value of this field of the next object ({@link #leave} afterwards). False: read past it, it has none. */
+	private static boolean enters(JsonReader r, String field, JsonToken type) throws IOException
+	{
+		if (r.peek() != JsonToken.BEGIN_OBJECT)
+		{
+			r.skipValue();
+			return false;
+		}
+		r.beginObject();
+		while (r.hasNext())
+		{
+			if (r.nextName().equals(field) && (type == null || r.peek() == type))
+			{
+				return true;
+			}
+			r.skipValue();
+		}
+		r.endObject();
+		return false;
+	}
+
+	private static void leave(JsonReader r) throws IOException
+	{
+		while (r.hasNext())
+		{
+			r.nextName();
+			r.skipValue();
+		}
+		r.endObject();
 	}
 }
