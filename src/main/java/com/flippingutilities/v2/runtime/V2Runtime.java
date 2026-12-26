@@ -6653,6 +6653,8 @@ public final class V2Runtime implements AutoCloseable
 		long cutover;
 		/** The orders of the file that went on since, as the upgrade read them. */
 		final Map<String, MigrationBuild.Then> then = new HashMap<>();
+		/** {@link Migrator#DROPPED}. */
+		final Set<String> dropped = new java.util.TreeSet<>();
 		/** {@link Migrator.Baseline#exact}. */
 		final Map<String, MigrationBuild.Then> exact = new HashMap<>();
 		boolean wasPlaying;
@@ -6950,6 +6952,7 @@ public final class V2Runtime implements AutoCloseable
 				r.closings = new MigrationBuild.Closings();
 				r.firstParts.clear();
 				r.then.clear();
+				r.dropped.clear();
 				r.late.clear();
 				r.exact.clear();
 				JsonObject v1 = a.store.state().v1() == null ? new JsonObject() : a.store.state().v1();
@@ -7369,6 +7372,8 @@ public final class V2Runtime implements AutoCloseable
 		Map<String, FillRecord> fills = new HashMap<>();
 		Map<String, Map<Integer, StoredRecord>> parts = new HashMap<>();
 		Map<String, StoredRecord> last = new HashMap<>();
+		Set<String> ofFile = new HashSet<>();
+		noted(a, Migrator.DROPPED).forEach(id -> ofFile.add(ids.getOrDefault(id, id)));
 		for (StoredRecord s : r.facts)
 		{
 			if (s.getRecord() instanceof TradeRecord)
@@ -7392,6 +7397,10 @@ public final class V2Runtime implements AutoCloseable
 			if (rec instanceof TradeRecord && wentOn.contains(((TradeRecord) rec).getId()))
 			{
 				trades.put(((TradeRecord) rec).getId(), (TradeRecord) rec);
+				if (Migrator.isOfFile(a.store, e))
+				{
+					ofFile.add(((TradeRecord) rec).getId());
+				}
 			}
 			else if (rec instanceof FillRecord && ((FillRecord) rec).getSeq() == 0 && wentOn.contains(((FillRecord) rec).getTradeId()))
 			{
@@ -7414,8 +7423,12 @@ public final class V2Runtime implements AutoCloseable
 					return; // it didn't go on here; the file it takes over can know more of it
 				}
 				since.add(last.get(id));
-				r.then.put(id, new MigrationBuild.Then(t, f, since, f != null && f.getQuality() == Quality.LEGACY && !has.test(id)
-					&& !((TradeRecord) last.get(id).getRecord()).isDeleted()));
+				boolean gone = f != null && f.getQuality() == Quality.LEGACY && !has.test(id) && ofFile.contains(id);
+				if (gone)
+				{
+					r.dropped.add(id);
+				}
+				r.then.put(id, new MigrationBuild.Then(t, f, since, gone && !((TradeRecord) last.get(id).getRecord()).isDeleted()));
 			}
 		});
 		for (StoredRecord s : r.facts)
@@ -7733,6 +7746,12 @@ public final class V2Runtime implements AutoCloseable
 		}
 		note(m, Migrator.CAME_LATER, r, MigrationBuild.Then.NOT_YET);
 		note(m, Migrator.AHEAD, r, MigrationBuild.Then.AHEAD);
+		if (!r.dropped.isEmpty())
+		{
+			com.google.gson.JsonArray gone = new com.google.gson.JsonArray();
+			r.dropped.forEach(id -> gone.add(id));
+			m.add(Migrator.DROPPED, gone);
+		}
 		if (r.sync != null)
 		{
 			// the rebuilt history waits for a complete pull to be reconciled with the site's before anything goes up
