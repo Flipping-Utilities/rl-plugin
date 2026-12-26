@@ -1122,13 +1122,10 @@ public final class FillCoalescer
 				endUnseen(t, at, at);
 			}
 		}
-		if (running != null && !known)
+		// (when it is recorded and over, a login took it for that because its slot loaded late: the site keeps an end, and one more line of it
+		// would be one more order for whoever finds it finished)
+		if (running != null && !known && !hasRecorded(running))
 		{
-			if (hasRecorded(running))
-			{
-				// a login took it for over because its slot loaded late. The site keeps an end, so this is another line from now on
-				running = running.toBuilder().id(anotherId(running)).createdAt(at).build();
-			}
 			observe(running, at, at, Quality.LIVE, false);
 			flush(running.getId());
 		}

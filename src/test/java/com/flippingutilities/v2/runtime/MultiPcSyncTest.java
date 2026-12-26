@@ -10732,6 +10732,11 @@ public class MultiPcSyncTest
 	 * them over and not collected yet, and finished the other PC's record of it as well; three files had one; or a file still had the order that
 	 * was in the slot before, and what its PC made of that at its first login looks like another one in between.
 	 */
+	/**
+	 * The orders that a PC found finished and had only another one's line of, with what it was shown. They count, unless a login on a slot
+	 * that loaded late took them for over before (sync.md).
+	 */
+	private final Map<GameSim.Order, Integer> told = new java.util.IdentityHashMap<>();
 	private final Set<GameSim.Order> maybeTwice = Collections.newSetFromMap(new java.util.IdentityHashMap<>());
 
 	/** What the random play came to, over all seeds. */
@@ -10771,6 +10776,7 @@ public class MultiPcSyncTest
 		Map<Pc, Set<GameSim.Order>> has = new java.util.HashMap<>();
 		pcs.forEach(p -> has.put(p, Collections.newSetFromMap(new java.util.IdentityHashMap<>())));
 		Set<GameSim.Order> onSite = Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+		told.clear();
 		java.util.function.Consumer<List<Pc>> synced = l ->
 		{
 			l.stream().filter(p -> !p.net.offline).forEach(p -> onSite.addAll(has.get(p)));
@@ -10835,9 +10841,9 @@ public class MultiPcSyncTest
 			}
 			for (GameSim.Order o : game.slots)
 			{
-				if (o != null && has.get(p).contains(o))
+				if (o != null && !o.active() && has.get(p).contains(o))
 				{
-					known.get(p).putIfAbsent(o, 0); // (it is recorded, whatever it shows now)
+					told.merge(o, o.filled, Math::max);
 				}
 			}
 			look.run();
@@ -11025,6 +11031,8 @@ public class MultiPcSyncTest
 		Map<GameSim.Order, Integer> shown = new java.util.IdentityHashMap<>();
 		known.values().forEach(m -> m.forEach((o, q) -> shown.merge(o, o.item == 560 ? q : 0, Math::max)));
 		long units = shown.values().stream().mapToLong(Integer::longValue).sum();
+		told.forEach((o, q) -> shown.merge(o, o.item == 560 ? q : 0, Math::max));
+		long most = shown.values().stream().mapToLong(Integer::longValue).sum();
 		for (int i = 0; ask && i < 20; i++)
 		{
 			long counts = bought(pcs.get(0), x);
@@ -11035,7 +11043,7 @@ public class MultiPcSyncTest
 				break;
 			}
 			// (the player knows)
-			answers(pcs.get(i % pcs.size()), asked.get(0), counts - asked.get(0).getQty() >= units);
+			answers(pcs.get(i % pcs.size()), asked.get(0), counts - asked.get(0).getQty() >= (counts > most ? units : most));
 			apart.merge("questions", 1, Integer::sum);
 		}
 		for (Pc p : pcs)
@@ -11046,8 +11054,13 @@ public class MultiPcSyncTest
 				apart.merge("alike, with more units", 1, Integer::sum);
 				continue;
 			}
+			if (counts < most && counts >= units)
+			{
+				apart.merge("alike, one taken for over", 1, Integer::sum);
+				continue;
+			}
 			// (a PC that had another one's lines can have found the rest of it)
-			assertTrue(p + " counts " + counts + " of " + units + p.dumpItem(x, 560), counts == units || running && counts > units
+			assertTrue(p + " counts " + counts + " of " + most + p.dumpItem(x, 560), counts == most || running && counts > units
 				&& counts <= shown.keySet().stream().filter(o -> o.item == 560).mapToLong(o -> o.filled).sum());
 		}
 	}
@@ -11097,7 +11110,10 @@ public class MultiPcSyncTest
 				assertEquals(p + ": " + o + " still runs", Collections.emptyList(), trades.values().stream().filter(t -> isOf(t, o)
 					&& t.getState() == TradeState.ACTIVE && !t.isDeleted() && !answered.contains(t.getId()) && !Arrays.asList(game.slots).contains(o))
 					.collect(java.util.stream.Collectors.toList()));
-				int least = known.values().stream().mapToInt(k -> k.getOrDefault(o, 0)).max().getAsInt();
+				int saw = known.values().stream().mapToInt(k -> k.getOrDefault(o, 0)).max().getAsInt();
+				boolean over = told.getOrDefault(o, 0) > saw && trades.values().stream().anyMatch(t -> isOf(t, o) && t.getFilledQty() == 0
+					&& t.getState() != TradeState.ACTIVE);
+				int least = over ? saw : Math.max(saw, told.getOrDefault(o, 0));
 				String what = p + ": " + o + ", known " + least + ", recorded " + of;
 				long qty = 0, spent = 0;
 				for (FillRecord f : fills.values())
@@ -11138,6 +11154,7 @@ public class MultiPcSyncTest
 				if (p == pcs.get(0))
 				{
 					apart.merge("orders", 1, Integer::sum);
+					apart.merge("taken for over", over && of.isEmpty() ? 1 : 0, Integer::sum);
 					apart.merge("copies", (int) trades.values().stream().filter(t -> isOf(t, o) && t.copyOf() != null).count(), Integer::sum);
 				}
 			}
@@ -11434,110 +11451,83 @@ public class MultiPcSyncTest
 		assertFalse(t.unfilled(t.a), t.unfilled(t.a).contains("active"));
 	}
 
-	/** The slot loads after the login, which takes the order for over then. The site keeps that; the order still counts. */
+	/**
+	 * The slot loads after the login, which takes the order for over then, and the site keeps an end. Who was shown the order while it ran
+	 * goes on with it; who only finds it finished records nothing, as if nobody had told it. Never both.
+	 */
 	@Test
 	public void anOrderWithNothingFilledWhoseSlotLoadsLate() throws Exception
 	{
-		int n = 6970;
+		int n = 7100;
 		for (boolean lateRepeat : new boolean[]{true, false})
 		{
-			for (boolean onB : new boolean[]{true, false})
+			for (String offline : new String[]{"nobody", "A at its last login", "A from its second login", "B"})
 			{
-				Turns t = new Turns(String.valueOf(n++));
-				t.in(t.a);
-				t.game.place(3, 561, true, 20, 100); // (an empty GE ends nothing)
-				t.game.fill(3, 1);
-				t.others = 1;
-				t.game.place(0, 560, true, 10, 100);
-				t.out();
-				for (int i = 0; i < 2; i++)
+				for (String then : new String[]{"over when B looks, collected there", "over when B looks, then A", "over when A looks, then B", "4 on B, over when A looks", "7 on B, the rest on A",
+					"4 on A, over when B looks", "all on A"})
 				{
-					t.in(onB ? t.b : t.a, false, lateRepeat);
+					if (lateRepeat && offline.equals("B") && then.startsWith("4 on B"))
+					{
+						continue; // (each PC records it by itself: one question, anOrderTwoPcsRecordedApartCountsOnce)
+					}
+					Turns t = new Turns(String.valueOf(n++));
+					t.in(t.a);
+					t.game.place(3, 561, true, 20, 100); // (an empty GE ends nothing)
+					t.game.fill(3, 1);
+					t.others = 1;
+					t.game.place(0, 560, true, 10, 100);
 					t.out();
+					t.a.net.offline = offline.startsWith("A from");
+					t.in(t.a, false, lateRepeat);
+					t.out();
+					Pc first = then.contains("A looks, then B") || then.contains("on A,") || then.equals("all on A") ? t.a : t.b, second = first == t.a ? t.b : t.a;
+					int some = then.startsWith("4") ? 4 : then.startsWith("7") ? 7 : 10;
+					t.b.net.offline = offline.equals("B");
+					t.a.net.offline |= offline.startsWith("A") && first == t.a;
+					if (then.equals("all on A"))
+					{
+						t.in(first);
+						t.game.fill(0, some);
+						t.game.collect(0);
+					}
+					else
+					{
+						t.game.fill(0, some);
+						t.in(first);
+					}
+					if (then.contains("collected"))
+					{
+						t.settled();
+						t.game.collect(0);
+					}
+					t.out();
+					if (then.contains("over when A looks") && some < 10 || then.startsWith("4 on A"))
+					{
+						t.game.fill(0, 10);
+					}
+					t.a.net.offline = offline.startsWith("A");
+					t.in(second);
+					t.settled();
+					if (some == 7)
+					{
+						t.game.fill(0, 3);
+						t.settled();
+					}
+					if (t.game.slots[0] != null)
+					{
+						t.game.collect(0);
+					}
+					t.out();
+					t.in(first);
+					t.out();
+					String how = "late (repeat " + lateRepeat + ") on A, offline: " + offline + ", " + then;
+					// (the site has the end when B looks; what A saw while B didn't have its lines is only what A had seen)
+					boolean over = lateRepeat && !offline.startsWith("A from");
+					long units = over && then.endsWith("collected there") ? 0 : over && !offline.equals("nobody") && then.startsWith("4 on A") ? 4 : 10;
+					t.counts(how, units, units > 0 ? 1 : 0);
+					startOver();
 				}
-				t.game.fill(0, 10);
-				t.in(onB ? t.a : t.b);
-				t.game.collect(0);
-				t.out();
-				t.in(onB ? t.b : t.a);
-				t.out();
-				String how = "late on " + (onB ? "B" : "A") + ", repeat " + lateRepeat;
-				t.counts(how, 10, 1);
-				assertFalse(how + t.unfilled(t.a), t.unfilled(t.a).contains("active"));
-				startOver();
 			}
-		}
-	}
-
-	/**
-	 * Recorded once more under another id, while A's tracker still has the first one: whatever A sees of the order later goes to the
-	 * second one, also when it is over by then and A hasn't B's lines.
-	 */
-	@Test
-	public void anOrderRecordedOnceMoreIsStillOne() throws Exception
-	{
-		int n = 6990;
-		for (String then : new String[]{"A plays on", "A plays on at once", "A comes back offline", "A comes back offline, restarted", "A had 4", "A had 4, restarted",
-			"A had 4, offline", "A had 4, offline, restarted"})
-		{
-			Turns t = new Turns(String.valueOf(n++));
-			t.in(t.a);
-			t.game.place(3, 561, true, 20, 100); // (an empty GE ends nothing)
-			t.game.fill(3, 1);
-			t.others = 1;
-			t.game.place(0, 560, true, 10, 100);
-			t.out();
-			t.in(t.a, false, true);
-			t.settled();
-			assertEquals(then, "[cancelled]", t.unfilled(t.a));
-			if (then.equals("A plays on at once"))
-			{
-				t.a.rt.beforeLastPush();
-				t.game.fill(0, 4);
-			}
-			t.out();
-			if (then.equals("A plays on") || then.startsWith("A had 4"))
-			{
-				t.in(t.a);
-				t.a.net.offline = then.contains("offline");
-				t.game.fill(0, 4);
-				t.out();
-			}
-			t.game.fill(0, 10);
-			if (then.startsWith("A plays on"))
-			{
-				t.in(t.a);
-				t.game.collect(0);
-				t.out();
-			}
-			else
-			{
-				t.a.net.offline = true;
-				t.in(t.b);
-				t.out();
-				if (then.contains("restarted"))
-				{
-					t.game.close();
-					t.a.stop();
-					t.a.restart();
-					t.plugIn(t.a, "a2-");
-				}
-				t.in(t.a);
-				t.settled();
-				assertEquals(then + t.a.dumpItem(t.x, 560), 10, bought(t.a, t.x));
-				t.game.collect(0);
-				t.out();
-				t.a.net.offline = false;
-				t.a.engine.clearBackoff();
-				settle();
-			}
-			t.in(t.b);
-			t.out();
-			t.counts(then, 10, 1);
-			List<String> ends = pcs.stream().map(p -> fillsOf(p, t.x).toString()).distinct().collect(java.util.stream.Collectors.toList());
-			assertEquals(then + ends, 1, ends.size());
-			System.out.println("## " + then + ": " + ends + t.unfilled(t.a));
-			startOver();
 		}
 	}
 
