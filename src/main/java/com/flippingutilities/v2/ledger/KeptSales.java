@@ -101,8 +101,8 @@ final class KeptSales
 		for (Fill p : purchases)
 		{
 			TradeRecord t = trades.get(p.f.getTradeId());
-			// (one that 1.x had twice never counted)
-			if (t != null && (t.isDeleted() || t.isExcluded() && !V1Mapping.repeats(t) || broughtBack(t, p.account)))
+			// (one that 1.x had twice never counted, and the order of one that another PC recorded too is still there)
+			if (t != null && t.copyOf() == null && (t.isDeleted() || t.isExcluded() && !V1Mapping.repeats(t) || broughtBack(t, p.account)))
 			{
 				items.add(p.item());
 			}
