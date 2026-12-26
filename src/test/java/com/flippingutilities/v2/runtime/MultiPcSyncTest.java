@@ -20922,8 +20922,11 @@ public class MultiPcSyncTest
 		{
 			String msg = (otherLast ? "the other PC" : "the one that plays") + " last: ";
 			linkedPcs(id += 10, true);
+			whipsToAnswerWith(one, 200, false);
 			whipsSold(one, UUID.randomUUID().toString(), 0, 5, 5, site.now(), TradeState.CANCELLED);
 			settle();
+			assertEquals(msg, "5 asked, 0 waiting, 0 answers", asks(other));
+			long stock = heldWhips(one); // (bought after the sale)
 			one.net.offline = other.net.offline = true;
 			Pc first = otherLast ? one : other, last = otherLast ? other : one;
 			assertTrue(msg, answered(first, AnswerId.COST, "1500"));
@@ -20938,7 +20941,7 @@ public class MultiPcSyncTest
 			for (Pc p : Arrays.asList(one, other))
 			{
 				assertEquals(msg + p, "0 asked, 0 waiting, 1 answers", asks(p));
-				assertEquals(msg + p + " in stock", 0, heldWhips(p));
+				assertEquals(msg + p + " in stock", stock, heldWhips(p));
 			}
 			assertEquals(msg, 5 * (2_000 - 40 - 1_700), whipsMade());
 			linkedAgree(msg + "synced");
@@ -20950,7 +20953,7 @@ public class MultiPcSyncTest
 			for (Pc p : Arrays.asList(one, other))
 			{
 				assertEquals(msg + p, "5 asked, 0 waiting, 0 answers", asks(p));
-				assertEquals(msg + p + " in stock, taken back", 0, heldWhips(p));
+				assertEquals(msg + p + " in stock, taken back", stock, heldWhips(p));
 			}
 			site.advance(60_000);
 			assertTrue(msg, answered(last, AnswerId.COST, "1600"));
@@ -20958,7 +20961,7 @@ public class MultiPcSyncTest
 			asks(one);
 			settle();
 			assertEquals(msg, 5 * (2_000 - 40 - 1_600), whipsMade());
-			assertEquals(msg, 0, heldWhips(one) + heldWhips(other));
+			assertEquals(msg, 2 * stock, heldWhips(one) + heldWhips(other));
 			linkedAgree(msg + "answered anew");
 			startOver();
 		}
