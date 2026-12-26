@@ -51,6 +51,12 @@ game-root name and checks it against 1.x's rule). Folder names containing `.` ar
   (or the lease holder on start) repairs it: a last line that is a whole JSON object only missing its newline gets the
   newline; anything else is copied in full (streamed, any size) to `<file>.torn-<ms>`, then cut. Every whole line stays.
   Journals, inboxes and `profile.jsonl` share this policy (`JournalFile`).
+- **An order's units are never less than its line says.** A fill that needs a recalculation is written after the order's line, so a kill
+  in between leaves an order whose fills lack units. `slots.json` has them from before both lines, and the next start writes them
+  (`FillCoalescer.recover`). When that file is gone or older too, the next offer that shows the order does: one that waited in a file, or
+  the GE's (`FillCoalescer.complete`). Not when the order's last line is another PC's, nor while a pull runs or has overtaken fills of
+  the order that aren't settled yet (sync.md): those fills come from the site. What was seen then stays in `slots.json` and is looked at
+  after the pull, or at the next start.
 - **Nothing is ever dropped**: a closed month gives every line back byte for byte, unknown kinds and unreadable lines
   included; there is no other compaction. Positions (`monthOrdinal << 40 | offset in the month's stream`)
   never change, with one exception: right after a v1 conversion, before the engine reads the account, `Repartition`
