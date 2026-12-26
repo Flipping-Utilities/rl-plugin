@@ -15,6 +15,7 @@ import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -46,6 +47,8 @@ final class OldOrders
 	private final Map<String, List<String>> ours = new TreeMap<>();
 	private final Map<String, List<String>> theirs = new HashMap<>();
 	private final List<Long> idsThere = new ArrayList<>();
+	/** Those of this PC that never go up as this account's. */
+	private final Set<String> others = new HashSet<>();
 	/** The site has orders this PC doesn't: otherwise there is nothing to compare, only to count. */
 	private boolean compared;
 	private boolean allMonths;
@@ -70,8 +73,13 @@ final class OldOrders
 		return t.getUpdatedAt() < NAMED_SINCE;
 	}
 
-	/** One slice; true when there is more. {@code sent}: the site has this line of the PC. Ledger thread. */
-	boolean read(AccountStore store, Set<Long> dead, Predicate<JournalEntry> sent, long deadline) throws IOException
+	/**
+	 * One slice; true when there is more. Ledger thread.
+	 *
+	 * @param sent  the site has this line of the PC
+	 * @param never it doesn't go up as this account's: another one of this computer has the order too ({@link SharedTrades})
+	 */
+	boolean read(AccountStore store, Set<Long> dead, Predicate<JournalEntry> sent, Predicate<TradeRecord> never, long deadline) throws IOException
 	{
 		List<YearMonth> months = store.months().stream().filter(m -> allMonths || !m.isAfter(LAST)).collect(Collectors.toList());
 		for (; month < months.size(); month++, resume = -1)
@@ -86,7 +94,7 @@ final class OldOrders
 				}
 				if (en.getRecord() instanceof TradeRecord && isOld((TradeRecord) en.getRecord()) && !dead.contains(en.getPosition()))
 				{
-					note((TradeRecord) en.getRecord(), en, sent);
+					note((TradeRecord) en.getRecord(), en, sent, never);
 				}
 			});
 			if (stoppedAt[0] >= 0)
@@ -98,7 +106,7 @@ final class OldOrders
 		return false;
 	}
 
-	private void note(TradeRecord t, JournalEntry en, Predicate<JournalEntry> sent)
+	private void note(TradeRecord t, JournalEntry en, Predicate<JournalEntry> sent, Predicate<TradeRecord> never)
 	{
 		long id = LongIntMap.hash(t.getId());
 		if (!second)
@@ -116,10 +124,16 @@ final class OldOrders
 		}
 		if (en.isRemote() ? here.get(id, 0) == 0 : here.get(id, 0) == KNOWN && there.get(id, 0) == 0)
 		{
+			// (compared all the same: the site can have it as this account's under another id, and then it isn't the other account's)
+			boolean goes = en.isRemote() || !never.test(t);
 			if (!compared)
 			{
-				unmatched++;
+				unmatched += goes ? 1 : 0;
 				return;
+			}
+			if (!goes)
+			{
+				others.add(t.getId());
 			}
 			String says = t.getItemId() + "|" + t.isBuy() + "|" + t.getSlot() + "|" + t.getUpdatedAt() + "|" + t.getFilledQty() + "|" + t.getSpent();
 			List<String> ids = (en.isRemote() ? theirs : ours).computeIfAbsent(says, k -> new ArrayList<>(1));
@@ -158,17 +172,13 @@ final class OldOrders
 			List<String> to = theirs.getOrDefault(says, Collections.emptyList());
 			Collections.sort(ids);
 			Collections.sort(to);
-			for (int i = 0; i < matched(ids, to); i++)
+			int same = to.isEmpty() ? 0 : isAll(ids) || isAll(to) ? ids.size() : Math.min(ids.size(), to.size());
+			for (int i = 0; i < same; i++)
 			{
 				out.put(ids.get(i), to.get(Math.min(i, to.size() - 1)));
 			}
 		});
 		return out;
-	}
-
-	private static int matched(List<String> ids, List<String> to)
-	{
-		return to.isEmpty() ? 0 : isAll(ids) || isAll(to) ? ids.size() : Math.min(ids.size(), to.size());
 	}
 
 	/** One id made of what the order says ({@link com.flippingutilities.v2.storage.v1.V1Mapping#madeId}): every copy of it in the file has that. */
@@ -177,11 +187,11 @@ final class OldOrders
 		return ids.size() == 1 && ids.get(0).startsWith("v1-");
 	}
 
-	/** Whether this PC has orders the site doesn't have (yet), under any id. */
+	/** Whether this PC has orders that go up and that the site doesn't have (yet), under any id. */
 	boolean unmatched()
 	{
-		return unmatched > 0 || ours.entrySet().stream()
-			.anyMatch(e -> matched(e.getValue(), theirs.getOrDefault(e.getKey(), Collections.emptyList())) < e.getValue().size());
+		Map<String, String> same = ids();
+		return unmatched > 0 || ours.values().stream().flatMap(List::stream).anyMatch(id -> !same.containsKey(id) && !others.contains(id));
 	}
 
 	/** The ids an account's orders took, with those they take now: an order that goes back to an id it had before keeps that one. */

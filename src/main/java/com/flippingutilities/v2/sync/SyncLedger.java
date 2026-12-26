@@ -29,7 +29,32 @@ import lombok.Value;
 public interface SyncLedger
 {
 	/**
-	 * Up to {@code max} local lines not yet accepted by the server, oldest first. {@code derivedOf} null: facts and
+	 * A round starts: nothing of {@code leftOut} is offered by {@link #pending} or taken by {@link #applyRemote} from now on. An
+	 * account that isn't left out any more is one of {@link #newFolders}: what the site got meanwhile was let pass.
+	 */
+	void round(Set<String> leftOut);
+
+	/** In the middle of a round, or without one: nothing of these is offered from now on. The rest is as {@link #round} left it. */
+	void leaveOut(Set<String> leftOut);
+
+	/**
+	 * After a round: the accounts with something that is due and didn't go. Not what waits for a set time after a refusal, nor for an account
+	 * that is left out.
+	 */
+	Set<String> sending();
+
+	/** Accounts with trades another one has too, where nothing tells whose they are, so neither sends them; with that one. */
+	java.util.Map<String, String> shares();
+
+	/** Results that stay on this PC because they use items bought on an account that is left out (status). */
+	int linkedWaiting();
+
+	/** The round had more lines of accounts nobody plays now than it may offer ({@link #pending}): the next one goes on. */
+	boolean laneFull();
+
+	/**
+	 * Up to {@code max} local lines not yet accepted by the server, oldest first, those of the accounts played now before all
+	 * others. {@code derivedOf} null: facts and
 	 * choices of every account (no derived line); otherwise the derived lines of those accounts only.
 	 */
 	List<Outgoing> pending(int max, Set<String> derivedOf);
@@ -51,6 +76,14 @@ public interface SyncLedger
 	 * them again once {@link #canApply} says so, rather than skipping them for good.
 	 */
 	Set<String> applyRemote(List<SyncWire.Remote> records, Set<String> only);
+
+	/**
+	 * A pull goes over its pages ({@code true}), or that is over: it has them all, stopped for now or was cut off. What was read in between
+	 * can lack what the next page brings.
+	 */
+	default void pulling(boolean on)
+	{
+	}
 
 	/** End of a pull: recalculates what the pulled records touched (repairs where this client writes). */
 	void pullDone();
@@ -165,20 +198,16 @@ public interface SyncLedger
 	Set<String> needsWriter();
 
 	/** The site took these, and another PC had written there since this one last pulled. Called before {@link #acknowledged}. */
-	default void sentBehind(List<Outgoing> sent)
-	{
-	}
+	void sentBehind(List<Outgoing> sent);
 
 	/** Whether an account sends nothing yet, as another PC can still be sending its orders: the site is asked again soon. */
-	default boolean waitsForOthers()
-	{
-		return false;
-	}
+	boolean waitsForOthers();
 
 	/** Whether another PC wrote to the site since this one last pulled, as far as is known when a round starts or has pulled. */
-	default void behind(boolean others)
-	{
-	}
+	void behind(boolean others);
+
+	/** The site answered a lease of the account, held or not: it knows now that a plugin writes its results. */
+	void leased(String account);
 
 	/**
 	 * Another device writes {@code account}: its derived lines this client hasn't had accepted are dropped locally

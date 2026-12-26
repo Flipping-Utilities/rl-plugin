@@ -183,6 +183,10 @@ public class SyncV2Engine
 	private final Map<String, Long> foreignUntil = new TreeMap<>();
 	/** Foreign accounts this PC writes itself (nothing of them is synced). */
 	private final Set<String> foreignWriters = new TreeSet<>();
+	/** Accounts the player keeps on this computer, as the last tick or page of a push saw them ({@link SyncV2Host#leftOut}). */
+	private Set<String> leftOut = Collections.emptySet();
+	/** {@link SyncLedger#sending} after the last round. */
+	private Set<String> sending = Collections.emptySet();
 	/** Accounts refused a lease or a push this session: never played on this PC (logged once each, status). */
 	private final Set<String> notPlayed = new TreeSet<>();
 	/** Local mode: accounts logged in here that write (one logged in meanwhile writes from then on). */
@@ -503,6 +507,20 @@ public class SyncV2Engine
 		}
 		Set<String> players = host.accounts();
 		boolean accounts = !players.equals(lastAccounts);
+		try
+		{
+			Set<String> out = host.leftOut();
+			if (!out.equals(leftOut))
+			{
+				leftOut = new TreeSet<>(out);
+				requested.set(true); // leases to give back, or a history to pull
+			}
+		}
+		catch (RuntimeException e)
+		{
+			failed(now, 0, "which accounts to leave out isn't known: " + e, new Counts(), false, SyncV2Status.Reason.SITE_ERROR);
+			return status;
+		}
 		// (who waits for a pull asks for one, also when this tick came between its question and its request)
 		boolean news = !answered.isEmpty() || requested.get() || accounts || now >= nextCheckAt;
 		if (now < nextSyncAt && !news && !again && !(recorded.get() && now - lastPushAt >= PUSH_GAP_MS) && !leaseDue(now, players))
@@ -542,6 +560,9 @@ public class SyncV2Engine
 			{
 				nextSyncAt = now + SYNC_INTERVAL_MS;
 			}
+			Set<String> due = ledger.sending();
+			again |= !due.isEmpty() && !due.equals(sending); // one round can make the next one's work (an account that is back lets others' go)
+			sending = due;
 			boolean anyWriter = false, anyAccount = false;
 			for (String a : host.accounts())
 			{
@@ -552,7 +573,8 @@ public class SyncV2Engine
 				: anyWriter ? SyncV2Status.State.WRITER : SyncV2Status.State.FOLLOWER;
 			publish(SyncV2Status.builder().state(state).cursor(cursor).pushed(counts.pushed).pulled(counts.pulled)
 				.rejected(counts.rejected).nextAttemptAt(nextContactAt()).refusedForGood(ledger.refusedForGood())
-				.orphanVoids(ledger.orphanVoids()).notPlayedHere(notPlayed.size()).accounts(accountStates(now)));
+				.linkedWaiting(ledger.linkedWaiting()).orphanVoids(ledger.orphanVoids()).notPlayedHere(notPlayed.size()).sending(sending).shares(ledger.shares())
+				.accounts(accountStates(now)));
 		}
 		catch (Incompatible e)
 		{
@@ -653,13 +675,16 @@ public class SyncV2Engine
 		all.addAll(foreign);
 		Set<String> removed = ledger.removedAccounts();
 		Set<String> vanished = ledger.vanishedAccounts();
+		Set<String> foreignOnly = new TreeSet<>(foreign);
+		foreignOnly.removeAll(removed);
 		Set<String> merging = ledger.unreconciled();
 		Set<String> stopped = ledger.repairsStopped();
 		all.addAll(stopped);
 		for (String a : all)
 		{
 			LeaseState s = leases.get(a);
-			out.put(a, vanished.contains(a) ? SyncV2Status.AccountState.VANISHED
+			out.put(a, leftOut.contains(a) && !foreignOnly.contains(a) ? SyncV2Status.AccountState.LEFT_OUT
+				: vanished.contains(a) ? SyncV2Status.AccountState.VANISHED
 				: removed.contains(a) ? SyncV2Status.AccountState.REMOVED
 				: foreign.contains(a) ? SyncV2Status.AccountState.OTHER_USER
 				: stopped.contains(a) ? SyncV2Status.AccountState.REPAIRS_STOPPED
@@ -850,6 +875,11 @@ public class SyncV2Engine
 		}
 		// back online: the accounts follow until their leases say who writes
 		goLocal(false);
+		ledger.round(leftOut);
+		if (held.keySet().removeAll(leftOut))
+		{
+			host.saveHeld(game, held);
+		}
 		if (cursor == 0 && !fromTheStart)
 		{
 			fromTheStart = true;
@@ -901,8 +931,17 @@ public class SyncV2Engine
 		}
 		// another osrs.cloud user's account: never leased here, the other accounts sync on (M1). Nothing of it is
 		// synced, so this PC writes its results itself, as without sync.
+		// Nor is one the player keeps here.
 		Set<String> foreign = foreign();
+		for (String a : leftOut)
+		{
+			if (mayWrite(a, players))
+			{
+				foreign.add(a);
+			}
+		}
 		wanted.removeAll(foreign);
+		wanted.removeAll(leftOut);
 		for (String a : new ArrayList<>(leases.keySet()))
 		{
 			if (!wanted.contains(a))
@@ -932,8 +971,14 @@ public class SyncV2Engine
 		}
 		Set<String> unconfirmed = new TreeSet<>(ledger.unconfirmed());
 		unconfirmed.removeAll(foreign);
+		unconfirmed.removeAll(leftOut);
 		for (String a : wanted)
 		{
+			leaveOutNow();
+			if (leftOut.contains(a))
+			{
+				continue;
+			}
 			LeaseState s = leases.get(a);
 			// (one the site didn't know may be registered by the push above; one another PC held may be free by now, and a round
 			// that asks for news has a call to make anyway)
@@ -960,7 +1005,15 @@ public class SyncV2Engine
 			int before = counts.pulled;
 			boolean elsewhere = latest == null || latest > known;
 			ledger.behind(elsewhere);
-			complete = pullAll(counts);
+			ledger.pulling(true);
+			try
+			{
+				complete = pullAll(counts);
+			}
+			finally
+			{
+				ledger.pulling(false);
+			}
 			if (elsewhere && counts.pulled > before)
 			{
 				changedAt = now;
@@ -1047,6 +1100,7 @@ public class SyncV2Engine
 				push(false, writers, false, counts, MAX_PAGES_PER_TICK);
 			}
 		}
+		again |= ledger.laneFull();
 		if (latest != null && latest > known)
 		{
 			requested.set(true); // somebody wrote during this round: pulled at the next tick
@@ -1148,7 +1202,10 @@ public class SyncV2Engine
 			{
 				setWriter(a, s, false);
 			}
-			foreignWriters.remove(a);
+			if (foreignWriters.remove(a) && !local)
+			{
+				ledger.setWriter(a, false);
+			}
 		}
 		host.saveHeld(game, held);
 		ledger.pullsAgain(fresh, byCursor);
@@ -1340,6 +1397,7 @@ public class SyncV2Engine
 			log.debug("sync v2: lease of {} acquired (epoch {}, pull to {})", account, l.getEpoch(), l.getAcquiredRev());
 		}
 		s.lease = l;
+		ledger.leased(account);
 	}
 
 	/** When the lease is asked for again: as the answer says, within this plugin's bounds, and well before it runs out. */
@@ -1464,11 +1522,17 @@ public class SyncV2Engine
 		Set<Long> sent = new HashSet<>();
 		for (int page = 0; page < maxPages; page++)
 		{
-			List<SyncLedger.Outgoing> batch = batch(facts, derivedOf, chunk);
-			if (batch.isEmpty())
+			List<SyncLedger.Outgoing> batch;
+			do
 			{
-				return;
+				leaveOutNow();
+				batch = batch(facts, derivedOf, chunk);
+				if (batch.isEmpty())
+				{
+					return;
+				}
 			}
+			while (leftOutSince(batch));
 			boolean progress = false;
 			for (SyncLedger.Outgoing o : batch)
 			{
@@ -1550,6 +1614,41 @@ public class SyncV2Engine
 			}
 		}
 		again = true; // more to push: come back right away
+	}
+
+	/**
+	 * The player can switch an account off at any time, also after the round began or without one (the last push): from then on nothing of
+	 * it goes. One switched on again waits for the next round, which pulls it first.
+	 */
+	private void leaveOutNow()
+	{
+		Set<String> now = host.leftOut();
+		if (leftOut.containsAll(now))
+		{
+			return;
+		}
+		leftOut = new TreeSet<>(leftOut);
+		leftOut.addAll(now);
+		ledger.leaveOut(leftOut);
+		requested.set(true); // its lease to give back
+	}
+
+	/** The same after the lines were read, right before they go: then they are read again. */
+	private boolean leftOutSince(List<SyncLedger.Outgoing> batch)
+	{
+		boolean since = true;
+		try
+		{
+			since = !leftOut.containsAll(host.leftOut());
+		}
+		finally
+		{
+			if (since)
+			{
+				ledger.unsent(batch);
+			}
+		}
+		return since;
 	}
 
 	/**
@@ -1776,6 +1875,7 @@ public class SyncV2Engine
 		int limit = pullLimit();
 		long at = from;
 		boolean done = false;
+		ledger.pulling(true);
 		try
 		{
 			for (int page = 0; page < MAX_PAGES_PER_TICK && !done; page++)
@@ -1811,6 +1911,7 @@ public class SyncV2Engine
 		}
 		finally
 		{
+			ledger.pulling(false);
 			if (!done)
 			{
 				// the page cap, or a failure: what was pulled up to here is applied, the rest goes on from there. A long history

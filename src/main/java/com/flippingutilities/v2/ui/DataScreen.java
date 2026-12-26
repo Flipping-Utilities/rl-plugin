@@ -524,8 +524,18 @@ public class DataScreen extends Screen
 			card.add(alsoV1);
 		}
 		CloudSnapshot cloud = ctl.sources().getCloud().cloud();
-		card.add(WrapText.small("You can bring all of it back later, on this page." + (!cloud.signedIn() ? "" : cloud.isSyncTrades()
-			? " With sync on, osrs.cloud also brings it back at the next login." : " Your copy on osrs.cloud stays."), Theme.LIGHT));
+		String name = a.getRef().getDisplayName();
+		Integer unsent = a.getUnsent();
+		boolean off = !cloud.isSyncTrades() || cloud.getAccounts().stream().anyMatch(x -> a.getRef().getId().equals(x.getId()) && !x.isSynced());
+		if (cloud.signedIn() && (unsent == null || unsent > 0))
+		{
+			card.add(new Notice().set(Glyph.ALERT, Theme.WARN, (unsent == null ? "osrs.cloud doesn't have the trades of " + name + "."
+				: UiFormat.plural(unsent, "trade", "trades") + " of " + name + (unsent == 1 ? " isn't" : " aren't") + " on osrs.cloud.")
+				+ " Only this page can bring " + (unsent != null && unsent == 1 ? "it" : "them") + " back."));
+		}
+		card.add(WrapText.small("You can bring all of it back later, on this page." + (!cloud.signedIn() || unsent == null ? "" : off
+			? " Your copy on osrs.cloud stays." : " With sync on, osrs.cloud also brings " + (unsent > 0 ? "the rest" : "it")
+				+ " back at the next login."), Theme.LIGHT));
 		card.add(Ui.buttons(new FlatButton("Delete", FlatButton.Style.WARN).onClick(() ->
 		{
 			closeAll();

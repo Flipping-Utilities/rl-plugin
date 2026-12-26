@@ -49,6 +49,16 @@ public interface CloudSource
 	{
 	}
 
+	/** Whether an account of {@link CloudSnapshot#getAccounts} is synced, or stays on this computer. */
+	default void sync(String accountId, boolean on)
+	{
+	}
+
+	/** Everything of an account that is {@link CloudSnapshot.Account#getGone gone} from osrs.cloud goes up again, if it takes it. */
+	default void sendAgain(String accountId)
+	{
+	}
+
 	CloudSource NONE = new CloudSource()
 	{
 	};
