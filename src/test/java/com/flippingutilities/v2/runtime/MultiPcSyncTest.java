@@ -15096,6 +15096,10 @@ public class MultiPcSyncTest
 			rounds();
 			says(a, x, MigrationMode.HYBRID, 6, 4151);
 			answeredIs(msg + "the whips on A", 6, x, a, b);
+			says(b, x, MigrationMode.HYBRID, 0, 4151);
+			answeredIs(msg + "no whips, said on B", 0, x, a, b);
+			says(a, x, MigrationMode.HYBRID, 6, 4151);
+			answeredIs(msg + "the whips on A again", 6, x, a, b);
 			b.rt.review(x).join();
 			b.await(name + ".json", s -> s.getPreview() != null);
 			assertEquals("what the window has ticked", Collections.singletonMap(4151, Pool.FLIP), b.rt.statusOf(x).getPreview().getHeld());
@@ -15206,6 +15210,161 @@ public class MultiPcSyncTest
 		}
 		folderSuffix = suffix;
 		assertEquals("", bad.toString());
+	}
+
+	/**
+	 * Both PCs said that six units are there before either had synced, and two are sold since: the one whose upgrade was later says that there
+	 * are none any more. And a sale made without a connection, while the other PC says that the units are there: one of the two writes its result.
+	 */
+	@Test
+	public void whatIsThereIsSaidOnBothPcs() throws Exception
+	{
+		String suffix = folderSuffix;
+		long day = 86_400_000L, t = 1_690_000_000_000L, each = 2_000 - 20 - 1_000, live = 3_000 - 60 - 1_000;
+		for (MigrationMode mode : new MigrationMode[]{MigrationMode.HYBRID, MigrationMode.FRESH})
+		{
+			long before = mode == MigrationMode.HYBRID ? 4 * each : 0;
+			for (String what : new String[]{"both said it before their first sync", "sold on A meanwhile", "sold on B meanwhile"})
+			{
+				folderSuffix = String.valueOf(folderRun++);
+				String x = h(NEW_FOLDER), name = "Both" + folderSuffix, msg = mode + ", " + what + ": ";
+				Pc a = pc("A"), b = pc("B"), sells = what.contains("on B") ? b : a, says = sells == a ? b : a;
+				file(a, name, x, "", 4151, offerOf("b1", 4151, true, 10, 10, 1_000, t, 1) + "," + offerOf("s1", 4151, false, 4, 4, 2_000, t + day, 1));
+				Files.copy(a.root.resolve(name + ".json"), b.root.resolve(name + ".json"));
+				boolean first = what.startsWith("both");
+				a.signedIn = b.signedIn = !first;
+				for (Pc p : Arrays.asList(a, b))
+				{
+					upgradedAs(p, x, name, mode);
+					if (first)
+					{
+						says(p, x, mode, 6, 4151);
+					}
+					rounds();
+					site.advance(60_000);
+				}
+				if (first)
+				{
+					for (Pc p : Arrays.asList(a, b))
+					{
+						p.stop();
+						p.signedIn = true;
+						p.restart();
+						rounds();
+						rounds();
+					}
+					answeredIs(msg + "there", 6, x, a, b);
+				}
+				else
+				{
+					sells.net.offline = true;
+				}
+				sells.login(x, name);
+				sells.offer(x, 4151, false, 2, 3_000);
+				sells.logout(x);
+				if (!first)
+				{
+					site.advance(60_000);
+					says(says, x, mode, 6, 4151);
+					rounds();
+					sells.net.offline = false;
+				}
+				site.advance(LEASE_OVER_MS);
+				answeredIs(msg + "two sold", 4, x, a, b);
+				assertEquals(msg + "two sold", before + 2 * live, siteState().profit);
+				says(b, x, mode, 0, 4151);
+				answeredIs(msg + "none there", 0, x, a, b);
+				assertEquals(msg + "none there", before + 2 * live, siteState().profit);
+				startOver();
+			}
+		}
+		folderSuffix = suffix;
+	}
+
+	/**
+	 * Six units are still there on both PCs. Two of them are used on one PC without a connection, and the player says on the other one that
+	 * none are there, before or after that. Those two were there: what used them counts on every PC, and the other four are closed.
+	 */
+	@Test
+	public void whatWasUsedWhileTheOtherPcClosedIt() throws Exception
+	{
+		String suffix = folderSuffix;
+		long day = 86_400_000L, t = 1_690_000_000_000L, sold = 4 * (2_000 - 20 - 1_000);
+		for (String what : new String[]{"sold", "sold afterwards", "lost", "in a recipe", "moved"})
+		{
+			folderSuffix = String.valueOf(folderRun++);
+			String x = h(NEW_FOLDER), z = h("8" + NEW_FOLDER + folderSuffix), name = "Used" + folderSuffix, msg = what + ": ";
+			Pc a = pc("A"), b = pc("B");
+			file(a, name, x, "", 4151, offerOf("b1", 4151, true, 10, 10, 1_000, t, 1) + "," + offerOf("s1", 4151, false, 4, 4, 2_000, t + day, 1));
+			Files.copy(a.root.resolve(name + ".json"), b.root.resolve(name + ".json"));
+			upgradedAs(a, x, name, MigrationMode.HYBRID);
+			rounds();
+			upgradedAs(b, x, name, MigrationMode.HYBRID);
+			rounds();
+			if (what.equals("moved"))
+			{
+				a.login(z, "Other " + folderSuffix);
+				awaitTrue("opened", () -> a.rt.upgraded(z));
+				a.logout(z);
+				rounds();
+				b.login(z, "Other " + folderSuffix);
+				awaitTrue("opened", () -> b.rt.upgraded(z));
+				b.logout(z);
+				rounds();
+			}
+			says(a, x, MigrationMode.HYBRID, 6, 4151);
+			answeredIs(msg + "there", 6, x, a, b);
+			a.net.offline = true;
+			if (what.endsWith("afterwards"))
+			{
+				says(b, x, MigrationMode.HYBRID, 0, 4151);
+				rounds();
+			}
+			long profit = sold;
+			if (what.startsWith("sold"))
+			{
+				a.login(x, name);
+				a.offer(x, 4151, false, 2, 3_000);
+				a.logout(x);
+				profit += 2 * (3_000 - 60 - 1_000);
+			}
+			else if (what.equals("in a recipe"))
+			{
+				a.login(x, name);
+				a.offer(x, 4163, false, 1, 9_000);
+				a.logout(x);
+				a.rt.engine().apply(x, decision(x, DecisionOp.RECIPE).ref("f:" + a.lastTrade + ":0").from(0L).to(1L).ref("f:" + a.lastTrade + ":0")
+					.refs(Collections.singletonList("f:b1:0")).tree(com.flippingutilities.v2.model.RecipeNode.builder().itemId(4163).qty(1).otherCost(0)
+					.child(com.flippingutilities.v2.model.RecipeNode.builder().itemId(4151).qty(2).leg(0).build()).build()).build(), 4163, 4151).join();
+				profit += 9_000 - 180 - 2_000;
+			}
+			else
+			{
+				DecisionRecord.DecisionRecordBuilder d = decision(x, what.equals("lost") ? DecisionOp.WRITEOFF : DecisionOp.TRANSFER).ref("f:b1:0").from(8L).to(10L);
+				a.rt.engine().apply(x, (what.equals("lost") ? d.writeoffMode(com.flippingutilities.v2.model.WriteoffMode.LOSS).reason("gone")
+					: d.toAccount(z).madeAt(site.now())).build(), 4151).join();
+				profit -= what.equals("lost") ? 2_000 : 0;
+			}
+			assertEquals(msg + "used", 4, held(a, x));
+			if (!what.endsWith("afterwards"))
+			{
+				site.advance(1_000);
+				says(b, x, MigrationMode.HYBRID, 0, 4151);
+				rounds();
+			}
+			a.net.offline = false;
+			answeredIs(msg + "not there", 0, x, a, b);
+			for (Pc p : Arrays.asList(a, b))
+			{
+				assertEquals(msg + p + NL + p.dumpItem(x, 4151), profit, totalOf(p, x));
+				assertEquals(msg + p, what.equals("moved") ? 2 : 0, held(p, z));
+				long[] missing = p.rt.snapshot().getUnresolved().get(x);
+				assertEquals(msg + p + " without a purchase", 0, missing == null ? 0 : missing[0]);
+			}
+			assertEquals(msg, profit, siteState().profit);
+			startOver();
+		}
+		folderSuffix = suffix;
 	}
 
 	/**
