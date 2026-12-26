@@ -7066,7 +7066,7 @@ public final class V2Runtime implements AutoCloseable
 					// (of an account that takes a file over: all it has, none of it came from that file)
 					// (of one that gives it back: all but its trades, and none of it is in a file when the account has no other)
 					else if (rec instanceof TradeRecord && (all || e.getArrivedAt() >= r.cutover || !file.has(((TradeRecord) rec).getId()))
-						|| rec instanceof com.flippingutilities.v2.model.FillRecord && (all || e.getArrivedAt() >= r.cutover
+						|| rec instanceof com.flippingutilities.v2.model.FillRecord && (all || since(r, (FillRecord) rec, e.getArrivedAt())
 						|| !file.has(((com.flippingutilities.v2.model.FillRecord) rec).getTradeId()))
 						|| rec instanceof com.flippingutilities.v2.model.MovementRecord && (claims != null || e.getArrivedAt() > r.cutover))
 					{
@@ -7160,6 +7160,15 @@ public final class V2Runtime implements AutoCloseable
 	private interface Look
 	{
 		void at(LedgerRecord r, com.flippingutilities.v2.storage.JournalEntry e);
+	}
+
+	/**
+	 * The order got it after the upgrade: that made one fill of what the file had of each. More of it with an earlier time came since, from
+	 * another PC, out of its 1.x file or as it had seen it before this one was upgraded ({@link SameOrders}).
+	 */
+	private static boolean since(Rebuild r, FillRecord f, long arrivedAt)
+	{
+		return arrivedAt >= r.cutover || f.getSeq() > 0;
 	}
 
 	/** Reads the journal for what the new history gets of it: without what an account gives back. */
@@ -7560,7 +7569,7 @@ public final class V2Runtime implements AutoCloseable
 			{
 				last.put(((TradeRecord) s.getRecord()).getId(), s);
 			}
-			else if (s.getRecord() instanceof FillRecord && s.getArrivedAt() >= r.cutover)
+			else if (s.getRecord() instanceof FillRecord && since(r, (FillRecord) s.getRecord(), s.getArrivedAt()))
 			{
 				// (after a kill a journal can have the same line twice)
 				parts.computeIfAbsent(((FillRecord) s.getRecord()).getTradeId(), k -> new java.util.TreeMap<>())
