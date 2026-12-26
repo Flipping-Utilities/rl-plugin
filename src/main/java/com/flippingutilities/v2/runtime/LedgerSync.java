@@ -938,7 +938,7 @@ public final class LedgerSync implements SyncLedger
 		List<Outgoing> out = new ArrayList<>();
 		Scan scan = new Scan(derivedOf != null, derivedOf);
 		scan.played = runtime.read(runtime::playedAccounts).join();
-		sliced(() -> !shared.read(this::linesOf, deadline()));
+		sliced(() -> !shared.read(this::linesOf, SLICE_NS));
 		sliced(() -> slice(scan, flying, max, out));
 		synchronized (inflight)
 		{
@@ -6169,7 +6169,7 @@ public final class LedgerSync implements SyncLedger
 			}
 		}
 		OldOrders orders = new OldOrders(late || ofFiles != null, ofFiles); // (such a file can be much older than the day it came)
-		sliced(() -> !shared.read(this::linesOf, deadline()));
+		sliced(() -> !shared.read(this::linesOf, SLICE_NS));
 		do
 		{
 			sliced(() ->

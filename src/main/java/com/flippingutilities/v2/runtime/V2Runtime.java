@@ -6676,6 +6676,9 @@ public final class V2Runtime implements AutoCloseable
 		com.google.gson.JsonElement remirror;
 		/** What 1.x removed from the file, and the user wasn't asked about yet or didn't answer ({@link V1Sync#PENDING_DELETIONS}). */
 		com.google.gson.JsonElement pending;
+		/** What 1.x had open in its file ({@link V1Sync#OPEN_THERE}), and which file that was. */
+		com.google.gson.JsonElement openThere;
+		com.google.gson.JsonElement openThereOf;
 		/** What 1.x saw in the GE slots last ({@link V1LastOffers}): the file read again can be an older copy. */
 		com.google.gson.JsonElement lastOffers;
 		com.google.gson.JsonElement lastOffersOf;
@@ -7022,6 +7025,8 @@ public final class V2Runtime implements AutoCloseable
 				r.kept = V1Sync.renamed(v1.get(V1Sync.KEPT), ids);
 				r.remirror = V1Sync.renamed(v1.get(V1Sync.REMIRROR), ids);
 				r.pending = claims == null ? V1Sync.renamed(v1.get(V1Sync.PENDING_DELETIONS), ids) : null;
+				r.openThere = V1Sync.renamed(v1.get(V1Sync.OPEN_THERE), ids);
+				r.openThereOf = v1.get("file");
 				r.lastOffers = v1.get(V1LastOffers.KEY);
 				r.lastOffersOf = v1.get(V1LastOffers.OF);
 				if (back != null && (r.lastOffersOf == null || r.lastOffersOf.equals(back.claim.get("file"))))
@@ -8001,6 +8006,12 @@ public final class V2Runtime implements AutoCloseable
 		if (r.pending != null)
 		{
 			a.store.state().v1().add(V1Sync.PENDING_DELETIONS, r.pending);
+		}
+		if (r.openThere != null && r.openThereOf != null && r.openThereOf.equals(a.store.state().v1().get("file")))
+		{
+			// 1.x drops such an order from its file when the next one of the item comes: nobody removed it then. (Not when a file was taken
+			// over or given back and 1.x goes on in another one.)
+			a.store.state().v1().add(V1Sync.OPEN_THERE, r.openThere);
 		}
 		if (r.lastOffers != null)
 		{

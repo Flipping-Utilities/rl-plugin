@@ -265,7 +265,7 @@ start of the offer that was last in the slot. So:
 - When an offer comes, 1.x goes back over the item's offers of that slot and side and removes unfinished ones up to the last
   finished one. An order that was open in the file and is gone with the next such offer was dropped by 1.x; any other the file held
   at its last import and lacks now was removed by the user, who is asked (`V1Sync.droppedBy1x`; `imported` and `openThere` in the
-  link say what the file held).
+  link say what the file held; a rebuild takes `openThere` along, as long as the account keeps the same 1.x file).
 
 An import looks at every offer of the file (a restore imports all of them again), so each question is asked of the neighbours in the
 slot only, by time (`Timeline`). `LargeImportTest` compares the time for a history with that for one four times as large.

@@ -1084,6 +1084,11 @@ public class RandomPlayTest extends RecordingFixture
 		log.append(", again ").append(second).append(recorded ? " (recorded)" : "");
 		game.slots[slot] = second;
 		game.orders.add(second);
+		if (unfilledIn1x[slot] == o)
+		{
+			unfilledIn1x[slot] = second; // the one 1.x's file has unfilled looks like this one, and like the one after it (seed 400471)
+			maybe.add(second);
+		}
 		if (!recorded || filled == 0)
 		{
 			return;
