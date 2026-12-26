@@ -1609,8 +1609,9 @@ public class MultiPcSyncTest
 	@Test
 	public void offByItselfUntilItLogsIn() throws Exception
 	{
-		for (boolean player : new boolean[]{false, true})
+		for (String how : new String[]{"logs in", "logs in while its past is counted anew", "the player switched it off"})
 		{
+			boolean player = how.startsWith("the player");
 			String m = h("7221"), z = h("7222");
 			Pc a = pc("A");
 			a.waitsForOthers = true;
@@ -1628,13 +1629,28 @@ public class MultiPcSyncTest
 				a.rt.keepHere(z, false).join();
 				a.rt.keepHere(z, true).join();
 			}
-			a.stop();
-			a.restart();
-			a.login(z, "Aaa Alt");
+			if (how.contains("while"))
+			{
+				a.rt.beforeRebuildDoneForTest = x ->
+				{
+					a.rt.onLogin(z, "Aaa Alt", site.now());
+					a.rt.read(() -> null).join();
+				};
+				assertTrue(a.rt.rebuild(z, MigrationMode.RECALC, null, null).join());
+				a.rt.beforeRebuildDoneForTest = null;
+				assertFalse(a.rt.leftOut().contains(z));
+				assertFalse(a.rt.read(() -> a.rt.accountRuntime(z).store.state().section("migration").has("byName")).join());
+			}
+			else
+			{
+				a.stop();
+				a.restart();
+				a.login(z, "Aaa Alt");
+			}
 			awaitTrue("opened", () -> a.rt.upgraded(z));
 			a.flip(z, LOGS, 2, 900, 950);
 			rounds(6, 60_000);
-			assertEquals(player, a.rt.leftOut().contains(z));
+			assertEquals(how, player, a.rt.leftOut().contains(z));
 			assertEquals(player ? 0 : 2, fillsOf(z, m));
 			assertEquals(a.rt.read(() -> liveFills(a, m)).join().intValue(), fillsOf(m, z));
 			assertEquals(new ArrayList<>(), new ArrayList<>(refusals));

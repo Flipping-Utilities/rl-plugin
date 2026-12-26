@@ -4161,7 +4161,13 @@ public final class V2Runtime implements AutoCloseable
 			}
 		});
 		AccountRuntime a = accounts.get(hash);
-		if (a == null || converting.contains(hash) || suspended.containsKey(hash) || !a.store.holdsLease() || !(name + ".json").equalsIgnoreCase(a.v1.fileName()))
+		if (converting.contains(hash) || suspended.containsKey(hash))
+		{
+			loggedInUnder.put(hash, name); // it is being made again, with what was known of its file before
+			return;
+		}
+		loggedInUnder.remove(hash);
+		if (a == null || !a.store.holdsLease() || !(name + ".json").equalsIgnoreCase(a.v1.fileName()))
 		{
 			return;
 		}
@@ -4180,11 +4186,24 @@ public final class V2Runtime implements AutoCloseable
 		}
 		try
 		{
+			leftOut.save(); // before the note is gone that it went off by itself
 			a.store.saveState();
 		}
 		catch (IOException | RuntimeException e)
 		{
 			log.warn("account {}: couldn't save that its 1.x file is its own", hash, e);
+		}
+	}
+
+	/** Accounts that logged in while they were made again, and the name. Ledger thread. */
+	private final Map<String, String> loggedInUnder = new HashMap<>();
+
+	private void loggedInMeanwhile(String hash)
+	{
+		String name = loggedInUnder.get(hash);
+		if (name != null)
+		{
+			isItsName(hash, name);
 		}
 	}
 
@@ -5379,6 +5398,7 @@ public final class V2Runtime implements AutoCloseable
 	 */
 	boolean isItsOwn(AccountRuntime a) throws IOException
 	{
+		loggedInMeanwhile(a.hash);
 		JsonObject m = a.store.state().section("migration");
 		String known = a.store.state().own();
 		if (!m.has(AccountState.BY_NAME) || known != null && !known.equals(AccountState.OTHERS_TOO))
@@ -7592,6 +7612,7 @@ public final class V2Runtime implements AutoCloseable
 		onceItIsDone(r.hash, r.file, () ->
 		{
 			converting.remove(r.hash);
+			loggedInMeanwhile(r.hash);
 			failures.remove(r.file);
 			if (r.claims != null)
 			{
