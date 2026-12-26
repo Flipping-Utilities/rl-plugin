@@ -201,6 +201,13 @@ only grow; it ends once; a slot holds one order at a time.
    event was placed since and filled at once: another order.
    An order seen starting says so before its first fill (`GeOfferTracker.Result.placed`): it isn't recorded yet, but what was open
    in the slot is over from then on. Else a 1.x client that goes on with the new one would have its fills taken for the old one's.
+   One that still has nothing filled at the logout, or when the client closes, is recorded then, with 0 units, when the account syncs
+   (`Player.unfilled`): it can finish while nobody is logged in and be collected on another PC, which would only see an order that is
+   over (6). Once per order; it ends the same way when its slot is left without it. With sync off nothing of it is recorded.
+   One that a login took for over with nothing filled (its slot loaded late) counts as not recorded (`FillCoalescer.takenForOver`): it doesn't
+   say that another order was in the slot, only the PC that saw it run goes on with it, and none just like it is recorded after it in that
+   slot before it has units. It holds no
+   units, so it is no trade anywhere: not on the item's page, in the counts, the spreadsheet, the limits or the review.
 5. **A cancelled order that still grows is the same order**, within 5 ticks and without an empty slot in between: its last fill
    raced the cancel. (Not known to happen; counting it twice would be the harm.) Growing later than that, it is another order.
 6. **An order first seen when it was over** (at a login) is recorded only when rule 3 finds it. Else nobody saw any of it, or it is
@@ -215,6 +222,9 @@ only grow; it ends once; a slot holds one order at a time.
 | The order known here ended on another PC or in 1.x, and the same offer was placed again there, recorded there or not | two (1, 4), also when the second one shows exactly what was known of the first |
 | An order seen placed here got its fills and its end elsewhere, and the same offer placed again there was over by the login | the first one as recorded there; the second one isn't recorded (6): nobody saw it run, and the other PC's lines can still bring it |
 | An order with nothing filled in a 1.x file or among another PC's lines goes on here | one (2) |
+| Placed on one PC, nothing filled at its logout, over by the next login on another PC | one, with all its units (2). Cancelled with nothing filled: nothing |
+| The same, but the first PC crashed, was closed while offline, or logged out before its login had the other PCs' lines (some seconds), and wasn't played since | nothing (6): the second PC doesn't know that anybody saw it run |
+| The same, but the first PC logged in once more with nothing filled yet, the game sent that slot after the login was complete, and it was taken for over | nothing (6): the site keeps that end, and one more line of it would be one more order for a PC that sees it finished |
 | Nobody recorded how it ended, but another PC or 1.x recorded the one after it | two (4): the first one ended unseen |
 | It ended elsewhere and waits to be collected | one (1) |
 | Two PCs recorded it, each under its own id, because the second didn't have the first one's lines | two, and one once the account's writer has both (sync.md, "One order, two PCs") |

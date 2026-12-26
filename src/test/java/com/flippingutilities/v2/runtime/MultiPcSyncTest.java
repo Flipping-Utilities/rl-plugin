@@ -28,6 +28,7 @@ import com.flippingutilities.v2.model.MovementRecord;
 import com.flippingutilities.v2.model.Origin;
 import com.flippingutilities.v2.model.Pool;
 import com.flippingutilities.v2.model.Quality;
+import com.flippingutilities.v2.model.RecordCodec;
 import com.flippingutilities.v2.model.Shares;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TradeState;
@@ -50,6 +51,9 @@ import com.flippingutilities.v2.sync.SyncV2Engine;
 import com.flippingutilities.v2.sync.SyncV2Host;
 import com.flippingutilities.v2.sync.SyncV2Status;
 import com.flippingutilities.v2.sync.SyncWire;
+import com.flippingutilities.v2.ui.model.ItemPageSnapshot;
+import com.flippingutilities.v2.ui.model.ItemQuery;
+import com.flippingutilities.v2.ui.model.Period;
 import com.flippingutilities.v2.unresolved.Guesses;
 import com.flippingutilities.v2.unresolved.RecipeIndex;
 import com.flippingutilities.v2.unresolved.UnresolvedService;
@@ -10539,7 +10543,7 @@ public class MultiPcSyncTest
 			return; // (the game runs on the site's clock)
 		}
 		List<Long> seeds = new ArrayList<>();
-		for (String s : System.getProperty("v2.apart.seeds", "1,2,3,4,5,6").split(","))
+		for (String s : System.getProperty("v2.apart.seeds", "1,2,3,4,5,6,1005,41010").split(","))
 		{
 			seeds.add(Long.parseLong(s.trim()));
 		}
@@ -10728,6 +10732,11 @@ public class MultiPcSyncTest
 	 * them over and not collected yet, and finished the other PC's record of it as well; three files had one; or a file still had the order that
 	 * was in the slot before, and what its PC made of that at its first login looks like another one in between.
 	 */
+	/**
+	 * The orders that a PC found finished and had only another one's line of, with what it was shown. They count, unless a login on a slot
+	 * that loaded late took them for over before (sync.md).
+	 */
+	private final Map<GameSim.Order, Integer> told = new java.util.IdentityHashMap<>();
 	private final Set<GameSim.Order> maybeTwice = Collections.newSetFromMap(new java.util.IdentityHashMap<>());
 
 	/** What the random play came to, over all seeds. */
@@ -10763,6 +10772,16 @@ public class MultiPcSyncTest
 		Map<Pc, Map<GameSim.Order, Integer>> known = new java.util.HashMap<>();
 		pcs.forEach(p -> known.put(p, new java.util.IdentityHashMap<>()));
 		Map<GameSim.Order, Map<Integer, Long>> cost = new java.util.IdentityHashMap<>();
+		// the orders whose lines each PC has, and the site: one that ran at a logout is recorded, also with nothing filled
+		Map<Pc, Set<GameSim.Order>> has = new java.util.HashMap<>();
+		pcs.forEach(p -> has.put(p, Collections.newSetFromMap(new java.util.IdentityHashMap<>())));
+		Set<GameSim.Order> onSite = Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+		told.clear();
+		java.util.function.Consumer<List<Pc>> synced = l ->
+		{
+			l.stream().filter(p -> !p.net.offline).forEach(p -> onSite.addAll(has.get(p)));
+			l.stream().filter(p -> !p.net.offline).forEach(p -> has.get(p).addAll(onSite));
+		};
 		int[] items = alike ? new int[]{560} : new int[]{LOGS, 560, 561};
 		int price = 100;
 		maybeTwice.clear();
@@ -10788,6 +10807,7 @@ public class MultiPcSyncTest
 			{
 				pcs.forEach(q -> q.net.offline = false);
 				settle();
+				synced.accept(pcs);
 				story.append(" all settled");
 			}
 			Pc p = pcs.get(rnd.nextInt(pcs.size()));
@@ -10814,6 +10834,18 @@ public class MultiPcSyncTest
 				}
 			};
 			game.login("Mover", rnd.nextBoolean(), rnd.nextBoolean());
+			p.rt.read(() -> null).join();
+			if (p.rt.holdsOffers(x))
+			{
+				synced.accept(Collections.singletonList(p)); // (it isn't backing off: the offers wait for the lines)
+			}
+			for (GameSim.Order o : game.slots)
+			{
+				if (o != null && !o.active() && has.get(p).contains(o))
+				{
+					told.merge(o, o.filled, Math::max);
+				}
+			}
 			look.run();
 			for (GameSim.Order o : game.slots)
 			{
@@ -10885,8 +10917,10 @@ public class MultiPcSyncTest
 				site.advanceQuietly(1 + rnd.nextInt(60_000));
 			}
 			rest(game, p);
+			Arrays.stream(game.slots).filter(o -> o != null && o.active()).forEach(has.get(p)::add);
 			game.logout();
 			rest(game, p);
+			synced.accept(Collections.singletonList(p));
 			if (rnd.nextInt(6) == 0)
 			{
 				p.crash();
@@ -10916,6 +10950,7 @@ public class MultiPcSyncTest
 			{
 				pcs.forEach(q -> q.net.offline = false);
 				settle();
+				synced.accept(pcs);
 				story.append(" all settled");
 			}
 		}
@@ -10996,6 +11031,8 @@ public class MultiPcSyncTest
 		Map<GameSim.Order, Integer> shown = new java.util.IdentityHashMap<>();
 		known.values().forEach(m -> m.forEach((o, q) -> shown.merge(o, o.item == 560 ? q : 0, Math::max)));
 		long units = shown.values().stream().mapToLong(Integer::longValue).sum();
+		told.forEach((o, q) -> shown.merge(o, o.item == 560 ? q : 0, Math::max));
+		long most = shown.values().stream().mapToLong(Integer::longValue).sum();
 		for (int i = 0; ask && i < 20; i++)
 		{
 			long counts = bought(pcs.get(0), x);
@@ -11006,7 +11043,7 @@ public class MultiPcSyncTest
 				break;
 			}
 			// (the player knows)
-			answers(pcs.get(i % pcs.size()), asked.get(0), counts - asked.get(0).getQty() >= units);
+			answers(pcs.get(i % pcs.size()), asked.get(0), counts - asked.get(0).getQty() >= (counts > most ? units : most));
 			apart.merge("questions", 1, Integer::sum);
 		}
 		for (Pc p : pcs)
@@ -11017,8 +11054,13 @@ public class MultiPcSyncTest
 				apart.merge("alike, with more units", 1, Integer::sum);
 				continue;
 			}
+			if (counts < most && counts >= units)
+			{
+				apart.merge("alike, one taken for over", 1, Integer::sum);
+				continue;
+			}
 			// (a PC that had another one's lines can have found the rest of it)
-			assertTrue(p + " counts " + counts + " of " + units + p.dumpItem(x, 560), counts == units || running && counts > units
+			assertTrue(p + " counts " + counts + " of " + most + p.dumpItem(x, 560), counts == most || running && counts > units
 				&& counts <= shown.keySet().stream().filter(o -> o.item == 560).mapToLong(o -> o.filled).sum());
 		}
 	}
@@ -11063,8 +11105,15 @@ public class MultiPcSyncTest
 			for (GameSim.Order o : game.orders)
 			{
 				List<TradeRecord> of = new ArrayList<>();
-				trades.values().stream().filter(t -> isOf(t, o) && !t.isDeleted() && !answered.contains(t.getId())).forEach(of::add);
-				int least = known.values().stream().mapToInt(k -> k.getOrDefault(o, 0)).max().getAsInt();
+				// (one with nothing filled is a note for the other PCs, and ends when a slot loads late)
+				trades.values().stream().filter(t -> isOf(t, o) && t.getFilledQty() > 0 && !t.isDeleted() && !answered.contains(t.getId())).forEach(of::add);
+				assertEquals(p + ": " + o + " still runs", Collections.emptyList(), trades.values().stream().filter(t -> isOf(t, o)
+					&& t.getState() == TradeState.ACTIVE && !t.isDeleted() && !answered.contains(t.getId()) && !Arrays.asList(game.slots).contains(o))
+					.collect(java.util.stream.Collectors.toList()));
+				int saw = known.values().stream().mapToInt(k -> k.getOrDefault(o, 0)).max().getAsInt();
+				boolean over = told.getOrDefault(o, 0) > saw && trades.values().stream().anyMatch(t -> isOf(t, o) && t.getFilledQty() == 0
+					&& t.getState() != TradeState.ACTIVE);
+				int least = over ? saw : Math.max(saw, told.getOrDefault(o, 0));
 				String what = p + ": " + o + ", known " + least + ", recorded " + of;
 				long qty = 0, spent = 0;
 				for (FillRecord f : fills.values())
@@ -11105,6 +11154,7 @@ public class MultiPcSyncTest
 				if (p == pcs.get(0))
 				{
 					apart.merge("orders", 1, Integer::sum);
+					apart.merge("taken for over", over && of.isEmpty() ? 1 : 0, Integer::sum);
 					apart.merge("copies", (int) trades.values().stream().filter(t -> isOf(t, o) && t.copyOf() != null).count(), Integer::sum);
 				}
 			}
@@ -11124,6 +11174,925 @@ public class MultiPcSyncTest
 			p.rt.read(() -> null).join();
 			game.pump();
 			game.ticks(3);
+		}
+	}
+
+	// ------------------------------------------------------------------ an order that filled while no PC had the account
+
+	/** A game that the players of A and B take turns in; its clock is the site's. */
+	private final class Turns
+	{
+		final String x;
+		final Pc a, b;
+		final AtomicLong clock = site instanceof Fake ? ((Fake) site).clock : new AtomicLong(site.now());
+		final GameSim game;
+		final Map<Pc, GeRecorder> plugins = new java.util.HashMap<>();
+		Pc on;
+		/** Orders of other items. */
+		int others;
+
+		Turns(String n) throws Exception
+		{
+			x = twoWith(n);
+			a = pcs.get(0);
+			b = pcs.get(1);
+			clock.set(site.now());
+			game = new GameSim(x, clock);
+			plugIn(a, "a-");
+			plugIn(b, "b-");
+		}
+
+		void plugIn(Pc p, String ids)
+		{
+			plugins.put(p, game.plugIn(RecordingFixture.over(() -> p.rt), ids, () -> p.skew));
+		}
+
+		void pass(long ms) throws Exception
+		{
+			long ahead = Math.max(0, clock.get() - site.now());
+			site.advance(ahead + ms);
+			clock.set(site.now());
+		}
+
+		void in(Pc p) throws Exception
+		{
+			in(p, true, false);
+		}
+
+		/** @param burstFirst the slots come before the login is complete; else one with nothing filled looks placed since */
+		void in(Pc p, boolean burstFirst, boolean lateRepeat) throws Exception
+		{
+			on = p;
+			p.rt.otherPcsMs = p.net.offline ? 1 : V2Runtime.OTHER_PCS_MS;
+			game.plugin = plugins.get(p);
+			game.login("Mover", burstFirst, lateRepeat);
+			game.ticks(1);
+		}
+
+		void settled() throws Exception
+		{
+			pass(0);
+			rest(game, on);
+			pass(0);
+			settle();
+		}
+
+		/** Logs out; the other one can have the lease a while later. */
+		void out() throws Exception
+		{
+			settled();
+			game.logout();
+			settled();
+			pass(LEASE_OVER_MS + 600_000);
+		}
+
+		/** A buy of 10 is placed on A, which logs out with nothing of it filled. */
+		void placed(Pc p) throws Exception
+		{
+			in(p);
+			game.place(0, 560, true, 10, 100);
+			out();
+		}
+
+		/** Both PCs have these units, in so many orders that count, before and after a recalculation, and nobody asks anything. */
+		void counts(String how, long units, int orders) throws Exception
+		{
+			for (Pc p : pcs)
+			{
+				p.net.offline = false;
+			}
+			settle();
+			pass(LEASE_OVER_MS);
+			settle();
+			for (String when : new String[]{": ", ", recalculated: "})
+			{
+				for (Pc p : pcs)
+				{
+					assertEquals(how + when + p + p.dumpItem(x, 560), units, bought(p, x));
+					assertEquals(how + when + p + p.dumpItem(x, 560), orders, counted(p, x, 560).size());
+					shows(how + when + p, p, orders);
+				}
+				assertEquals(how, Collections.emptyList(), keys(askedEverywhere(how)));
+				check(how + when);
+				if (when.equals(": "))
+				{
+					assertTrue(b.rt.rebuild(x, MigrationMode.RECALC, null, null).join());
+					settle();
+					pass(LEASE_OVER_MS);
+					settle();
+				}
+			}
+		}
+
+		/** An order with nothing filled is nowhere to be seen. */
+		void shows(String what, Pc p, int orders) throws Exception
+		{
+			java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+			assertEquals(what + ": in the spreadsheet", orders + others, (int) p.rt.exportCsv(x, CsvExporter.Kind.TRADES, null, null, null, out).join());
+			ItemPages pages = new ItemPages(() -> p.rt, () -> java.time.ZoneOffset.UTC, new TradeEdits(() -> p.rt, () -> java.time.ZoneOffset.UTC), i -> "Rune",
+				i -> false);
+			for (boolean offers : new boolean[]{true, false})
+			{
+				ItemPageSnapshot.ItemPageSnapshotBuilder b = ItemPageSnapshot.builder().itemId(560);
+				pages.fill(b, Collections.singletonMap(x, "Mover"), 560, Collections.emptyMap(), ItemQuery.builder().period(Period.ALL).open(null).offers(offers).build(),
+					Period.ALL.resolve(site.now(), java.time.ZoneOffset.UTC, 0, null), site.now());
+				ItemPageSnapshot page = b.build();
+				assertTrue(what + page, offers ? page.entries().size() == orders : orders > 0 || page.totalRows() == 0);
+				assertEquals(what + page, orders == 0, page.getLastTradedAt() == null);
+			}
+			assertTrue(what, p.rt.latestTrades(x, 100).join().stream().allMatch(t -> t.getFilledQty() > 0));
+		}
+
+		/** The recorded orders with nothing filled, by state. */
+		String unfilled(Pc p)
+		{
+			Map<String, String> out = new TreeMap<>();
+			p.rt.read(() ->
+			{
+				p.rt.ledgerStore().loadAll(x, (StoredRecord r) ->
+				{
+					if (r.getRecord() instanceof TradeRecord)
+					{
+						TradeRecord t = (TradeRecord) r.getRecord();
+						out.remove(t.getId());
+						if (t.getFilledQty() == 0)
+						{
+							out.put(t.getId(), t.getState().wire().toLowerCase());
+						}
+					}
+				});
+				return null;
+			}).join();
+			return out.values().toString();
+		}
+	}
+
+	/** A buy of 10 is placed on A and fills once nobody is logged in. What B sees of it first is that it is over. */
+	@Test
+	public void anOrderWithNothingFilledCountsWhereItIsCollected() throws Exception
+	{
+		int n = 6900;
+		for (String then : new String[]{"at once", "later", "after a hop", "after a restart", "on A", "on A, which looks after B", "after A was closed while it played"})
+		{
+			Turns t = new Turns(String.valueOf(n++));
+			if (then.startsWith("after A was closed"))
+			{
+				t.in(t.a);
+				t.game.place(0, 560, true, 10, 100);
+				t.settled();
+				t.game.close();
+				t.a.stop();
+				t.pass(LEASE_OVER_MS + 600_000);
+			}
+			else
+			{
+				t.placed(t.a);
+			}
+			t.game.fill(0, 10);
+			if (!then.equals("on A"))
+			{
+				t.in(t.b);
+				if (then.equals("at once"))
+				{
+					t.game.collect(0);
+				}
+				t.settled();
+				if (then.equals("after a hop"))
+				{
+					t.game.hop();
+					t.settled();
+				}
+				if (then.equals("after a restart"))
+				{
+					t.game.close();
+					t.b.crash();
+					t.b.restart();
+					t.plugIn(t.b, "b2-");
+					t.in(t.b);
+					t.settled();
+				}
+			}
+			if (then.startsWith("on A"))
+			{
+				t.out();
+				t.in(t.a);
+			}
+			if (t.game.slots[0] != null)
+			{
+				t.game.collect(0);
+			}
+			t.out();
+			if (t.a.down)
+			{
+				t.a.restart();
+				t.plugIn(t.a, "a2-");
+			}
+			// (and A looks once more)
+			t.in(t.a);
+			t.out();
+			t.counts(then, 10, 1);
+			assertEquals(then, "[]", t.unfilled(t.a));
+			startOver();
+		}
+	}
+
+	@Test
+	public void anOrderWithNothingFilledGoesOnWhereItRuns() throws Exception
+	{
+		for (boolean knows : new boolean[]{true, false})
+		{
+			// B has A's line when it logs in; or it gets it when it has recorded the order itself, which is one then
+			Turns t = new Turns(knows ? "6910" : "6911");
+			t.b.net.offline = !knows;
+			t.placed(t.a);
+			t.game.fill(0, 2);
+			t.in(t.b);
+			t.settled();
+			t.game.fill(0, 2);
+			t.settled();
+			t.b.net.offline = false;
+			t.out();
+			t.game.fill(0, 3);
+			t.in(t.a);
+			t.settled();
+			t.game.fill(0, 3);
+			t.out();
+			t.in(t.b);
+			t.game.collect(0);
+			t.out();
+			t.counts("B knew it: " + knows, 10, 1);
+			assertFalse(t.unfilled(t.a), t.unfilled(t.a).contains("active"));
+			startOver();
+		}
+	}
+
+	/** A PC that was offline when it logged out sends its line when another one has recorded the order. */
+	@Test
+	public void aLineWithNothingFilledThatComesLate() throws Exception
+	{
+		Turns t = new Turns("6912");
+		t.a.net.offline = true;
+		t.placed(t.a);
+		t.game.fill(0, 4);
+		t.in(t.b);
+		t.settled();
+		t.a.net.offline = false;
+		t.settled();
+		t.game.fill(0, 3);
+		t.out();
+		t.in(t.a);
+		t.settled();
+		t.game.fill(0, 3);
+		t.game.collect(0);
+		t.out();
+		t.in(t.b);
+		t.out();
+		t.counts("it came late", 10, 1);
+		assertFalse(t.unfilled(t.a), t.unfilled(t.a).contains("active"));
+	}
+
+	/**
+	 * The slot loads after the login, which takes the order for over then, and the site keeps an end. Who was shown the order while it ran
+	 * goes on with it; who only finds it finished records nothing, as if nobody had told it. Never both.
+	 */
+	@Test
+	public void anOrderWithNothingFilledWhoseSlotLoadsLate() throws Exception
+	{
+		int n = 7100;
+		for (boolean lateRepeat : new boolean[]{true, false})
+		{
+			for (String offline : lateRepeat ? new String[]{"nobody", "A at its last login", "A from its second login", "B"} : new String[]{"nobody"})
+			{
+				for (String then : new String[]{"over when B looks, collected there", "over when B looks, then A", "over when A looks, then B", "4 on B, over when A looks", "7 on B, the rest on A",
+					"4 on A, over when B looks", "all on A"})
+				{
+					if (lateRepeat && offline.equals("B") && then.startsWith("4 on B"))
+					{
+						continue; // (each PC records it by itself: one question, anOrderTwoPcsRecordedApartCountsOnce)
+					}
+					Turns t = new Turns(String.valueOf(n++));
+					t.in(t.a);
+					t.game.place(3, 561, true, 20, 100); // (an empty GE ends nothing)
+					t.game.fill(3, 1);
+					t.others = 1;
+					t.game.place(0, 560, true, 10, 100);
+					t.out();
+					t.a.net.offline = offline.startsWith("A from");
+					t.in(t.a, false, lateRepeat);
+					t.out();
+					Pc first = then.contains("A looks, then B") || then.contains("on A,") || then.equals("all on A") ? t.a : t.b, second = first == t.a ? t.b : t.a;
+					int some = then.startsWith("4") ? 4 : then.startsWith("7") ? 7 : 10;
+					t.b.net.offline = offline.equals("B");
+					t.a.net.offline |= offline.startsWith("A") && first == t.a;
+					if (then.equals("all on A"))
+					{
+						t.in(first);
+						t.game.fill(0, some);
+						t.game.collect(0);
+					}
+					else
+					{
+						t.game.fill(0, some);
+						t.in(first);
+					}
+					if (then.contains("collected"))
+					{
+						t.settled();
+						t.game.collect(0);
+					}
+					t.out();
+					if (then.contains("over when A looks") && some < 10 || then.startsWith("4 on A"))
+					{
+						t.game.fill(0, 10);
+					}
+					t.a.net.offline = offline.startsWith("A");
+					t.in(second);
+					t.settled();
+					if (some == 7)
+					{
+						t.game.fill(0, 3);
+						t.settled();
+					}
+					if (t.game.slots[0] != null)
+					{
+						t.game.collect(0);
+					}
+					t.out();
+					t.in(first);
+					t.out();
+					String how = "late (repeat " + lateRepeat + ") on A, offline: " + offline + ", " + then;
+					// (the site has the end when B looks; what A saw while B didn't have its lines is only what A had seen)
+					boolean over = lateRepeat && !offline.startsWith("A from");
+					long units = over && then.endsWith("collected there") ? 0 : over && !offline.equals("nobody") && then.startsWith("4 on A") ? 4 : 10;
+					t.counts(how, units, units > 0 ? 1 : 0);
+					startOver();
+				}
+			}
+		}
+	}
+
+	/**
+	 * When an order with nothing filled ended can be a guess of the login that noticed, in the middle of the order that both PCs recorded
+	 * since: it doesn't say that another one was in the slot in between.
+	 */
+	@Test
+	public void theEndOfAnOrderWithNothingFilledIsNoOrderInBetween() throws Exception
+	{
+		int n = 6980;
+		for (String offline : new String[]{"A", "A once Y is placed", "B while it plays", "A once B played"})
+		{
+			for (boolean mobile : new boolean[]{false, true})
+			{
+				Turns t = new Turns(String.valueOf(n++));
+				t.a.net.offline = offline.equals("A");
+				t.b.net.offline = offline.startsWith("B");
+				t.in(t.a);
+				t.game.place(0, 561, true, 5, 90);
+				t.out();
+				t.a.net.offline |= offline.contains("placed");
+				if (!mobile)
+				{
+					t.in(t.b);
+					t.settled();
+				}
+				t.game.cancel(0);
+				t.game.collect(0);
+				t.pass(60_000);
+				t.game.place(0, 560, true, 10, 100);
+				if (mobile)
+				{
+					t.pass(60_000);
+					t.in(t.b);
+				}
+				t.settled();
+				t.pass(60_000);
+				t.game.fill(0, 4);
+				t.out();
+				t.a.net.offline = !offline.startsWith("B");
+				t.in(t.a);
+				t.settled();
+				t.pass(60_000);
+				t.game.fill(0, 3);
+				t.settled();
+				t.pass(60_000);
+				t.out();
+				t.counts("Y gone on " + (mobile ? "mobile" : "B") + ", offline: " + offline, 7, 1);
+				startOver();
+			}
+		}
+	}
+
+	/**
+	 * Two PCs have a line of the order, and logins on a slot that loaded late took it for over: only one of them goes on with it, the other
+	 * one finds it recorded.
+	 */
+	@Test
+	public void anOrderTakenForOverTwiceCountsOnce() throws Exception
+	{
+		int n = 7210;
+		for (boolean twice : new boolean[]{false, true})
+		{
+			for (boolean unsent : new boolean[]{false, true})
+			{
+				for (boolean firstA : new boolean[]{true, false})
+				{
+					Turns t = new Turns(String.valueOf(n++));
+					t.a.net.offline = unsent;
+					t.in(t.a);
+					t.game.place(3, 561, true, 20, 100); // (an empty GE ends nothing)
+					t.game.fill(3, 1);
+					t.others = 1;
+					t.game.place(0, 560, true, 10, 100);
+					t.out();
+					for (int i = 0; i < (twice ? 2 : 1); i++)
+					{
+						t.in(t.a, false, true);
+						t.out();
+						t.in(t.b);
+						t.out();
+						t.a.net.offline = false;
+						t.a.engine.clearBackoff();
+						settle();
+					}
+					t.game.fill(0, 10);
+					Pc first = firstA ? t.a : t.b, second = firstA ? t.b : t.a;
+					t.in(first);
+					t.out();
+					t.in(second);
+					t.out();
+					t.in(first);
+					t.game.collect(0);
+					t.out();
+					t.in(second);
+					t.out();
+					t.counts("twice " + twice + ", A's line comes later " + unsent + ", first " + first, 10, 1);
+					startOver();
+				}
+			}
+		}
+	}
+
+	/** An order was taken for over. The same placed again isn't recorded before its first fill then, and one in another slot is. */
+	@Test
+	public void anOrderTakenForOverIsNotTheNextOne() throws Exception
+	{
+		for (boolean sameSlot : new boolean[]{true, false})
+		{
+			Turns t = new Turns(sameSlot ? "7220" : "7221");
+			t.in(t.a);
+			t.game.place(3, 561, true, 20, 100); // (an empty GE ends nothing)
+			t.game.fill(3, 1);
+			t.others = 1;
+			t.game.place(0, 560, true, 10, 100);
+			t.out();
+			t.in(t.a, false, true);
+			t.out();
+			assertEquals("[cancelled]", t.unfilled(t.b));
+			t.in(t.b);
+			t.game.cancel(0);
+			t.game.collect(0);
+			t.game.place(sameSlot ? 0 : 1, 560, true, 10, 100);
+			t.out();
+			assertEquals(sameSlot ? "[cancelled]" : "[active, cancelled]", t.unfilled(t.a).replace("[cancelled, active]", "[active, cancelled]"));
+			if (sameSlot)
+			{
+				t.in(t.b);
+				t.game.fill(0, 4);
+				t.out();
+			}
+			t.game.fill(sameSlot ? 0 : 1, 10);
+			t.in(t.a);
+			t.game.collect(sameSlot ? 0 : 1);
+			t.out();
+			t.in(t.b);
+			t.out();
+			t.counts(sameSlot ? "placed again" : "in another slot", 10, 1);
+			startOver();
+		}
+	}
+
+	/**
+	 * An order was taken for over, and one PC sees how it really ended. The site keeps the mark that its end was a guess, but the end came
+	 * with units. Else the other PC's record of the order would look like another order, and nobody would ask.
+	 */
+	@Test
+	public void anEndThatIsSeenIsNoGuessAnyMore() throws Exception
+	{
+		Turns t = new Turns("7200");
+		t.in(t.a);
+		t.game.place(3, 561, true, 20, 100); // (an empty GE ends nothing)
+		t.game.fill(3, 1);
+		t.others = 1;
+		t.game.place(0, 560, true, 10, 100);
+		t.out();
+		t.in(t.a, false, true);
+		t.out();
+		assertEquals("[cancelled]", t.unfilled(t.b));
+		t.b.net.offline = true;
+		t.in(t.b);
+		t.game.fill(0, 3);
+		t.game.cancel(0);
+		t.out();
+		t.pass(7_200_000); // (more than two clocks can be apart)
+		t.a.net.offline = true;
+		t.in(t.a);
+		t.settled();
+		t.game.collect(0);
+		t.out();
+		t.a.net.offline = t.b.net.offline = false;
+		settle();
+		t.pass(LEASE_OVER_MS);
+		settle();
+		List<com.flippingutilities.v2.unresolved.Suggestion> asked = askedEverywhere("seen on both");
+		assertEquals(t.b.dumpItem(t.x, 560), 1, asked.size());
+		answers(t.a, asked.get(0), true);
+		settle();
+		for (Pc p : pcs)
+		{
+			assertEquals(p + p.dumpItem(t.x, 560), 3, bought(p, t.x));
+		}
+	}
+
+	/** The client goes, or logs out, while the login still waits for the other PC's lines: what waits can be the end of the order. */
+	@Test
+	public void theClientGoesWhileTheLoginStillWaits() throws Exception
+	{
+		int n = 6990;
+		for (boolean exit : new boolean[]{true, false})
+		{
+			for (int first : new int[]{10, 4})
+			{
+				Turns t = new Turns(String.valueOf(n++));
+				t.placed(t.a);
+				t.game.fill(0, first);
+				t.a.net.offline = true;
+				t.on = t.a;
+				t.a.rt.otherPcsMs = 600_000;
+				t.game.plugin = t.plugins.get(t.a);
+				t.game.login("Mover", true, false);
+				t.game.ticks(10);
+				t.game.pump();
+				t.a.rt.read(() -> null).join();
+				t.game.ticks(3);
+				if (exit)
+				{
+					t.game.close();
+					t.a.stop();
+				}
+				else
+				{
+					t.game.logout();
+					t.game.pump();
+					t.a.rt.read(() -> null).join();
+				}
+				t.pass(LEASE_OVER_MS + 600_000);
+				if (exit)
+				{
+					t.a.restart();
+					t.plugIn(t.a, "a2-");
+				}
+				t.a.net.offline = false;
+				settle();
+				t.game.fill(0, 10 - first);
+				t.in(t.a);
+				t.game.collect(0);
+				t.out();
+				t.in(t.b);
+				t.out();
+				t.counts((exit ? "exit" : "logout") + " with " + first, 10, 1);
+				startOver();
+			}
+		}
+	}
+
+	/** Both PCs write the end of the order, under its one id: A is offline when it shows it, and B did before. */
+	@Test
+	public void bothPcsRecordTheEnd() throws Exception
+	{
+		int n = 6974;
+		for (boolean parts : new boolean[]{false, true})
+		{
+			for (boolean leftIt : new boolean[]{true, false})
+			{
+				Turns t = new Turns(String.valueOf(n++));
+				t.placed(t.a);
+				t.game.fill(0, parts ? 4 : 10);
+				// (A doesn't get what B does until it is over)
+				t.a.net.offline = true;
+				t.in(t.b);
+				t.settled();
+				if (parts)
+				{
+					t.game.fill(0, 6);
+				}
+				t.out();
+				t.in(t.a);
+				t.settled();
+				if (!leftIt)
+				{
+					t.game.collect(0);
+				}
+				t.out();
+				t.a.net.offline = false;
+				t.a.engine.clearBackoff();
+				settle();
+				t.in(t.a);
+				t.out();
+				t.in(t.b);
+				t.out();
+				String how = (parts ? "in two parts" : "at once") + (leftIt ? ", not collected" : "");
+				t.counts(how, 10, 1);
+				List<String> ends = pcs.stream().map(p -> fillsOf(p, t.x).toString()).distinct().collect(java.util.stream.Collectors.toList());
+				assertEquals(how + ends, 1, ends.size());
+				System.out.println("## " + how + ": " + ends);
+				startOver();
+			}
+		}
+	}
+
+	/** Cancelled with nothing on mobile, and the same offer placed again there: nobody can tell, and it is one order with its units. */
+	@Test
+	public void theSameOfferPlacedAgainOnMobile() throws Exception
+	{
+		Turns t = new Turns("6978");
+		t.placed(t.a);
+		t.game.cancel(0);
+		t.game.collect(0);
+		t.game.place(0, 560, true, 10, 100);
+		t.game.fill(0, 10);
+		t.in(t.b);
+		t.game.collect(0);
+		t.out();
+		t.in(t.a);
+		t.out();
+		t.counts("placed again on mobile", 10, 1);
+		assertEquals("[]", t.unfilled(t.b));
+	}
+
+	/** The client closes: the order is told once, and a ledger that is busy doesn't hold up the exit. */
+	@Test
+	public void theLastPushDoesNotWaitForABusyLedger() throws Exception
+	{
+		Turns t = new Turns("6979");
+		t.in(t.a);
+		t.game.place(0, 560, true, 10, 100);
+		t.settled();
+		java.util.concurrent.CountDownLatch go = new java.util.concurrent.CountDownLatch(1);
+		java.util.concurrent.CompletableFuture<?> busy = t.a.rt.engine().submit(() -> go.await(60, java.util.concurrent.TimeUnit.SECONDS));
+		long t0 = System.nanoTime();
+		t.a.rt.beforeLastPush();
+		long waited = (System.nanoTime() - t0) / 1_000_000;
+		go.countDown();
+		busy.join();
+		assertTrue(waited + " ms", waited < 10_000);
+		// asked again before the first line is journaled, and again when it is
+		t.a.rt.read(() ->
+		{
+			t.a.rt.accountRuntime(t.x).player.unfilled(site.now());
+			t.a.rt.accountRuntime(t.x).player.unfilled(site.now());
+			return null;
+		}).join();
+		t.a.rt.beforeLastPush();
+		t.game.close();
+		t.a.stop();
+		int[] lines = {0};
+		t.a.restart();
+		t.a.rt.read(() ->
+		{
+			t.a.rt.ledgerStore().loadAll(t.x, (StoredRecord r) -> lines[0] += r.getRecord() instanceof TradeRecord ? 1 : 0);
+			return null;
+		}).join();
+		assertEquals(1, lines[0]);
+	}
+
+	/** "Compare with 1.x" and everything the review asks are the same with orders that have nothing filled, running and cancelled. */
+	@Test
+	public void ordersWithNothingFilledChangeNoComparison() throws Exception
+	{
+		Turns t = new Turns("6980");
+		String x = h("6981");
+		for (Pc p : pcs)
+		{
+			p.stop();
+		}
+		pcs.clear();
+		Pc a = pc("A"), b = pc("B");
+		String name = a.seedFuzz(77, 400, x);
+		a.waitsForOthers = b.waitsForOthers = true;
+		a.start();
+		a.awaitUpgraded(name);
+		settle();
+		b.start();
+		settle();
+		GameSim game = new GameSim(x, t.clock);
+		Map<Pc, GeRecorder> plugins = new java.util.HashMap<>();
+		pcs.forEach(p -> plugins.put(p, game.plugIn(RecordingFixture.over(() -> p.rt), p.name + "-")));
+		List<TradeRecord> traded = a.trades(x);
+		List<String> before = null;
+		for (int round = 0; round < 3; round++)
+		{
+			for (Pc p : pcs)
+			{
+				game.plugin = plugins.get(p);
+				game.login(name, true, false);
+				rest(game, p);
+				if (round == 1 && p == a)
+				{
+					for (int i = 0; i < 6; i++)
+					{
+						TradeRecord o = traded.get(traded.size() * i / 6); // (the items of its history)
+						game.place(i, o.getItemId(), i % 2 == 0, 10 + i, 100 + i);
+					}
+				}
+				if (round == 1 && p == b)
+				{
+					for (int i = 0; i < 3; i++)
+					{
+						game.cancel(i);
+						game.collect(i);
+					}
+				}
+				rest(game, p);
+				game.logout();
+				rest(game, p);
+				t.pass(LEASE_OVER_MS);
+				settle();
+			}
+			if (round != 1)
+			{
+				List<String> now = new ArrayList<>();
+				for (Pc p : pcs)
+				{
+					now.add(p + " asks " + everythingAsked(p));
+				}
+				MigrationPreview m = reviewed(a, x, name);
+				now.add(m.getOrders() + " " + m.getV1AllTime() + " " + m.getV2AllTime() + " " + m.getPeriods() + m.getBiggest() + m.getMoreItems() + " "
+					+ m.getMissingBuyQty() + " " + m.getMissingBuyItems() + m.getUnsold().size() + " " + m.getOldStock() + m.getLateTrades());
+				before = before == null ? now : before;
+				assertEquals(String.join(NL, before), String.join(NL, now));
+				a.rt.cancelReview(x).join();
+			}
+		}
+		assertEquals(6, a.rt.recentTrades(x, 0).join().stream().filter(o -> o.getFilledQty() == 0 && o.getId().startsWith("A-")).count());
+		assertTrue(before.get(0), before.get(0).contains(":"));
+		System.out.println("## " + before.get(2) + "; asked " + everythingAsked(a).size());
+	}
+
+	/** Every question of the review, with what it says. */
+	private List<String> everythingAsked(Pc p)
+	{
+		try (UnresolvedService review = new UnresolvedService(p.rt.engine(), UnresolvedService.Options.builder().clock(site::now).inline(true)
+			.recipes(new RecipeIndex(() -> null)).build()))
+		{
+			review.start();
+			review.fullPass();
+			return review.view().getSuggestions().stream().map(s -> s.getKey() + " " + s.getQty() + " " + s.getStake()).sorted().collect(java.util.stream.Collectors.toList());
+		}
+	}
+
+	/** Cancelled with nothing filled, wherever, it is as if it had never been. */
+	@Test
+	public void anOrderCancelledWithNothingFilledShowsNowhere() throws Exception
+	{
+		int n = 6920;
+		for (String how : new String[]{"while it runs", "on mobile, collected on B", "on mobile, collected there", "on A", "on B"})
+		{
+			Turns t = new Turns(String.valueOf(n++));
+			t.placed(t.a);
+			t.counts(how + ", before", 0, 0);
+			assertEquals(how, "[active]", t.unfilled(t.b));
+			if (how.equals("while it runs"))
+			{
+				startOver();
+				continue;
+			}
+			if (how.startsWith("on mobile"))
+			{
+				t.game.cancel(0);
+				if (how.endsWith("there"))
+				{
+					t.game.collect(0);
+					t.game.place(3, 561, true, 5, 100); // (an empty GE ends nothing)
+				}
+			}
+			t.in(how.equals("on A") ? t.a : t.b);
+			t.settled();
+			if (how.length() == 4)
+			{
+				t.game.cancel(0);
+			}
+			if (t.game.slots[0] != null)
+			{
+				t.game.collect(0);
+			}
+			t.out();
+			t.counts(how, 0, 0);
+			assertEquals(how, "[cancelled]", t.unfilled(t.a).replace("active, ", "").replace(", active", ""));
+			startOver();
+		}
+	}
+
+	/** The slot is used again before the order is looked at: its units are never another one's. */
+	@Test
+	public void theNextOrderInTheSlotIsAnotherOne() throws Exception
+	{
+		int n = 6930;
+		for (String how : new String[]{"the same on B", "another price on mobile", "the same on B, nothing of it fills", "another price on B, seen on A"})
+		{
+			Turns t = new Turns(String.valueOf(n++));
+			t.placed(t.a);
+			t.game.fill(0, 10);
+			int units = 10, orders = 1;
+			if (how.startsWith("another price on mobile"))
+			{
+				// (nobody saw this one run, nor how the first one ended)
+				t.game.collect(0);
+				t.game.place(0, 560, true, 10, 90);
+				t.game.fill(0, 10);
+				t.in(t.b);
+				t.game.collect(0);
+				t.out();
+				units = orders = 0;
+			}
+			else
+			{
+				t.in(t.b);
+				t.game.collect(0);
+				t.game.place(0, 560, true, 10, how.startsWith("another") ? 90 : 100);
+				t.settled();
+				orders = 2;
+				if (how.contains("nothing"))
+				{
+					t.out();
+					t.counts(how + ", yet", 10, 1);
+					t.game.fill(0, 4);
+					units = 14;
+				}
+				else
+				{
+					t.game.fill(0, 3);
+					t.out();
+					units = 13;
+				}
+			}
+			t.in(t.a);
+			t.out();
+			t.counts(how, units, orders);
+			startOver();
+		}
+	}
+
+	/** With sync off for the account nobody else has to know of them: its journal is as it always was. */
+	@Test
+	public void ordersWithNothingFilledAreOnlyRecordedForOtherPcs() throws Exception
+	{
+		Turns t = new Turns("6940");
+		t.a.rt.keepHere(t.x, true).join();
+		t.placed(t.a);
+		assertEquals("[]", t.unfilled(t.a));
+		t.game.fill(0, 10);
+		t.in(t.a);
+		t.game.collect(0);
+		t.out();
+		assertEquals(10, bought(t.a, t.x));
+		assertEquals("[]", t.unfilled(t.a));
+	}
+
+	/** Offers placed and cancelled again, with a logout each: two short lines each. */
+	@Test
+	public void manyOrdersCancelledWithNothingFilled() throws Exception
+	{
+		Turns t = new Turns("6950");
+		int orders = 25;
+		for (int i = 0; i < orders; i++)
+		{
+			t.in(i % 5 == 4 ? t.b : t.a);
+			t.game.place(0, 560, true, 10, 100 + i % 3);
+			t.out();
+			t.in(t.a);
+			t.game.cancel(0);
+			t.game.collect(0);
+			t.out();
+		}
+		t.counts("all cancelled", 0, 0);
+		for (Pc p : pcs)
+		{
+			int[] lines = {0, 0};
+			p.rt.read(() ->
+			{
+				p.rt.ledgerStore().loadAll(t.x, (StoredRecord r) ->
+				{
+					if (r.getRecord() instanceof TradeRecord)
+					{
+						lines[0]++;
+						lines[1] += RecordCodec.encode(r.getRecord()).length();
+					}
+				});
+				return null;
+			}).join();
+			System.out.println("## " + orders + " cancelled with nothing filled: " + lines[0] + " lines, " + lines[1] + " bytes on " + p);
+			assertFalse(t.unfilled(p).contains("active"));
+			assertTrue(lines[0] + " lines", lines[0] <= 2 * orders);
 		}
 	}
 
@@ -20546,6 +21515,7 @@ public class MultiPcSyncTest
 		/** Stop: the last push and the leases released (SyncV2Wiring.close), then the runtime. */
 		void stop()
 		{
+			rt.beforeLastPush();
 			engine.logout();
 			rt.close();
 			down = true;

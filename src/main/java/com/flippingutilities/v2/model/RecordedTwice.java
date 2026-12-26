@@ -112,10 +112,12 @@ public final class RecordedTwice
 				}
 			}
 			units = Math.max(q, t.getFilledQty()); // (not all of its fills are written yet)
-			end = SameOrder.ended(t) ? (Long) t.getUpdatedAt() : null;
+			// (the site keeps the mark of an end that was guessed)
+			boolean seen = SameOrder.ended(t) || t.getState() != TradeState.ACTIVE && fills.get(fills.size() - 1).getAtMax() >= t.getUpdatedAt();
+			end = seen ? (Long) t.getUpdatedAt() : null;
 			collected = end == null ? null : SameOrder.collectedAt(t);
 			over = t.getState() != TradeState.ACTIVE;
-			goneAt = SameOrder.ended(t) ? Long.MAX_VALUE : SameOrder.overAt(t);
+			goneAt = seen ? Long.MAX_VALUE : SameOrder.overAt(t);
 			FillRecord first = fills.get(0);
 			since = first.getQuality() == Quality.LIVE ? first.getAtMin() : first.getAtMax();
 			// (a login that found it whole can have found the end of another one just like it, placed since on another PC)

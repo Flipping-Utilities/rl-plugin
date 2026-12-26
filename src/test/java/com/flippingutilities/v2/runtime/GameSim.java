@@ -147,8 +147,13 @@ final class GameSim implements GeRecorder.Game
 		this.now = now;
 	}
 
-	/** Turns the plugin on over {@code records}. */
 	GeRecorder plugIn(GeRecorder.Records records, String idPrefix)
+	{
+		return plugIn(records, idPrefix, () -> 0);
+	}
+
+	/** Turns the plugin on over {@code records}, on a PC whose clock is {@code ahead}. */
+	GeRecorder plugIn(GeRecorder.Records records, String idPrefix, java.util.function.LongSupplier ahead)
 	{
 		queue.clear();
 		plugin = new GeRecorder(this, records, new GeRecorder.Surfaces()
@@ -163,7 +168,7 @@ final class GameSim implements GeRecorder.Game
 			public void trackerChanged()
 			{
 			}
-		}, now::get, () -> idPrefix + ids.incrementAndGet());
+		}, () -> now.get() + ahead.getAsLong(), () -> idPrefix + ids.incrementAndGet());
 		return plugin;
 	}
 
