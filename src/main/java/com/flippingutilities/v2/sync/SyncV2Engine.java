@@ -958,7 +958,15 @@ public class SyncV2Engine
 		{
 			int before = counts.pulled;
 			boolean elsewhere = latest == null || latest > known;
-			complete = pullAll(counts);
+			ledger.pulling(true);
+			try
+			{
+				complete = pullAll(counts);
+			}
+			finally
+			{
+				ledger.pulling(false);
+			}
 			if (elsewhere && counts.pulled > before)
 			{
 				changedAt = now;
@@ -1762,6 +1770,7 @@ public class SyncV2Engine
 		int limit = pullLimit();
 		long at = from;
 		boolean done = false;
+		ledger.pulling(true);
 		try
 		{
 			for (int page = 0; page < MAX_PAGES_PER_TICK && !done; page++)
@@ -1797,6 +1806,7 @@ public class SyncV2Engine
 		}
 		finally
 		{
+			ledger.pulling(false);
 			if (!done)
 			{
 				// the page cap, or a failure: what was pulled up to here is applied, the rest goes on from there. A long history

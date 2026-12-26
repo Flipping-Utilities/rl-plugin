@@ -3198,6 +3198,7 @@ public final class V2Runtime implements AutoCloseable
 		AccountRuntime a = new AccountRuntime(hash, profile.account(hash), profile.gameRoot(), host.gson());
 		a.preAccount = pre;
 		a.slotTrades = () -> engine.slotTrades(hash);
+		a.siteHasMore = trade -> pulling || LedgerSync.fillsComing(a.store.state(), trade);
 		a.partsOf = new com.flippingutilities.v2.unresolved.RecipeIndex(host::recipeCatalog)::inputsOf;
 		a.mayFold = () -> mayFold(hash);
 		a.fileWaits = () -> unread.contains(hash);
@@ -4576,15 +4577,58 @@ public final class V2Runtime implements AutoCloseable
 		return out;
 	}
 
+	/** Sync is between the pages of a pull. */
+	private volatile boolean pulling;
+
+	/** A pull starts, or it is over, also in the middle: what waited for its lines is looked at then. Any thread. */
+	void pulling(boolean on)
+	{
+		pulling = on;
+		if (on)
+		{
+			return;
+		}
+		read(() ->
+		{
+			for (AccountRuntime a : new ArrayList<>(accounts.values()))
+			{
+				if (a.fillsWait)
+				{
+					openOrdersChanged(a);
+				}
+			}
+			return null;
+		}).join();
+	}
+
+	/**
+	 * Lines of this order come from sync: until {@link #openOrdersChanged} looks at them, what the player's client records of it goes after
+	 * them. Ledger thread.
+	 */
+	void openOrderChanges(AccountRuntime a, String trade)
+	{
+		if (a.player != null)
+		{
+			a.player.coalescer.journalChanges(trade);
+		}
+	}
+
 	/** Lines of orders the account's player has open came from sync, or replaced its own. Ledger thread. */
 	void openOrdersChanged(AccountRuntime a)
 	{
-		if (a.player == null || !a.player.leased)
+		boolean waited = a.fillsWait;
+		a.fillsWait = false;
+		if (a.player == null ? !waited : !a.player.leased)
 		{
 			return;
 		}
 		try
 		{
+			if (a.player == null)
+			{
+				a.flushBuffered(); // (it logged out since)
+				return;
+			}
 			a.player.coalescer.catchUp();
 			writeOk(a);
 		}
