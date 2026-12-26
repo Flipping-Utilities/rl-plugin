@@ -40,6 +40,8 @@ public final class LeftOut
 	private String seen = "never";
 	/** One save at a time, from the read to the write: the ledger thread's, and the one before it. */
 	private final Object writing = new Object();
+	/** Test hook: between the read and the write of a save. */
+	volatile Runnable beforeWriteForTest = () -> { };
 
 	LeftOut(ProfileStore profile)
 	{
@@ -188,6 +190,7 @@ public final class LeftOut
 		boolean ok = false;
 		try
 		{
+			beforeWriteForTest.run();
 			JsonArray a = new JsonArray();
 			next.forEach(h -> a.add(new JsonPrimitive(h)));
 			JsonObject o = new JsonObject();
@@ -203,8 +206,8 @@ public final class LeftOut
 				saved = ok ? next : saved;
 				if (ok || undo)
 				{
-					// (one changed again since has a save of its own coming)
-					changes.forEach(pending::remove);
+					// (one pressed again since stays, for a save of its own)
+					changes.forEach((account, out) -> pending.remove(account, out));
 					withPending();
 				}
 			}

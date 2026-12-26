@@ -23,6 +23,24 @@ public class LeftOutTest
 		return new LeftOut(new ProfileStore(Filepath.Unchecked.getRooted(tmp.getRoot().toPath()), StoreOptions.builder().fsync(false).build()));
 	}
 
+	/** Off, and on again while the first press is being written: the second one counts, here and in the file. */
+	@Test
+	public void pressedAgainDuringTheWrite() throws Exception
+	{
+		LeftOut a = client();
+		a.set("1", true);
+		a.beforeWriteForTest = () ->
+		{
+			a.beforeWriteForTest = () -> { };
+			a.set("1", false);
+		};
+		a.saveSoon();
+		assertFalse(a.contains("1"));
+		a.save();
+		assertFalse(a.contains("1"));
+		assertFalse(client().contains("1"));
+	}
+
 	/** A 1.x file that waits for a login keeps its switch, and isn't an account. */
 	@Test
 	public void aFileThatWaits() throws Exception

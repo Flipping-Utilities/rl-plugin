@@ -5344,7 +5344,7 @@ public final class V2Runtime implements AutoCloseable
 				if (leftOut.contains(hash))
 				{
 					leftOut.set(file, true); // (also after a restart)
-					leftOut.save();
+					leftOut.saveSoon(); // (the file comes in whether this works or not)
 				}
 				publish(file, MigrationStatus.queued(null, name, file));
 				queueUpgrade(file);
