@@ -3044,6 +3044,12 @@ public final class LedgerSync implements SyncLedger
 		}
 		SameOrders orders = new SameOrders(hash, runtime.options().now());
 		runtime.ledgerStore().loadItems(hash, items, orders::line);
+		Set<Integer> more = orders.itemsOf1x();
+		if (!items.containsAll(more))
+		{
+			more.addAll(items);
+			return mergeCopies(hash, more, sights, write);
+		}
 		for (String journal : runtime.engine().journalsOf(hash))
 		{
 			AccountRuntime linked = journal.equals(hash) ? null : runtime.accountRuntime(journal);

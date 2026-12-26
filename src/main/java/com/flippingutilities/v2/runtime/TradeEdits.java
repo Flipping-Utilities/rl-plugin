@@ -531,7 +531,8 @@ final class TradeEdits
 			for (StoredRecord s : item.of1x)
 			{
 				TransactionRecord x = (TransactionRecord) s.getRecord();
-				if (account.equals(x.getAccount()) && x.getType() != TxKind.FLIP && tradesOf(x).contains(back) && seen.add(ownId(x)))
+				if (account.equals(x.getAccount()) && x.getType() != TxKind.FLIP && tradesOf(x).stream().map(this::first).anyMatch(back::equals)
+					&& seen.add(ownId(x)))
 				{
 					for (int i : s.getItems())
 					{
@@ -595,7 +596,26 @@ final class TradeEdits
 
 		private boolean counts(String trade)
 		{
-			return trade.equals(back) || items.values().stream().anyMatch(i -> i.trades.containsKey(trade) && i.counts(i.trades.get(trade)));
+			String id = first(trade);
+			return id.equals(back) || items.values().stream().anyMatch(i -> i.trades.containsKey(id) && i.counts(i.trades.get(id)));
+		}
+
+		/** The record that has the units of this one, when another PC recorded the order too. A choice about the copy's goes there by itself. */
+		private String first(String trade)
+		{
+			String id = trade;
+			for (int n = 0; n < 16; n++)
+			{
+				String now = id;
+				String next = items.values().stream().map(i -> i.trades.get(now)).filter(java.util.Objects::nonNull).map(TradeRecord::copyOf)
+					.filter(java.util.Objects::nonNull).findFirst().orElse(null);
+				if (next == null)
+				{
+					return id;
+				}
+				id = next;
+			}
+			return trade;
 		}
 
 		/** The units the player said nothing about yet. What an upgrade made of 1.x's flip goes with the next change of how the past counts. */
@@ -654,7 +674,7 @@ final class TradeEdits
 	}
 
 	/** Without the suffix of a copy that keeps its numbers only, or that was moved to other units ({@link LedgerSync}): that is it, too. */
-	private static String ownId(TransactionRecord x)
+	static String ownId(TransactionRecord x)
 	{
 		return x.getId().endsWith(".n") || x.getId().endsWith(".m") ? x.getId().substring(0, x.getId().length() - 2) : x.getId();
 	}

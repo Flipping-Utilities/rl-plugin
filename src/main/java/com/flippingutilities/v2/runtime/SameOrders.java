@@ -208,6 +208,7 @@ final class SameOrders
 	private final long now;
 	private final Map<String, Order> orders = new LinkedHashMap<>();
 	private final MovedChoices choices;
+	private final Copied1x of1x;
 	/** Trades and fills to write. */
 	private final List<StoredRecord> facts = new ArrayList<>();
 	/** Copies found now. */
@@ -218,6 +219,7 @@ final class SameOrders
 		this.account = account;
 		this.now = now;
 		this.choices = new MovedChoices(orders);
+		this.of1x = new Copied1x(orders, choices);
 	}
 
 	/** A line of the account's journal about the items: every one has to come. */
@@ -235,7 +237,14 @@ final class SameOrders
 		else
 		{
 			choice(account, s);
+			of1x.line(s);
 		}
+	}
+
+	/** Items whose lines have to come too, for what 1.x made of these. */
+	Set<Integer> itemsOf1x()
+	{
+		return of1x.items();
 	}
 
 	/** A line of a journal that can have choices about the account's units: its own, or a linked account's. */
@@ -311,6 +320,10 @@ final class SameOrders
 				addTo(first, copy);
 			}
 		}
+		if (!copies.isEmpty())
+		{
+			of1x.again();
+		}
 		Map<String, List<StoredRecord>> out = copies.isEmpty() && !choices.anyChanged() ? new LinkedHashMap<>() : choices.move(account);
 		facts.addAll(out.getOrDefault(account, Collections.emptyList()));
 		out.put(account, facts);
@@ -349,7 +362,7 @@ final class SameOrders
 				for (int k = i + 1; k < alike.size(); k++)
 				{
 					RecordedTwice.Order a = alike.get(i), b = alike.get(k);
-					if (!deleted(a.trade) && !deleted(b.trade) && !choices.saidTwo(a.trade, b.trade)
+					if (!choices.deleted(a.trade) && !choices.deleted(b.trade) && !choices.saidTwo(a.trade, b.trade)
 						&& RecordedTwice.verdict(a, b, alike, others) == RecordedTwice.Verdict.ONE)
 					{
 						drop(orders.get(a.trade.getId()), orders.get(b.trade.getId()));
@@ -367,12 +380,6 @@ final class SameOrders
 	private static long since(Order o)
 	{
 		return o.fills.isEmpty() ? o.trade.getCreatedAt() : ((FillRecord) o.fills.firstEntry().getValue().getRecord()).getAtMin();
-	}
-
-	private boolean deleted(TradeRecord t)
-	{
-		DecisionRecord last = choices.lastToggle(t.getId());
-		return last == null ? t.isDeleted() : last.getOp() == DecisionOp.DELETE_TRADE;
 	}
 
 	/** {@code second} is a copy of {@code first} from now on. */
