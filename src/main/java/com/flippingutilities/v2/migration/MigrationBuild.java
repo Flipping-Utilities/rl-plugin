@@ -305,6 +305,13 @@ public final class MigrationBuild implements V1Converter.Extra
 		 * removed there can be brought back in 2.0.
 		 */
 		boolean dropped;
+
+		/** The player deleted it. */
+		boolean isGone()
+		{
+			LedgerRecord last = since.isEmpty() ? null : since.get(since.size() - 1).getRecord();
+			return last instanceof TradeRecord && ((TradeRecord) last).isDeleted();
+		}
 	}
 
 	/** @param then by offer id; what came after it is carried over by the rebuild, like all 2.0 recorded since */
@@ -421,12 +428,13 @@ public final class MigrationBuild implements V1Converter.Extra
 		return then.containsKey(id) && whole.contains(id) ? then.get(id).getSince() : Collections.emptyList();
 	}
 
-	/** (recalculated, such an order comes with what 2.0 recorded) */
+	/** (recalculated, such an order comes with what 2.0 recorded, unless a recipe flip is made of it here) */
 	@Override
 	public List<String> dropped()
 	{
-		return mode == MigrationMode.RECALC ? Collections.emptyList()
-			: then.entrySet().stream().filter(e -> e.getValue().isDropped()).map(Map.Entry::getKey).sorted().collect(java.util.stream.Collectors.toList());
+		return then.entrySet().stream().filter(e -> e.getValue().isDropped()).map(Map.Entry::getKey)
+			.filter(id -> mode != MigrationMode.RECALC || baseline.getConsumed().containsKey(id) && !whole.contains(id)).sorted()
+			.collect(java.util.stream.Collectors.toList());
 	}
 
 	/** The orders of the file that are dated after now. */
@@ -601,6 +609,10 @@ public final class MigrationBuild implements V1Converter.Extra
 	/** One of the file as a decision's id names it: by its place, as at the upgrade; one made since by what it is, wherever it is by then. */
 	private String nameOf(V1Baseline.RecipeSlice r)
 	{
+		if (r.getKept() != null)
+		{
+			return r.getKept().name();
+		}
 		if (r.getTime() < cutover)
 		{
 			return String.valueOf(r.getIndex() + 1);
@@ -610,6 +622,18 @@ public final class MigrationBuild implements V1Converter.Extra
 		r.getOutputs().values().forEach(l -> l.forEach(p -> parts.add(p.getUuid() + ":" + (p.getTo() - p.getFrom()))));
 		Collections.sort(parts);
 		return r.getTime() + "|" + parts;
+	}
+
+	/** Whether a rebuild made this choice of that recipe flip. */
+	public static boolean isChoiceOf(String account, KeptRecipe flip, DecisionRecord choice)
+	{
+		String key = flip.name() + "|" + Refs.id(choice.getRef()) + "|" + choice.getFrom();
+		return choice.getId().equals(named("rd", account, key)) || choice.getId().equals(named("rd", account, key + "|" + Refs.seq(choice.getRef())));
+	}
+
+	private static String named(String kind, String account, String key)
+	{
+		return kind + "-" + UUID.nameUUIDFromBytes((account + "|" + key).getBytes(StandardCharsets.UTF_8));
 	}
 
 	/** Units of an order that are the upgrade's: 1.x's results have them, or they were closed. */
@@ -753,7 +777,7 @@ public final class MigrationBuild implements V1Converter.Extra
 	}
 
 	/** The tracked order a converted GE-history import repeats ({@link V1Mapping#DUP}), or null. */
-	static String duplicateOf(TradeRecord t)
+	public static String duplicateOf(TradeRecord t)
 	{
 		if (t.getExtra() == null || !t.getExtra().contains(V1Mapping.DUP))
 		{
@@ -781,10 +805,10 @@ public final class MigrationBuild implements V1Converter.Extra
 	 */
 	private String id(String kind, String key)
 	{
-		String id = kind + "-" + UUID.nameUUIDFromBytes((account + "|" + key).getBytes(StandardCharsets.UTF_8));
+		String id = named(kind, account, key);
 		for (int n = 2; !usedIds.add(id); n++)
 		{
-			id = kind + "-" + UUID.nameUUIDFromBytes((account + "|" + key + "|" + n).getBytes(StandardCharsets.UTF_8));
+			id = named(kind, account, key + "|" + n);
 		}
 		return id;
 	}
@@ -864,7 +888,8 @@ public final class MigrationBuild implements V1Converter.Extra
 		for (V1Baseline.RecipeSlice r : baseline.getRecipes())
 		{
 			TransactionRecord.TransactionRecordBuilder x = TransactionRecord.builder()
-				.id(id("lr", r.getTime() + "|" + r.getIndex())).account(account).type(TxKind.RECIPE).method(Method.LEGACY)
+				.id(r.getKept() != null && usedIds.add(r.getKept().getResult()) ? r.getKept().getResult() : id("lr", r.getTime() + "|" + r.getIndex()))
+				.account(account).type(TxKind.RECIPE).method(Method.LEGACY)
 				.provenance("legacy@1").profit(r.getProfit()).tax(Math.max(0, r.getTax())).closedAt(r.getTime())
 				.createdAt(cutover);
 			long cost = r.getCoinCost();

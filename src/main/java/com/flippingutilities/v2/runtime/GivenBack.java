@@ -3,14 +3,18 @@ package com.flippingutilities.v2.runtime;
 import com.flippingutilities.v2.ledger.Edits;
 import com.flippingutilities.v2.ledger.LegacyFreeze;
 import com.flippingutilities.v2.ledger.StoredRecord;
+import com.flippingutilities.v2.migration.KeptRecipe;
 import com.flippingutilities.v2.migration.MigrationMode;
 import com.flippingutilities.v2.migration.Migrator;
 import com.flippingutilities.v2.model.AccountRecord;
+import com.flippingutilities.v2.model.DecisionOp;
 import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.Method;
+import com.flippingutilities.v2.model.Refs;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TransactionRecord;
+import com.flippingutilities.v2.model.TxKind;
 import com.flippingutilities.v2.model.VoidRecord;
 import com.flippingutilities.v2.storage.AccountState;
 import com.flippingutilities.v2.storage.AccountStore;
@@ -64,6 +68,8 @@ final class GivenBack
 	private final Set<String> resultsBefore = new HashSet<>();
 	/** What those say that name no trades: a result has another id once its sale has. */
 	private final Set<String> numbersBefore = new HashSet<>();
+	/** The sales the account had in 1.x's recipe flips before, and those the file has in them. */
+	private final Set<String> recipesBefore = new HashSet<>(), recipesInFile = new HashSet<>();
 	/** Orders of the file that went on in 2.0. */
 	private final Set<String> wentOn = new HashSet<>();
 	/** The file's ids of orders 2.0 had begun under its own ({@code V1Sync.ALIASES}): those trades stay. */
@@ -121,6 +127,7 @@ final class GivenBack
 		}
 		GivenBack b = new GivenBack(claim, under2, taken);
 		copy.orders().forEach(b::has);
+		new V1BackupFile.Content(copy).soldInRecipes().forEach(id -> b.recipesInFile.add(b.ids.getOrDefault(id, id)));
 		b.ownCopy = ownCopy;
 		boolean isCopy = claim.has(COPY) && claim.get(COPY).getAsBoolean();
 		// (a file of its own that said nothing at the claim says nothing now either, and somebody else's can have the name since: what came
@@ -170,10 +177,18 @@ final class GivenBack
 						TradeRecord t = (TradeRecord) e.getRecord();
 						latest.merge(t.getId(), t, (x, y) -> Edits.markedAt(x) > Edits.markedAt(y) ? x : y);
 					}
+					else if (e.getRecord() instanceof DecisionRecord && ((DecisionRecord) e.getRecord()).getOp() == DecisionOp.RECIPE)
+					{
+						b.hadRecipe(((DecisionRecord) e.getRecord()).getRef());
+					}
 					else if (e.getRecord() instanceof TransactionRecord && ((TransactionRecord) e.getRecord()).getMethod() == Method.LEGACY)
 					{
 						TransactionRecord x = (TransactionRecord) e.getRecord();
 						b.resultsBefore.add(x.getId());
+						if (x.getType() == TxKind.RECIPE)
+						{
+							x.getOutputs().forEach(l -> b.hadRecipe(l.getRef()));
+						}
 						if (!taken.isEmpty() && x.getInputs().isEmpty() && x.getOutputs().isEmpty())
 						{
 							b.numbersBefore.add(SharedTrades.numbersOf(x));
@@ -193,6 +208,10 @@ final class GivenBack
 					b.own = linked.get("file").getAsString(); // (it was gone when the account took the other one over)
 				}
 				JsonObject m = s.state().section("migration");
+				for (JsonElement k : m.has(Migrator.RECIPES) ? m.getAsJsonArray(Migrator.RECIPES) : new JsonArray())
+				{
+					KeptRecipe.fromJson(k.getAsJsonObject()).getSold().values().forEach(sales -> sales.keySet().forEach(id -> b.hadRecipe(Refs.fill(id, 0))));
+				}
 				b.mode = m.has(Migrator.MODE) ? MigrationMode.fromWire(m.get(Migrator.MODE).getAsString()) : MigrationMode.RECALC;
 				b.auto = m.has(Migrator.AUTO) && m.get(Migrator.AUTO).getAsBoolean();
 				b.confirmed = m.has(V1Sync.CONFIRMED_AT);
@@ -201,6 +220,26 @@ final class GivenBack
 			}
 		}
 		return b;
+	}
+
+	private void hadRecipe(String sale)
+	{
+		if (Refs.isFill(sale))
+		{
+			recipesBefore.add(taken.getOrDefault(Refs.id(sale), Refs.id(sale)));
+		}
+	}
+
+	/** A recipe flip of the file: it has trades that go, or the account knows it only since it took the file over. */
+	boolean gives(KeptRecipe k)
+	{
+		return k.units().keySet().stream().anyMatch(this::goes) || k.getSold().values().stream().flatMap(sales -> sales.keySet().stream()).anyMatch(this::flipIsNew);
+	}
+
+	/** Only the file has recipe flips of this sale, also when the account has the sale itself in its own file. */
+	private boolean flipIsNew(String sale)
+	{
+		return recipesInFile.contains(sale) && !recipesBefore.contains(sale);
 	}
 
 	private boolean hadResult(TransactionRecord x)
@@ -328,10 +367,12 @@ final class GivenBack
 		return inFile.containsKey(tradeId) && !before.contains(tradeId) && !wentOn.contains(tradeId);
 	}
 
-	/** A choice about a trade that goes. */
+	/** A choice about a trade that goes, or what the upgrade made of a recipe flip that does. */
 	boolean isAbout(LedgerRecord choice)
 	{
-		return CarriedChoices.trades(choice).stream().anyMatch(this::goes);
+		DecisionRecord d = choice instanceof DecisionRecord ? (DecisionRecord) choice : null;
+		return CarriedChoices.trades(choice).stream().anyMatch(this::goes)
+			|| d != null && d.getOp() == DecisionOp.RECIPE && !CarriedChoices.isPlayers(d) && Refs.isFill(d.getRef()) && flipIsNew(Refs.id(d.getRef()));
 	}
 
 	Set<String> going()
@@ -382,7 +423,9 @@ final class GivenBack
 				else if (e.getRecord() instanceof TransactionRecord)
 				{
 					TransactionRecord x = (TransactionRecord) e.getRecord();
-					if (x.getMethod() == Method.LEGACY && x.getInputs().isEmpty() && x.getOutputs().isEmpty() && !hadResult(x))
+					// (or is of a recipe flip that goes while its trades stay)
+					if (x.getMethod() == Method.LEGACY && !hadResult(x) && (x.getInputs().isEmpty() && x.getOutputs().isEmpty()
+						|| x.getType() == TxKind.RECIPE && x.getOutputs().stream().anyMatch(l -> Refs.isFill(l.getRef()) && flipIsNew(Refs.id(l.getRef())))))
 					{
 						numbers.put(x.getId(), e);
 					}

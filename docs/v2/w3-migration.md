@@ -146,8 +146,8 @@ stale and refused their choices.
   results used, once those are kept) stays in the journal without effect, and counts again after a rebuild it does fit. The log
   has a warning for each, and the player gets their number as a notice until it is dismissed; the same ones aren't told again
   (`choicesLostAre`). An error other than that, such as a full disk, stops the rebuild and puts the old history back.
-  What the upgrade decided by itself (1.x's recipes, the pool of ticked units) is made again from the file, unless the player changed it
-  since: a recipe taken apart stays apart, found by its sale, as ids follow the file's order. The answer about old stock given in
+  What the upgrade decided by itself (1.x's recipes, the pool of ticked units) is made again from the file, and the recipe flips the file has lost
+  since from the journal (`CarriedRecipes`; sync.md, "A recipe flip the file has lost"), unless the player changed it since: a recipe taken apart stays apart, found by its sale, as ids follow the file's order. The answer about old stock given in
   the wizard stays too, unless this rebuild has another one. The
   sync section is kept, to be reconciled again, and the PC asks for the account's lease (`LedgerEngine.askForWriter`): what it
   carried over may not be on the site yet. A rebuild interrupted by a crash is put back at the next start

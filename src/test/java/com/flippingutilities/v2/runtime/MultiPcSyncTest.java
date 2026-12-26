@@ -7032,6 +7032,157 @@ public class MultiPcSyncTest
 		oldFile = "Old Name.json";
 	}
 
+	/**
+	 * 1.x lost a recipe flip of the account's own file, before or after the account took over another file that has one too. The own one stays
+	 * once the file is given back, on both PCs, the site and a new PC. That of the file goes with it, and the account that has the file has it.
+	 */
+	@Test
+	public void lostRecipeFlipsWhenAFileIsGivenBack() throws Exception
+	{
+		long day = 86_400_000L, t = 1_600_000_000_000L; // (before the tax)
+		for (MigrationMode as : new MigrationMode[]{MigrationMode.RECALC, MigrationMode.HYBRID})
+		{
+			for (String lost : new String[]{"never", "before the claim", "after the claim", "before the claim, all of the file"})
+			{
+				String what = as + ", lost " + lost + ": ";
+				wrong = h("9811");
+				right = h("9812");
+				Pc a = pc("A"), b = pc("B");
+				a.waitsForOthers = b.waitsForOthers = true;
+				oldNameWithARecipe(a);
+				String bought = offerOf("w1", 4151, true, 5, 5, 1_000, t, 3), made = offerOf("w2", 1333, false, 2, 2, 4_000, t + 2 * day, 4), more = offerOf("w3", 560, true, 5, 5, 300, t, 5);
+				file(a, "Wrong", wrong, recipeOf(t + 3 * day, "w1", 4151, "w2", 1333), 4151, bought, 1333, made, 560, more);
+				a.start();
+				readsTheFile(a);
+				a.awaitUpgraded("Wrong");
+				assertTrue(a.rt.rebuild(wrong, as, null, null).join());
+				b.start();
+				later();
+				check(what + "synced");
+				long own = 2 * 4_000 - 2 * 1_000;
+				assertEquals(what, own, totalOf(a, wrong));
+				if (lost.startsWith("before"))
+				{
+					loses(a, false, lost.endsWith("file"), more, bought);
+				}
+				a.rt.claim(oldFile, wrong, "Wrong").join();
+				later();
+				check(what + "claimed");
+				long both = totalOf(a, wrong);
+				assertTrue(what + both, both > own + 10_000);
+				if (lost.startsWith("after"))
+				{
+					loses(a, true, false, more, bought);
+				}
+				assertTrue(a.rt.rebuild(wrong, null, null, null).join());
+				later();
+				check(what + "claimed, made again");
+				assertEquals(what + "claimed, made again", both, totalOf(a, wrong));
+				a.rt.unclaim(wrong).join();
+				for (int i = 0; i < 2; i++)
+				{
+					later();
+					check(what + "given back");
+					assertEquals(what + "given back", own, totalOf(a, wrong));
+					assertEquals(what + "given back, B", own, totalOf(b, wrong));
+					assertEquals(what + "given back, the site", own, siteState().profit);
+					assertTrue(a.rt.rebuild(wrong, null, null, null).join());
+				}
+				a.rt.claim(oldFile, right, "Right").join();
+				later();
+				check(what + "the right one has it");
+				assertEquals(what, own, totalOf(a, wrong));
+				assertEquals(what, both - own, totalOf(a, right));
+				assertEquals(what, both, siteState().profit);
+				brandNew();
+				check(what + "a new PC");
+				anotherUser();
+			}
+		}
+	}
+
+	/**
+	 * Both files have the orders of a recipe flip. When only the file that is given back has the flip too, it goes along though its orders stay;
+	 * when the account had it before, and 1.x lost it since, it stays.
+	 */
+	@Test
+	public void aRecipeFlipOfOrdersThatStayWhenAFileIsGivenBack() throws Exception
+	{
+		long day = 86_400_000L, t = 1_600_000_000_000L;
+		for (MigrationMode as : new MigrationMode[]{MigrationMode.RECALC, MigrationMode.HYBRID})
+		{
+			for (boolean had : new boolean[]{false, true})
+			{
+				String what = as + (had ? ", the account had it: " : ", only the file has it: ");
+				wrong = h("9811");
+				Pc a = pc("A"), b = pc("B");
+				a.waitsForOthers = b.waitsForOthers = true;
+				String bought = offerOf("w1", 4151, true, 5, 5, 1_000, t, 3), made = offerOf("w2", 1333, false, 2, 2, 4_000, t + 2 * day, 4), more = offerOf("w3", 560, true, 5, 5, 300, t, 5);
+				String recipe = recipeOf(t + 3 * day, "w1", 4151, "w2", 1333);
+				file(a, "Old Name", "none", recipe, 4151, bought, 1333, made, 561, offerOf("o1", 561, true, 5, 5, 200, t, 6));
+				Path f = a.root.resolve("Old Name.json");
+				Files.write(f, new String(Files.readAllBytes(f), StandardCharsets.UTF_8).replace("\"accountId\":\"none\",", "").getBytes(StandardCharsets.UTF_8));
+				oldFile = "Old Name.json";
+				file(a, "Wrong", wrong, had ? recipe : "", 4151, bought, 1333, made, 560, more);
+				a.start();
+				readsTheFile(a);
+				a.awaitUpgraded("Wrong");
+				assertTrue(a.rt.rebuild(wrong, as, null, null).join());
+				b.start();
+				later();
+				check(what + "synced");
+				long own = had ? 2 * 4_000 - 2 * 1_000 : 0;
+				assertEquals(what, own, totalOf(a, wrong));
+				if (had)
+				{
+					file(a, "Wrong", wrong, "", 4151, bought, 1333, made, 560, more);
+					a.rt.checkV1Soon();
+					later();
+				}
+				a.rt.claim(oldFile, wrong, "Wrong").join();
+				later();
+				assertTrue(a.rt.rebuild(wrong, as, null, null).join());
+				later();
+				check(what + "claimed");
+				assertEquals(what + "claimed", 6_000, totalOf(a, wrong));
+				a.rt.unclaim(wrong).join();
+				for (int i = 0; i < 2; i++)
+				{
+					later();
+					check(what + "given back");
+					assertEquals(what + "given back", own, totalOf(a, wrong));
+					assertEquals(what + "given back, B", own, totalOf(b, wrong));
+					assertEquals(what + "given back, the site", own, siteState().profit);
+					assertTrue(a.rt.rebuild(wrong, null, null, null).join());
+				}
+				later();
+				brandNew();
+				check(what + "a new PC");
+				anotherUser();
+			}
+		}
+	}
+
+	/** 1.x saves the account's own file without its recipe flip, and without the trade it made or without any. The player keeps the trades. */
+	private void loses(Pc a, boolean claimed, boolean all, String more, String bought) throws Exception
+	{
+		if (all)
+		{
+			file(a, "Wrong", wrong, "", 560, more);
+		}
+		else
+		{
+			file(a, "Wrong", wrong, "", 4151, bought, 560, more);
+		}
+		a.rt.checkV1Soon();
+		if (!claimed) // (with another file taken over, nothing is asked)
+		{
+			awaitTrue("asked", () -> removedIn1x(a, wrong) == (all ? 2 : 1));
+			a.rt.resolvePendingDeletions(wrong, false).join();
+		}
+		later();
+	}
+
 	/** Takes the file over and keeps 1.x's results. The account's profit then. */
 	private long claimsAsIn1x(Pc p, String x, String name) throws Exception
 	{
@@ -16548,6 +16699,262 @@ public class MultiPcSyncTest
 				startOver();
 			}
 		}
+	}
+
+	/**
+	 * The second PC's file had a recipe flip, and 1.x lost it after the upgrade: with one of its two orders, or with all of the file but an
+	 * order. Its orders take the site's ids, and the flip stays, with one result, also after another rebuild and in the other way and back.
+	 */
+	@Test
+	public void aRecipeFlipThat1xLostBeforeTheFirstPull() throws Exception
+	{
+		String suffix = folderSuffix;
+		long t = 1_600_000_000_000L, day = 86_400_000L; // (before the tax)
+		for (MigrationMode mode : new MigrationMode[]{MigrationMode.RECALC, MigrationMode.HYBRID})
+		{
+			MigrationMode other = mode == MigrationMode.RECALC ? MigrationMode.HYBRID : MigrationMode.RECALC;
+			for (String gone : new String[]{"the product", "the ingredient", "all but one", "all"})
+			{
+				for (boolean keep : new boolean[]{false, true})
+				{
+					folderSuffix = String.valueOf(folderRun++);
+					String x = h(NEW_FOLDER), name = "Lost" + folderSuffix, msg = mode + ", " + gone + ", " + (keep ? "kept: " : "not answered: ");
+					long profit = mode == MigrationMode.RECALC ? 31_890 : 32_390;
+					Pc a = pc("A"), b = pc("B");
+					for (Pc p : new Pc[]{a, b})
+					{
+						// (each upgrade gave them its own ids)
+						String i = p.name + folderSuffix + "-";
+						List<Object> file = new ArrayList<>(Arrays.asList(
+							4151, offerOf(i + "b1", 4151, true, 10, 10, 1_000, t, 1) + "," + offerOf(i + "s1", 4151, false, 4, 4, 2_000, t + day, 1) + ","
+								+ offerOf(i + "s2", 4151, false, 6, 6, 2_500, t + 2 * day, 1),
+							1333, offerOf(i + "k1", 1333, true, 8, 8, 100, t, 2) + "," + offerOf(i + "k2", 1333, false, 3, 3, 150, t + day, 2),
+							561, offerOf(i + "m1", 561, false, 5, 5, 900_000, t + day, 3),
+							4161, offerOf(i + "r1", 4161, true, 2, 2, 1_000, t, 4), 4163, offerOf(i + "r2", 4163, false, 2, 2, 9_000, t + day, 4),
+							560, offerOf(i + "v1", 560, false, 5, 5, 400, t, 5) + "," + offerOf(i + "v2", 560, true, 5, 5, 300, t + day, 5)));
+						if (p == b)
+						{
+							long at = site.now() - 3 * day;
+							file.addAll(Arrays.asList(2434, offerOf("n1" + folderSuffix, 2434, true, 10, 10, 1_000, at, 7) + ","
+								+ offerOf("n2" + folderSuffix, 2434, false, 10, 10, 1_300, at + day, 7)));
+						}
+						file(p, name, x, p == b ? recipeOf(t + day + 1_000, i + "r1", 4161, i + "r2", 4163) : "", file.toArray());
+					}
+					upgradedAs(a, x, name, mode);
+					rounds();
+					b.net.offline = true;
+					b.start();
+					b.awaitUpgraded(name);
+					if (b.rt.statusOf(x).getMode() != mode)
+					{
+						assertTrue(b.rt.rebuild(x, mode, null, null).join());
+					}
+					assertEquals(msg + "before", profit, totalOf(b, x));
+					long stock = held(b, x);
+					site.advance(day);
+					String i = "B" + folderSuffix + "-";
+					Path f = b.root.resolve(name + ".json");
+					JsonObject o = new JsonParser().parse(new String(Files.readAllBytes(f), StandardCharsets.UTF_8)).getAsJsonObject();
+					o.getAsJsonArray("trades").forEach(item ->
+					{
+						com.google.gson.JsonArray offers = item.getAsJsonObject().getAsJsonObject("h").getAsJsonArray("sO");
+						for (int k = offers.size() - 1; k >= 0; k--)
+						{
+							String id = offers.get(k).getAsJsonObject().get("uuid").getAsString();
+							if (gone.equals("all") || gone.equals("all but one") && !id.equals(i + "k1") || gone.equals("the product") && id.equals(i + "r2")
+								|| gone.equals("the ingredient") && id.equals(i + "r1"))
+							{
+								offers.remove(k);
+							}
+						}
+					});
+					if (gone.startsWith("all"))
+					{
+						o.add("recipeFlipGroups", new com.google.gson.JsonArray());
+					}
+					Files.write(f, o.toString().getBytes(StandardCharsets.UTF_8));
+					b.rt.checkV1Soon();
+					if (gone.startsWith("the"))
+					{
+						awaitTrue(msg + "asked", () -> removedIn1x(b, x) == 1);
+					}
+					if (keep)
+					{
+						b.rt.resolvePendingDeletions(x, false).join();
+					}
+					b.net.offline = false;
+					renamed(b);
+					for (String when : new String[]{"synced", "made again", "the other way", "and back"})
+					{
+						if (when.equals("made again") || when.equals("the other way"))
+						{
+							boolean another = !when.equals("made again");
+							site.advance(day);
+							b.net.offline = another;
+							assertTrue(b.rt.rebuild(x, another ? other : mode, null, null).join());
+							if (another)
+							{
+								assertEquals(msg + when, mode == MigrationMode.RECALC ? 32_390 : 31_890, totalOf(b, x));
+								b.net.offline = false; // (the site's way counts then)
+								continue;
+							}
+						}
+						renamed(b);
+						check(msg + when);
+						assertEquals(msg + when + ", orders", 12, siteState().fills.size());
+						assertEquals(msg + when + ", the site", profit, siteState().profit);
+						assertEquals(msg + when + ", A", profit, totalOf(a, x));
+						assertEquals(msg + when + ", B", profit, totalOf(b, x));
+						assertEquals(msg + when + ", in stock", stock, held(b, x));
+						assertEquals(msg + when + ", in stock on A", stock, held(a, x));
+					}
+					sameOnANewPc(msg, b, x);
+					startOver();
+				}
+			}
+		}
+		folderSuffix = suffix;
+	}
+
+	/**
+	 * 1.x lost recipe flips, but has their orders, which have units to spare. The account is calculated in the other way and back three times, on
+	 * one PC or on two in turn: the flips count once all along, on every PC, on the site and on a new PC.
+	 */
+	@Test
+	public void aLostRecipeFlipCountsOnceInEitherWay() throws Exception
+	{
+		String suffix = folderSuffix;
+		long t = 1_600_000_000_000L, day = 86_400_000L; // (before the tax)
+		StringBuilder bad = new StringBuilder();
+		String one = "4161:r1:2>4163:r2:2";
+		String[][] cases = {{"one PC", one}, {"two PCs", one}, {"two PCs in turn", one}, {"B upgraded the other way", one}, {"B upgraded the other way, before its first sync", one},
+			{"two PCs in turn", "4161:r1:5>4163:r2:2,4163:r3:3"}, {"two PCs in turn", "4161:r1:4>4163:r2:4,4165:r4:4"}, {"two PCs in turn", one, one},
+			{"two PCs in turn, only the first is lost", one, one}, {"B upgraded the other way", one, one}, {"B upgraded the other way", "4161:r1:5>4163:r2:2,4163:r3:3"}};
+		for (MigrationMode mode : new MigrationMode[]{MigrationMode.HYBRID, MigrationMode.RECALC})
+		{
+			MigrationMode other = mode == MigrationMode.RECALC ? MigrationMode.HYBRID : MigrationMode.RECALC;
+			for (String[] of : cases)
+			{
+				folderSuffix = String.valueOf(folderRun++);
+				String x = h(NEW_FOLDER), name = "Twice" + folderSuffix, who = of[0], msg = mode + ", " + String.join(", ", of) + ": ";
+				try
+				{
+					List<String> flips = new ArrayList<>();
+					for (int i = 1; i < of.length; i++)
+					{
+						flips.add(flipOf(t + day + i * 1_000, of[i]));
+					}
+					Object[] orders = {4151, offerOf("b1", 4151, true, 10, 10, 1_000, t, 1) + "," + offerOf("s1", 4151, false, 4, 4, 2_000, t + day, 1),
+						4161, offerOf("r1", 4161, true, 20, 20, 1_000, t, 4), 4163, offerOf("r2", 4163, false, 9, 9, 9_000, t + day, 4) + "," + offerOf("r3", 4163, false, 9, 9, 8_000, t + day, 5),
+						4165, offerOf("r4", 4165, false, 9, 9, 5_000, t + day, 6)};
+					Pc a = pc("A"), b = who.startsWith("one") ? null : pc("B");
+					List<Pc> all = b == null ? Collections.singletonList(a) : Arrays.asList(a, b);
+					for (Pc p : all)
+					{
+						file(p, name, x, String.join(",", flips), orders);
+					}
+					String left = who.contains("only the first") ? flips.get(1) : "";
+					boolean early = who.contains("first sync");
+					upgradedAs(a, x, name, mode);
+					rounds();
+					long was = totalOf(a, x), stock = held(a, x);
+					assertTrue(msg + was, was > 4_000);
+					if (b != null)
+					{
+						b.net.offline = early;
+						if (early)
+						{
+							b.start();
+							b.awaitUpgraded(name);
+							assertTrue(b.rt.rebuild(x, other, null, null).join());
+						}
+						else
+						{
+							upgradedAs(b, x, name, who.startsWith("B") ? other : mode);
+							rounds();
+						}
+					}
+					site.advance(day);
+					for (Pc p : all)
+					{
+						file(p, name, x, left, orders);
+						readsWhat1xSaved(p);
+					}
+					if (early)
+					{
+						assertTrue(b.rt.rebuild(x, null, null, null).join()); // (from the file that has lost it)
+						b.net.offline = false;
+						rounds();
+					}
+					for (int i = 0; i <= 6; i++)
+					{
+						Pc p = who.startsWith("B") || who.contains("in turn") && i / 2 % 2 == 0 ? b : a;
+						if (i > 0)
+						{
+							site.advance(60_000);
+							assertTrue(p.rt.rebuild(x, i % 2 == 0 ? mode : other, null, null).join());
+							rounds();
+						}
+						String when = msg + "round " + i + " on " + p + ", ";
+						check(when);
+						assertEquals(when + "the site", was, siteState().profit);
+						for (Pc q : all)
+						{
+							assertEquals(when + q, was, totalOf(q, x));
+							assertEquals(when + "in stock on " + q, stock, held(q, x));
+						}
+					}
+					sameOnANewPc(msg, a, x);
+					Pc c = pc("C");
+					file(c, name, x, left, orders);
+					upgradedAs(c, x, name, other);
+					rounds();
+					for (MigrationMode m : new MigrationMode[]{mode, other, mode})
+					{
+						site.advance(60_000);
+						assertTrue(c.rt.rebuild(x, m, null, null).join());
+						rounds();
+					}
+					check(msg + "a new PC with the file");
+					assertEquals(msg + "a new PC with the file", was, siteState().profit);
+					assertEquals(msg + "a new PC with the file", was, totalOf(c, x));
+				}
+				catch (AssertionError e)
+				{
+					bad.append(e.getMessage(), 0, Math.min(900, e.getMessage().length())).append(NL);
+					refusals.clear();
+				}
+				startOver();
+			}
+		}
+		folderSuffix = suffix;
+		assertEquals("", bad.toString());
+	}
+
+	private void readsWhat1xSaved(Pc p) throws Exception
+	{
+		p.rt.checkV1Soon();
+		p.rt.syncNow().join();
+		rounds();
+	}
+
+	/** A recipe flip of 1.x: item:order:units of what it used, then of what it made. */
+	private static String flipOf(long at, String what)
+	{
+		StringBuilder out = new StringBuilder("{'timeOfCreation':" + at + ",'coinCost':0");
+		String[] sides = what.split(">");
+		for (int i = 0; i < 2; i++)
+		{
+			Map<String, List<String>> items = new TreeMap<>();
+			for (String s : sides[i].split(","))
+			{
+				String[] p = s.split(":");
+				items.computeIfAbsent(p[0], k -> new ArrayList<>()).add("'" + p[1] + "':{'offerUuid':'" + p[1] + "','amountConsumed':" + p[2] + "}");
+			}
+			out.append(i == 0 ? ",'inputs':{" : ",'outputs':{").append(items.entrySet().stream().map(e -> "'" + e.getKey() + "':{" + String.join(",", e.getValue()) + "}")
+				.collect(java.util.stream.Collectors.joining(","))).append("}");
+		}
+		return out.append("}").toString();
 	}
 
 	private static int removedIn1x(Pc p, String x)

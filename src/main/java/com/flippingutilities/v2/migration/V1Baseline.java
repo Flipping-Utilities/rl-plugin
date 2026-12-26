@@ -106,6 +106,8 @@ public final class V1Baseline
 		Map<Integer, List<Part>> inputs;
 		long profit;
 		long tax;
+		/** Of the account's journal: the file hasn't got it any more. Null: it has. */
+		KeptRecipe kept;
 	}
 
 	@Value
@@ -348,8 +350,8 @@ public final class V1Baseline
 	}
 
 	/**
-	 * What the header showed at {@code until}: without the offers and recipe flips from then on, and without what the file only got later
-	 * ({@link MigrationBuild.Then#NOT_YET}). 1.x keeps only an order's last snapshot, so one that went on since counts as {@code then} has
+	 * What the header showed at {@code until}: without the offers and recipe flips from then on, without what the file only got later ({@link
+	 * MigrationBuild.Then#NOT_YET}), and without the recipe flips of an order that was removed from the file and deleted here. 1.x keeps only an order's last snapshot, so one that went on since counts as {@code then} has
 	 * it, or not at all.
 	 */
 	static Result compute(AccountData data, long until, Map<String, MigrationBuild.Then> then)
@@ -370,7 +372,8 @@ public final class V1Baseline
 			for (RecipeFlip f : g.getRecipeFlips())
 			{
 				if ((f.getTimeOfCreation() == null || f.getTimeOfCreation().toEpochMilli() < until)
-					&& (notYet.isEmpty() || f.getPartialOffers().stream().noneMatch(p -> notYet.contains(p.getOfferUuid()))))
+					&& f.getPartialOffers().stream().noneMatch(p -> notYet.contains(p.getOfferUuid())
+					|| p.getOffer() == null && then.containsKey(p.getOfferUuid()) && then.get(p.getOfferUuid()).isGone()))
 				{
 					RecipeFlip was = asItWas(f, until, then);
 					inFile.put(was, f);
@@ -437,12 +440,120 @@ public final class V1Baseline
 			n = both != null && i == both.ownGroups ? 0 : n;
 			for (RecipeFlip f : groups.get(i).getRecipeFlips())
 			{
-				RecipeSlice s = recipeSlice(n++ + (both == null ? 0 : both.skipped.getOrDefault(inFile.get(f), 0)), f);
+				RecipeFlip of = inFile.get(f);
+				RecipeSlice s = recipeSlice(n++ + (both == null ? 0 : both.skipped.getOrDefault(of, 0)), f, of instanceof KeptRecipe.Flip ? ((KeptRecipe.Flip) of).of : null);
 				recipe += s.profit;
 				recipes.add(s);
 			}
 		}
 		return new Result(items + recipe, items, recipe, orders, byItem, slices, recipes, consumed, unsold);
+	}
+
+	/**
+	 * Those the file doesn't have. A recipe flip of the journal can be one of two that the file has as one, as "The 2.0 way" counts each sale by
+	 * itself. One the player made anew in 1.x, of the same units, takes the place of the one that was here.
+	 */
+	static List<KeptRecipe> notIn(AccountData data, KeptRecipe.All all)
+	{
+		List<KeptRecipe> rest = new ArrayList<>(all.getRecipes());
+		if (rest.isEmpty())
+		{
+			return rest;
+		}
+		List<RecipeFlip> flips = new ArrayList<>();
+		groups(data).forEach(g -> flips.addAll(g.getRecipeFlips()));
+		Map<String, Long> free = new HashMap<>(all.getFilled());
+		data.getTrades().forEach(i -> i.getHistory().getCompressedOfferEvents().forEach(o -> free.merge(o.getUuid(), (long) o.getCurrentQuantityInTrade(), Math::max)));
+		List<Map<String, Long>> sold = new ArrayList<>(), bought = new ArrayList<>();
+		for (RecipeFlip f : flips)
+		{
+			sold.add(units(f.getOutputs(), all));
+			bought.add(units(f.getInputs(), all));
+			sold.get(sold.size() - 1).forEach((id, n) -> free.merge(id, -n, Long::sum));
+			bought.get(bought.size() - 1).forEach((id, n) -> free.merge(id, -n, Long::sum));
+		}
+		// (a sale can be in several made of the same purchases: first the one that was made at that time, then one of as many units)
+		for (int like = 2; like >= (all.isLost() ? 1 : 0); like--)
+		{
+			boolean sameTime = like == 2, sameUnits = like == 1;
+			rest.removeIf(k ->
+			{
+				for (int i = 0; i < flips.size(); i++)
+				{
+					Instant at = flips.get(i).getTimeOfCreation();
+					if ((!sameTime || at != null && at.toEpochMilli() == k.madeAt()) && isIn(k, sold.get(i), bought.get(i), sameUnits))
+					{
+						return true;
+					}
+				}
+				return false;
+			});
+		}
+		rest.removeIf(k ->
+		{
+			Map<String, Long> of = k.units();
+			if (of.entrySet().stream().anyMatch(e -> free.getOrDefault(e.getKey(), 0L) < e.getValue()))
+			{
+				log.info("a recipe flip that the 1.x file doesn't have any more isn't made again: the file has its trades in another one");
+				return true;
+			}
+			of.forEach((id, n) -> free.merge(id, -n, Long::sum));
+			return false;
+		});
+		return rest;
+	}
+
+	/** @param sold the units a recipe flip of the file has of each sale: without this one's, when it is that one or a part of it */
+	private static boolean isIn(KeptRecipe k, Map<String, Long> sold, Map<String, Long> bought, boolean sameUnits)
+	{
+		java.util.Set<String> parts = new java.util.HashSet<>();
+		k.getBought().values().forEach(m -> parts.addAll(m.keySet()));
+		Map<String, Long> of = new HashMap<>();
+		k.getSold().values().forEach(of::putAll);
+		if (of.entrySet().stream().anyMatch(e -> sold.getOrDefault(e.getKey(), 0L) < e.getValue() || sameUnits && !sold.get(e.getKey()).equals(e.getValue()))
+			|| !bought.isEmpty() && !parts.isEmpty() && Collections.disjoint(parts, bought.keySet()))
+		{
+			return false;
+		}
+		of.forEach((id, n) -> sold.merge(id, -n, Long::sum));
+		return true;
+	}
+
+	private static Map<String, Long> units(Map<Integer, Map<String, PartialOffer>> side, KeptRecipe.All all)
+	{
+		Map<String, Long> out = new HashMap<>();
+		if (side != null)
+		{
+			side.values().forEach(m -> m.values().stream().filter(p -> p.getOfferUuid() != null).forEach(p ->
+				out.merge(all.getRepeats().getOrDefault(p.getOfferUuid(), p.getOfferUuid()), (long) p.amountConsumed, Long::sum)));
+		}
+		return out;
+	}
+
+	/** Those recipe flips count with the file's, if all their orders are known. Returns the file's groups, to put them back. */
+	static List<RecipeFlipGroup> add(AccountData data, List<KeptRecipe> kept, Map<String, MigrationBuild.Then> dropped)
+	{
+		List<RecipeFlipGroup> file = data.getRecipeFlipGroups();
+		if (kept.isEmpty())
+		{
+			return file;
+		}
+		Map<String, OfferEvent> offers = new HashMap<>();
+		data.getTrades().forEach(i -> i.getHistory().getCompressedOfferEvents().forEach(o -> offers.put(o.getUuid(), o)));
+		List<RecipeFlip> flips = new ArrayList<>();
+		for (KeptRecipe k : kept)
+		{
+			if (k.units().keySet().stream().allMatch(id -> offers.containsKey(id) || dropped.containsKey(id)))
+			{
+				RecipeFlip f = k.flip();
+				f.getPartialOffers().forEach(p -> p.hydrateOffer(offers));
+				flips.add(f);
+			}
+		}
+		List<RecipeFlipGroup> all = new ArrayList<>(groups(data));
+		all.add(new RecipeFlipGroup(null, flips));
+		data.setRecipeFlipGroups(all);
+		return file;
 	}
 
 	private static List<RecipeFlipGroup> groups(AccountData data)
@@ -716,7 +827,7 @@ public final class V1Baseline
 		});
 	}
 
-	private static RecipeSlice recipeSlice(int index, RecipeFlip f)
+	private static RecipeSlice recipeSlice(int index, RecipeFlip f, KeptRecipe kept)
 	{
 		Map<Integer, List<Part>> outputs = parts(f.getOutputs());
 		Map<Integer, List<Part>> inputs = parts(f.getInputs());
@@ -732,7 +843,7 @@ public final class V1Baseline
 			}
 		}
 		long time = f.getTimeOfCreation() == null ? 0 : f.getTimeOfCreation().toEpochMilli();
-		return new RecipeSlice(index, time, f.getCoinCost(), outputs, inputs, f.getProfit(), tax);
+		return new RecipeSlice(index, time, f.getCoinCost(), outputs, inputs, f.getProfit(), tax, kept);
 	}
 
 	/** Consumed parts of a recipe flip side; the part's from/to are filled in by {@link ConsumptionCursor}. */
