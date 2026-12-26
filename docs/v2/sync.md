@@ -810,6 +810,19 @@ site doesn't have (one it has without a result is a sale 1.x had no purchase for
 goes with the old folder, and the new one is reconciled like any second PC that kept 1.x's figures. A rebuild that fails is tried again at
 the next start.
 
+**The other way round, the site has no figures of 1.x**, because the first PC's 1.x file was small or empty, or it had none, and this one
+kept 1.x's (or started at zero). The site's way wins here too, also when nearly all of the history is on this PC: what the first PC recorded
+with 2.0 is on the site with its results, and this PC's cutover would freeze those sales, also for every other PC. So this PC's 1.x results
+are dropped, and when the site lacks one of those sales, or the recipe flip of one, the account is calculated once more in the same way
+(`migration.siteWay`), as an upgrade "The 2.0 way" would have: the sales are matched by 2.0, 1.x's recipe flips become choices, and what the
+player chose or 2.0 recorded here is carried over. Without that, the recipe flips were gone: their products counted as sold without a
+purchase (`theLargeHistoryComesToARecalculatedSite`). The profit from before the upgrade is 2.0's then, not what 1.x showed; "Compare with
+1.x" has both. Old stock that the upgrade had closed is in stock again, also when the player had said how much of it is left: 2.0 can have
+sold other units of it than 1.x, so that answer has to be given once more. A player who only chooses another way for an account whose sales
+are on the site gets the site's results back, without another calculation (`anotherWayWhileSyncWasOff`). Not found: this PC started at zero,
+both 1.x files have the same sales, and only this one's has a recipe flip. An upgrade that starts at zero doesn't write down 1.x's recipe
+flips, so nothing here says that one is missing; "The 2.0 way" chosen on this PC brings it in.
+
 The reconcile only knows what the site has at that pull. When the other PC's first upload was cut short (RuneLite
 closed, offline) and resumes after this one reconciled, its pushes are answered by the refusal rules above: a 1.x result
 the site has from this PC is `IMMUTABLE` (the site's copy stands), one on units this PC's results took is
