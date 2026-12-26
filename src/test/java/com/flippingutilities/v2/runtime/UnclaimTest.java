@@ -398,6 +398,7 @@ public class UnclaimTest extends ClaimFixture
 		own = plus(own, "after");
 		assertEquals(own, filled(w.rt, A));
 		await("offered", () -> offered(w).contains(old + ".json"));
+		await("not at work any more", () -> w.rt.statuses().get(old + ".json").getState() == com.flippingutilities.v2.migration.MigrationStatus.State.WAITING);
 		full.set(false);
 		w.rt.claim(old + ".json", A, NEW).join();
 		Map<String, Long> all = filled(w.rt, A);
