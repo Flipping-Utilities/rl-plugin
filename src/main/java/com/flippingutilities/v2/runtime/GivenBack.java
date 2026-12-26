@@ -120,7 +120,7 @@ final class GivenBack
 			throw new IllegalStateException("The data needed to take this history out again is gone from this computer. Nothing changed.");
 		}
 		GivenBack b = new GivenBack(claim, under2, taken);
-		copy.orders().forEach(b::has);
+		orders(copy).forEach(b::has);
 		b.ownCopy = ownCopy;
 		boolean isCopy = claim.has(COPY) && claim.get(COPY).getAsBoolean();
 		// (a file of its own that said nothing at the claim says nothing now either, and somebody else's can have the name since: what came
@@ -201,6 +201,28 @@ final class GivenBack
 			}
 		}
 		return b;
+	}
+
+	/** The orders of a file 2.0 kept: it is of no use to try again when that one is damaged. */
+	private static Map<String, Long> orders(V1Source kept) throws IOException
+	{
+		try
+		{
+			return kept.orders();
+		}
+		catch (IOException e)
+		{
+			for (Throwable c = e; c != null; c = c.getCause())
+			{
+				if (c instanceof RuntimeException || c instanceof java.io.EOFException || c instanceof java.util.zip.ZipException
+					|| c instanceof com.google.gson.stream.MalformedJsonException)
+				{
+					throw new IllegalStateException("The copy of the 1.x file that was kept for this is damaged, so the history can't be taken out here."
+						+ " Nothing changed. Ask for help on our Discord.", e);
+				}
+			}
+			throw e;
+		}
 	}
 
 	private boolean hadResult(TransactionRecord x)

@@ -461,6 +461,8 @@ that go.
 - **A restore of a backup** from before the claim takes along what osrs.cloud hasn't heard of the undo yet (`GivenBack.owed`). Without
   it the next pull would bring the trades back, with nothing here that knows where they came from.
 - **Other PCs and osrs.cloud** hear it from one trade line per trade with `gb` ([sync.md](sync.md), "Trades given back").
+- **What it can't do yet, or at all, it says**: an account that is being calculated again right now is asked for once that is done, and a
+  damaged copy of the file isn't worth another try.
 
 Known limits: a note edited on another PC later than the undo keeps that trade in the account. The preview doesn't see units a
 running client hasn't recorded yet. An order of the file that ended in 2.0 without more units goes back with the file.
