@@ -9,6 +9,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
@@ -358,6 +359,122 @@ public class ImportedFileTest extends ClaimFixture
 		w.rt.bringBack(second).join();
 		assertIts("both are here", w);
 		assertEquals(Collections.singletonMap(theirs, 7L), filled(w.rt, B));
+	}
+
+	/** The same at the first login under the name, which says whose the file is. Half of it is written then, or another program holds it. */
+	@Test
+	public void theFileCantBeReadAtTheFirstLogin() throws Exception
+	{
+		for (boolean half : new boolean[]{true, false})
+		{
+			old = seed(9041, 12, A);
+			Client w = client();
+			awaitUpgraded(w, old);
+			all = filled(w.rt, A);
+			String id = trade(true, 4);
+			looksAgain(w);
+			Path f = root.resolve(FILE);
+			byte[] saved = Files.readAllBytes(f);
+			try (FileChannel held = FileChannel.open(f, StandardOpenOption.READ, StandardOpenOption.WRITE))
+			{
+				if (half)
+				{
+					held.truncate(saved.length / 2);
+				}
+				else
+				{
+					held.lock();
+				}
+				w.rt.onLogin(A, NEW, now.addAndGet(60_000));
+				settle();
+			}
+			if (half)
+			{
+				Files.write(f, saved);
+			}
+			v1MayChange(f);
+			w.rt.onLogout(A);
+			settle();
+			all.put(id, 4L);
+			assertIts(half ? "written" : "let go", w);
+			again();
+		}
+	}
+
+	/** Another program holds it when the client starts, and still when the player logs in. */
+	@Test
+	public void theFileIsHeldAtTheStart() throws Exception
+	{
+		old = seed(9041, 12, A);
+		Client w = client();
+		awaitUpgraded(w, old);
+		all = filled(w.rt, A);
+		close(w);
+		all.put(trade(true, 4), 4L);
+		Path f = root.resolve(FILE);
+		try (FileChannel held = FileChannel.open(f, StandardOpenOption.READ, StandardOpenOption.WRITE))
+		{
+			held.lock();
+			w = client();
+			awaitUpgraded(w, old);
+			looksAgain(w);
+			w.rt.onLogin(A, NEW, now.addAndGet(60_000));
+			settle();
+		}
+		assertIts("let go", w);
+	}
+
+	/** Damaged when the client starts, and still when the player logs in. 1.x saves it whole again while 2.0 runs. */
+	@Test
+	public void theFileIsDamagedAtTheStart() throws Exception
+	{
+		old = seed(9042, 12, A);
+		Client w = client();
+		awaitUpgraded(w, old);
+		all = filled(w.rt, A);
+		Map<String, Long> own = new HashMap<>(all);
+		close(w);
+		all.put(trade(true, 4), 4L);
+		Path f = root.resolve(FILE);
+		byte[] saved = Files.readAllBytes(f);
+		Files.write(f, Arrays.copyOf(saved, saved.length / 2));
+		v1MayChange(f);
+		w = client();
+		awaitUpgraded(w, old);
+		looksAgain(w);
+		login(w, A, NEW);
+		looksAgain(w);
+		assertEquals(own, filled(w.rt, A));
+		Files.write(f, saved);
+		v1MayChange(f);
+		assertIts("saved again", w);
+	}
+
+	/** The file 2.0 took in before is damaged now: it is read again when it changes, not every minute and at every login. */
+	@Test
+	public void aDamagedFileIsReadOnce() throws Exception
+	{
+		Client w = imported();
+		Map<String, Long> before = new HashMap<>(all);
+		oneMore(5);
+		Path f = root.resolve(FILE);
+		byte[] saved = Files.readAllBytes(f), damaged = saved.clone();
+		Arrays.fill(damaged, saved.length / 2, saved.length, (byte) ' ');
+		java.nio.file.attribute.FileTime then = Files.getLastModifiedTime(f);
+		Files.write(f, damaged);
+		Files.setLastModifiedTime(f, then);
+		v1MayChange(f);
+		looksAgain(w);
+		assertEquals(before, filled(w.rt, A));
+		// whole again, but it doesn't show: whoever reads it now, reads it every time
+		Files.write(f, saved);
+		Files.setLastModifiedTime(f, then);
+		looksAgain(w);
+		login(w, A, NEW);
+		assertEquals("read again", before, filled(w.rt, A));
+		Files.setLastModifiedTime(f, java.nio.file.attribute.FileTime.fromMillis(then.toMillis() + 5_000));
+		v1MayChange(f);
+		assertIts("changed", w);
 	}
 
 	/** Another program holds the file for a moment, just when the login would read it. */

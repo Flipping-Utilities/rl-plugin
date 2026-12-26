@@ -74,6 +74,17 @@ public final class SameOrder
 	}
 
 	/**
+	 * An order ends once: one that was {@code over} at {@code then} isn't that which somebody saw running later, or with more units,
+	 * however well they {@link #fits fit}. The same was placed again.
+	 *
+	 * @param runs {@code now} is open, as somebody saw it at {@code at}
+	 */
+	public static boolean endsOnce(Seen before, boolean over, long then, Seen now, boolean runs, long at)
+	{
+		return !over || now.filled <= before.filled && !(runs && at > then);
+	}
+
+	/**
 	 * Since when the first units of an order can be there, as its first fill says. When that isn't after the order's own time, nobody saw
 	 * it start: it was running when it was first seen, at a login. What filled right after the login can be in one record with that (it
 	 * always was until 2.0 kept them apart), so when the record ends says nothing.
@@ -198,6 +209,11 @@ public final class SameOrder
 		{
 			return Is.ANOTHER;
 		}
+		boolean raced = known.getState() == TradeState.CANCELLED && Math.abs(at - known.getUpdatedAt()) <= RACE_MS;
+		if (!raced && !endsOnce(shown, now.getState() != TradeState.ACTIVE, at, before, !later && known.getState() == TradeState.ACTIVE, known.getUpdatedAt()))
+		{
+			return Is.ANOTHER;
+		}
 		boolean grew = further && shown.filled > before.filled;
 		if (known.getState() == TradeState.ACTIVE && !known.isDeleted())
 		{
@@ -205,8 +221,9 @@ public final class SameOrder
 		}
 		if (known.isDeleted())
 		{
-			// (deleted while it ran: what fills since is of that order, and as unwanted. A copy isn't unwanted: the order goes on as the first)
-			return grew && (known.getState() != TradeState.ACTIVE || known.copyOf() != null) ? Is.ANOTHER : Is.KNOWN;
+			// (deleted while it ran: what fills since is of that order, and stays deleted with it. Recorded, or bringing it back lacks that.
+			// A copy isn't unwanted: the order goes on as the first)
+			return !grew ? Is.KNOWN : known.getState() == TradeState.ACTIVE && known.copyOf() == null ? Is.IT : Is.ANOTHER;
 		}
 		if (guessed && further)
 		{
@@ -216,7 +233,7 @@ public final class SameOrder
 		{
 			return grew ? Is.IT : Is.KNOWN;
 		}
-		if (known.getState() == TradeState.CANCELLED && further && watched && Math.abs(at - known.getUpdatedAt()) <= RACE_MS)
+		if (raced && further && watched)
 		{
 			return Is.IT;
 		}
