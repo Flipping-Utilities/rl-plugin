@@ -1,6 +1,7 @@
 package com.flippingutilities.v2.ui;
 
 import com.flippingutilities.v2.ui.components.Theme;
+import com.flippingutilities.v2.sync.SyncV2Status;
 import com.flippingutilities.v2.ui.model.CloudSnapshot;
 import com.flippingutilities.v2.ui.model.ActionResult;
 import com.flippingutilities.v2.ui.model.DataSnapshot;
@@ -152,7 +153,12 @@ public final class SettingsRenders
 			r.cloud.set(b -> b.linkedWaiting(3).unknownFiles(Arrays.asList("Zezima", "Woox")));
 		}, cloud, FOLD, TALL, NARROW_FOLD));
 		m.put("15-other-user", new Shot(r -> r.cloud.signedIn(CloudSnapshot.Sync.SYNCED).set(b -> b.othersAccounts(Arrays.asList("Pak hem"))), cloud));
-		m.put("19-same-trades", new Shot(r -> r.cloud.sameTrades(), cloud, FOLD, TALL, NARROW_FOLD));
+		SyncV2Status.Shared.Why[] whys = SyncV2Status.Shared.Why.values();
+		for (int i = 0; i < whys.length; i += 2)
+		{
+			SyncV2Status.Shared.Why first = whys[i], second = whys[Math.min(i + 1, whys.length - 1)];
+			m.put("19-same-trades" + (i == 0 ? "" : "-" + i), new Shot(r -> r.cloud.sameTrades(first, second), cloud, FOLD, TALL, NARROW_FOLD));
+		}
 		m.put("19-removed", new Shot(r -> r.cloud.gone(CloudSnapshot.Gone.REMOVED), cloud, FOLD, TALL, NARROW_FOLD));
 		m.put("19-vanished", new Shot(r -> r.cloud.gone(CloudSnapshot.Gone.VANISHED), cloud, FOLD, TALL, NARROW_FOLD));
 		m.put("20-data", new Shot(none, data, FOLD, TALL, NARROW_FOLD));
@@ -209,7 +215,7 @@ public final class SettingsRenders
 			SettingsPagesTest.button(r.panel.<DataScreen>screen(SidebarPanel.DATA).oldNameCard(), "Mammoth Womb").doClick()), ALL, NARROW));
 		Consumer<Run> back = r -> r.data.oldName = "Zulrah alt";
 		m.put("46-old-name-back", new Shot(back, oldName, ALL, NARROW));
-		m.put("47-old-name-back-ask", new Shot(back.andThen(r -> r.data.back = new OldNameBack(null, 12_345, 678, 9)), oldName.andThen(r ->
+		m.put("47-old-name-back-ask", new Shot(back.andThen(r -> r.data.back = new OldNameBack(null, 12_345, 678, 9, 0)), oldName.andThen(r ->
 			SettingsPagesTest.button(r.panel.<DataScreen>screen(SidebarPanel.DATA).oldNameCard(), "Take it out…").doClick()), ALL, NARROW));
 		m.put("48-old-name-back-refused", new Shot(back.andThen(r -> r.data.back = OldNameBack.refused(
 			"The data needed to take this history out again is gone from this computer. Nothing changed.")), oldName.andThen(r ->

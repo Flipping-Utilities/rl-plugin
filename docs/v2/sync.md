@@ -86,16 +86,37 @@ results and its name go up by themselves.
   again. What the player switched off stays off.
 - **A trade that two accounts of this computer have goes up as one's only** (`SharedTrades`), as the site keeps it as the account's that
   sends it first, for good. It doesn't matter whether that other one is on the site, waits to go up, is still being upgraded or is switched
-  off. Whose it is: the one the site has it of; else the one whose id its file named (`migration.named`); else the one with more trades
-  from 1.x, as a copy is older. The other one's lines of these trades, and the results made of them, are put with the refused ones without
-  being sent, and its sync section says of whom they are (`sharedWith`). They still count here, and so does a sale of units that only the
-  copy has, whose result the site can't take.
-  - Equal in all of that: neither sends them (`doubt`), and the page says so under both names. The player deletes one of the two or
-    switches it off, and they go as the other one's by themselves. That stays so when it is switched on again.
+  off. Whose it is: the one the site has it of; else the one whose id its file named (`migration.named`); else the one that has trades from
+  1.x of its own besides, when the other one has none: that one is the copy. The other one's lines of these trades, and the results made
+  of them, are put with the refused ones without being sent, and its sync section says of whom they are (`sharedWith`). They still count
+  here, and so does a sale of units that only the copy has, whose result the site can't take.
+  - Both have trades of their own, or neither has: neither sends the shared ones (`doubt`), everything else of both goes up, and the page
+    says so under both names. The player deletes one of the two or switches it off, and they go as the other one's by themselves. That
+    stays so when it is switched on again. An account that went off by itself (above) is no answer.
+  - The answer counts on every PC with both files: one that asks too, and gets the trades from the site as one account's, takes that for
+    the answer (`told`, until its own lines went) and stops asking. So does one where the player said something else without a connection:
+    what it sent as the other one's is refused, and its results of those trades go as the site has it.
+  - The site can have a part as one's and a part as the other's (two PCs sent parts of the file). Each part stays as it is there. So when
+    it was known whose the trades are, one that comes in as the other one's tells nothing of the rest: only the account's lines are looked
+    at again (`sharedAgain`). If nothing tells whose the rest is, the player is asked.
+  - A result of 1.x that names no trades can be one of a file that isn't upgraded yet: it waits until that file is, or is gone
+    (`Whose.LATER`), and nothing else waits for it.
+  - 1.x writes the account's name to an item when it first sees it, and never again (`migration.recordedAs`). So a copy of `Main.json`
+    still says Main. That alone doesn't settle it, as a name can move to another account, but it can't be against the answer: the one
+    with trades of its own isn't taken for the original when its items say the other one's name. The player is asked then too.
+  - The released 1.x writes no account id, so at a first upgrade no file names its account.
   - Deleted on this computer and never on the site: the shared trades go as the one's that is left. If the site has the deleted one
     (`there`), they stay its own; switching the account that is left off and on tries once more.
-  - A file that waits for its character's login is nobody's: it doesn't hold back an account with the same trades. So a player who copied
-    the file to a new name after a rename has everything go up.
+  - A file that waits for its character's login: an account with the same trades sends them when it has trades of its own and the file has
+    none, as after a rename, when the player copied the file to the new name and went on; or when the file has
+    the account's own name. When RuneLite knows the name as another character's, the items' names count here too. Otherwise the account's
+    row asks: "Renamed?" adds the file to it, or a login to the other character makes that an account, and the two are compared as above.
+    A file that is missing in two rounds in a row counts as gone, and the account with the copy sends the trades.
+  - A file whose upgrade failed: the same, and the account's row says so. When the file names its account, the trades are that one's and
+    wait for its upgrade. Of a damaged file, what can be read before the damage is compared.
+  - An account that can't be opened now (`heldAside`, or its folder can't be read): what is known to be shared with it waits, and the row
+    says so. Known limit: when it couldn't be opened from the start, nothing tells that it has the same trades.
+  - The row of an account whose shared trades the site has as another one's says that they are synced as that one's.
   - An order from before 1.x had ids can have taken the id the site has it under (`OldOrders`, below). The copy in the other
     account still has the old one, so it counts under both. While an account gets those ids, the other one's copies wait. Limit: is the
     account they belong to switched off here, nobody looks for it on the site, and the copies can go as the other one's.
@@ -115,7 +136,7 @@ results and its name go up by themselves.
 
 **Kept on this computer.** The osrs.cloud page names every account before the player signs in, each with a switch, all on.
 
-- `accounts/not-synced.json` (`LeftOut`) has the ones that are off. It is this computer's choice: another one that has the account
+- `accounts/not-synced.json` (`LeftOut`) has the ones that are off. It is written at the press, not when the ledger has time. A 1.x file that was switched off under its name and waits for a login is in it by its file name. It is this computer's choice: another one that has the account
   syncs it. If the file is there but can't be read, no account is sent and the round fails.
 - `SyncV2Host.leftOut` is read at every tick, and again right before each page of a push, the last one at a logout or stop too. So from
   the press on no request with a line of the account starts; one on its way may finish, and what the site confirms is noted. Live offers
@@ -932,12 +953,17 @@ trade id under one account, so it has to hear of that before another account can
 - **Trades the site has under another account** (`isElsewhere`: the other PC hasn't sent its lines yet): they are tried again, up to
   once a day, never given up, and don't count as repairs.
 - **A PC that was away** pulls the trades under their new account and never sees the `gb` line, since the site sends each trade's last
-  version only. The account that had them on the site gives them back here too (`leaveMoved`).
+  version only. The account that had them on the site gives them back here too (`leaveMoved`). So it does when the new account gave them
+  back as well by then. A PC on which the new account is switched off hears of neither, and shows them until it is switched on.
 - **The site's older lines of them** can still come with the pull after that, as long as the site hasn't heard of it. They aren't journaled
   (`LatestEdits.gaveBack`), like 1.x's results on those trades. Everything that takes a trade's last line would have it back otherwise: an
   offer that was open in the file came to life in the wrong account's slot, ended there with its next login, and that end was refused for good
   (`openOffersOfAFileThatIsGivenBack`). Those that came before the undo stay in the journal, and a rebuild carries them over as the site's:
   as this account's own they went up once more, and were refused once another account had the trades.
+- **Once the site knows that they were given back**, a line that has them as the account's own again is newer, whatever its mark says. The
+  site keeps one line a trade: after another account had the file and gave it back too, nothing on the site says that the first one ever
+  gave it back, and a PC on which it takes the file again can't know. The PCs that do know mark the line as taken since
+  (`LedgerSync.takenSince`; `theFirstOneTakesTheFileAgainAfterAnother`).
 - **Claimed again by the account that gave it back.** The upgrade reads the file's trades as they were before. The journal has them as given
   back, without units for an upgrade: their results had numbers only, and what the player ticked as still there was closed again
   (`V2Runtime.noteThen`, `noteExact`; `whatIsStillThereWhenAFileIsGivenBack`).

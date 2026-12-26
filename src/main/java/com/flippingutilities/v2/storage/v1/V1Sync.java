@@ -227,7 +227,7 @@ public final class V1Sync
 	/** Of a file that was imported ({@link AccountState#IMPORTS}): {@link V1Marks}. */
 	private static final String MARKS = "marks";
 	/** {@code {"<trade id>": <time>}}: the offers the file held unfinished at its last import, and as of when. */
-	static final String OPEN_THERE = "openThere";
+	public static final String OPEN_THERE = "openThere";
 	/** When 1.x last saw an offer change, in any of its files that was imported. */
 	private static final String LAST_LOOK = "lastLook";
 	/**
@@ -777,9 +777,15 @@ public final class V1Sync
 		return out;
 	}
 
-	/** A set of ids ({@link #KEPT} and the like) with these for those of them that are here. Null when there is none. */
+	/** Ids ({@link #KEPT} and the like, or the names in {@link #OPEN_THERE}) with these for those of them that are here. Null when there is none. */
 	public static com.google.gson.JsonElement renamed(com.google.gson.JsonElement set, Map<String, String> ids)
 	{
+		if (set != null && set.isJsonObject() && !ids.isEmpty())
+		{
+			JsonObject out = new JsonObject();
+			set.getAsJsonObject().entrySet().forEach(e -> out.add(ids.getOrDefault(e.getKey(), e.getKey()), e.getValue()));
+			return out;
+		}
 		if (set == null || !set.isJsonArray() || ids.isEmpty())
 		{
 			return set;

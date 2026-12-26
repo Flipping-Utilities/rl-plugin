@@ -48,11 +48,11 @@ public final class SampleCloud implements CloudSource
 			.unknownFiles(java.util.Collections.emptyList()));
 	}
 
-	public SampleCloud sameTrades()
+	public SampleCloud sameTrades(com.flippingutilities.v2.sync.SyncV2Status.Shared.Why first, com.flippingutilities.v2.sync.SyncV2Status.Shared.Why second)
 	{
-		java.util.Map<String, String> with = new java.util.TreeMap<>();
-		with.put("11", "Old main");
-		with.put("22", "Novitas");
+		java.util.Map<String, CloudSnapshot.Shared> with = new java.util.TreeMap<>();
+		with.put("11", new CloudSnapshot.Shared("Old main", first));
+		with.put("22", new CloudSnapshot.Shared("Novitas", second));
 		return gone(null).set(b -> b.sharedWith(with));
 	}
 
