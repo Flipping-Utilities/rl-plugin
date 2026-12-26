@@ -81,7 +81,9 @@ results and its name go up by themselves.
   trades for that (`migration.byName`), also after its past is counted another way or a backup is restored.
 - **Such an account can be somebody's that plays** (an `Alt.json` that was made by copying `Main.json`). Once it has something of its own,
   a trade recorded here or a history on the site, and the player switches it on, it stays on (`migration.own` = `keptOn`): its own trades
-  and their results go up. With nothing of its own it is switched off again.
+  and their results go up. With nothing of its own it is switched off again. A login under the name of the file says that the file is the
+  account's, whenever it comes: the account is then as one whose file waited for that login, and if it went off by itself it goes on
+  again. What the player switched off stays off.
 - **A trade that two accounts of this computer have goes up as one's only** (`SharedTrades`), as the site keeps it as the account's that
   sends it first, for good. It doesn't matter whether that other one is on the site, waits to go up, is still being upgraded or is switched
   off. Whose it is: the one the site has it of; else the one whose id its file named (`migration.named`); else the one with more trades
@@ -811,6 +813,19 @@ site doesn't have (one it has without a result is a sale 1.x had no purchase for
 (`migration.siteWay`), and `V2Runtime.countTheSitesWay` calculates it once more, now as the site does (`aSecondPcBringsItsOwnSales`). That is a rebuild like any other: what 2.0 recorded and what the player chose is carried over. The mark
 goes with the old folder, and the new one is reconciled like any second PC that kept 1.x's figures. A rebuild that fails is tried again at
 the next start.
+
+**The other way round, the site has no figures of 1.x**, because the first PC's 1.x file was small or empty, or it had none, and this one
+kept 1.x's (or started at zero). The site's way wins here too, also when nearly all of the history is on this PC: what the first PC recorded
+with 2.0 is on the site with its results, and this PC's cutover would freeze those sales, also for every other PC. So this PC's 1.x results
+are dropped, and when the site lacks one of those sales, or the recipe flip of one, the account is calculated once more in the same way
+(`migration.siteWay`), as an upgrade "The 2.0 way" would have: the sales are matched by 2.0, 1.x's recipe flips become choices, and what the
+player chose or 2.0 recorded here is carried over. Without that, the recipe flips were gone: their products counted as sold without a
+purchase (`theLargeHistoryComesToARecalculatedSite`). The profit from before the upgrade is 2.0's then, not what 1.x showed; "Compare with
+1.x" has both. Old stock that the upgrade had closed is in stock again, also when the player had said how much of it is left: 2.0 can have
+sold other units of it than 1.x, so that answer has to be given once more. A player who only chooses another way for an account whose sales
+are on the site gets the site's results back, without another calculation (`anotherWayWhileSyncWasOff`). Not found: this PC started at zero,
+both 1.x files have the same sales, and only this one's has a recipe flip. An upgrade that starts at zero doesn't write down 1.x's recipe
+flips, so nothing here says that one is missing; "The 2.0 way" chosen on this PC brings it in.
 
 The reconcile only knows what the site has at that pull. When the other PC's first upload was cut short (RuneLite
 closed, offline) and resumes after this one reconciled, its pushes are answered by the refusal rules above: a 1.x result
