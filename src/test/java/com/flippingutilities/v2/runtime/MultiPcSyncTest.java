@@ -13935,6 +13935,379 @@ public class MultiPcSyncTest
 		assertEquals(400, units(a, x));
 	}
 
+	/**
+	 * A PC was killed between an order's line and its fill's: a fill that needs a recalculation is written after the order. The offer still
+	 * waits in its file, or the GE shows it again: its units come then, once, whatever the site has of it.
+	 */
+	@Test
+	public void killedBetweenAnOrderAndItsUnits() throws Exception
+	{
+		int n = 7700;
+		for (boolean end : new boolean[]{false, true})
+		{
+			for (String how : new String[]{"never sent", "its line is on the site", "the other PC has its end", "the other PC has its end, recorded before the pull"})
+			{
+				if (how.contains("other PC") && !end)
+				{
+					continue; // (it knows an order that began here)
+				}
+				String when = (end ? "the end, " : "the first fill, ") + how, x = h(String.valueOf(n++));
+				Pc a = pc("A"), b = pc("B");
+				a.waitsForOthers = !how.endsWith("the pull");
+				for (Pc p : pcs)
+				{
+					p.seedEmpty("Torn", x);
+					p.start();
+					p.awaitUpgraded("Torn");
+				}
+				settle();
+				a.login(x, "Torn");
+				settle();
+				long at = site.now();
+				TradeRecord order = TradeRecord.builder().id(UUID.randomUUID().toString()).account(x).itemId(4151).buy(true).slot(5).offerPrice(900L).totalQty(3)
+					.filledQty(1).spent(900).state(TradeState.ACTIVE).createdAt(at - 1_000).updatedAt(at).source("plugin").build();
+				if (end)
+				{
+					a.rt.observe(x, order, at, at, Quality.LIVE).join();
+				}
+				site.advanceQuietly(120_000);
+				a.offer(x, 4151, false, 3, 1_000);
+				settle();
+				a.logout(x);
+				settle();
+				a.stop();
+				TradeRecord torn = order.toBuilder().filledQty(3).spent(2_700).state(TradeState.COMPLETE).updatedAt(at + 60_000).build(),
+					next = torn.toBuilder().id(UUID.randomUUID().toString()).slot(6).totalQty(1).filledQty(1).spent(900).build();
+				Files.write(journalOf(a, x), (com.flippingutilities.v2.model.RecordCodec.encode(torn).replaceAll("}$", ",\"@a\":" + site.now() + "}") + NL)
+					.getBytes(StandardCharsets.UTF_8), java.nio.file.StandardOpenOption.APPEND);
+				if (how.startsWith("its line"))
+				{
+					a.restart();
+					settle();
+					a.stop();
+				}
+				else if (how.startsWith("the other PC"))
+				{
+					site.advance(LEASE_OVER_MS);
+					b.login(x, "Torn");
+					settle();
+					long now = site.now();
+					b.rt.observe(x, new com.flippingutilities.v2.storage.fills.OfferSeen(torn.toBuilder().id("seen-" + x).createdAt(now).updatedAt(now).build(), 0, now,
+						Quality.OFFLINE, com.flippingutilities.v2.storage.fills.OfferSeen.Start.OVER)).join();
+					site.advanceQuietly(1_000);
+					b.logout(x);
+					settle();
+					assertEquals(when, 3L, (long) b.localState(Collections.singleton(x)).fills.get(order.getId()));
+				}
+				PreAccountStore left = new PreAccountStore(Filepath.Unchecked.getRooted(a.root.resolve("accounts")), "killed",
+					StoreOptions.builder().fsync(false).clock(site::now).build());
+				for (TradeRecord t : new TradeRecord[]{torn, next})
+				{
+					left.add(x, new com.flippingutilities.v2.storage.fills.OfferSeen(t, t.getUpdatedAt(), t.getUpdatedAt(), Quality.LIVE,
+						com.flippingutilities.v2.storage.fills.OfferSeen.Start.PLACED));
+				}
+				site.advance(LEASE_OVER_MS);
+				a.restart();
+				a.login(x, "Torn");
+				settle();
+				a.logout(x);
+				settle();
+				synchronized (refusals)
+				{
+					// (an open order is brought up to date at the login, before the pull; what the site has of it stands)
+					refusals.removeIf(r -> how.contains("other PC") && r.contains(" FILLS_INCONSISTENT ") && r.contains(order.getId()));
+				}
+				site.advance(LEASE_OVER_MS);
+				settle();
+				pc("C").start();
+				settle();
+				check(when);
+				for (Pc p : pcs)
+				{
+					Map<String, Long> units = p.localState(Collections.singleton(x)).fills;
+					assertEquals(when + ", on " + p + ": the order", Long.valueOf(3), units.get(order.getId()));
+					assertEquals(when + ", on " + p + ": the one after it", Long.valueOf(1), units.get(next.getId()));
+					assertEquals(when + ", on " + p + ": with the sale", 3, units.size());
+					assertEquals(when + ", on " + p, calculatedFresh(p, x), calculated(p, x));
+				}
+				startOver();
+			}
+		}
+	}
+
+	/**
+	 * This PC saw an order's end without the site, which has other fills of it. They come on several pages, and the game shows the finished
+	 * offer again between two of them, for the last time. Its units count once then. So do those of an order whose fill was cut off by a kill.
+	 */
+	@Test
+	public void anOfferIsShownBetweenThePagesOfItsFills() throws Exception
+	{
+		boolean all = Boolean.getBoolean("v2.pages.all");
+		int n = 7750, turn = 0;
+		for (String first : new String[]{"2 fills there", "3 fills there", "still open here", "its fill was cut off", "it goes on here", "it went on there and goes on here"})
+		{
+			turn++;
+			for (String then : new String[]{"", ", cut off", ", cut off and closed", ", logged out"})
+			{
+				if (System.getProperty("v2.pages.only") != null ? !(first + then).equals(System.getProperty("v2.pages.only").replace('_', ' ')) : turn++ % 4 != 1 && !all)
+				{
+					continue; // (all of them take five minutes)
+				}
+				boolean more = true;
+				for (int page = first.startsWith("it went") ? 2 : 1; more; page += all ? 1 : 2)
+				{
+					String when = first + ", shown at page " + page + then, x = h(String.valueOf(n++));
+					Pc a = pc("A"), b = pc("B");
+					for (Pc p : pcs)
+					{
+						p.seedEmpty("Torn", x);
+						p.start();
+						p.awaitUpgraded("Torn");
+					}
+					settle();
+					a.login(x, "Torn");
+					settle();
+					long at = site.now();
+					TradeRecord order = TradeRecord.builder().id(UUID.randomUUID().toString()).account(x).itemId(4151).buy(true).slot(5).offerPrice(900L).totalQty(9)
+						.filledQty(1).spent(900).state(TradeState.ACTIVE).createdAt(at - 1_000).updatedAt(at).source("plugin").build();
+					a.rt.observe(x, order, at, at, Quality.LIVE).join();
+					a.logout(x);
+					settle();
+					site.advance(LEASE_OVER_MS);
+					settle();
+					a.net.offline = true;
+					boolean since = first.startsWith("it went");
+					if (since)
+					{
+						a.login(x, "Torn");
+						a.rt.observe(x, order.toBuilder().filledQty(2).spent(1_800).updatedAt(site.now()).build(), 0, site.now(), Quality.OFFLINE).join();
+						a.logout(x);
+						settle(a);
+						site.advance(60_000);
+					}
+					boolean cut = first.startsWith("its fill");
+					boolean goesOn = first.endsWith("goes on here");
+					int[] there = cut ? new int[0] : first.startsWith("2") ? new int[]{2, 9} : goesOn ? new int[]{2, 3, 4} : new int[]{2, 3, 9};
+					b.login(x, "Torn");
+					settle();
+					for (int units : there)
+					{
+						site.advance(3_600_000);
+						b.rt.observe(x, order.toBuilder().filledQty(units).spent(900 * units).updatedAt(site.now())
+							.state(units == 9 ? TradeState.COMPLETE : TradeState.ACTIVE).build(), since && units == 2 ? 0 : site.now(), site.now(),
+							since && units == 2 ? Quality.OFFLINE : Quality.LIVE).join(); // (A saw those two)
+						settle(b);
+					}
+					for (int i = 0; cut && i < 3; i++)
+					{
+						b.offer(x, 560, true, 1, 5);
+						settle(b);
+					}
+					b.logout(x);
+					settle(b);
+					site.advance(LEASE_OVER_MS);
+					settle(b);
+
+					int seen = first.startsWith("still") || goesOn ? 5 : 9;
+					TradeRecord end = order.toBuilder().filledQty(seen).spent(900 * seen).state(seen == 9 ? TradeState.COMPLETE : TradeState.ACTIVE)
+						.updatedAt(site.now()).build();
+					if (cut)
+					{
+						a.stop();
+						Files.write(journalOf(a, x), (com.flippingutilities.v2.model.RecordCodec.encode(end).replaceAll("}$", ",\"@a\":" + site.now() + "}") + NL)
+							.getBytes(StandardCharsets.UTF_8), java.nio.file.StandardOpenOption.APPEND);
+						a.restart();
+					}
+					a.rt.otherPcsMs = 1;
+					a.login(x, "Torn");
+					if (!cut && !since)
+					{
+						a.rt.observe(x, end, 0, site.now(), Quality.OFFLINE).join();
+					}
+					TradeRecord shown = !goesOn ? end : end.toBuilder().filledQty(9).spent(8_100).state(TradeState.COMPLETE).build();
+					int[] pages = {0, 0};
+					int stop = page;
+					a.net.pageLimit = 1;
+					a.net.afterPull = () ->
+					{
+						if (++pages[0] == stop)
+						{
+							boolean live = goesOn && !since;
+							a.rt.observe(x, shown, live ? site.now() : 0, site.now(), live ? Quality.LIVE : Quality.OFFLINE);
+							if (then.endsWith("logged out"))
+							{
+								a.logout(x);
+							}
+							a.net.offline = then.startsWith(", cut off");
+						}
+						pages[1] = Math.max(pages[1], a.localState(Collections.singleton(x)).fills.get(order.getId()).intValue());
+					};
+					a.net.offline = false;
+					site.advance(600_000);
+					settle(a);
+					a.net.pageLimit = Integer.MAX_VALUE;
+					more = pages[0] >= stop;
+					if (then.endsWith("closed"))
+					{
+						a.stop();
+						a.restart();
+					}
+					a.net.offline = false;
+					site.advance(600_000);
+					settle();
+					a.net.afterPull = null;
+					if (!then.endsWith("logged out"))
+					{
+						a.logout(x);
+					}
+					settle();
+					assertTrue(when + ": " + pages[1] + " in between", pages[1] <= 9);
+					refusals.clear();
+					site.advance(LEASE_OVER_MS);
+					settle();
+					check(when);
+					for (Pc p : pcs)
+					{
+						assertEquals(when + ", on " + p, Long.valueOf(goesOn && !more ? since ? 4 : 5 : 9), p.localState(Collections.singleton(x)).fills.get(order.getId()));
+						assertEquals(when + ", on " + p, calculatedFresh(p, x), calculated(p, x));
+					}
+					startOver();
+				}
+			}
+		}
+	}
+
+	/**
+	 * The same order goes on here to its end just before the pull breaks off, and then something happens to this PC. What waited has a number
+	 * the site gave to another fill by then.
+	 */
+	@Test
+	public void thePullBreaksOffWhereTheOrderEnds() throws Exception
+	{
+		int n = 7820;
+		for (String then : new String[]{"", "killed", "closed for days", "signed out for days", "never logged in again"})
+		{
+			for (int page = 1; page <= 3; page++)
+			{
+				String when = "page " + page + ", " + then, x = h(String.valueOf(n++));
+				Pc a = pc("A"), b = pc("B");
+				for (Pc p : pcs)
+				{
+					p.seedEmpty("Torn", x);
+					p.start();
+					p.awaitUpgraded("Torn");
+					p.rt.otherPcsMs = 1;
+				}
+				settle();
+				a.login(x, "Torn");
+				settle();
+				long at = site.now();
+				TradeRecord order = TradeRecord.builder().id(UUID.randomUUID().toString()).account(x).itemId(4151).buy(true).slot(5).offerPrice(900L).totalQty(9)
+					.filledQty(1).spent(900).state(TradeState.ACTIVE).createdAt(at - 1_000).updatedAt(at).source("plugin").build();
+				a.rt.observe(x, order, at, at, Quality.LIVE).join();
+				a.logout(x);
+				settle();
+				site.advance(LEASE_OVER_MS);
+				settle();
+				a.net.offline = true;
+				b.login(x, "Torn");
+				settle();
+				for (int units = 2; units <= 4; units++)
+				{
+					site.advance(3_600_000);
+					b.rt.observe(x, order.toBuilder().filledQty(units).spent(900 * units).updatedAt(site.now()).build(), site.now(), site.now(), Quality.LIVE).join();
+					settle(b);
+				}
+				b.logout(x);
+				settle(b);
+				site.advance(LEASE_OVER_MS);
+				settle(b);
+
+				a.login(x, "Torn");
+				a.rt.observe(x, order.toBuilder().filledQty(5).spent(4_500).updatedAt(site.now()).build(), 0, site.now(), Quality.OFFLINE).join();
+				site.advanceQuietly(60_000);
+				int[] pages = {0};
+				int stop = page;
+				a.net.pageLimit = 1;
+				a.net.afterPull = () ->
+				{
+					if (++pages[0] == stop)
+					{
+						a.rt.observe(x, order.toBuilder().filledQty(9).spent(8_100).state(TradeState.COMPLETE).updatedAt(site.now()).build(), site.now(), site.now(),
+							Quality.LIVE).join();
+						a.net.offline = true;
+					}
+				};
+				a.net.offline = false;
+				site.advance(600_000);
+				settle(a);
+				assertTrue(when + ": " + pages[0], pages[0] >= stop);
+				a.net.afterPull = null;
+				String next = null;
+				if (then.startsWith("signed out"))
+				{
+					a.engine.logout();
+					a.signedIn = false;
+					site.advanceQuietly(60_000);
+					next = UUID.randomUUID().toString();
+					a.rt.observe(x, order.toBuilder().id(next).createdAt(site.now()).filledQty(3).spent(2_700).updatedAt(site.now()).build(), site.now(), site.now(),
+						Quality.LIVE).join();
+				}
+				if (then.equals("killed"))
+				{
+					a.crash();
+					a.restart();
+					a.login(x, "Torn");
+				}
+				else if (then.startsWith("never"))
+				{
+					a.logout(x);
+					settle(a);
+					a.stop();
+					a.restart();
+				}
+				for (int day = 0; then.endsWith("days") && day < 3; day++)
+				{
+					a.stop();
+					site.advance(24 * 3_600_000L);
+					a.restart();
+					a.login(x, "Torn");
+					settle(a);
+				}
+				a.signedIn = true;
+				a.net.offline = false;
+				a.net.pageLimit = Integer.MAX_VALUE;
+				for (int i = 0; i < 4; i++)
+				{
+					site.advance(LEASE_OVER_MS);
+					settle();
+					if (i == 1 && !then.startsWith("never"))
+					{
+						a.logout(x);
+					}
+				}
+				refusals.clear();
+				check(when);
+				for (Pc p : pcs)
+				{
+					Map<String, Long> units = p.localState(Collections.singleton(x)).fills;
+					assertEquals(when + ", on " + p, Long.valueOf(9), units.get(order.getId()));
+					assertEquals(when + ", the next order, on " + p, next == null ? null : (Long) 3L, next == null ? null : units.get(next));
+					assertEquals(when + ", on " + p, calculatedFresh(p, x), calculated(p, x));
+				}
+				startOver();
+			}
+		}
+	}
+
+	private static Path journalOf(Pc p, String account) throws IOException
+	{
+		try (java.util.stream.Stream<Path> s = Files.list(p.root.resolve("accounts").resolve(account)))
+		{
+			return s.filter(f -> f.getFileName().toString().matches("journal-.*[.]jsonl")).max(java.util.Comparator.naturalOrder()).get();
+		}
+	}
+
 	// ================================================================== requests
 
 	/**
