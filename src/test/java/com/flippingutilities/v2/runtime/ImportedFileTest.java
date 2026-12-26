@@ -424,6 +424,32 @@ public class ImportedFileTest extends ClaimFixture
 		assertIts("let go", w);
 	}
 
+	/** Damaged when the client starts, and still when the player logs in. 1.x saves it whole again while 2.0 runs. */
+	@Test
+	public void theFileIsDamagedAtTheStart() throws Exception
+	{
+		old = seed(9042, 12, A);
+		Client w = client();
+		awaitUpgraded(w, old);
+		all = filled(w.rt, A);
+		Map<String, Long> own = new HashMap<>(all);
+		close(w);
+		all.put(trade(true, 4), 4L);
+		Path f = root.resolve(FILE);
+		byte[] saved = Files.readAllBytes(f);
+		Files.write(f, Arrays.copyOf(saved, saved.length / 2));
+		v1MayChange(f);
+		w = client();
+		awaitUpgraded(w, old);
+		looksAgain(w);
+		login(w, A, NEW);
+		looksAgain(w);
+		assertEquals(own, filled(w.rt, A));
+		Files.write(f, saved);
+		v1MayChange(f);
+		assertIts("saved again", w);
+	}
+
 	/** The file 2.0 took in before is damaged now: it is read again when it changes, not every minute and at every login. */
 	@Test
 	public void aDamagedFileIsReadOnce() throws Exception
