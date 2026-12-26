@@ -55,9 +55,11 @@ final class SameOrders
 		final boolean buy;
 		final boolean deleted;
 		final boolean copy;
+		final boolean filled;
 
 		Sight(TradeRecord t)
 		{
+			filled = t.getFilledQty() > 0;
 			id = idHash(t.getId());
 			slot = t.getSlot();
 			itemId = t.getItemId();
@@ -118,7 +120,7 @@ final class SameOrders
 		Map<Integer, List<Sight>> slots = new TreeMap<>();
 		for (Sight s : sights)
 		{
-			if (!s.copy)
+			if (!s.copy && s.filled) // (when one with nothing filled ended can be a guess)
 			{
 				slots.computeIfAbsent(s.slot, k -> new ArrayList<>()).add(s);
 			}

@@ -10760,7 +10760,7 @@ public class MultiPcSyncTest
 
 		void plugIn(Pc p, String ids)
 		{
-			plugins.put(p, game.plugIn(RecordingFixture.over(() -> p.rt), ids));
+			plugins.put(p, game.plugIn(RecordingFixture.over(() -> p.rt), ids, () -> p.skew));
 		}
 
 		void pass(long ms) throws Exception
@@ -11111,6 +11111,107 @@ public class MultiPcSyncTest
 			assertEquals(then + ends, 1, ends.size());
 			System.out.println("## " + then + ": " + ends + t.unfilled(t.a));
 			startOver();
+		}
+	}
+
+	/**
+	 * When an order with nothing filled ended can be a guess of the login that noticed, in the middle of the order that both PCs recorded
+	 * since: it doesn't say that another one was in the slot in between.
+	 */
+	@Test
+	public void theEndOfAnOrderWithNothingFilledIsNoOrderInBetween() throws Exception
+	{
+		int n = 6980;
+		for (boolean knows : new boolean[]{false, true})
+		{
+			for (boolean mobile : new boolean[]{false, true})
+			{
+				Turns t = new Turns(String.valueOf(n++));
+				t.a.net.offline = !knows;
+				t.in(t.a);
+				t.game.place(0, 561, true, 5, 90);
+				t.out();
+				t.a.net.offline = true;
+				if (!mobile)
+				{
+					t.in(t.b);
+					t.settled();
+				}
+				t.game.cancel(0);
+				t.game.collect(0);
+				t.pass(60_000);
+				t.game.place(0, 560, true, 10, 100);
+				if (mobile)
+				{
+					t.pass(60_000);
+					t.in(t.b);
+				}
+				t.settled();
+				t.pass(60_000);
+				t.game.fill(0, 4);
+				t.out();
+				t.in(t.a);
+				t.settled();
+				t.pass(60_000);
+				t.game.fill(0, 3);
+				t.settled();
+				t.pass(60_000);
+				t.out();
+				t.counts("the first one gone on " + (mobile ? "mobile" : "B") + ", its line known: " + knows, 7, 1);
+				startOver();
+			}
+		}
+	}
+
+	/** The client goes, or logs out, while the login still waits for the other PC's lines: what waits can be the end of the order. */
+	@Test
+	public void theClientGoesWhileTheLoginStillWaits() throws Exception
+	{
+		int n = 6985;
+		for (boolean exit : new boolean[]{true, false})
+		{
+			for (int first : new int[]{10, 4})
+			{
+				Turns t = new Turns(String.valueOf(n++));
+				t.placed(t.a);
+				t.game.fill(0, first);
+				t.a.net.offline = true;
+				t.on = t.a;
+				t.a.rt.otherPcsMs = 600_000;
+				t.game.plugin = t.plugins.get(t.a);
+				t.game.login("Mover", true, false);
+				t.game.ticks(10);
+				t.game.pump();
+				t.a.rt.read(() -> null).join();
+				t.game.ticks(3);
+				if (exit)
+				{
+					t.game.close();
+					t.a.stop();
+				}
+				else
+				{
+					t.game.logout();
+					t.game.pump();
+					t.a.rt.read(() -> null).join();
+				}
+				t.pass(LEASE_OVER_MS + 600_000);
+				if (exit)
+				{
+					t.a.restart();
+					t.plugIn(t.a, "a2-");
+				}
+				t.a.net.offline = false;
+				settle();
+				t.game.fill(0, 10 - first);
+				t.in(t.a);
+				t.game.collect(0);
+				t.out();
+				t.in(t.b);
+				t.out();
+				t.counts((exit ? "exit" : "logout") + " with " + first, 10, 1);
+				startOver();
+			}
 		}
 	}
 
