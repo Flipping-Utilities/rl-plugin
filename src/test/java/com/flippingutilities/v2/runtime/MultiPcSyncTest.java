@@ -6981,6 +6981,41 @@ public class MultiPcSyncTest
 		ownFileToo = false;
 	}
 
+	/** The wrong account is switched off here before the site heard of the undo: the right one syncs, the file's trades once that one is on again. */
+	@Test
+	public void theWrongAccountIsOffWhenTheFileGoes() throws Exception
+	{
+		Pc a = withAnOldName(291, true);
+		claimsWrongly(a);
+		later();
+		a.net.offline = true;
+		a.rt.unclaim(wrong).join();
+		a.rt.keepHere(wrong, true).join();
+		a.rt.claim(oldFile, right, "Right").join();
+		a.net.offline = false;
+		later();
+		plays(a, right);
+		a.offer(right, LOGS, true, 4, 100);
+		leaves(a, right);
+		rightHad.put(a.lastTrade, 4L);
+		later();
+		assertTrue("it syncs what it trades", siteState().fills.keySet().stream().anyMatch(f -> f.startsWith(a.lastTrade)));
+		a.stop();
+		a.restart();
+		later();
+		a.rt.keepHere(wrong, false).join();
+		days(2);
+		synchronized (refusals)
+		{
+			refusals.clear(); // (the file's trades were the wrong one's there until now)
+		}
+		later();
+		hasTheFile("on again", right);
+		playsBoth(a);
+		brandNew();
+		hasTheFile("a new PC", right);
+	}
+
 	/** The claim made the site count the wrong account's past as 1.x did. Undone while the account is removed there, that goes too. */
 	@Test
 	public void theWayAClaimCountedGoesFromARemovedAccount() throws Exception
@@ -7186,8 +7221,7 @@ public class MultiPcSyncTest
 				later();
 				b.net.offline = false;
 				later();
-				assertEquals("the site has them under the wrong one still", plus(wrongHad, true).size(), fillsOf(wrong, right));
-				assertEquals("held back", Collections.singletonMap(right, wrong), b.engine.status().getShares());
+				goUpAs("the site has them under the wrong one still", wrong);
 				a.rt.unclaim(wrong).join();
 				later();
 				later();
