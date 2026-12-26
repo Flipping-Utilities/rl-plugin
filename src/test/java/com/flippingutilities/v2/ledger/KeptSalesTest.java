@@ -1,9 +1,14 @@
 package com.flippingutilities.v2.ledger;
 
+import com.flippingutilities.v2.migration.MigrationBuild;
 import com.flippingutilities.v2.model.FillRecord;
+import com.flippingutilities.v2.model.Leg;
+import com.flippingutilities.v2.model.Method;
 import com.flippingutilities.v2.model.Quality;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TradeState;
+import com.flippingutilities.v2.model.TransactionRecord;
+import com.flippingutilities.v2.model.TxKind;
 import java.util.Collections;
 import org.junit.Test;
 
@@ -39,5 +44,22 @@ public class KeptSalesTest
 		assertEquals(Collections.singleton("f:sold:0").toString(), kept(purchase(false, null)));
 		assertEquals("[]", kept(purchase(true, null)));
 		assertEquals(Collections.singleton("f:sold:0").toString(), kept(purchase(true, "first")));
+	}
+
+	/** What an account that started at zero sold before never counted: a purchase from then that is deleted, or back, changes nothing about it. */
+	@Test
+	public void startingAtZeroHasNoOldSales()
+	{
+		TransactionRecord closed = TransactionRecord.builder().id("zero").account("acc").type(TxKind.WRITEOFF).method(Method.LEGACY)
+			.provenance(MigrationBuild.STARTS_AT_ZERO).input(new Leg("f:bought:0", 0, 10)).build();
+		for (TradeRecord bought : new TradeRecord[]{purchase(false, null), purchase(true, null), purchase(false, null).toBuilder().modifiedAt(6_000L).build()})
+		{
+			KeptSales k = new KeptSales(account -> 1_000L);
+			k.add("acc", bought);
+			k.add("acc", fill("bought", true, 10));
+			k.add("acc", fill("sold", false, 20));
+			k.of1x(closed);
+			assertEquals(Collections.singleton("f:sold:0").toString(), k.kept().toString());
+		}
 	}
 }

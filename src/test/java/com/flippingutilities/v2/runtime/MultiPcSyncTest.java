@@ -12830,6 +12830,165 @@ public class MultiPcSyncTest
 	}
 
 	/**
+	 * An account that started at zero: a purchase from before is deleted and brought back, on either PC. Nothing from then counts, is in stock
+	 * or is asked about, before, in between and after, on both PCs, on the site and on a new PC, and once calculated again.
+	 */
+	@Test
+	public void startedAtZeroAPurchaseIsBroughtBack() throws Exception
+	{
+		String suffix = folderSuffix;
+		long day = 86_400_000L, t = 1_690_000_000_000L;
+		for (boolean onB : new boolean[]{false, true})
+		{
+			folderSuffix = String.valueOf(folderRun++);
+			String x = h(NEW_FOLDER), name = "Zero" + folderSuffix, msg = onB ? "on B, " : "on A, ";
+			Pc a = pc("A"), b = pc("B");
+			file(a, name, x, "", 4151, offerOf("b1", 4151, true, 10, 10, 1_000, t, 1) + "," + offerOf("s1", 4151, false, 4, 4, 2_000, t + day, 1));
+			upgradedAs(a, x, name, MigrationMode.FRESH);
+			rounds();
+			b.start();
+			rounds();
+			nothingFrom1x(msg + "upgraded", x, a, b);
+			for (int i = 0; i < 2; i++)
+			{
+				Pc p = onB ? b : a;
+				String key = p.trades(x).stream().filter(o -> o.isBuy()).findFirst().get().getId();
+				site.advance(60_000);
+				if (i == 0)
+				{
+					marked(p, x, key, true);
+				}
+				else
+				{
+					// (as the item page does it)
+					p.rt.engine().append(x, Collections.singletonList(DecisionRecord.builder().id("del" + folderSuffix).account(x).type(DecisionType.EDIT)
+						.op(DecisionOp.DELETE_TRADE).tradeId(key).madeAt(site.now()).origin(Origin.USER).build())).join();
+				}
+				rounds();
+				nothingFrom1x(msg + "deleted", x, a, b);
+				back(p, x, key);
+				rounds();
+				nothingFrom1x(msg + "back", x, a, b);
+				assertTrue(a.rt.rebuild(x, null, null, null).join());
+				rounds();
+				nothingFrom1x(msg + "back and calculated again", x, a, b);
+			}
+			sameOnANewPc(msg + "back", a, x);
+			startOver();
+		}
+		folderSuffix = suffix;
+	}
+
+	private void nothingFrom1x(String msg, String x, Pc... of) throws Exception
+	{
+		check(msg);
+		for (Pc p : of)
+		{
+			assertEquals(msg + " " + p, 0, totalOf(p, x));
+			assertEquals(msg + " " + p, 0, held(p, x));
+			assertEquals(msg + " " + p, "", asked(p, x, null));
+		}
+		assertEquals(msg, 0, siteState().profit);
+	}
+
+	/**
+	 * A recipe flip that 1.x made after the upgrade is taken apart, also when two PCs upgraded with it, and when the player had said the same
+	 * before 1.x did: more than one choice stands for it then. One press is enough, and it stays apart.
+	 */
+	@Test
+	public void aRecipeIsTakenApartAtOnce() throws Exception
+	{
+		String suffix = folderSuffix;
+		long day = 86_400_000L;
+		StringBuilder bad = new StringBuilder();
+		for (String how : new String[]{"plain", "PC B upgrades later", "mine first"})
+		{
+			for (MigrationMode mode : new MigrationMode[]{MigrationMode.RECALC, MigrationMode.HYBRID})
+			{
+				folderSuffix = String.valueOf(folderRun++);
+				String x = h(NEW_FOLDER), name = "Apart" + folderSuffix, msg = mode + ", " + how + ": ";
+				try
+				{
+					Pc a = pc("A");
+					long t = site.now() - 3 * day;
+					String others = offerOf("b1", 4151, true, 10, 10, 1_000, t, 1) + "," + offerOf("s1", 4151, false, 4, 4, 2_000, t + day, 1);
+					file(a, name, x, "", 4151, others);
+					upgradedAs(a, x, name, mode);
+					rounds();
+					long before = totalOf(a, x), stock = held(a, x);
+					site.advance(day);
+					long now = site.now();
+					String p1 = offerOf("p1", 4161, true, 3, 3, 1_000, now, 3), m1 = offerOf("m1", 4163, false, 2, 2, 9_000, now + 60_000, 4);
+					if (how.startsWith("mine"))
+					{
+						file(a, name, x, "", 4151, others, 4161, p1, 4163, m1);
+						site.advance(90_000);
+						readsWhat1xSaved(a);
+						a.rt.engine().append(x, Collections.singletonList(DecisionRecord.builder().id("mine" + folderSuffix).account(x).type(DecisionType.EDIT)
+							.op(DecisionOp.RECIPE).ref("f:m1:0").from(0L).to(2L).refs(Collections.singletonList("f:p1:0")).tree(RecipeNode.builder().itemId(4163).qty(1)
+								.otherCost(0).child(RecipeNode.builder().itemId(4161).qty(2).leg(0).build()).build()).pinned(true).madeAt(site.now()).modifiedAt(site.now())
+							.origin(Origin.USER).build())).join();
+						rounds();
+					}
+					file(a, name, x, recipeOf(now + 120_000, "p1", 4161, "m1", 4163), 4151, others, 4161, p1, 4163, m1);
+					site.advance(180_000);
+					readsWhat1xSaved(a);
+					if (how.startsWith("PC B"))
+					{
+						Pc b = pc("B");
+						Files.copy(a.root.resolve(name + ".json"), b.root.resolve(name + ".json"));
+						site.advance(day);
+						upgradedAs(b, x, name, mode);
+						rounds();
+						rounds();
+					}
+					long made = totalOf(a, x) - before;
+					assertTrue(msg + "a recipe: " + made, made == 2 * (9_000 - 180 - 1_000) || made > 0 && how.startsWith("mine"));
+					TradeEdits edits = new TradeEdits(() -> a.rt, () -> java.time.ZoneOffset.UTC);
+					site.advance(60_000);
+					String key = edits.choices(Collections.singletonList(x), 4163, theRecipesRow(a, x)).stream().map(c -> c.getKey()).filter(k -> k.contains(":r:")).findFirst().get();
+					com.flippingutilities.v2.ui.model.ActionResult r = edits.apply(4163, key);
+					assertTrue(msg + r.getMessage(), r.isOk());
+					rounds();
+					for (int i = 0; i < 3; i++)
+					{
+						check(msg + "apart " + i);
+						for (Pc p : pcs)
+						{
+							assertEquals(msg + "apart " + i + " " + p, before, totalOf(p, x));
+							assertEquals(msg + "apart " + i + " " + p, stock + 3, held(p, x));
+							assertEquals(msg + "apart " + i + " " + p, 2, p.rt.snapshot().getUnresolved().get(x)[0]);
+						}
+						assertTrue(a.rt.rebuild(x, null, null, null).join());
+						rounds();
+					}
+				}
+				catch (AssertionError e)
+				{
+					bad.append(e.getMessage(), 0, Math.min(1_500, e.getMessage().length())).append(NL);
+					refusals.clear();
+				}
+				startOver();
+			}
+		}
+		folderSuffix = suffix;
+		assertEquals("", bad.toString());
+	}
+
+	private void readsWhat1xSaved(Pc p) throws Exception
+	{
+		p.rt.checkV1Soon();
+		p.rt.syncNow().join();
+		rounds();
+	}
+
+	/** The key of the item's row that a recipe stands for. */
+	private static String theRecipesRow(Pc p, String x)
+	{
+		return p.rt.engine().itemHistory(x, 4163).join().getTransactions().stream().filter(y -> y.getType() == TxKind.RECIPE).findFirst().get().getId();
+	}
+
+	/**
 	 * A recipe flip of 1.x whose ingredient or product is deleted and brought back, twice, by two PCs in turn: it is there again as 1.x had
 	 * it, once, on every PC and on the site, whatever the account is calculated as in between.
 	 */
