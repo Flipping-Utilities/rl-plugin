@@ -136,7 +136,7 @@ results and its name go up by themselves.
 
 **Kept on this computer.** The osrs.cloud page names every account before the player signs in, each with a switch, all on.
 
-- `accounts/not-synced.json` (`LeftOut`) has the ones that are off. It is this computer's choice: another one that has the account
+- `accounts/not-synced.json` (`LeftOut`) has the ones that are off. It is written at the press, not when the ledger has time. A 1.x file that was switched off under its name and waits for a login is in it by its file name. It is this computer's choice: another one that has the account
   syncs it. If the file is there but can't be read, no account is sent and the round fails.
 - `SyncV2Host.leftOut` is read at every tick, and again right before each page of a push, the last one at a logout or stop too. So from
   the press on no request with a line of the account starts; one on its way may finish, and what the site confirms is noted. Live offers

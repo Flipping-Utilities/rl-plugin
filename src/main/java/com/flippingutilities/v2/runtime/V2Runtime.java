@@ -4011,9 +4011,11 @@ public final class V2Runtime implements AutoCloseable
 		String file = under == null || converting.contains(hash)
 			|| known != null && (under.equals(known.fileAtLogin) || GivenBack.has(known.store.state(), under)) ? null
 			: waiting.remove(displayName.toLowerCase(java.util.Locale.ROOT));
-		if (file != null && offByName.remove(file))
+		if (file != null && leftOut.files().contains(file))
 		{
+			leftOut.set(file, false);
 			offWithItsName(hash);
+			leftOut.saveSoon(); // (both at once)
 		}
 		if (file == null && displayName != null && login != Login.CRASHED)
 		{
@@ -5341,7 +5343,8 @@ public final class V2Runtime implements AutoCloseable
 				othersAlready.add(file);
 				if (leftOut.contains(hash))
 				{
-					offByName.add(file);
+					leftOut.set(file, true); // (also after a restart)
+					leftOut.save();
 				}
 				publish(file, MigrationStatus.queued(null, name, file));
 				queueUpgrade(file);
@@ -5594,9 +5597,6 @@ public final class V2Runtime implements AutoCloseable
 			a.store.state().section("migration").remove(AccountState.OWN);
 		}
 	}
-
-	/** Files that were switched off as the account's RuneLite has for their name, and wait for a login since: that account is off then. */
-	private final Set<String> offByName = ConcurrentHashMap.newKeySet();
 
 	private void waitForLogin(String file, String name)
 	{
@@ -9699,7 +9699,7 @@ public final class V2Runtime implements AutoCloseable
 				: st == MigrationStatus.State.FAILED ? Coming.Is.FAILED : null;
 			if (is != null)
 			{
-				out.add(new Coming(file, account, is, offByName.contains(file), account == null ? characterNamed(withoutJson(file)) : null));
+				out.add(new Coming(file, account, is, leftOut.files().contains(file), account == null ? characterNamed(withoutJson(file)) : null));
 			}
 		});
 		return out;
@@ -9930,6 +9930,14 @@ public final class V2Runtime implements AutoCloseable
 	{
 		leftOut.set(hash, here);
 		changed();
+		try
+		{
+			scheduler.execute(leftOut::saveSoon);
+		}
+		catch (java.util.concurrent.RejectedExecutionException e)
+		{
+			log.debug("stopping: the ledger thread saves it");
+		}
 		return engine.submit(() ->
 		{
 			leftOut.save();
