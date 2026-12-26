@@ -3675,8 +3675,17 @@ public final class V2Runtime implements AutoCloseable
 		String name = displayName == null ? null : displayName.toLowerCase(java.util.Locale.ROOT);
 		String file = name == null || !primary || closed ? null : waiting.get(name);
 		MigrationStatus s = file == null ? null : statuses.get(file);
-		// (another program can have held it when 2.0 looked into it, at its start)
-		if (s == null || s.getState() != MigrationStatus.State.WAITING && (s.getState() != MigrationStatus.State.FAILED || isDamaged(file)))
+		boolean failed = s != null && s.getState() == MigrationStatus.State.FAILED; // when 2.0 looked into it, at its start
+		if (failed && isDamaged(file) && a.v1.fileName() != null)
+		{
+			// the login says whose it is: read when 1.x saves it again
+			broughtIn.put(file, a.hash);
+			attached.add(attachKey(file));
+			unread.add(a.hash);
+			return;
+		}
+		// (another program can have held it then)
+		if (!failed && (s == null || s.getState() != MigrationStatus.State.WAITING))
 		{
 			file = name == null || !primary || closed ? null : savedSince(a, displayName + ".json");
 		}
