@@ -1528,9 +1528,10 @@ public class MultiPcSyncTest
 	@Test
 	public void twoWithTheSameFile() throws Exception
 	{
-		for (int n = 0; n < 4; n++)
+		// (Alt's file is upgraded by its name before anyone logs in; or not yet)
+		for (int n = 0; n < 8; n++)
 		{
-			boolean off = n >= 2;
+			boolean off = (n & 2) != 0, first = n >= 4;
 			String m = h((n & 1) == 0 ? "7141" : "7142"), z = h((n & 1) == 0 ? "7142" : "7141");
 			Pc a = pc("A");
 			String name = a.seedFuzz(7_140, 40, m);
@@ -1538,12 +1539,18 @@ public class MultiPcSyncTest
 			forgetId(a, name);
 			a.net.offline = true;
 			a.start();
+			if (first)
+			{
+				a.awaitUpgraded("Aaa Alt");
+			}
 			a.login(m, name);
 			awaitTrue("opened", () -> a.rt.upgraded(m));
+			site.advanceQuietly(2_000); // (after the upgrade, not in the same second)
 			a.flip(m, LOGS, 2, 900, 950);
 			a.logout(m);
 			a.login(z, "Aaa Alt");
 			awaitTrue("opened", () -> a.rt.upgraded(z));
+			site.advanceQuietly(2_000);
 			a.flip(z, LOGS, 2, 900, 950);
 			a.logout(z);
 			a.net.offline = false;
@@ -1590,6 +1597,52 @@ public class MultiPcSyncTest
 			site.advance(LEASE_OVER_MS);
 			settle();
 			assertEquals(profitOf(a, m), profitOf(b, m));
+			anotherUser();
+		}
+	}
+
+	/**
+	 * Alt's file is a copy of Main's, and its own by its name only: it goes off by itself. A login under that name says that it is Alt's, so
+	 * it goes on again. What the player switched off stays off.
+	 */
+	@Test
+	public void offByItselfUntilItLogsIn() throws Exception
+	{
+		for (boolean player : new boolean[]{false, true})
+		{
+			String m = h("7221"), z = h("7222");
+			Pc a = pc("A");
+			a.waitsForOthers = true;
+			String name = a.seedFuzz(7_220, 40, m);
+			copiedFile(a, name, "Aaa Alt", z, 1_000);
+			a.net.offline = true;
+			a.start();
+			a.awaitUpgraded("Aaa Alt");
+			a.awaitUpgraded(name);
+			a.net.offline = false;
+			settle();
+			assertTrue(a.rt.leftOut().contains(z));
+			if (player)
+			{
+				a.rt.keepHere(z, false).join();
+				a.rt.keepHere(z, true).join();
+			}
+			a.stop();
+			a.restart();
+			a.login(z, "Aaa Alt");
+			awaitTrue("opened", () -> a.rt.upgraded(z));
+			a.flip(z, LOGS, 2, 900, 950);
+			rounds(6, 60_000);
+			assertEquals(player, a.rt.leftOut().contains(z));
+			assertEquals(player ? 0 : 2, fillsOf(z, m));
+			assertEquals(a.rt.read(() -> liveFills(a, m)).join().intValue(), fillsOf(m, z));
+			assertEquals(new ArrayList<>(), new ArrayList<>(refusals));
+			assertEquals(Collections.emptySet(), a.engine.status().getSending());
+			a.logout(z);
+			a.stop();
+			a.restart();
+			settle();
+			assertEquals("after a restart", player, a.rt.leftOut().contains(z));
 			anotherUser();
 		}
 	}

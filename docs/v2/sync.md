@@ -81,7 +81,9 @@ results and its name go up by themselves.
   trades for that (`migration.byName`), also after its past is counted another way or a backup is restored.
 - **Such an account can be somebody's that plays** (an `Alt.json` that was made by copying `Main.json`). Once it has something of its own,
   a trade recorded here or a history on the site, and the player switches it on, it stays on (`migration.own` = `keptOn`): its own trades
-  and their results go up. With nothing of its own it is switched off again.
+  and their results go up. With nothing of its own it is switched off again. A login under the name of the file says that the file is the
+  account's, whenever it comes: the account is then as one whose file waited for that login, and if it went off by itself it goes on
+  again. What the player switched off stays off.
 - **A trade that two accounts of this computer have goes up as one's only** (`SharedTrades`), as the site keeps it as the account's that
   sends it first, for good. It doesn't matter whether that other one is on the site, waits to go up, is still being upgraded or is switched
   off. Whose it is: the one the site has it of; else the one whose id its file named (`migration.named`); else the one with more trades
