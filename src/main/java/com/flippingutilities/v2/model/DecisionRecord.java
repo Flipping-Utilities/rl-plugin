@@ -71,4 +71,27 @@ public class DecisionRecord implements LedgerRecord
 	{
 		return revertedAt == null;
 	}
+
+	/** It went with the 1.x file its trades are from. The player didn't take it back: it says nothing about them any more. */
+	public DecisionRecord givenBack(long at)
+	{
+		return toBuilder().revertedAt(at).modifiedAt(at).extra(TradeRecord.noted(extra, TradeRecord.GIVEN_BACK, at)).build();
+	}
+
+	public boolean isGivenBack()
+	{
+		return !isActive() && extra != null && extra.contains("\"" + TradeRecord.GIVEN_BACK + "\":");
+	}
+
+	/** The account has that file again: this is what the upgrade makes of it, later than that it was given back. */
+	public DecisionRecord taken(long at)
+	{
+		return toBuilder().revertedAt(null).modifiedAt(at).extra(TradeRecord.noted(extra, TradeRecord.TAKEN, at)).build();
+	}
+
+	/** Nobody changed it since. */
+	public boolean isTaken()
+	{
+		return TradeRecord.isTaken(extra, modifiedAt);
+	}
 }

@@ -75,6 +75,7 @@ public final class V1Files
 		Map<String, Map<String, JsonObject>> tookIn = new HashMap<>(); // (a name can have had several holders)
 		for (String hash : profile.accounts())
 		{
+			LeftOutTrades.heldNames(profile.account(hash).state()).forEach(name -> links.put(name, hash));
 			profile.account(hash).state().tookIn().forEach((file, was) -> tookIn.computeIfAbsent(file, x -> new HashMap<>()).put(hash, was));
 			JsonObject v1 = profile.account(hash).state().v1();
 			if (v1 != null && v1.has("file"))

@@ -14,6 +14,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -341,6 +342,13 @@ final class LedgerState
 		}
 		Long fz = freezeOf(s.account);
 		return fz != null && s.orderTime < fz && !lostPurchase.contains(s.ref);
+	}
+
+	/** Whether this says that an account gave a trade back which another one has now ({@link #trades} has each once). */
+	boolean isAnothers(TradeRecord t)
+	{
+		TradeRecord has = t.isGivenBack() ? trades.get(t.getId()) : null;
+		return has != null && !has.isGivenBack() && !Objects.equals(has.getAccount(), t.getAccount());
 	}
 
 	String accountId(String account)

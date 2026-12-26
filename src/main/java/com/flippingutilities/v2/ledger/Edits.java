@@ -56,15 +56,16 @@ public final class Edits
 
 	public static boolean sameMarks(TradeRecord a, TradeRecord b)
 	{
-		return a.isExcluded() == b.isExcluded() && a.isDeleted() == b.isDeleted() && Objects.equals(a.getPool(), b.getPool())
-			&& Objects.equals(a.getNote(), b.getNote()) && Objects.equals(a.copyOf(), b.copyOf());
+		return a.isExcluded() == b.isExcluded() && a.isDeleted() == b.isDeleted() && a.isGivenBack() == b.isGivenBack()
+			&& Objects.equals(a.getPool(), b.getPool()) && Objects.equals(a.getNote(), b.getNote()) && Objects.equals(a.copyOf(), b.copyOf());
 	}
 
 	/** {@code last}, with the marks of {@code best}. What the offer did doesn't depend on who marked it. */
 	public static TradeRecord withMarksOf(TradeRecord last, TradeRecord best)
 	{
-		return last.toBuilder().excluded(best.isExcluded()).deleted(best.isDeleted()).pool(best.getPool()).note(best.getNote())
+		TradeRecord t = last.toBuilder().excluded(best.isExcluded()).deleted(best.isDeleted()).pool(best.getPool()).note(best.getNote())
 			.sameAs(best.getSameAs()).modifiedAt(markedAt(best)).build();
+		return best.isGivenBack() ? t.givenBack(markedAt(best)) : best.isTaken() ? t.taken(markedAt(best)) : t.notGivenBack();
 	}
 
 	/**
@@ -83,9 +84,17 @@ public final class Edits
 			.tree(d.getTree() == null ? null : RecipeMatcher.scaleTree(d.getTree(), a, b, q).toBuilder().qty(b - a).build()).build();
 	}
 
-	/** The trade both lines say: what the later one says the offer did, and the marks set last. */
+	/**
+	 * The trade both lines say: what the later one says the offer did, and the marks set last. When one account gave it back and another
+	 * one has it now, it is the other's, whoever said so last. (A line without an account is of the journal it is in: it isn't another's.)
+	 */
 	public static TradeRecord latest(TradeRecord earlier, TradeRecord later)
 	{
+		if (earlier.isGivenBack() != later.isGivenBack() && earlier.getAccount() != null && later.getAccount() != null
+			&& !earlier.getAccount().equals(later.getAccount()))
+		{
+			return earlier.isGivenBack() ? later : earlier;
+		}
 		return markedAt(earlier) > markedAt(later) && !sameMarks(earlier, later) ? withMarksOf(later, earlier) : later;
 	}
 
@@ -137,11 +146,11 @@ public final class Edits
 
 	/**
 	 * A choice that "Bring it back" made from a result of 1.x (TradeEdits). Also one that was taken back since, as a recipe that is taken apart
-	 * stays apart.
+	 * stays apart. Not one that went with its 1.x file ({@link DecisionRecord#givenBack}): the account that has the file next has the result.
 	 */
 	public static boolean standsForOne(DecisionRecord d)
 	{
-		return d.getId().startsWith(AGAIN) && (d.getOp() == DecisionOp.RECIPE || d.getOp() == DecisionOp.WRITEOFF)
+		return d.getId().startsWith(AGAIN) && !d.isGivenBack() && (d.getOp() == DecisionOp.RECIPE || d.getOp() == DecisionOp.WRITEOFF)
 			&& d.getRef() != null && d.getFrom() != null && d.getTo() != null;
 	}
 
