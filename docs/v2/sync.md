@@ -356,8 +356,11 @@ Not in a folder that doesn't have all of the site's lines yet: after a restored 
 seen. The client that syncs can't change the other one's `slots.json`, so it judges what comes through the inbox before it is journaled
 (`LateUnits`). While the site's fills are still coming, the lines wait in `account.json` with what the PC had seen of the order, and they
 also help to tell the two orders apart. After that, `wentOn` in `account.json` says which order the first id stands for here: later lines go
-to that one, and the other client reads it, goes on under the right id, and writes the order's line once under it. The note goes when that
-line arrives. An order's line says how many units it has, so a batch that is read again after a kill adds nothing. A fill whose number the
+to that one, and the other client reads it, saves the right id (`slots.json`: the note goes with the first line under it, and a client that
+is killed right then goes on under what it saved), and writes the order's line once under it. When the client that syncs saves the account
+again at each look, it records nothing and looks again at the next round of what the other one wrote (`AccountRuntime.looksAgain`). When it
+takes over from the one that syncs, the fills that came in just before have the numbers of its next ones, so it reads its open orders again
+(`V2Runtime.promote`). An order's line says how many units it has, so a batch that is read again after a kill adds nothing. A fill whose number the
 site has another fill under is judged the same way when it comes after the site's: without that it counted for nothing.
 
 **A PC that was away pulls before it pushes** (the first round after a hello): the site keeps the units a trade once had, so what this PC saw

@@ -16435,6 +16435,107 @@ public class MultiPcSyncTest
 	}
 
 	/**
+	 * The other client records units of an order while the site's fills of it are on their way, and takes over when the one that syncs closes or
+	 * is killed: what came in has the numbers of its next fills.
+	 */
+	@Test
+	public void theClientThatPlaysTakesOver() throws Exception
+	{
+		int n = 7_970;
+		for (String how : new String[]{"closes", "is killed", "closes, and it logs out"})
+		{
+			String x = h(String.valueOf(n++));
+			Pc a = pc("A"), b = pc("B");
+			for (Pc p : pcs)
+			{
+				p.seedEmpty("Over", x);
+				p.start();
+				p.awaitUpgraded("Over");
+				p.rt.otherPcsMs = 1;
+			}
+			settle();
+			Pc plays = pcOn(a);
+			plays.net.offline = true;
+			plays.start();
+			plays.rt.otherPcsMs = 1;
+			awaitTrue(how, () -> plays.rt.upgraded(x));
+			a.login(x, "Over");
+			long at = site.now();
+			TradeRecord order = TradeRecord.builder().id(UUID.randomUUID().toString()).account(x).itemId(4151).buy(true).slot(5).offerPrice(900L)
+				.totalQty(9).filledQty(1).spent(900).state(TradeState.ACTIVE).createdAt(at - 1_000).updatedAt(at).source("plugin").build();
+			a.rt.observe(x, order, at, at, Quality.LIVE).join();
+			a.logout(x);
+			settle(a, b);
+			site.advance(LEASE_OVER_MS);
+			settle(a, b);
+			a.net.offline = true;
+			b.login(x, "Over");
+			for (int units = 2; units < 6; units++)
+			{
+				site.advanceQuietly(3_600_000);
+				b.rt.observe(x, upTo(order, units, TradeState.ACTIVE), site.now(), site.now(), Quality.LIVE).join();
+				settle(b);
+			}
+			b.logout(x);
+			settle(b);
+			site.advance(LEASE_OVER_MS);
+			settle(b);
+
+			plays.login(x, "Over");
+			site.advanceQuietly(3_600_000);
+			plays.rt.observe(x, upTo(order, 5, TradeState.ACTIVE), at + 1, site.now(), Quality.OFFLINE).join();
+			recordedBy(plays, a);
+			site.advanceQuietly(3_600_000);
+			int[] pages = {0};
+			a.net.afterPull = () ->
+			{
+				if (++pages[0] == 1)
+				{
+					plays.rt.observe(x, upTo(order, 7, TradeState.ACTIVE), site.now(), site.now(), Quality.LIVE).join();
+					site.advanceQuietly(3_700_000);
+					plays.rt.tickNow().join();
+				}
+			};
+			a.net.offline = false;
+			site.advanceQuietly(600_000);
+			a.tick();
+			a.net.afterPull = null;
+			if (how.startsWith("closes"))
+			{
+				a.stop();
+			}
+			else
+			{
+				a.crash();
+			}
+			pcs.remove(a);
+			awaitTrue(how, () -> plays.rt.isWriter());
+			site.advanceQuietly(3_600_000);
+			plays.rt.observe(x, upTo(order, 9, TradeState.COMPLETE), site.now(), site.now(), Quality.LIVE).join();
+			recordedBy(plays, plays);
+			if (how.endsWith("logs out"))
+			{
+				plays.logout(x);
+			}
+			plays.net.offline = false;
+			for (int i = 0; i < 3; i++)
+			{
+				site.advance(LEASE_OVER_MS);
+				settle();
+			}
+			rounds(4, LEASE_OVER_MS);
+			refusals.clear();
+			check(how);
+			for (Pc p : pcs)
+			{
+				assertEquals(how + ", " + p, Collections.singletonMap(order.getId(), 9L), p.localState(Collections.singleton(x)).fills);
+				assertEquals(how + ", " + p, calculatedFresh(p, x), calculated(p, x));
+			}
+			startOver();
+		}
+	}
+
+	/**
 	 * What {@link LateUnits} does with each batch of the other client, whenever it comes: before the site's fills are complete, after that, and
 	 * when it comes under a number that another PC's fill took meanwhile. Each one can be read twice.
 	 */

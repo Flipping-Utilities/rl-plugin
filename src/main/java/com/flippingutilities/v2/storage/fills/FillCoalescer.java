@@ -141,6 +141,11 @@ public final class FillCoalescer
 			return null;
 		}
 
+		/** The answers changed each time an order was looked at: it is to be looked at again soon ({@link #catchUp}). */
+		default void keepsChanging()
+		{
+		}
+
 		/** Looks again. The same object as the last time: the answers are the same ones, and no lines came that go with others. */
 		default Object look()
 		{
@@ -556,6 +561,7 @@ public final class FillCoalescer
 			if (to != null)
 			{
 				goesOnAs(p, to);
+				persist(); // (killed after its first line under that id, which ends the note that says so, it would go on under the old one)
 				other = to;
 			}
 			if (waits(p, journaled(p.trade.getId(), p.trade.getItemId())))
@@ -573,6 +579,7 @@ public final class FillCoalescer
 				p.resync = true;
 				if (i == 8)
 				{
+					synced.keepsChanging();
 					return false; // the next time
 				}
 			}

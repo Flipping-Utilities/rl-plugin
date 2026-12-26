@@ -1566,6 +1566,11 @@ public final class V2Runtime implements AutoCloseable
 				{
 					log.debug("couldn't advance the follow position of {}", a.hash, e);
 				}
+				if (a.player != null && a.player.leased)
+				{
+					// (so the player isn't told of them either, and they can have the numbers of its next fills)
+					a.player.coalescer.activeTrades().forEach(t -> a.player.coalescer.journalChanges(t.getId()));
+				}
 				freeze(a);
 				catchUpBeforeOpen(a);
 			}
@@ -2001,7 +2006,7 @@ public final class V2Runtime implements AutoCloseable
 		}
 		Map<String, List<com.flippingutilities.v2.ledger.StoredRecord>> round = new LinkedHashMap<>();
 		Map<String, java.util.Set<Integer>> died = new LinkedHashMap<>();
-		AccountRuntime wentOn = null;
+		Set<AccountRuntime> wentOn = new java.util.LinkedHashSet<>();
 		for (AccountRuntime a : new ArrayList<>(accounts.values()))
 		{
 			try
@@ -2031,8 +2036,12 @@ public final class V2Runtime implements AutoCloseable
 					noteBuys(a.hash, stored);
 					if (a.player != null && a.player.leased && lines.stream().anyMatch(e -> a.player.coalescer.isNews(e.getRecord())))
 					{
-						wentOn = a;
+						wentOn.add(a);
 					}
+				}
+				if (a.looksAgain)
+				{
+					wentOn.add(a);
 				}
 			}
 			catch (IOException | RuntimeException e)
@@ -2052,9 +2061,9 @@ public final class V2Runtime implements AutoCloseable
 				engine.reloadItems(e.getKey(), e.getValue(), false).join();
 			}
 		}
-		if (wentOn != null)
+		for (AccountRuntime a : wentOn)
 		{
-			openOrdersChanged(wentOn); // the writer pulled fills of an order that is open here: the next one goes after them
+			openOrdersChanged(a); // the writer pulled fills of an order that is open here: the next one goes after them
 		}
 	}
 
@@ -4957,6 +4966,7 @@ public final class V2Runtime implements AutoCloseable
 	{
 		boolean waited = a.fillsWait;
 		a.fillsWait = false;
+		a.looksAgain = false;
 		if (a.player == null ? !waited : !a.player.leased)
 		{
 			return;

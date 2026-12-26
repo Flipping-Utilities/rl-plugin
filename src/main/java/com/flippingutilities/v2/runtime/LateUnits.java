@@ -14,6 +14,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import java.io.IOException;
+import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -188,7 +189,7 @@ final class LateUnits
 		List<JournalEntry> seen = new ArrayList<>(), own = new ArrayList<>();
 		Map<Integer, FillRecord> there = new LinkedHashMap<>();
 		boolean[] remote = {false}, read = {false};
-		a.store.loadItem(first.getItemId(), e ->
+		a.store.loadItem(first.getItemId(), arrivedFrom(line, first), e ->
 		{
 			if (!trade.equals(tradeOf(e.getRecord())))
 			{
@@ -229,6 +230,15 @@ final class LateUnits
 			from.add(new JournalEntry(Months.of(x.getArrivedAt()), -1, x.getArrivedAt(), new int[]{first.getItemId()}, x.getRecord(), false));
 		}
 		return LedgerSync.overtaken(a.store.state(), first, from);
+	}
+
+	/**
+	 * The month from which the order's lines can have arrived, null: any. Another PC's clock can be behind, and a line is filed by when that PC
+	 * recorded it.
+	 */
+	private static YearMonth arrivedFrom(TradeRecord order, FillRecord fill)
+	{
+		return order == null || order.getCreatedAt() <= 0 || order.getCreatedAt() > fill.getAtMax() ? null : Months.of(order.getCreatedAt()).minusMonths(1);
 	}
 
 	private static long units(List<JournalEntry> lines)

@@ -260,6 +260,8 @@ final class AccountRuntime
 	java.util.function.Predicate<String> siteHasMore = trade -> false;
 	/** Something asked that and was told so: it is looked at again when it is over. */
 	volatile boolean fillsWait;
+	/** Like that, and nothing says when it is over: the client that syncs saved the account all the time. Ledger thread. */
+	boolean looksAgain;
 
 	private final FillCoalescer.Synced synced = new FillCoalescer.Synced()
 	{
@@ -283,6 +285,13 @@ final class AccountRuntime
 		public String otherOrder(String trade)
 		{
 			return LateUnits.otherId(store.state(), trade);
+		}
+
+		@Override
+		public void keepsChanging()
+		{
+			fillsWait = true;
+			looksAgain = true;
 		}
 
 		@Override
