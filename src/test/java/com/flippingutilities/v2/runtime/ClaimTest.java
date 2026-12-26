@@ -247,7 +247,7 @@ public class ClaimTest extends ClaimFixture
 					if (!backup)
 					{
 						String said = refused(s.runtime().rebuild(A, MigrationMode.HYBRID, null, null));
-						assertTrue(said, said.startsWith("What 1.x showed for ") && said.contains("\"The 2.0 way\" still works"));
+						assertTrue(said, said.startsWith("What 1.x showed for ") && said.contains("\"The 2.0 way\" and \"Start at zero\" still work"));
 						assertEquals(shown, profit(s));
 					}
 					if (backup)
@@ -536,6 +536,88 @@ public class ClaimTest extends ClaimFixture
 				s.close();
 			}
 		}
+	}
+
+	/**
+	 * The claim's copy of the account's own file and 2.0's others are lost, and what has the file's name now isn't it, or says less than was
+	 * recorded: nothing is taken from it. What needs nothing of 1.x still works.
+	 */
+	@Test
+	public void aFileThatIsntSurelyItsOwnIsntTaken() throws Exception
+	{
+		long day = 86_400_000L;
+		for (String how : new String[]{"an order with fewer units", "an order open then, with fewer units", "one order less", "another account's, own open",
+			"another account's, own deleted", "another account's, own in both", "an older copy with all of it"})
+		{
+			UpgradeScenes s = new UpgradeScenes(now.get(), java.time.ZoneOffset.UTC);
+			try
+			{
+				long t = now.get() - 100 * day;
+				String b1 = order("b1", true, 10, 10, 1_000, t), s1 = order("s1", false, 4, 4, 2_000, t + 1_000_000),
+					s2 = how.contains("open then") ? order("s2", false, 4, 6, 2_500, t + 2_000_000) : order("s2", false, 6, 6, 2_500, t + 2_000_000);
+				String own = how.endsWith("own open") ? order("n1", true, 3, 9, 1_000, t) : how.endsWith("deleted") || how.endsWith("in both") ? b1
+					: b1 + "," + s1 + "," + s2;
+				String old = (how.endsWith("in both") ? b1 + "," : "") + order("o1", true, 10, 10, 300, t - 5_000_000) + "," + order("o2", false, 9, 9, 350, t - 4_000_000);
+				s.raw("Novitas", fileOf(A, own)).raw("Old name", fileOf(null, old)).start();
+				s.await(() -> s.runtime().claimable().stream().anyMatch(x -> x.getFile().startsWith("Old") && x.getOrders() != null));
+				s.login(A, "Novitas");
+				s.await(() -> s.runtime().upgraded(A));
+				s.runtime().onLogout(A);
+				assertTrue(s.runtime().rebuild(A, MigrationMode.HYBRID, null, null).join());
+				if (how.endsWith("deleted"))
+				{
+					s.runtime().engine().apply(A, com.flippingutilities.v2.model.DecisionRecord.builder().id("d1").account(A).type(com.flippingutilities.v2.model.DecisionType.EDIT)
+						.op(com.flippingutilities.v2.model.DecisionOp.DELETE_TRADE).tradeId("b1").madeAt(now.get()).modifiedAt(now.get())
+						.origin(com.flippingutilities.v2.model.Origin.USER).build(), 4151).join();
+				}
+				s.runtime().claim("Old name.json", A).join();
+				Map<String, Long> units = filled(s.runtime(), A);
+				long profit = profit(s);
+				try (java.util.stream.Stream<Path> f = Files.list(s.root.resolve("accounts").resolve(".1x")))
+				{
+					for (Path p : f.filter(p -> p.getFileName().toString().startsWith("own-")).collect(java.util.stream.Collectors.toList()))
+					{
+						Files.delete(p);
+					}
+				}
+				com.google.common.io.MoreFiles.deleteRecursively(s.root.resolve("accounts").resolve(".backups"), com.google.common.io.RecursiveDeleteOption.ALLOW_INSECURE);
+				String less = b1 + "," + s1 + "," + order("s2", false, 2, 6, 2_500, t + 1_900_000);
+				s.raw("Novitas", how.startsWith("another") ? fileOf("999", order("y1", true, 10, 10, 1_000, t) + "," + order("y2", false, 10, 10, 90_000, t + 1_000_000))
+					: fileOf(A, how.equals("one order less") ? b1 + "," + s2 : how.endsWith("fewer units") ? less : own));
+				if (how.endsWith("all of it"))
+				{
+					assertTrue(s.runtime().rebuild(A, MigrationMode.HYBRID, null, null).join());
+					assertEquals(how, units, filled(s.runtime(), A));
+					assertEquals(how, profit, profit(s));
+					continue;
+				}
+				for (int i = 0; i < 2; i++)
+				{
+					String said = refused(s.runtime().rebuild(A, MigrationMode.HYBRID, null, null));
+					assertTrue(how + ": " + said, said.startsWith("What 1.x showed for Novitas before it took over Old name isn't known any more"));
+					assertEquals(how, units, filled(s.runtime(), A));
+					assertEquals(how, i == 0 ? profit : 0, profit(s));
+					assertTrue(how, s.runtime().rebuild(A, i == 0 ? MigrationMode.FRESH : MigrationMode.RECALC, null, null).join());
+					assertEquals(how + ", " + i, units, filled(s.runtime(), A));
+				}
+			}
+			finally
+			{
+				s.close();
+			}
+		}
+	}
+
+	private static String order(String id, boolean buy, long filled, long total, long price, long t)
+	{
+		return "{\"uuid\":\"" + id + "\",\"b\":" + buy + ",\"id\":4151,\"cQIT\":" + filled + ",\"tQIT\":" + total + ",\"p\":" + price + ",\"t\":" + t + ",\"s\":1,\"st\":\""
+			+ (filled < total ? buy ? "BUYING" : "SELLING" : buy ? "BOUGHT" : "SOLD") + "\",\"tradeStartedAt\":" + (t - 1_000) + "}";
+	}
+
+	private static String fileOf(String account, String orders)
+	{
+		return "{\"trades\":[{\"id\":4151,\"name\":\"Whip\",\"tGL\":70,\"h\":{\"sO\":[" + orders + "]}}],\"lastOffers\":{},\"recipeFlipGroups\":[],\"lastModifiedAt\":1"
+			+ (account == null ? "" : ",\"accountId\":\"" + account + "\"") + "}";
 	}
 
 	/** The account's own file stopped when 4 of 10 were bought, the one it takes over has the whole order, under the same id. */

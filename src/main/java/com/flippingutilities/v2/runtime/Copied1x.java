@@ -1,0 +1,151 @@
+package com.flippingutilities.v2.runtime;
+
+import com.flippingutilities.v2.ledger.StoredRecord;
+import com.flippingutilities.v2.model.DecisionOp;
+import com.flippingutilities.v2.model.DecisionRecord;
+import com.flippingutilities.v2.model.DecisionType;
+import com.flippingutilities.v2.model.FillRecord;
+import com.flippingutilities.v2.model.Leg;
+import com.flippingutilities.v2.model.Method;
+import com.flippingutilities.v2.model.Origin;
+import com.flippingutilities.v2.model.Refs;
+import com.flippingutilities.v2.model.SameOrder;
+import com.flippingutilities.v2.model.TransactionRecord;
+import com.flippingutilities.v2.model.TxKind;
+import com.flippingutilities.v2.model.VoidRecord;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
+
+/**
+ * The results of 1.x that name a copy ({@link SameOrders}): an order that ran on while the PC was upgraded, and that another PC had recorded
+ * before. Such a result ends, as those of a deleted trade do. A sale finds its purchase again by itself, in the first record. What was made
+ * of what, and which stock 1.x had closed, don't: the same choice says them that stands for a result whose trade was brought back
+ * ({@link Recipes1x}), on the units of the first record.
+ */
+final class Copied1x
+{
+	private final Map<String, SameOrders.Order> orders;
+	private final MovedChoices choices;
+	/** Of 1.x and of 2.0, by id. */
+	private final Map<String, StoredRecord> results = new LinkedHashMap<>();
+	private final Set<String> voided = new HashSet<>();
+
+	Copied1x(Map<String, SameOrders.Order> orders, MovedChoices choices)
+	{
+		this.orders = orders;
+		this.choices = choices;
+	}
+
+	void line(StoredRecord s)
+	{
+		if (s.getRecord() instanceof TransactionRecord)
+		{
+			results.put(((TransactionRecord) s.getRecord()).getId(), s);
+		}
+		else if (s.getRecord() instanceof VoidRecord)
+		{
+			voided.add(((VoidRecord) s.getRecord()).getTransactionId());
+		}
+	}
+
+	/** The items of the results that can name a copy: their choices need the other trades too. */
+	Set<Integer> items()
+	{
+		Set<Integer> out = new TreeSet<>();
+		for (StoredRecord s : results.values())
+		{
+			TransactionRecord x = (TransactionRecord) s.getRecord();
+			if (isStuffOf1x(x) && TradeEdits.tradesOf(x).stream().map(orders::get)
+				.anyMatch(o -> o != null && o.trade != null && SameOrder.alike(o.trade, o.trade)))
+			{
+				for (int i : s.getItems())
+				{
+					out.add(i);
+				}
+			}
+		}
+		return out;
+	}
+
+	private static boolean isStuffOf1x(TransactionRecord x)
+	{
+		return x.getMethod() == Method.LEGACY && (x.getType() == TxKind.RECIPE || x.getType() == TxKind.WRITEOFF);
+	}
+
+	/** Makes the choices that aren't there yet. The first records have all their units by now. */
+	void again()
+	{
+		results.keySet().removeAll(voided);
+		for (StoredRecord s : results.values())
+		{
+			TransactionRecord x = (TransactionRecord) s.getRecord();
+			Set<String> trades = isStuffOf1x(x) ? TradeEdits.tradesOf(x) : Collections.emptySet();
+			if (trades.stream().allMatch(id -> choices.of(id).equals(id)) || !trades.stream().allMatch(this::counts))
+			{
+				continue;
+			}
+			// (every PC that does this writes the same)
+			long at = x.getCreatedAt() == null ? x.getClosedAt() : x.getCreatedAt();
+			for (DecisionRecord d : x.getType() == TxKind.RECIPE ? recipe(x, at) : closed(x, at))
+			{
+				choices.add(d, s);
+			}
+		}
+	}
+
+	private boolean counts(String trade)
+	{
+		SameOrders.Order o = orders.get(choices.of(trade));
+		return o != null && !choices.deleted(o.trade);
+	}
+
+	private List<DecisionRecord> recipe(TransactionRecord x, long at)
+	{
+		return Recipes1x.choices(x, TradeEdits.ownId(x), this::fill, l -> choices.said(DecisionOp.RECIPE, l) ? Collections.emptyList()
+			: Collections.singletonList(l), at);
+	}
+
+	/** What is left of the stock: the other PC can have sold units of the first record. */
+	private List<DecisionRecord> closed(TransactionRecord x, long at)
+	{
+		Map<String, List<long[]>> used = new HashMap<>();
+		for (StoredRecord s : results.values())
+		{
+			TransactionRecord o = (TransactionRecord) s.getRecord();
+			if (o != x)
+			{
+				o.getInputs().forEach(l -> choices.now(l).forEach(n -> used.computeIfAbsent(n.getRef(), k -> new ArrayList<>())
+					.add(new long[]{n.getFrom(), n.getTo()})));
+			}
+		}
+		TransactionRecord.TransactionRecordBuilder b = x.toBuilder().clearInputs();
+		x.getInputs().forEach(l -> choices.now(l).forEach(b::input));
+		TransactionRecord left = LedgerSync.withoutTaken(b.build(), used, "");
+		List<DecisionRecord> out = new ArrayList<>();
+		for (Leg l : left == null ? Collections.<Leg>emptyList() : left.getInputs())
+		{
+			// (what the player wrote off or moved of it since stays that: MovedChoices.lastWord)
+			if (Refs.isFill(l.getRef()) && !choices.standsForOne(DecisionOp.WRITEOFF, l))
+			{
+				out.add(DecisionRecord.builder().id(Recipes1x.id(TradeEdits.ownId(x), l)).account(x.getAccount()).type(DecisionType.EDIT)
+					.op(DecisionOp.WRITEOFF).ref(l.getRef()).from(l.getFrom()).to(l.getTo()).writeoffMode(x.getWriteoffMode()).reason(x.getReason())
+					.pinned(true).madeAt(at).modifiedAt(at).origin(Origin.USER).build());
+			}
+		}
+		return out;
+	}
+
+	private FillRecord fill(String ref)
+	{
+		SameOrders.Order o = Refs.isFill(ref) ? orders.get(Refs.id(ref)) : null;
+		StoredRecord s = o == null ? null : o.fills.get(Refs.seq(ref));
+		return s == null ? null : (FillRecord) s.getRecord();
+	}
+}
