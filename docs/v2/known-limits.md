@@ -1,0 +1,97 @@
+# Known limits of 2.0
+
+What 2.0 can still get wrong: what the player does, what they see, what helps. Faults of ordinary play (one or two PCs: upgrade, play,
+sync, recalculate) were fixed before the release. What is here takes several unusual steps, puts itself right at the next sync or login, or
+can't be told from the data. Most of it gets fixed after the release. "Recalculate" is "Compare with 1.x…", then Apply.
+
+**A missing trade.** Open the Grand Exchange's History tab in RuneLite soon after (it only shows your latest offers) and add it from there.
+
+**A new or second PC.** Don't copy 1.x files over. Let your first PC sync, then sign in to osrs.cloud on the other one, and your history
+comes along. With a copied file the PCs can show different profits for good, or different units of an order that ran when it was copied.
+
+## Orders and units
+
+- **The same offer twice in a row on mobile.** If an offer finishes and you place exactly the same one again (same item, price and
+  quantity) on mobile, before RuneLite has seen the account in between, the plugin can take the two for one order. The units of one of them
+  are then missing. RuneLite only sees the offers in your slots at the moment you log in, so it can't tell the two apart. Add the missing
+  one from the History tab.
+- **Cancelled and placed again exactly the same**, on mobile or in 1.x, with nothing bought in between: one order is shown in place of two.
+  The units are right in most cases.
+- **The computer's clock jumps** by minutes or hours while an offer is open: units can count twice or be missing. Keep the clock on
+  automatic. If another PC's clock is more than a month behind, units of an order that both PCs recorded can be missing.
+- **osrs.cloud doesn't answer for 15 seconds at a login**, and both PCs have had the order, or the same one was placed again on the other
+  PC: the order can count twice, or some of its units go to the order before it or are missing. Delete the extra order, or add the missing
+  one from the History tab.
+- **RuneLite closed twice in a row before osrs.cloud answered**, and 1.x used on the same order after that: units can count twice.
+- **An order both PCs recorded is deleted on one while it runs**: it can go on as an order of its own on the other. Delete it there too.
+- **1.x used after the upgrade.** The last units of an order can be missing when you switch within seconds; they come at the next start. A
+  1.x file that was deleted while an order was open, or that another program holds, can leave out the last units of that order.
+
+## Sync
+
+- **A trade that osrs.cloud refuses ten times** (about 4 hours) isn't sent any more. It counts on the PC and is missing on the site.
+  Recalculating should send it again (not tested).
+- **1.x kept only an order's average price**, without fractions: profit on trades from 1.x can be off by up to 1 gp per item. In rare cases
+  osrs.cloud refuses the last units of an order that ran at the upgrade.
+- **The status says that repairs stopped** after everything was put right: restart RuneLite.
+- **A trade left out or brought back on the website, or on a PC without the 1.x file** ("The 2.0 way"): the website can show the old profit
+  until a PC plays the account. A trade excluded on the site isn't listed on the plugin's item page; include it again on the site.
+- **Recalculating while osrs.cloud can't be reached, or in the middle of a sync**, can show wrong figures until the next sync. Sync first,
+  then recalculate.
+- **Old stock you had marked as still there**, sold, and unticked on the same PC before the sale has synced: the sale shows without a
+  purchase. Unticking after the sync is fine.
+
+## Answers in "To review"
+
+- **An answer given while the order still sells** covers what was sold so far. When the order ends, the rest is asked about: answer again.
+- **The same sale answered with a price on both PCs** before they sync: the items stay in stock although they were sold. Undo one of the two
+  under "Your answers".
+- **A purchase deleted, its sale answered with a cost, and the purchase brought back**: it stays in stock. Undo the answer.
+
+## Recipes
+
+- **"Take apart" can need two presses** when the recipe was made in 1.x and said in 2.0 too, or when two PCs were upgraded with it.
+- **A flip that made two or more items, and another answer about only some of them**: the others use the parts of all, so their profit is
+  too low. Give the answer for all of them, or take the recipe apart.
+- **A recipe whose purchase was closed as old stock at the upgrade** has no effect in "As 1.x showed it" and "Start at zero".
+- **A recipe flip that 1.x has lost** (removed there after the upgrade, or in an older file): it goes when the account is recalculated, with
+  its profit. The trades stay, and nothing counts twice.
+- **Both PCs made a recipe of the same units in 1.x**: one of the two counts.
+
+## Upgrade
+
+- **"Start at zero"**: a purchase from before the upgrade that is deleted and brought back shows its old profit until the account is
+  recalculated. With an order removed in 1.x between the upgrade and the first sync, old stock can come back.
+- **The second PC was upgraded "The 2.0 way", the first one wasn't, and the second PC's 1.x file is gone**: older sales that only that file
+  had count nowhere.
+- **A trade brought back in 2.0 that isn't in the 1.x file any more**, and the account counted another way and back: its 1.x profit can be
+  missing.
+- **Very large histories.** "I still have these" opens in 25 to 33 seconds with 125,000 trades. The first start after an update that
+  recalculates took 22 seconds with 179,000 orders.
+
+## Two accounts with the same 1.x trades (a copied file)
+
+- **RuneLite doesn't know the original's name, it still waits for its login, and the copy was played on**: the copy's account gets the
+  shared trades on osrs.cloud. Log in to the original character first. The same happens when the original's folder can't be opened, or it was
+  deleted or switched off before the two were compared.
+- **One switched off while offline, then the other one instead**: the first answer still counts, and the shared trades aren't sent. Go back
+  to the first answer. With three accounts and several switches, delete the copies.
+- **An account deleted while osrs.cloud has some of the shared trades as its own**: the other account sends all of them again, and
+  osrs.cloud refuses those. Nothing is lost.
+- **"Last bought" and "last sold"** can be missing on one of the two.
+
+## The history of an old name
+
+- **Added to different accounts on two PCs**: it counts in both there, and osrs.cloud keeps it under the first. Take it out of the wrong one.
+- **Two PCs added it to the same account**: take it out on the PC that added it first. If that PC is gone, it can't be taken out.
+- **A PC that hasn't heard yet that it was taken out**, and the right account logs in there: that PC counts the trades under both accounts
+  until it has. If the right account is switched off there, switch it on.
+- **A note edited on a PC that hasn't heard of it, or a trade deleted on the site before**: that trade stays with the wrong account. Delete
+  it there.
+- **A damaged file** can't be added, and a damaged kept copy can't be taken out: nothing changes, and 2.0 says so.
+- **The file has more units of an order than osrs.cloud**: the website keeps the smaller number.
+- **Somebody else took over a name you gave up and played 1.x in the same profile**: 1.x saves both in one file, so their trades go to the
+  old account until their first login with 2.0.
+- **An account that logs in before you bring it back** starts anew, and "Bring back" says why it can't. The old history stays in the folder
+  of deleted accounts.
+- **A very large history** (180,000 trades) takes minutes to add, and fails with a sentence when RuneLite has too little memory.
