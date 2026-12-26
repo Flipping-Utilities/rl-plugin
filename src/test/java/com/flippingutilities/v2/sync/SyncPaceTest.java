@@ -808,7 +808,7 @@ public class SyncPaceTest
 		}
 
 		@Override
-		public java.util.Map<String, String> shares()
+		public java.util.Map<String, SyncV2Status.Shared> shares()
 		{
 			return Collections.emptyMap();
 		}

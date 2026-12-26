@@ -5,6 +5,7 @@ import com.flippingutilities.v2.ui.components.Glyph;
 import com.flippingutilities.v2.ui.components.PressRow;
 import com.flippingutilities.v2.ui.components.WrapText;
 import com.flippingutilities.v2.ui.components.Txt;
+import com.flippingutilities.v2.sync.SyncV2Status;
 import com.flippingutilities.v2.ui.model.CloudSnapshot;
 import com.flippingutilities.v2.ui.model.DataSnapshot;
 import com.flippingutilities.v2.ui.model.OldNameBack;
@@ -244,12 +245,16 @@ public class SettingsPagesTest
 		edt(() ->
 		{
 			SettingsRenders.Run r = opened();
-			r.cloud.sameTrades();
+			r.cloud.sameTrades(SyncV2Status.Shared.Why.ASK, SyncV2Status.Shared.Why.ASK);
 			CloudScreen s = r.cloud();
 			s.refresh();
 			assertTrue(text(s), text(s).contains("Novitas has the same 1.x trades, so neither sends them. Switch off or delete the account they aren't from. Then the other one sends them."));
 			assertTrue(text(s), text(s).contains("Old main has the same 1.x trades"));
 			assertNull(s.accounts().again("22"));
+			r.cloud.sameTrades(SyncV2Status.Shared.Why.SYNCED, SyncV2Status.Shared.Why.FILE);
+			s.refresh();
+			assertTrue(text(s), text(s).contains("Its 1.x trades that Old main has too are synced as Old main's."));
+			assertTrue(text(s), text(s).contains("The 1.x file Novitas has the same trades, so they aren't sent."));
 		});
 	}
 
@@ -420,7 +425,17 @@ public class SettingsPagesTest
 			assertTrue(text(s.oldNameCard()), text(s.oldNameCard()).contains("Log out of Pak hem in the other RuneLite client first."));
 			assertNull(button(s.oldNameCard(), "Take it out"));
 			button(s.oldNameCard(), "Close").doClick();
-			r.data.back = new OldNameBack(null, 1_234, 56, 3);
+			for (int[] n : new int[][]{{0, 1_234}, {100, 1}, {100, 20}})
+			{
+				r.data.back = new OldNameBack(null, n[0], 1_290 - n[0], 0, n[1]);
+				s.oldNameRow().press();
+				button(s.oldNameCard(), "Take it out…").doClick();
+				String says = text(s.oldNameCard());
+				assertTrue(says, says.contains(n[0] == 0 ? "Another computer added these trades first, so they stay. Take the history out there too."
+					: n[1] == 1 ? "Another computer added 1 trade of it first, so that one stays." : "Another computer added 20 trades of it first, so those stay."));
+				button(s.oldNameCard(), "Cancel").doClick();
+			}
+			r.data.back = new OldNameBack(null, 1_234, 56, 3, 0);
 			s.oldNameRow().press();
 			button(s.oldNameCard(), "Take it out…").doClick();
 			// a backup is made meanwhile: the question stays
