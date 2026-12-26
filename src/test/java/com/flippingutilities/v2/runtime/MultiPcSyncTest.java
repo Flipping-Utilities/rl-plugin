@@ -13934,7 +13934,8 @@ public class MultiPcSyncTest
 				{
 					assertTrue(b.rt.rebuild(x, mode, null, null).join());
 				}
-				TradeRecord gone = b.trades(x).stream().filter(t -> !t.isBuy() && t.getFilledQty() > 0 && t.getState() != TradeState.ACTIVE)
+				Set<String> same = trades(a, x).keySet();
+				TradeRecord gone = b.trades(x).stream().filter(t -> !same.contains(t.getId()) && !t.isBuy() && t.getFilledQty() > 0 && t.getState() != TradeState.ACTIVE)
 					.min(java.util.Comparator.comparingLong(TradeRecord::getUpdatedAt)).get();
 				site.advance(86_400_000L);
 				removeOffer(b.root.resolve(name + ".json"), gone.getId());
