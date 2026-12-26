@@ -1642,6 +1642,7 @@ public final class V1Sync
 				}
 			});
 			report.fileVersion = s.version;
+			report.newestRecipe = s.newestRecipe;
 			stamp[0] = s.lastModifiedAt;
 			String of = linked ? "" : file.getFileName();
 			if ((latest || !linked) && V1LastOffers.isNewest(store.state().v1(), of, Math.max(newest(slotNewest), V1LastOffers.newest(s.lastOffers)),

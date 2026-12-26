@@ -663,6 +663,9 @@ public final class LedgerEngine implements AutoCloseable
 			{
 				join(append(account, choices, false));
 				join(settleRemote());
+				Set<Integer> items = new HashSet<>();
+				choices.forEach(c -> java.util.Arrays.stream(c.getItems()).forEach(items::add));
+				sync.askForWriter(account, items);
 				return state.refused;
 			}
 			finally

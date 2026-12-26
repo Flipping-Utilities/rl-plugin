@@ -13,6 +13,7 @@ import com.flippingutilities.v2.ledger.StoredRecord;
 import com.flippingutilities.v2.migration.MigrationMode;
 import com.flippingutilities.v2.migration.MigrationPreview;
 import com.flippingutilities.v2.migration.MigrationStatus;
+import com.flippingutilities.v2.migration.Migrator;
 import com.flippingutilities.v2.sync.SyncV2Status;
 import com.flippingutilities.v2.model.RecipeNode;
 import com.flippingutilities.v2.model.AccountRecord;
@@ -11124,6 +11125,7 @@ public class MultiPcSyncTest
 				long profit = siteState().profit;
 				site.advance(3L * 24 * 3_600_000L);
 				upgradedAs(b, x, name, second);
+				inTheSitesWay(b, x);
 				check(msg + "synced");
 				assertEquals(msg + "results on the site", was.size(), siteState().liveJson.size());
 				assertEquals(msg + "profit on the site", profit, siteState().profit);
@@ -11493,7 +11495,8 @@ public class MultiPcSyncTest
 				a.rt.syncNow().join();
 				rounds();
 				long was = totalOf(a, x);
-				assertEquals(msg, upgraded + (what.startsWith("a purchase") ? 3 * (1_600 - 32 - 1_500) : ran ? 50 * 10 + 2 * (2_000 - 40 - 1_500) : 0), was);
+				assertEquals(msg, upgraded + (what.startsWith("a purchase") ? 3 * (1_600 - 32 - 1_500) : ran ? 50 * 10 + 2 * (2_000 - 40 - 1_500)
+					: cooked ? 2 * (9_500 - 190 - 1_100) : 0), was);
 				long held = held(a, x);
 				if (synced)
 				{
@@ -11525,6 +11528,275 @@ public class MultiPcSyncTest
 			}
 		}
 		folderSuffix = suffix;
+	}
+
+	/**
+	 * A recipe flip the player makes in 1.x after the upgrade is one here too, whatever way the account counts, once 2.0 has read the file. It
+	 * was a purchase and a sale without one, until the account was calculated again "The 2.0 way".
+	 */
+	@Test
+	public void aRecipeMadeIn1xIsOneHere() throws Exception
+	{
+		String suffix = folderSuffix;
+		long day = 86_400_000L;
+		for (boolean synced : new boolean[]{true, false})
+		{
+			for (MigrationMode mode : MigrationMode.values())
+			{
+				for (boolean ran : new boolean[]{false, true})
+				{
+					String msg = (synced ? "synced, " : "never synced, ") + mode + (ran ? ", one of its two units sold before the upgrade" : "");
+					folderSuffix = String.valueOf(folderRun++);
+					String x = h(NEW_FOLDER);
+					String name = "Made" + folderSuffix;
+					Pc a = pc("A");
+					a.signedIn = synced;
+					long t = site.now() - 3 * day;
+					String others = offerOf("b1", 4151, true, 10, 10, 1_000, t, 1) + "," + offerOf("s1", 4151, false, 4, 4, 2_000, t + day, 1);
+					file(a, name, x, "", 4151, others, 4163, ran ? offerOf("m1", 4163, false, 1, 2, 9_000, t + day, 4) : "");
+					upgradedAs(a, x, name, mode);
+					rounds();
+					long before = totalOf(a, x), stock = held(a, x);
+					site.advance(day);
+					long now = site.now();
+					file(a, name, x, recipeOf(now + 120_000, "p1", 4161, "m1", 4163), 4151, others, 4161, offerOf("p1", 4161, true, 3, 3, 1_000, now, 3),
+						4163, offerOf("m1", 4163, false, 2, 2, 9_000, now + 60_000, 4));
+					site.advance(180_000);
+					a.rt.checkV1Soon();
+					// (what sold before the upgrade is 1.x's, which had no purchase for it)
+					int made = ran && mode != MigrationMode.RECALC ? 1 : 2;
+					long all = before + made * (9_000 - 180 - 1_000), held = stock + 3 - made;
+					awaitTrue(msg, () -> totalOf(a, x) == all);
+					a.rt.syncNow().join();
+					rounds();
+					assertEquals(msg, held, held(a, x));
+					if (synced)
+					{
+						check(msg);
+						assertEquals(msg, all, siteState().profit);
+						a.stop();
+						a.signedIn = false;
+						a.restart();
+					}
+					for (MigrationMode other : new MigrationMode[]{mode, MigrationMode.HYBRID, MigrationMode.RECALC, mode})
+					{
+						assertTrue(a.rt.rebuild(x, other, null, null).join());
+						if (other == mode)
+						{
+							assertEquals(msg + ", rebuilt", all, totalOf(a, x));
+							assertEquals(msg + ", rebuilt", held, held(a, x));
+						}
+					}
+					a.stop();
+					a.signedIn = true;
+					a.restart();
+					rounds();
+					rounds();
+					check(msg + ", rebuilt");
+					assertEquals(msg, all, siteState().profit);
+					sameOnANewPc(msg + ", a new PC", a, x);
+					Map<String, DecisionRecord> recipes = new TreeMap<>(); // (one for each part of the sale)
+					a.rt.accountRuntime(x).store.loadAll(e ->
+					{
+						if (e.getRecord() instanceof DecisionRecord)
+						{
+							recipes.put(((DecisionRecord) e.getRecord()).getId(), (DecisionRecord) e.getRecord());
+						}
+					});
+					site.advance(60_000);
+					recipes.values().forEach(d -> a.rt.engine().apply(x, d.toBuilder().revertedAt(site.now()).modifiedAt(site.now()).build(), 4163).join());
+					assertEquals(msg + ", undone", before, totalOf(a, x));
+					Path file = a.root.resolve(name + ".json");
+					Files.write(file, new String(Files.readAllBytes(file), StandardCharsets.UTF_8).replace("\"r\"", "\"r2\"").getBytes(StandardCharsets.UTF_8));
+					a.rt.checkV1Soon();
+					rounds();
+					assertEquals(msg + ", undone, and 1.x saved again", before, totalOf(a, x));
+					assertTrue(a.rt.rebuild(x, mode, null, null).join());
+					rounds();
+					check(msg + ", undone and rebuilt");
+					assertEquals(msg + ", undone and rebuilt", before, totalOf(a, x));
+					startOver();
+				}
+			}
+		}
+		folderSuffix = suffix;
+	}
+
+	/**
+	 * A recipe flip made in 1.x after the upgrade, of items that aren't in stock here: the upgrade closed them, or the player deleted their purchase.
+	 * The trades count as without it, nothing fails, and it counts once the items are there.
+	 */
+	@Test
+	public void aRecipeOf1xWithoutItsItems() throws Exception
+	{
+		String suffix = folderSuffix;
+		long day = 86_400_000L;
+		for (boolean synced : new boolean[]{true, false})
+		{
+			for (String how : new String[]{"closed by the upgrade", "their purchase deleted", "their purchase, saved by 1.x after the upgrade, deleted"})
+			{
+				boolean closed = how.startsWith("closed");
+				String msg = (synced ? "synced, " : "never synced, ") + how;
+				folderSuffix = String.valueOf(folderRun++);
+				String x = h(NEW_FOLDER);
+				String name = "Without" + folderSuffix;
+				Pc a = pc("A");
+				a.signedIn = synced;
+				long t = site.now() - 3 * day;
+				String others = offerOf("b1", 4151, true, 10, 10, 1_000, t, 1) + "," + offerOf("s1", 4151, false, 4, 4, 2_000, t + day, 1);
+				String p1 = offerOf("p1", 4161, true, 2, 2, 1_000, closed ? t : t + 3 * day + (how.contains("saved") ? -60_000 : 3_600_000), 3);
+				file(a, name, x, "", 4151, others, 4161, closed ? p1 : "");
+				upgradedAs(a, x, name, MigrationMode.HYBRID);
+				rounds();
+				long before = totalOf(a, x), stock = held(a, x);
+				site.advance(day);
+				if (!closed)
+				{
+					file(a, name, x, "", 4151, others, 4161, p1);
+					a.rt.checkV1Soon();
+					awaitTrue(msg, () -> held(a, x) == stock + 2);
+					marked(a, x, "p1", true);
+					rounds();
+				}
+				long now = site.now();
+				String recipe = recipeOf(now + 120_000, "p1", 4161, "m1", 4163), m1 = offerOf("m1", 4163, false, 2, 2, 9_000, now + 60_000, 4);
+				file(a, name, x, recipe, 4151, others, 4161, p1, 4163, m1);
+				site.advance(180_000);
+				a.rt.checkV1Soon();
+				awaitTrue(msg, () -> a.trades(x).stream().anyMatch(o -> o.getItemId() == 4163));
+				a.rt.syncNow().join();
+				rounds();
+				assertEquals(msg, before, totalOf(a, x));
+				assertEquals(msg, stock, held(a, x));
+				long all = before;
+				if (!closed)
+				{
+					all += 2 * (9_000 - 180 - 1_000);
+					marked(a, x, "p1", false);
+					rounds();
+					assertEquals(msg + ", there again", all, totalOf(a, x));
+					assertEquals(msg + ", there again", stock, held(a, x));
+				}
+				a.stop();
+				a.restart();
+				rounds();
+				assertEquals(msg + ", after a start", all, totalOf(a, x));
+				for (int i = 0; i < 2; i++)
+				{
+					assertTrue(msg, a.rt.rebuild(x, MigrationMode.HYBRID, null, null).join());
+					rounds();
+					assertEquals(msg + ", rebuilt", all, totalOf(a, x));
+					assertEquals(msg + ", rebuilt", stock, held(a, x));
+				}
+				a.stop();
+				a.signedIn = true;
+				a.restart();
+				rounds();
+				rounds();
+				check(msg);
+				assertEquals(msg, all, siteState().profit);
+				sameOnANewPc(msg + ", a new PC", a, x);
+				startOver();
+			}
+		}
+		folderSuffix = suffix;
+	}
+
+	/**
+	 * The site counts an account as 1.x did, and a second PC upgraded "The 2.0 way" from a file that has a sale of its own. That sale was
+	 * frozen on the site, and nobody had a result of it: this PC's upgrade makes none. It counts the same whatever way that PC picked, and
+	 * what the player did there stays.
+	 */
+	@Test
+	public void aSecondPcBringsItsOwnSales() throws Exception
+	{
+		String suffix = folderSuffix;
+		long day = 86_400_000L;
+		for (MigrationMode second : new MigrationMode[]{MigrationMode.HYBRID, MigrationMode.RECALC})
+		{
+			for (String when : new String[]{"at once", "after a failure and a start", "logged in", "only what the site has"})
+			{
+				String msg = second + ", " + when;
+				folderSuffix = String.valueOf(folderRun++);
+				String x = h(NEW_FOLDER);
+				String name = "Second" + folderSuffix;
+				boolean more = !when.startsWith("only");
+				Pc a = pc("A"), b = pc("B");
+				long t = site.now() - 5 * day;
+				String both = offerOf("b1", 4151, true, 10, 10, 1_000, t, 1) + "," + offerOf("s1", 4151, false, 4, 4, 2_000, t + day, 1);
+				file(a, name, x, "", 4151, both);
+				file(b, name, x, "", 4151, both + (more ? "," + offerOf("s2", 4151, false, 3, 3, 2_500, t + 2 * day, 2) : ""));
+				upgradedAs(a, x, name, MigrationMode.HYBRID);
+				rounds();
+				site.advance(day);
+				b.net.offline = true;
+				b.start();
+				b.awaitUpgraded(name);
+				if (b.rt.statusOf(x).getMode() != second)
+				{
+					assertTrue(b.rt.rebuild(x, second, null, null).join());
+				}
+				// what the player does there before it syncs: a flip, and a purchase that isn't counted
+				b.login(x, name);
+				b.flip(x, 561, 10, 119, 127);
+				b.flip(x, 562, 10, 100, 100);
+				if (!when.equals("logged in"))
+				{
+					b.logout(x);
+				}
+				TradeRecord hidden = b.trades(x).stream().filter(o -> o.getItemId() == 562 && !o.isBuy()).findFirst().get();
+				b.rt.engine().append(x, Collections.singletonList(hidden.toBuilder().excluded(true).modifiedAt(site.now()).build())).join();
+				boolean again = second == MigrationMode.RECALC && more;
+				boolean fails = when.startsWith("after") && again;
+				java.util.concurrent.atomic.AtomicInteger rebuilds = new java.util.concurrent.atomic.AtomicInteger();
+				b.rt.beforeRebuildDoneForTest = hash ->
+				{
+					rebuilds.incrementAndGet();
+					if (fails)
+					{
+						throw new IllegalStateException("for the test");
+					}
+				};
+				b.net.offline = false;
+				settle();
+				if (again)
+				{
+					awaitTrue(msg, () -> rebuilds.get() == 1);
+				}
+				if (fails)
+				{
+					rounds();
+					b.stop();
+					b.restart();
+				}
+				rounds();
+				inTheSitesWay(b, x);
+				rounds();
+				rounds();
+				long all = 4 * (2_000 - 40 - 1_000) + (more ? 3 * (2_500 - 50 - 1_000) : 0) + 10 * (127 - 2 - 119);
+				for (Pc p : Arrays.asList(a, b))
+				{
+					assertEquals(msg + p, all, totalOf(p, x));
+					assertEquals(msg + p, 10, held(p, x)); // (what 1.x had left is asked for in "Old stock")
+					assertEquals(msg + p, MigrationMode.HYBRID, p.rt.statusOf(x).getMode());
+					assertTrue(msg + p, p.trade(x, hidden.getId()).isExcluded());
+				}
+				check(msg);
+				assertEquals(msg, all, siteState().profit);
+				assertTrue(msg + ", once: " + rebuilds, rebuilds.get() <= (again ? 1 : 0));
+				sameOnANewPc(msg + ", a new PC", a, x);
+				startOver();
+			}
+		}
+		folderSuffix = suffix;
+	}
+
+	/** Waits until an upgrade "The 2.0 way" is calculated the site's way, if it has to be. */
+	private void inTheSitesWay(Pc p, String x) throws Exception
+	{
+		awaitTrue("in the site's way", () -> p.rt.read(() -> p.rt.accountRuntime(x) != null
+			&& !p.rt.accountRuntime(x).store.state().section("migration").has(Migrator.SITE_WAY)).join());
+		settle();
 	}
 
 	/**
@@ -12884,8 +13156,11 @@ public class MultiPcSyncTest
 				assertTrue(a.rt.rebuild(x, then, null, null).join());
 				a.stop();
 				a.signedIn = true;
+				java.util.concurrent.atomic.AtomicInteger rebuilds = new java.util.concurrent.atomic.AtomicInteger();
 				a.restart();
+				a.rt.beforeRebuildDoneForTest = hash -> rebuilds.incrementAndGet();
 				rounds();
+				assertEquals(msg + ", calculated by itself", 0, rebuilds.get()); // (the site has every sale)
 				same(msg, was);
 				assertEquals(msg, was.profit, siteState().profit);
 				assertEquals(msg, first, a.rt.statusOf(x).getMode());

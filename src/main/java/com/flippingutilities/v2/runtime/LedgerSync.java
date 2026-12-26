@@ -6,6 +6,7 @@ import com.flippingutilities.v2.ledger.LiveTransactions;
 import com.flippingutilities.v2.ledger.StoredRecord;
 import com.flippingutilities.v2.migration.MigrationBuild;
 import com.flippingutilities.v2.migration.MigrationMode;
+import com.flippingutilities.v2.migration.Migrator;
 import com.flippingutilities.v2.model.AccountRecord;
 import com.flippingutilities.v2.model.DecisionOp;
 import com.flippingutilities.v2.model.DecisionRecord;
@@ -318,6 +319,8 @@ public final class LedgerSync implements SyncLedger
 		 * Null once they were passed over, or when the cursors know.
 		 */
 		LongSet onSite;
+		/** With {@link #onSite}: the fills the site has with other numbers (made up of what 1.x had told it), which go up. */
+		LongSet onSiteOtherwise;
 		/** Position of the newest local account record, -1 when none, null when not looked for yet. */
 		Long acctLine;
 		/** Derived lines not accepted yet exist (null: not known yet this session). */
@@ -400,6 +403,7 @@ public final class LedgerSync implements SyncLedger
 		if (!whole(section) && cursors(section, PUSHED).size() == 0)
 		{
 			s.onSite = new LongSet();
+			s.onSiteOtherwise = new LongSet();
 		}
 		accts.put(hash, s);
 		return s;
@@ -1049,7 +1053,7 @@ public final class LedgerSync implements SyncLedger
 			}
 			if (!scan.derivedPhase && !scan.full && !scan.accountBlocked)
 			{
-				s.onSite = null; // the cursors passed them
+				s.onSite = s.onSiteOtherwise = null; // the cursors passed them
 			}
 			save(a, s);
 			scan.nextAccount();
@@ -3256,9 +3260,9 @@ public final class LedgerSync implements SyncLedger
 		}
 		skipped++;
 		// (a fill the site has otherwise, one it made up for a 1.x trade: ours goes up and replaces it)
-		if (s.onSite != null && (!(r instanceof FillRecord) || h.ownUnits.contains(units((FillRecord) r))))
+		if (s.onSite != null)
 		{
-			s.onSite.add(hash);
+			(!(r instanceof FillRecord) || h.ownUnits.contains(units((FillRecord) r)) ? s.onSite : s.onSiteOtherwise).add(hash);
 		}
 		long p = h.ownDerived.get(hash);
 		if (p != LongLongMap.MISSING && JournalLines.offsetOf(p) >= cursorOf(cursors(a.store.state().section(SECTION), PUSHED_DERIVED),
@@ -4322,6 +4326,7 @@ public final class LedgerSync implements SyncLedger
 			runtime.engine().settleRemote().join();
 			any = true;
 		}
+		runtime.countTheSitesWay();
 		return any;
 	}
 
@@ -4497,6 +4502,8 @@ public final class LedgerSync implements SyncLedger
 		final Set<String> remoteVoided = new HashSet<>();
 		final List<Long> ownAcct = new ArrayList<>();
 		final Map<Long, JournalEntry> ownLegacy = new LinkedHashMap<>();
+		/** When the first sale was that only this PC has; looked for when its upgrade was "The 2.0 way", which makes no 1.x results. */
+		long firstOnlyHere = Long.MAX_VALUE;
 		/** Units of the fills some of this PC's results must move on (second pass). */
 		final Map<String, Long> fillQty = new HashMap<>();
 	}
@@ -4521,6 +4528,9 @@ public final class LedgerSync implements SyncLedger
 	 * files sold more of those buys than they hold), kept as a numbers-only result on no lot ({@code merge.legacyNumbersOnly}).</li>
 	 * </ul>
 	 * Trades and fills all go up: the same 1.x offer has the same trade id on both PCs, so a shared one is one trade.
+	 * An upgrade "The 2.0 way" made no 1.x results. When the site counts as 1.x did, and this PC's file has sales from then that the site
+	 * doesn't have, nobody has a result of them: the account is calculated once more the site's way ({@link Migrator#SITE_WAY}). Not for a
+	 * sale the site has without a result: 1.x had no purchase for it.
 	 * Sync thread.
 	 */
 	private boolean reconcile(String hash)
@@ -4643,6 +4653,7 @@ public final class LedgerSync implements SyncLedger
 		}
 		int noLots = onNoLot;
 		boolean startsAtZero = fresh;
+		boolean onlyHere = sv.siteFz != null && !fresh && sv.firstOnlyHere < sv.siteFz;
 		int[] counts = runtime.read(() ->
 		{
 			AccountRuntime a = writable(hash);
@@ -4690,6 +4701,10 @@ public final class LedgerSync implements SyncLedger
 				MigrationMode own = V2Runtime.modeOf(a);
 				runtime.countsLike(a, sv.siteFz == null ? MigrationMode.RECALC : startsAtZero ? MigrationMode.FRESH
 					: sv.remoteKept || sv.remoteClosed || own != MigrationMode.FRESH ? MigrationMode.HYBRID : own);
+				if (onlyHere)
+				{
+					a.store.state().section("migration").addProperty(Migrator.SITE_WAY, true);
+				}
 			}
 			a.store.saveState();
 			return new int[]{drop.size()};
@@ -4713,6 +4728,12 @@ public final class LedgerSync implements SyncLedger
 			startWriting(hash);
 		}
 		return true;
+	}
+
+	/** Whether the first pull brought this fill of ours. False too when that isn't known any more (2.0 stopped right after it). */
+	private static boolean hasSite(Acct s, LedgerRecord fill)
+	{
+		return s.onSite != null && (s.onSite.contains(hash(fill)) || s.onSiteOtherwise.contains(hash(fill)));
 	}
 
 	/** Closed by an upgrade that starts at zero. */
@@ -4757,6 +4778,13 @@ public final class LedgerSync implements SyncLedger
 					if (r instanceof FillRecord && fillsOf.contains(((FillRecord) r).ref()))
 					{
 						sv.fillQty.merge(((FillRecord) r).ref(), ((FillRecord) r).getQty(), Long::sum); // fills are deltas
+					}
+				}
+				else if (r instanceof FillRecord)
+				{
+					if (!en.isRemote() && !((FillRecord) r).isBuy() && V2Runtime.modeOf(a) == MigrationMode.RECALC && !hasSite(acct(hash, a), r))
+					{
+						sv.firstOnlyHere = Math.min(sv.firstOnlyHere, ((FillRecord) r).getAtMin());
 					}
 				}
 				else if (r instanceof VoidRecord)
