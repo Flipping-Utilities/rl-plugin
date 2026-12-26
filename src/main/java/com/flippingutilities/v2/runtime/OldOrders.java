@@ -25,8 +25,8 @@ import java.util.stream.Collectors;
 /**
  * Orders of a 1.x file from before 1.x gave them ids, that another PC sent under other ones. 1.x gave such an order a random id at a
  * later start: another one on each PC that had a copy of the file. They are the same order when item, side, slot, time, units and gp
- * are, and the site has as many of them as this PC: a slot holds one order at a time. Later orders are never compared: their id is
- * their own.
+ * are: a slot holds one order at a time, so equal ones are one that a file has twice. As many of them as both sides have are the same;
+ * those one side has more go up. Later orders are never compared: their id is their own.
  * <p>
  * Read in two rounds over the months of that time: which ids are on one side only, and only then what those orders say. An order can have
  * come later than that, to the site or to this PC (imported late, taken over with an old file): when one side has some that the other
@@ -156,18 +156,19 @@ final class OldOrders
 		ours.forEach((says, ids) ->
 		{
 			List<String> to = theirs.getOrDefault(says, Collections.emptyList());
-			if (to.isEmpty() || ids.size() != to.size() && !isAll(ids) && !isAll(to))
-			{
-				return;
-			}
 			Collections.sort(ids);
 			Collections.sort(to);
-			for (int i = 0; i < ids.size(); i++)
+			for (int i = 0; i < matched(ids, to); i++)
 			{
 				out.put(ids.get(i), to.get(Math.min(i, to.size() - 1)));
 			}
 		});
 		return out;
+	}
+
+	private static int matched(List<String> ids, List<String> to)
+	{
+		return to.isEmpty() ? 0 : isAll(ids) || isAll(to) ? ids.size() : Math.min(ids.size(), to.size());
 	}
 
 	/** One id made of what the order says ({@link com.flippingutilities.v2.storage.v1.V1Mapping#madeId}): every copy of it in the file has that. */
@@ -179,7 +180,8 @@ final class OldOrders
 	/** Whether this PC has orders the site doesn't have (yet), under any id. */
 	boolean unmatched()
 	{
-		return unmatched > 0 || ours.keySet().stream().anyMatch(says -> !theirs.containsKey(says));
+		return unmatched > 0 || ours.entrySet().stream()
+			.anyMatch(e -> matched(e.getValue(), theirs.getOrDefault(e.getKey(), Collections.emptyList())) < e.getValue().size());
 	}
 
 	/** The ids an account's orders took, with those they take now: an order that goes back to an id it had before keeps that one. */

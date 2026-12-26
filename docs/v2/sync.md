@@ -670,8 +670,9 @@ PC's orders of before March 2022 that the site doesn't have are compared with th
 id in the file doesn't say if the order always had it. From March 2022 on all of them did, and two orders with ids of their own are two
 orders.)
 
-- The same order: item, side, slot, time to the millisecond, units and gp, and as many equal ones on both sides. (An id 2.0 made from
-  the content stands for every copy.) Anything else, and every later order, keeps its id and goes up.
+- The same order: item, side, slot, time to the millisecond, units and gp. A slot holds one order at a time, so equal ones are one order
+  that a file has twice. As many of them as both sides have are the same, and what one side has more goes up: an upload that stopped
+  halfway has one of two. (An id 2.0 made from the content stands for every copy.) Anything else, and every later order, keeps its id.
 - This PC takes the site's ids. It keeps them in `order-ids.json.gz` (`V1Sync.takenIds`) and makes the account again from the 1.x file
   once (`V2Runtime.renameOrders`, a rebuild in the mode it has). The player's choices about those orders go along, and offers made
   meanwhile wait and are recorded after it, as in any rebuild. A client that dies meanwhile finds the old folder at the next start and

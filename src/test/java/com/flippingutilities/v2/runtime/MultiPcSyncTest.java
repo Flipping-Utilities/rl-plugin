@@ -11117,6 +11117,64 @@ public class MultiPcSyncTest
 		}
 	}
 
+	/** Two such orders are equal, and the first PC goes away when the site has only one of them, or it lacks another order. */
+	@Test
+	public void equalOldOrdersOfAnUploadThatStopped() throws Exception
+	{
+		for (int cut = 1; cut <= 5; cut++)
+		{
+			for (boolean back : new boolean[]{true, false})
+			{
+				String msg = "stopped after " + cut + (back ? ", back later: " : ", stays away: ");
+				Pc a = pc("A"), b = pc("B");
+				String x = h(String.valueOf(8110 + cut * 2 + (back ? 1 : 0))), name = "Equal" + cut + back;
+				a.seedEmpty(name, x);
+				Path f = a.root.resolve(name + ".json");
+				JsonObject file = new JsonParser().parse(new String(Files.readAllBytes(f), StandardCharsets.UTF_8)).getAsJsonObject();
+				String offer = "{\"b\":true,\"id\":20001,\"cQIT\":3,\"tQIT\":3,\"p\":500,\"t\":1600000000000,\"s\":1,\"st\":\"BOUGHT\",\"tAA\":9,\"tSFO\":9}";
+				String other = offer.replace("1600000000000", "1600000100000");
+				file.getAsJsonArray("trades").add(new JsonParser().parse("{\"id\":20001,\"name\":\"twice\",\"tGL\":100,\"h\":{\"sO\":[" + offer + "," + offer + "," + other + "]}}"));
+				Files.write(f, file.toString().getBytes(StandardCharsets.UTF_8));
+				Files.copy(f, b.root.resolve(name + ".json"));
+				giveIds(a, name);
+				giveIds(b, name);
+				for (Pc p : Arrays.asList(a, b))
+				{
+					p.net.offline = true;
+					p.start();
+					p.awaitUpgraded(name);
+				}
+				a.net.offline = false;
+				a.net.cutPush = cut;
+				for (int i = 0; i < 3; i++)
+				{
+					a.tick();
+				}
+				assertTrue(msg, a.net.offline);
+				b.net.offline = false;
+				b.tick();
+				if (back)
+				{
+					renamed(b);
+					a.net.offline = false;
+				}
+				else
+				{
+					renamed(b);
+					site.advance(3_600_000);
+					renamed(b);
+					assertEquals(msg + "orders on the site", 3, siteState().fills.size());
+					a.net.offline = false;
+				}
+				renamed(a, b);
+				check(msg);
+				assertEquals(msg + "orders on the site", 3, siteState().fills.size());
+				sameOnANewPc(msg + "a new PC", a, x);
+				startOver();
+			}
+		}
+	}
+
 	/** The client dies while it makes the account again with the site's ids: the next start does. */
 	@Test
 	public void playedWhileOldOrdersGetTheSitesIds() throws Exception
@@ -11354,7 +11412,7 @@ public class MultiPcSyncTest
 		}
 	}
 
-	/** Not when it isn't certain: another number of equal orders on the two sides, or a time from when 1.x gave ids. */
+	/** One that the other file has twice is one of those two. Not when it isn't certain: a time from when 1.x gave ids. */
 	@Test
 	public void onlyCertainOrdersGetTheSitesIds() throws Exception
 	{
@@ -11398,7 +11456,6 @@ public class MultiPcSyncTest
 		renamed(b);
 		check("both");
 		Set<String> all = new TreeSet<>(Arrays.asList(here));
-		all.add(there[1]);
 		all.add(there[3]);
 		assertEquals(all, siteState().fills.keySet());
 	}
