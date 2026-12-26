@@ -582,6 +582,10 @@ public final class LedgerSync implements SyncLedger
 		runtime.read(() ->
 		{
 			whenTheOtherIsGone();
+			if (shared.filesChanged())
+			{
+				askAgain();
+			}
 			return null;
 		}).join();
 		factsOffered.clear();
@@ -1202,6 +1206,12 @@ public final class LedgerSync implements SyncLedger
 					s.dirty = true;
 					return;
 				}
+				if (whose == SharedTrades.Whose.LATER)
+				{
+					s.retry.put(p, new long[]{Long.MAX_VALUE, 0, WAITS});
+					s.dirty = true;
+					return;
+				}
 				if (scan.blocked < 0)
 				{
 					scan.blocked = off;
@@ -1334,14 +1344,26 @@ public final class LedgerSync implements SyncLedger
 					{
 						return; // the next round
 					}
-					else if (derivedPhase == derived(en.getRecord()) && whose(hash, a, s, en.getRecord()) == SharedTrades.Whose.OTHERS)
+					else if (derivedPhase == derived(en.getRecord()))
 					{
-						s.refused.add(en.getPosition());
-						off.add(en.getPosition());
-					}
-					else if (out.size() < max && derivedPhase == derived(en.getRecord()))
-					{
-						out.add(outgoing(hash, derivedPhase ? newest(en, h) : en, en.getPosition()));
+						SharedTrades.Whose whose = whose(hash, a, s, en.getRecord());
+						if (whose == SharedTrades.Whose.OTHERS)
+						{
+							s.refused.add(en.getPosition());
+							off.add(en.getPosition());
+						}
+						else if (whose == SharedTrades.Whose.LATER)
+						{
+							waits.add(en.getPosition());
+						}
+						else if (whose == SharedTrades.Whose.WAITS)
+						{
+							waitsForAnother.add(hash); // (it stays due)
+						}
+						else if (out.size() < max)
+						{
+							out.add(outgoing(hash, derivedPhase ? newest(en, h) : en, en.getPosition()));
+						}
 					}
 					if (--left[0] == 0)
 					{
@@ -2499,7 +2521,7 @@ public final class LedgerSync implements SyncLedger
 
 	/**
 	 * An account with the same trades isn't here any more, and the site didn't have it; or the player switched it off, and nothing else told
-	 * whose they are: they go as this one's.
+	 * whose they are; or the site has them as this one's: they go as this one's.
 	 * Ledger thread, between rounds.
 	 */
 	private void whenTheOtherIsGone() throws IOException
@@ -2512,7 +2534,7 @@ public final class LedgerSync implements SyncLedger
 				continue;
 			}
 			JsonObject section = a.store.state().section(SECTION);
-			boolean go = false, changed = false;
+			boolean go = whole(section) && section.remove(SharedTrades.AGAIN) != null, changed = false;
 			for (String b : sharedWith(section))
 			{
 				JsonObject w = section.getAsJsonObject(SharedTrades.WITH);
@@ -2552,7 +2574,7 @@ public final class LedgerSync implements SyncLedger
 			}
 			log.info("sync v2: the trades that {} shared with another account go up now", hash);
 			fromTheStart(a, s, section);
-			shared.forget(hash);
+			shared.again(hash);
 			section.addProperty(OLD_UNSENT, true); // (they weren't among those that wait)
 			s.dirty = true;
 			save(a, s);
@@ -2569,7 +2591,7 @@ public final class LedgerSync implements SyncLedger
 			{
 				AccountRuntime a = runtime.accountRuntime(hash);
 				JsonObject section = a == null ? new JsonObject() : a.store.state().section(SECTION);
-				SyncV2Status.Shared why = shared.why(hash, sharedWith(section));
+				SyncV2Status.Shared why = shared.why(hash, sharedWith(section), section.has(SharedTrades.WITH));
 				if (why != null)
 				{
 					out.put(hash, why);
@@ -3329,9 +3351,9 @@ public final class LedgerSync implements SyncLedger
 		JsonObject section = a.store.state().section(SECTION);
 		if (r instanceof TradeRecord)
 		{
-			if (section.has(SharedTrades.WITH) && shared.told(a.hash, ((TradeRecord) r).getId(), section.getAsJsonObject(SharedTrades.WITH)))
+			if (section.has(SharedTrades.WITH) && shared.told(a.hash, ((TradeRecord) r).getId(), section))
 			{
-				log.info("sync v2: the site has the trades of {} that another account here has too: the player said on another PC that they are its",
+				log.info("sync v2: the site has the trades of {} that another account here has too, from another PC: they are its",
 					a.hash);
 				s.dirty = true; // (on disk before the pull's cursor)
 			}

@@ -48,6 +48,8 @@ final class SharedTrades
 	static final String DOUBT = "doubt";
 	/** Nothing told, until the site had one of them as this account's: the player said so on another PC. They still have to go from here. */
 	static final String TOLD = "told";
+	/** Sync section key: the site has a trade as this account's that isn't sent from here, so its lines are looked at again. */
+	static final String AGAIN = "sharedAgain";
 
 	/** What became of an account's lines, by position. */
 	interface Lines
@@ -72,7 +74,9 @@ final class SharedTrades
 		/** It never goes from this account, or not while the other one is here. */
 		OTHERS,
 		/** It isn't known yet: the other one is being upgraded. */
-		WAITS
+		WAITS,
+		/** It isn't known until a 1.x file is upgraded, which can take long: the rest goes meanwhile. */
+		LATER
 	}
 
 	private static final int NONE = -1;
@@ -145,6 +149,7 @@ final class SharedTrades
 	private final Map<String, Has> files = new HashMap<>();
 	/** Files that wait for a login and couldn't be read. */
 	private Set<String> unread = Collections.emptySet();
+	private boolean filesChanged;
 
 	SharedTrades(V2Runtime runtime, Predicate<String> renaming)
 	{
@@ -170,6 +175,7 @@ final class SharedTrades
 		h.stamp = stamp;
 		trades.forEach(t -> h.ids.put(t, OLD));
 		files.put(file.getFile(), h);
+		filesChanged = true;
 		forgetPairs();
 	}
 
@@ -186,8 +192,17 @@ final class SharedTrades
 		if (files.entrySet().removeIf(e -> !coming.contains(e.getKey()) && (e.getValue().file.getAccount() == null
 			|| runtime.accountRuntime(e.getValue().account) != null || !runtime.isHere(e.getValue().account))))
 		{
+			filesChanged = true;
 			forgetPairs();
 		}
+	}
+
+	/** Whether a file came, changed or was upgraded since this was asked last: what was {@link Whose#LATER} can be known then. */
+	boolean filesChanged()
+	{
+		boolean is = filesChanged;
+		filesChanged = false;
+		return is;
 	}
 
 	private void forgetPairs()
@@ -335,6 +350,18 @@ final class SharedTrades
 		forgetPairs();
 	}
 
+	/** The same, but what the site has as this account's stays known: it can have the rest as the other one's. */
+	void again(String account)
+	{
+		Has h = accounts.get(account);
+		if (h != null)
+		{
+			LongIntMap ids = new LongIntMap(256);
+			h.ids.forEach((id, is) -> ids.put(id, is & ~REFUSED));
+			h.ids = ids;
+		}
+	}
+
 	/** Whether the account has trades that it doesn't send, as they are another one's. */
 	static boolean shares(AccountRuntime a)
 	{
@@ -391,7 +418,7 @@ final class SharedTrades
 			{
 				return Whose.WAITS;
 			}
-			out = compare(a, f) > 0 ? out : Whose.OTHERS;
+			out = compare(a, f) > 0 ? out : Whose.LATER;
 		}
 		return out;
 	}
@@ -457,7 +484,10 @@ final class SharedTrades
 				}
 				else if (w == Whose.OTHERS)
 				{
-					note.put(b.account, THEIRS);
+					if ((its & REMOTE) == 0 || !MINE.equals(noted(a, b)))
+					{
+						note.put(b.account, THEIRS); // (the site can have this one as the other's, and what the player said is still true of the rest)
+					}
 					return w;
 				}
 				if (w == Whose.ITS && b.store != null && ((mine | its) & (REMOTE | REFUSED)) == 0 && rule(a, b) == 0)
@@ -593,13 +623,16 @@ final class SharedTrades
 	}
 
 	/**
-	 * The site has a trade as this account's. When it wasn't sent from here, as nothing told whose it is, another PC knows.
+	 * The site has a trade as this account's. When it isn't sent from here, as nothing told whose it is or the player said something else,
+	 * another PC knows, and the site keeps it.
 	 *
-	 * @param with {@link #WITH} of the account, which gets {@link #TOLD}
+	 * @param section of the account: its {@link #WITH} gets {@link #TOLD}, if nothing told whose the trades are. What was known of the rest
+	 *                stays, as the site can have a part as each one's: the section gets {@link #AGAIN} then
 	 * @return whether it is new
 	 */
-	boolean told(String account, String trade, JsonObject with)
+	boolean told(String account, String trade, JsonObject section)
 	{
+		JsonObject with = section.getAsJsonObject(WITH);
 		long id = LongIntMap.hash(trade);
 		Has a = accounts.get(account);
 		if (a == null || (Math.max(0, a.ids.get(id, NONE)) & REMOTE) != 0)
@@ -611,11 +644,20 @@ final class SharedTrades
 		{
 			for (Has b : all.values())
 			{
-				if (b != a && b.ids.get(id, NONE) != NONE && with.has(b.account) && with.get(b.account).getAsString().equals(DOUBT))
+				String is = b == a || b.ids.get(id, NONE) == NONE || !with.has(b.account) ? MINE : with.get(b.account).getAsString();
+				if (is.equals(MINE) || is.equals(TOLD) || !is.equals(DOUBT) && section.has(AGAIN))
+				{
+					continue;
+				}
+				if (is.equals(DOUBT))
 				{
 					with.addProperty(b.account, TOLD);
-					some = true;
 				}
+				else
+				{
+					section.addProperty(AGAIN, true);
+				}
+				some = true;
 			}
 		}
 		return some;
@@ -661,10 +703,10 @@ final class SharedTrades
 	}
 
 	/** Why trades that another one has too don't go as the account's, for the player. Null: they do, or it goes on by itself. */
-	SyncV2Status.Shared why(String account, Set<String> with)
+	SyncV2Status.Shared why(String account, Set<String> with, boolean shares)
 	{
 		Has a = accounts.get(account);
-		if (a == null || with.isEmpty() || runtime.leftOut().contains(account))
+		if (a == null || !shares || runtime.leftOut().contains(account))
 		{
 			return null;
 		}

@@ -94,7 +94,13 @@ results and its name go up by themselves.
     says so under both names. The player deletes one of the two or switches it off, and they go as the other one's by themselves. That
     stays so when it is switched on again. An account that went off by itself (above) is no answer.
   - The answer counts on every PC with both files: one that asks too, and gets the trades from the site as one account's, takes that for
-    the answer (`told`, until its own lines went) and stops asking.
+    the answer (`told`, until its own lines went) and stops asking. So does one where the player said something else without a connection:
+    what it sent as the other one's is refused, and its results of those trades go as the site has it.
+  - The site can have a part as one's and a part as the other's (two PCs sent parts of the file). Each part stays as it is there. So when
+    it was known whose the trades are, one that comes in as the other one's tells nothing of the rest: only the account's lines are looked
+    at again (`sharedAgain`). If nothing tells whose the rest is, the player is asked.
+  - A result of 1.x that names no trades can be one of a file that isn't upgraded yet: it waits until that file is, or is gone
+    (`Whose.LATER`), and nothing else waits for it.
   - 1.x writes the account's name to an item when it first sees it, and never again (`migration.recordedAs`). So a copy of `Main.json`
     still says Main. That alone doesn't settle it, as a name can move to another account, but it can't be against the answer: the one
     with trades of its own isn't taken for the original when its items say the other one's name. The player is asked then too.
@@ -105,6 +111,7 @@ results and its name go up by themselves.
     none, as after a rename, when the player copied the file to the new name and went on; or when the file has
     the account's own name. When RuneLite knows the name as another character's, the items' names count here too. Otherwise the account's
     row asks: "Renamed?" adds the file to it, or a login to the other character makes that an account, and the two are compared as above.
+    A file that is missing in two rounds in a row counts as gone, and the account with the copy sends the trades.
   - A file whose upgrade failed: the same, and the account's row says so. When the file names its account, the trades are that one's and
     wait for its upgrade. Of a damaged file, what can be read before the damage is compared.
   - An account that can't be opened now (`heldAside`, or its folder can't be read): what is known to be shared with it waits, and the row
