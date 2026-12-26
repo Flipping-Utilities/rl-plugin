@@ -18,6 +18,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.stream.Collectors;
 import net.runelite.client.util.Filepath;
 import org.junit.Test;
@@ -830,6 +831,28 @@ public class UnclaimTest extends ClaimFixture
 		Files.move(kept, away);
 		assertTrue(refused(w.rt.unclaim(A)).contains("is gone from this computer"));
 		Files.move(away, kept);
+		// or damaged: no use to try again
+		byte[] whole = Files.readAllBytes(kept);
+		for (byte[] damaged : new byte[][]{java.util.Arrays.copyOf(whole, whole.length / 2), new byte[whole.length], new byte[0]})
+		{
+			Files.write(kept, damaged);
+			String said = refused(w.rt.unclaim(A));
+			assertTrue(said, said.contains("is damaged") && !said.contains("Try again"));
+			assertEquals(said, refused(w.rt.unclaimPreview(A)));
+		}
+		Files.write(kept, whole);
+		// it is calculated again meanwhile
+		CompletableFuture<Void> gate = new CompletableFuture<>();
+		w.rt.holdMigrationForTest(gate);
+		CompletableFuture<Claims.Back> asked = w.rt.unclaimPreview(A);
+		CompletableFuture<Void> undone = w.rt.unclaim(A);
+		CompletableFuture<Boolean> rebuilt = w.rt.rebuild(A, MigrationMode.RECALC, null, null);
+		w.rt.read(() -> null).join();
+		gate.complete(null);
+		assertTrue(refused(asked).contains("being calculated again right now"));
+		assertTrue(refused(undone).contains("being calculated again right now"));
+		assertTrue(rebuilt.join());
+		settle();
 		List<String> folders = folders().stream().filter(n -> !n.contains("unclaim")).collect(Collectors.toList());
 		assertEquals(folders, folders());
 		assertEquals(all, filled(w.rt, A));

@@ -207,7 +207,8 @@ unless the player ticks it. That can be said, changed and taken back at any time
 items that were ticked or unticked there.
 - **The note.** Per purchase, one choice says which units are still there (`Edits.isStillHeld`: an EDIT without an operation, origin
   `migration`, id `sh-…` of account, purchase and first unit). It changes no figure by itself. Without it, that units are open would only
-  show in what isn't closed, and another PC that closes the same old stock couldn't know. A tick taken back reverts the note.
+  show in what isn't closed, and another PC that closes the same old stock couldn't know. A tick taken back reverts the note, and what it had
+  opened is closed.
 - **Ticked later, open from then on.** A replay leaves the units reserved until the time the player said so (`LegacyFreeze.claimHeld`,
   `releaseHeld`). Then the sales since the upgrade that had no purchase take them, oldest first, and To review doesn't ask about those
   any more. A sale that has a purchase already keeps it.
@@ -461,8 +462,21 @@ that go.
 - **A restore of a backup** from before the claim takes along what osrs.cloud hasn't heard of the undo yet (`GivenBack.owed`). Without
   it the next pull would bring the trades back, with nothing here that knows where they came from.
 - **Other PCs and osrs.cloud** hear it from one trade line per trade with `gb` ([sync.md](sync.md), "Trades given back").
+- **Two PCs that took the file over for the same account.** The second one had the trades from osrs.cloud before its own claim, so there they
+  are what the account had, and they stay. Another PC sent them, and nothing here says whether that was a claim or the account's own file
+  there. The card says that another computer added them first and that they have to be taken out there too (`Claims.Back.sentBefore`).
+  Which computer it was isn't known: osrs.cloud doesn't say who sent a trade.
+- **What it can't do yet, or at all, it says**: an account that is being calculated again right now is asked for once that is done, and a
+  damaged copy of the file isn't worth another try.
+- **A login under the file's name** on a PC where another account has all of its trades from osrs.cloud (it took the file over elsewhere)
+  doesn't bring the file in: the site would refuse the trades, and this PC alone would count them twice. The account starts with its own
+  history, the file waits, and the notice `HISTORY_ELSEWHERE` says who has it and where to take it out. Once the trades are given back the
+  file comes in by itself at the next look at the login (`whoseHistory`, `aLoginUnderTheNameOfAHistoryAnotherAccountHas`). An account
+  with a copy of the file here isn't meant by this: those trades are looked at one by one (sync.md, "Every account of this computer").
 
-Known limits: a note edited on another PC later than the undo keeps that trade in the account. The preview doesn't see units a
+Known limits: when two PCs took the file over for the same account and the first one is gone, its trades can't be taken out any more. A file
+1.x went on with after the claim has trades nobody else has, so a login under its name brings it in whole; osrs.cloud keeps the shared ones
+under the other account. A note edited on another PC later than the undo keeps that trade in the account. The preview doesn't see units a
 running client hasn't recorded yet. An order of the file that ended in 2.0 without more units goes back with the file.
 
 ### A damaged 1.x file
@@ -475,6 +489,7 @@ same (`V1BackupFile.insteadOf`): when the file can be read byte by byte but isn'
   file later is imported. Both files stay where they are.
 - The review says "Its backup from <date> was loaded instead" (`migration.fromBackup`): what 1.x recorded after that date was only in the
   damaged file.
+- Put back whole later, the file is imported within a minute, also with the size and time it had (storage.md, "A file that was imported").
 - No backup, or a damaged one: the upgrade fails and says so, as before. A file another program holds open isn't damaged: it is tried again.
 - A damaged file under an old name can't be claimed as it is. The message says which file to rename.
 

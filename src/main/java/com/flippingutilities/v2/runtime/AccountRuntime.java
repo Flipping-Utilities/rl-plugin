@@ -107,10 +107,11 @@ final class AccountRuntime
 	/** A 1.x file of this account couldn't be read yet, though a login brought it in. */
 	java.util.function.BooleanSupplier fileWaits = () -> false;
 	/**
-	 * By slot: orders that were over when a login showed them first, seen while {@link #fileWaits}. Nobody knows of them; the file can,
-	 * when 1.x had them open ({@link Player#overAgain}). In memory: a restart loses them.
+	 * {@code session.json} key: orders that were over when a login showed them first, seen while {@link #fileWaits}. Nobody knows of them;
+	 * the file can, when 1.x had them open ({@link Player#overAgain}). The newest {@link #MAX_OVER}.
 	 */
-	private final Map<Integer, OfferSeen> overAtLogin = new java.util.TreeMap<>();
+	private static final String OVER = "overAtLogin";
+	private static final int MAX_OVER = 32;
 	/** What the account bought lately (its GE limits), or null before its first login here. */
 	RecentBuys recentBuys;
 	/**
@@ -260,13 +261,47 @@ final class AccountRuntime
 	java.util.function.Predicate<String> siteHasMore = trade -> false;
 	/** Something asked that and was told so: it is looked at again when it is over. */
 	volatile boolean fillsWait;
+	/** Like that, and nothing says when it is over: the client that syncs saved the account all the time. Ledger thread. */
+	boolean looksAgain;
 
-	private boolean fillsComing(String trade)
+	private final FillCoalescer.Synced synced = new FillCoalescer.Synced()
 	{
-		boolean more = siteHasMore.test(trade);
-		fillsWait |= more;
-		return more;
-	}
+		@Override
+		public boolean fillsComing(String trade)
+		{
+			boolean more = siteHasMore.test(trade);
+			fillsWait |= more;
+			return more;
+		}
+
+		@Override
+		public boolean madeWay(String trade)
+		{
+			boolean more = LedgerSync.fillsComing(store.state(), trade);
+			fillsWait |= more;
+			return more;
+		}
+
+		@Override
+		public String otherOrder(String trade)
+		{
+			return LateUnits.otherId(store.state(), trade);
+		}
+
+		@Override
+		public void keepsChanging()
+		{
+			fillsWait = true;
+			looksAgain = true;
+		}
+
+		@Override
+		public Object look()
+		{
+			store.refreshState();
+			return store.state();
+		}
+	};
 
 	/**
 	 * Before a 1.x save is imported: fills still buffered go to the inbox, those of the player here, or of one that crashed.
@@ -293,7 +328,7 @@ final class AccountRuntime
 				if (buffered)
 				{
 					FillCoalescer left = new FillCoalescer(log);
-					left.setFillsComing(this::fillsComing);
+					left.setSynced(synced);
 					left.recover();
 				}
 			}
@@ -307,24 +342,29 @@ final class AccountRuntime
 	/**
 	 * The order open here under this id is another one than the journal has there. Also when the player has logged out since: what it had
 	 * seen of the order waits in its file.
+	 *
+	 * @return false: another client of this PC can still write under the first id ({@link LateUnits})
 	 */
-	void goesOnAs(String trade, TradeRecord as) throws IOException
+	boolean goesOnAs(String trade, TradeRecord as) throws IOException
 	{
-		if (player != null)
+		if (player != null && player.leased)
 		{
 			player.coalescer.goesOnAs(trade, as);
+			return true;
 		}
-		else if (store.tryAcquirePlayer())
+		if (store.tryAcquirePlayer())
 		{
 			try
 			{
 				new FillCoalescer(new InboxFactLog(store, inbox, null)).leftGoesOnAs(trade, as);
+				return inboxPos != null && !inbox.hasMore(inboxPos); // (else it wrote more before it let go)
 			}
 			finally
 			{
 				store.releasePlayer();
 			}
 		}
+		return false;
 	}
 
 	/**
@@ -588,7 +628,7 @@ final class AccountRuntime
 			inbox.forgetWriteSegment();
 			coalescer = new FillCoalescer(new InboxFactLog(store, inbox, afterAppend, direct));
 			coalescer.setPartsOf(partsOf);
-			coalescer.setFillsComing(AccountRuntime.this::fillsComing);
+			coalescer.setSynced(synced);
 			coalescer.setListener(new FillCoalescer.FillListener()
 			{
 				@Override
@@ -648,7 +688,8 @@ final class AccountRuntime
 		void overAgain(Runnable afterAppend) throws IOException
 		{
 			boolean mine = leased;
-			if (overAtLogin.isEmpty() || !mine && !store.tryAcquirePlayer())
+			List<OfferSeen> over = overAtLogin();
+			if (over.isEmpty() || !mine && !store.tryAcquirePlayer())
 			{
 				return;
 			}
@@ -662,13 +703,12 @@ final class AccountRuntime
 				{
 					coalescer.recover();
 				}
-				List<OfferSeen> over = new ArrayList<>(overAtLogin.values());
-				overAtLogin.clear();
 				for (OfferSeen o : over)
 				{
 					observeLeased(o, true);
 				}
 				coalescer.flushAll();
+				writeSession(s -> s.remove(OVER), false); // (judged once more, they change nothing)
 			}
 			finally
 			{
@@ -861,8 +901,7 @@ final class AccountRuntime
 			{
 				if (finished == null && fileWaits.getAsBoolean())
 				{
-					// (the first login that shows it says it was over by then: at the next one it was so long before)
-					overAtLogin.merge(slot, watchedSince(offer).withId(seenAs), (first, now) -> now.getTrade().getId().equals(first.getTrade().getId()) ? first : now);
+					isOverAtLogin(watchedSince(offer).withId(seenAs));
 				}
 				coalescer.endOthers(slot, null, elsewhere, offer.getAtMax(), waited);
 				return null;
@@ -915,6 +954,33 @@ final class AccountRuntime
 
 		/** The slots are what the GE shows: they were read since the login. */
 		boolean geRead;
+
+		/** Kept until the file is in, over a restart too. The next order in its slot isn't the one 1.x had open there. */
+		private void isOverAtLogin(OfferSeen offer) throws IOException
+		{
+			List<OfferSeen> over = overAtLogin();
+			// (the first login that shows it says it was over by then: at the next one it was so long before)
+			if (over.stream().noneMatch(o -> o.getTrade().getId().equals(offer.getTrade().getId())))
+			{
+				over.add(offer);
+				writeSession(s -> s.add(OVER, OfferSeen.toJson(over.subList(Math.max(0, over.size() - MAX_OVER), over.size()))), false);
+			}
+			notePlaced(offer.getTrade().getSlot(), offer.getAtMax());
+		}
+
+		private List<OfferSeen> overAtLogin()
+		{
+			JsonElement saved = session().get(OVER);
+			try
+			{
+				return saved == null ? new ArrayList<>() : OfferSeen.fromJson(saved.getAsJsonArray());
+			}
+			catch (RuntimeException e)
+			{
+				log.debug("account {}: {} of session.json is unreadable", hash, OVER, e);
+				return new ArrayList<>();
+			}
+		}
 
 		private Map<String, String> aliases;
 

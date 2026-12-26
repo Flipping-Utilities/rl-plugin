@@ -425,7 +425,17 @@ public class SettingsPagesTest
 			assertTrue(text(s.oldNameCard()), text(s.oldNameCard()).contains("Log out of Pak hem in the other RuneLite client first."));
 			assertNull(button(s.oldNameCard(), "Take it out"));
 			button(s.oldNameCard(), "Close").doClick();
-			r.data.back = new OldNameBack(null, 1_234, 56, 3);
+			for (int[] n : new int[][]{{0, 1_234}, {100, 1}, {100, 20}})
+			{
+				r.data.back = new OldNameBack(null, n[0], 1_290 - n[0], 0, n[1]);
+				s.oldNameRow().press();
+				button(s.oldNameCard(), "Take it out…").doClick();
+				String says = text(s.oldNameCard());
+				assertTrue(says, says.contains(n[0] == 0 ? "Another computer added these trades first, so they stay. Take the history out there too."
+					: n[1] == 1 ? "Another computer added 1 trade of it first, so that one stays." : "Another computer added 20 trades of it first, so those stay."));
+				button(s.oldNameCard(), "Cancel").doClick();
+			}
+			r.data.back = new OldNameBack(null, 1_234, 56, 3, 0);
 			s.oldNameRow().press();
 			button(s.oldNameCard(), "Take it out…").doClick();
 			// a backup is made meanwhile: the question stays

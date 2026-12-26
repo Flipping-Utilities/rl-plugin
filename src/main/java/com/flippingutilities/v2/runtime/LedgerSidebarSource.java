@@ -789,7 +789,7 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 		for (MigrationStatus m : all)
 		{
 			// without a file there is nothing of 1.x to tell about
-			FirstRunState.Upgrade u = m.getV1File() == null ? null : upgrade(m);
+			FirstRunState.Upgrade u = m.getV1File() == null || runtime().isOthersHistory(m.getV1File()) ? null : upgrade(m);
 			// (by its file: its progress can have moved since)
 			if (u != null && (scope.isAll() || scoped != null && m.getV1File().equals(scoped.getV1File())))
 			{
@@ -891,6 +891,9 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 					break;
 				case NOT_CALCULATED:
 					kind = FirstRunState.Notice.Kind.NOT_CALCULATED;
+					break;
+				case HISTORY_ELSEWHERE:
+					kind = FirstRunState.Notice.Kind.HISTORY_ELSEWHERE;
 					break;
 				default:
 					kind = FirstRunState.Notice.Kind.DELETIONS_PENDING;
