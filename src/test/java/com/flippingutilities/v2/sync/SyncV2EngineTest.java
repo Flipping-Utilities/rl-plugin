@@ -303,6 +303,11 @@ public class SyncV2EngineTest
 		}
 
 		@Override
+		public void pulling(boolean on)
+		{
+		}
+
+		@Override
 		public void pullDone()
 		{
 		}

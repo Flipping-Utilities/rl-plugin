@@ -8,6 +8,7 @@ import com.flippingutilities.v2.model.Leg;
 import com.flippingutilities.v2.model.MovementRecord;
 import com.flippingutilities.v2.model.Origin;
 import com.flippingutilities.v2.model.PolicyRecord;
+import com.flippingutilities.v2.model.Refs;
 import com.flippingutilities.v2.model.Shares;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TransactionRecord;
@@ -142,6 +143,22 @@ public final class Edits
 	{
 		return d.getId().startsWith(AGAIN) && (d.getOp() == DecisionOp.RECIPE || d.getOp() == DecisionOp.WRITEOFF)
 			&& d.getRef() != null && d.getFrom() != null && d.getTo() != null;
+	}
+
+	/**
+	 * Whether it notes units of old stock the player still has ("Which of these do you still have?"). It changes no result by itself: the units
+	 * are open because nothing closed them. But whoever closes the old stock again has to know. And a replay leaves them alone until
+	 * {@code madeAt}, when the player said so: what was sold before that keeps the purchases it has.
+	 */
+	public static boolean isStillHeld(LedgerRecord r)
+	{
+		if (!(r instanceof DecisionRecord))
+		{
+			return false;
+		}
+		DecisionRecord d = (DecisionRecord) r;
+		return d.getOrigin() == Origin.MIGRATION && d.getType() == DecisionType.EDIT && d.getOp() == DecisionOp.NONE && d.getItemId() != null
+			&& d.getRefs().size() == 1 && Refs.isFill(d.getRefs().get(0)) && d.getFrom() != null && d.getTo() != null && d.getFrom() < d.getTo();
 	}
 
 	/** A choice that changes no result (a dismissal, the note of an answer): its place among the others doesn't matter. */

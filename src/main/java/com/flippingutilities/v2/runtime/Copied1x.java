@@ -75,7 +75,7 @@ final class Copied1x
 		return out;
 	}
 
-	private static boolean isStuffOf1x(TransactionRecord x)
+	static boolean isStuffOf1x(TransactionRecord x)
 	{
 		return x.getMethod() == Method.LEGACY && (x.getType() == TxKind.RECIPE || x.getType() == TxKind.WRITEOFF);
 	}
@@ -84,21 +84,52 @@ final class Copied1x
 	void again()
 	{
 		results.keySet().removeAll(voided);
+		// (what the recipes took of a copy)
+		Map<String, List<long[]>> made = new HashMap<>();
 		for (StoredRecord s : results.values())
 		{
 			TransactionRecord x = (TransactionRecord) s.getRecord();
-			if (!isStuffOf1x(x) || !namesACopy(x) || !TradeEdits.tradesOf(x).stream().allMatch(this::counts))
+			if (x.getType() == TxKind.RECIPE && isStuffOf1x(x) && namesACopy(x) && allCount(x))
 			{
-				continue;
-			}
-			// (every PC that does this writes the same)
-			long at = x.getCreatedAt() == null ? x.getClosedAt() : x.getCreatedAt();
-			TransactionRecord now = placed(x, choices::now);
-			for (DecisionRecord d : x.getType() == TxKind.RECIPE ? recipe(now, at) : closed(now, at))
-			{
-				choices.add(d, s);
+				TransactionRecord now = placed(x, choices::now);
+				recipe(now, at(x)).forEach(d -> choices.add(d, s));
+				if (now.getOutputs().stream().anyMatch(l -> choices.said(DecisionOp.RECIPE, l)))
+				{
+					addInputs(now, made);
+				}
 			}
 		}
+		for (StoredRecord s : results.values())
+		{
+			TransactionRecord x = (TransactionRecord) s.getRecord();
+			if (x.getType() == TxKind.WRITEOFF && isStuffOf1x(x) && allCount(x) && (namesACopy(x) || isIn(x, made)))
+			{
+				closed(placed(x, choices::now), at(x), made).forEach(d -> choices.add(d, s));
+			}
+		}
+		choices.notClosed(made);
+	}
+
+	/** (Every PC that does this writes the same.) */
+	private static long at(TransactionRecord x)
+	{
+		return x.getCreatedAt() == null ? x.getClosedAt() : x.getCreatedAt();
+	}
+
+	private boolean allCount(TransactionRecord x)
+	{
+		return TradeEdits.tradesOf(x).stream().allMatch(this::counts);
+	}
+
+	private static void addInputs(TransactionRecord x, Map<String, List<long[]>> units)
+	{
+		x.getInputs().forEach(l -> units.computeIfAbsent(l.getRef(), k -> new ArrayList<>()).add(new long[]{l.getFrom(), l.getTo()}));
+	}
+
+	private static boolean isIn(TransactionRecord x, Map<String, List<long[]>> units)
+	{
+		return x.getInputs().stream().anyMatch(l -> units.getOrDefault(l.getRef(), Collections.emptyList()).stream()
+			.anyMatch(u -> u[0] < l.getTo() && l.getFrom() < u[1]));
 	}
 
 	private boolean namesACopy(TransactionRecord x)
@@ -129,18 +160,23 @@ final class Copied1x
 
 	/**
 	 * What is left of the stock: the other PC can have sold units of the first record. Two PCs that were each upgraded can both have closed
-	 * it; the second one finds the choice made of the first.
+	 * it; the second one finds the choice made of the first. A closing of the first record's own is said again when a recipe of the copy had
+	 * some of its units: one PC's 1.x saw what became of them, the other one's only that they were gone.
 	 */
-	private List<DecisionRecord> closed(TransactionRecord x, long at)
+	private List<DecisionRecord> closed(TransactionRecord x, long at, Map<String, List<long[]>> made)
 	{
 		Map<String, List<long[]>> used = new HashMap<>();
+		if (x.getInputs().stream().anyMatch(choices::closedAgain))
+		{
+			made.forEach((ref, l) -> used.put(ref, new ArrayList<>(l)));
+		}
+		// (else one is made for those units too, and taken back at once: a closing ends with a choice about its units)
 		for (StoredRecord s : results.values())
 		{
 			TransactionRecord o = (TransactionRecord) s.getRecord();
-			if (!isStuffOf1x(o) || !namesACopy(o))
+			if (!o.getId().equals(x.getId()) && (!isStuffOf1x(o) || !namesACopy(o)))
 			{
-				o.getInputs().forEach(l -> choices.now(l).forEach(n -> used.computeIfAbsent(n.getRef(), k -> new ArrayList<>())
-					.add(new long[]{n.getFrom(), n.getTo()})));
+				addInputs(placed(o, choices::now), used);
 			}
 		}
 		choices.addTaken(used);

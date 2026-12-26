@@ -81,9 +81,7 @@ public interface SyncLedger
 	 * A pull goes over its pages ({@code true}), or that is over: it has them all, stopped for now or was cut off. What was read in between
 	 * can lack what the next page brings.
 	 */
-	default void pulling(boolean on)
-	{
-	}
+	void pulling(boolean on);
 
 	/** End of a pull: recalculates what the pulled records touched (repairs where this client writes). */
 	void pullDone();

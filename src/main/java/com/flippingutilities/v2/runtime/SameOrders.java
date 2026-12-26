@@ -55,8 +55,6 @@ final class SameOrders
 		final boolean buy;
 		final boolean deleted;
 		final boolean copy;
-		/** Its PC saw it start, and its first units come. */
-		final boolean fromTheStart;
 
 		Sight(TradeRecord t)
 		{
@@ -71,7 +69,6 @@ final class SameOrders
 			buy = t.isBuy();
 			copy = t.copyOf() != null;
 			deleted = t.isDeleted();
-			fromTheStart = t.getTicksToFirstFill() != null;
 		}
 
 		private boolean alike(int item, boolean buying, long size, long listed)
@@ -82,7 +79,7 @@ final class SameOrders
 		/** (What {@link RecordedTwice} asks of the trades.) */
 		private boolean canBe(Sight next)
 		{
-			return !deleted && !next.deleted && alike(next.itemId, next.buy, next.total, next.price) && !(fromTheStart && next.fromTheStart);
+			return !deleted && !next.deleted && alike(next.itemId, next.buy, next.total, next.price);
 		}
 	}
 
@@ -307,6 +304,7 @@ final class SameOrders
 				}
 			}
 		});
+		choices.withoutOlderDeletes();
 		join(sights);
 		List<Order> copies = new ArrayList<>(orders.values());
 		copies.removeIf(o -> o.countsAs == null);
