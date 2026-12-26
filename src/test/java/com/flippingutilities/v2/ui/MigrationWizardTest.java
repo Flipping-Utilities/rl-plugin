@@ -210,6 +210,13 @@ public class MigrationWizardTest
 		w.open(FILE);
 		w.choose(MigrationMode.HYBRID);
 		String page1 = all(w.texts());
+		assertFalse(page1, page1.contains("Item 1070"));
+		m.statuses.put(FILE, review(MigrationMode.HYBRID, p.withHeld(java.util.Collections.singletonMap(1070, Pool.FLIP))));
+		w.open(FILE);
+		assertTrue("what was ticked before is on the first page: " + all(w.texts()), all(w.texts()).contains("Item 1070"));
+		m.statuses.put(FILE, review(MigrationMode.RECALC, p));
+		w.open(FILE);
+		w.choose(MigrationMode.HYBRID);
 		assertTrue(page1, page1.contains("Item 1019"));
 		assertFalse("one page at a time: " + page1, page1.contains("Item 1020"));
 		assertTrue(page1, page1.contains("[Show 20 more (55 older left)]"));
@@ -240,9 +247,17 @@ public class MigrationWizardTest
 			assertEquals(t, now == MigrationMode.RECALC, t.contains("The 2.0 way"));
 			assertEquals(t, now == MigrationMode.HYBRID, t.contains("As 1.x showed it"));
 			assertEquals(t, now == MigrationMode.FRESH, t.contains("Start at zero"));
-			assertFalse(t, t.contains("Which of these do you still have?"));
-			assertNull(button(w, "Apply"));
-			button(w, "Close").doClick();
+			boolean asks = now != MigrationMode.RECALC;
+			assertEquals("a past counted again knows what is left: " + t, asks, t.contains("Which of these do you still have?"));
+			if (asks)
+			{
+				assertFalse(canApply(w));
+			}
+			else
+			{
+				assertNull(button(w, "Apply"));
+			}
+			button(w, asks ? "Leave it as it is" : "Close").doClick();
 			assertEquals(FILE, m.kept);
 			assertNull(m.appliedMode);
 		}
@@ -257,6 +272,40 @@ public class MigrationWizardTest
 		w.applyNow();
 		assertEquals(MigrationMode.RECALC, m.appliedMode);
 		assertEquals(OldStock.Answer.CLOSE, m.appliedOldStock);
+	}
+
+	/** What the player still has can be said and changed at any time, also when osrs.cloud has the account. */
+	@Test
+	public void whatIsStillThereCanBeChangedLater()
+	{
+		for (boolean synced : new boolean[]{false, true})
+		{
+			for (MigrationMode now : new MigrationMode[]{MigrationMode.HYBRID, MigrationMode.FRESH})
+			{
+				Model m = new Model();
+				MigrationStatus s = wizard(now, 1_000_000_000L, 1_400_000_000L);
+				m.statuses.put(FILE, s.review(s.getPreview().withHeld(java.util.Collections.singletonMap(4151, Pool.MERCH))).withOnSite(synced));
+				MigrationWizard w = new MigrationWizard(m, id -> null);
+				w.open(FILE);
+				assertTrue("ticked as it was", all(w.texts()).contains("1 item, "));
+				assertFalse("nothing changed", canApply(w));
+				w.tick(4151, Pool.FLIP);
+				assertTrue("put somewhere else", canApply(w));
+				w.tick(4151, Pool.MERCH);
+				assertFalse("as it was", canApply(w));
+				w.tick(11802, Pool.FLIP);
+				w.applyNow();
+				assertEquals(now, m.appliedMode);
+				assertEquals(new java.util.HashSet<>(Arrays.asList(4151, 11802)), m.appliedCarry.keySet());
+				assertEquals(Pool.MERCH, m.appliedCarry.get(4151).pool);
+
+				w.open(FILE);
+				w.tick(4151, null);
+				assertTrue("not there any more", canApply(w));
+				w.applyNow();
+				assertTrue(m.appliedCarry.isEmpty());
+			}
+		}
 	}
 
 	@Test

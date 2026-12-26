@@ -696,6 +696,18 @@ that plays the account logs in. An account that takes over an old 1.x file is re
 stay late, and what only that file has counts from its own time. Tests: `aLatePurchaseStaysLateAfterARebuild`,
 `aLatePurchaseStaysLateInAClaim`, `lateTradesAreRecalculatedOnEveryPc`.
 
+**What the player still has** of the old stock (w3-migration.md) is open on every PC, whoever closed it. "Still there" wins over "closed":
+the upgrade closes what nobody was asked about, and a tick is an answer. The last answer per item counts, and a PC that never answered
+changes nothing.
+- The note travels like any choice. A closing with noted units ends (`LedgerSync.openHeld`, void reason `held`), and one of its other units
+  takes its place under the next id (`lc-….1`). The account's writer does that. Another PC asks for the lease as long as there is something
+  to open (`heldClosed`, part of `needsWriter`), also when the results are those of an account it shares units with.
+- It is looked for when a note was pulled, and after the first comparison (bit `HELD_UNITS` of `look` in account.json), not at every pull.
+- A tick taken back on a PC whose upgrade was later than the site's: its closings don't count, except for units that were opened that way.
+  Those it closes again, at the site's cutover (`closedAgain`).
+- A push can be cut between the void and the closing of the rest. The site then has more units open until the next round.
+- Tests: `whatOnePcStillHadStaysOpen`, `tickedAfterTheFirstSync`.
+
 The other order: an account that came from the site first, then its 1.x file appears on this PC. The upgrade converts
 the file in a throwaway folder, appends the lines the journal lacks (by sync identity, derived lines left out) as this
 PC's own, links the file as a confirmed upgrade (no dual-write: 2.0 already wrote this account here), and the next

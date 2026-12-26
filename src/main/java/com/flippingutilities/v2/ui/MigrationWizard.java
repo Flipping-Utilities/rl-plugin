@@ -454,8 +454,11 @@ public final class MigrationWizard extends JPanel
 	}
 
 	/** What 1.x thinks was never sold: a past that isn't counted again doesn't know what is left of it. */
-	private void stillOwned(List<MigrationPreview.Unsold> unsold)
+	private void stillOwned(List<MigrationPreview.Unsold> all)
 	{
+		// what was ticked before comes first: it can be far down a long list, and is what may have to change
+		List<MigrationPreview.Unsold> unsold = new ArrayList<>(all);
+		unsold.sort(java.util.Comparator.comparing(u -> !before.containsKey(u.getItemId())));
 		body.add(new SectionHeader("Which of these do you still have?"));
 		body.add(WrapText.small("Tick them to keep them in stock. The others wait in Profit, To review. You can change this here at any time.", Theme.MUTED));
 		for (MigrationPreview.Unsold u : unsold.subList(0, Math.min(shown, unsold.size())))
@@ -491,7 +494,11 @@ public final class MigrationWizard extends JPanel
 			ChipBar<Pool> pools = new ChipBar<Pool>().add(Pool.FLIP, MoveTarget.FLIP.label).add(Pool.MERCH, MoveTarget.INVEST.label)
 				.add(Pool.PERSONAL, MoveTarget.KEPT.label);
 			pools.setSelected(ticked.get(u.getItemId()));
-			pools.onSelect(v -> ticked.put(u.getItemId(), v));
+			pools.onSelect(v ->
+			{
+				ticked.put(u.getItemId(), v);
+				refresh(true); // (Apply)
+			});
 			body.add(Ui.row(Txt.small("Put in", Theme.MUTED), pools, null, 4));
 		}
 		if (unsold.size() > shown)
