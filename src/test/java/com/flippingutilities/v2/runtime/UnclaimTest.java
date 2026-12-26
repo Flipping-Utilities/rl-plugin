@@ -376,6 +376,40 @@ public class UnclaimTest extends ClaimFixture
 		assertEquals(figures, figures(w, A));
 	}
 
+	/** The heap is full at the last step of a claim, and of the way back: nothing changed, the player reads why, and 2.0 goes on. */
+	@Test
+	public void memoryRunsOut() throws Exception
+	{
+		file(9009);
+		Client w = waiting();
+		trade2(w, "before", NEW);
+		own = filled(w.rt, A);
+		java.util.concurrent.atomic.AtomicBoolean full = new java.util.concurrent.atomic.AtomicBoolean(true);
+		w.rt.beforeRebuildDoneForTest = hash ->
+		{
+			if (full.get())
+			{
+				throw new OutOfMemoryError("for the test");
+			}
+		};
+		assertTrue(refused(w.rt.claim(old + ".json", A, NEW)).startsWith("RuneLite ran out of memory. Nothing changed."));
+		assertEquals(own, filled(w.rt, A));
+		trade2(w, "after", NEW);
+		own = plus(own, "after");
+		assertEquals(own, filled(w.rt, A));
+		await("offered", () -> offered(w).contains(old + ".json"));
+		full.set(false);
+		w.rt.claim(old + ".json", A, NEW).join();
+		Map<String, Long> all = filled(w.rt, A);
+		assertTrue(all.size() > own.size() + 20);
+		full.set(true);
+		assertTrue(refused(w.rt.unclaim(A)).startsWith("RuneLite ran out of memory. Nothing changed."));
+		assertEquals(all, filled(w.rt, A));
+		full.set(false);
+		w.rt.unclaim(A).join();
+		assertEquals(own, filled(w.rt, A));
+	}
+
 	/** 2.0's own copies of the account's 1.x file. */
 	private void loseCopies() throws Exception
 	{

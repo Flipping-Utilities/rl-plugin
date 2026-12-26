@@ -7326,9 +7326,16 @@ public final class V2Runtime implements AutoCloseable
 		return e;
 	}
 
+	private static final String NO_MEMORY = "RuneLite ran out of memory. Nothing changed. Restart RuneLite and try again,"
+		+ " with fewer other plugins on if it happens again.";
+
 	/** The same of a claim, and of the way back from one. */
 	private Throwable forAPlayer(String hash, Throwable e)
 	{
+		if (java.util.stream.Stream.iterate(e, x -> x != null, Throwable::getCause).anyMatch(x -> x instanceof OutOfMemoryError))
+		{
+			return new IllegalStateException(NO_MEMORY, e);
+		}
 		Throwable said = plain(hash, e);
 		boolean ofFiles = java.util.stream.Stream.iterate(said, x -> x != null, Throwable::getCause).anyMatch(x -> x instanceof IOException);
 		return said instanceof IllegalStateException || !ofFiles ? said : new IllegalStateException(NO_ACCESS, said);
