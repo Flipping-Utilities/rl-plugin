@@ -2739,19 +2739,32 @@ public final class V2Runtime implements AutoCloseable
 		}
 	}
 
-	/** The client closes while an account plays: sync sends its last lines before that is saved ({@link #close}), these too. */
+	/** How long the client's exit waits for {@link #beforeLastPush}. */
+	private static final long LAST_LINES_MS = 3_000;
+
+	/**
+	 * The client closes while an account plays: sync sends its last lines before that is saved ({@link #close}), these too. Not when the
+	 * ledger is busy for long: the next start sends them then. Any thread but the ledger's.
+	 */
 	public void beforeLastPush()
 	{
-		engine.submit(() ->
+		try
 		{
-			AccountRuntime a = loggedIn == null ? null : accounts.get(loggedIn);
-			if (a != null && a.player != null)
+			engine.submit(() ->
 			{
-				a.player.unfilled(options.now());
-				consumeUnlessSettling(a);
-			}
-			return null;
-		}).whenComplete((v, e) -> logged("orders with nothing filled, for the other PCs", e)).handle((v, e) -> null).join();
+				AccountRuntime a = loggedIn == null ? null : accounts.get(loggedIn);
+				if (a != null && a.player != null)
+				{
+					a.player.unfilled(options.now());
+					consumeUnlessSettling(a);
+				}
+				return null;
+			}).get(LAST_LINES_MS, TimeUnit.MILLISECONDS);
+		}
+		catch (Exception e)
+		{
+			log.debug("orders with nothing filled aren't told to the other PCs before the next start", e);
+		}
 	}
 
 	/** Logout or switch: buffered fills go to the inbox, the lease goes; the writer journals it at once. */

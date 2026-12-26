@@ -1124,6 +1124,11 @@ public final class FillCoalescer
 		}
 		if (running != null && !known)
 		{
+			if (hasRecorded(running))
+			{
+				// a login took it for over because its slot loaded late. The site keeps an end, so this is another line from now on
+				running = running.toBuilder().id(anotherId(running)).createdAt(at).build();
+			}
 			observe(running, at, at, Quality.LIVE, false);
 			flush(running.getId());
 		}
