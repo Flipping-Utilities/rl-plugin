@@ -115,7 +115,7 @@ results and its name go up by themselves.
     account they belong to switched off here, nobody looks for it on the site, and the copies can go as the other one's.
   - What the site refuses all the same because it has the trade as another account's is refused for good (`isAnothers`). A result made of
     a purchase that isn't there yet is sent again until it is.
-- **Known limits.** Such an account counts twice on that computer. The way out when nothing of it is its own: log out, delete it on that
+- **Known limits.** Such an account counts twice on that computer, its stock too (w2-engine.md, "Two accounts with the same trades"). The way out when nothing of it is its own: log out, delete it on that
   computer, and switch it on again; what osrs.cloud has of it comes back. The delete warns when it takes trades that osrs.cloud doesn't
   have (`LedgerSync.unsentTrades`). And if the PC that took the file over
   was offline, and the second one sent the file for its name first, the site has the trades as the other account's and refuses them for
