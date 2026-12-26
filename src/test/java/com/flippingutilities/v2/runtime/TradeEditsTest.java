@@ -23,6 +23,9 @@ import com.flippingutilities.v2.ui.model.ItemPageSnapshot;
 import com.flippingutilities.v2.ui.model.ItemQuery;
 import com.flippingutilities.v2.ui.model.Period;
 import com.flippingutilities.v2.ui.model.TradeChoice;
+import com.flippingutilities.v2.unresolved.AnswerId;
+import com.flippingutilities.v2.unresolved.RecipeIndex;
+import com.flippingutilities.v2.unresolved.UnresolvedService;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
@@ -239,6 +242,55 @@ public class TradeEditsTest extends MultiClientFixture
 
 		r.getUndo().run();
 		assertEquals("undone: deleted again", 1, rows(t, HELM, HistoryKind.DELETED).size());
+	}
+
+	/**
+	 * The purchase of a sale is deleted, and the player says what the units cost instead. When the purchase comes back, its sale has it again,
+	 * and what was entered goes: else it would be in stock for good. Not what was said of a sale that has no other purchase.
+	 */
+	@Test
+	public void whatItCostGoesWhenItsPurchaseIsBack() throws Exception
+	{
+		String name = seed(706, 3, A);
+		Client c = client();
+		awaitUpgraded(c, name);
+		add(c, A, "b1", HELM, true, 10, 100);
+		add(c, A, "s1", HELM, false, 10, 150);
+		String before = view(c.rt);
+		add(c, A, "s2", HELM, false, 3, 160);
+		LedgerSidebarSource s = source(c);
+		HistoryEntry flip = only(s, HELM, HistoryKind.FLIP);
+		assertTrue(s.takeBack(HELM, pick(s.tradesOf(SCOPE, HELM, flip.getKey()), "Bought").getKey()).isOk());
+		now.addAndGet(60_000);
+		assertEquals(2, costs(c, "120"));
+		assertEquals("[]", rows(s, HELM, HistoryKind.MISSING_BUY).toString());
+		String answered = totals(view(c.rt));
+		now.addAndGet(60_000);
+		ActionResult r = s.bringBack(HELM, only(s, HELM, HistoryKind.DELETED).getKey());
+		assertTrue(r.getMessage(), r.isOk());
+		assertTrue(r.getMessage(), r.getMessage().contains("instead of the cost"));
+		assertNull("none in stock", c.rt.snapshot().position(A, HELM));
+		assertEquals("the other sale keeps its cost", "[]", rows(s, HELM, HistoryKind.MISSING_BUY).toString());
+		assertEquals(10 * (150 - 3 - 100) + 3 * (160 - 3 - 120), c.rt.engine().itemHistory(A, HELM).join().getTransactions().stream()
+			.mapToLong(x -> x.getProfit()).sum());
+
+		r.getUndo().run();
+		assertEquals("undone", answered, totals(view(c.rt)));
+	}
+
+	/** Answers every sale of the helm without a purchase. */
+	private int costs(Client c, String cost)
+	{
+		try (UnresolvedService review = new UnresolvedService(c.rt.engine(), UnresolvedService.Options.builder().clock(now::get).inline(true)
+			.recipes(new RecipeIndex(() -> null)).build()))
+		{
+			review.start();
+			review.fullPass();
+			List<String> keys = review.view().getSuggestions().stream().map(q -> q.getKey()).filter(k -> k.startsWith("missing-buy:" + HELM + ":"))
+				.collect(Collectors.toList());
+			keys.forEach(k -> review.accept(k, AnswerId.COST, cost, false, false));
+			return keys.size();
+		}
 	}
 
 	/** A trade 1.x added a second time from the GE history was never counted. Deleted too (a 1.x client with sync), it can't come back. */

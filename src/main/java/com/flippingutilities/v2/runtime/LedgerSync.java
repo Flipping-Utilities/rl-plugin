@@ -360,6 +360,7 @@ public final class LedgerSync implements SyncLedger
 			return s;
 		}
 		s = new Acct(a.store);
+		repairsStopped.remove(hash); // (a rebuild makes the results anew, and starts to count anew)
 		JsonObject section = a.store.state().section(SECTION);
 		readPositions(section, ACKED, s.acked);
 		readPositions(section, REFUSED, s.refused);

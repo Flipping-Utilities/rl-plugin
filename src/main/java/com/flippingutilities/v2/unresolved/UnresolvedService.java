@@ -57,6 +57,13 @@ import lombok.Value;
  */
 public final class UnresolvedService implements AutoCloseable
 {
+	/** The id of the answer the player gave, of one for what its order sold later ({@link FollowedAnswers}); of any other its own. */
+	public static String firstAnswer(String id)
+	{
+		String first = FollowedAnswers.firstOf(id);
+		return first == null ? id : first;
+	}
+
 	@Value
 	@Builder
 	public static class Options

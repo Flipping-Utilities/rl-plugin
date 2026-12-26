@@ -8717,6 +8717,10 @@ public final class V2Runtime implements AutoCloseable
 						if (e != null)
 						{
 							log.warn("account {} couldn't be calculated the way osrs.cloud has it", a.hash, e);
+							Throwable why = e instanceof java.util.concurrent.CompletionException && e.getCause() != null ? e.getCause() : e;
+							String text = why instanceof IllegalStateException && why.getMessage() != null ? why.getMessage() : NO_ACCESS;
+							said(a.hash, new IllegalStateException("Sales from before 2.0 that only this computer has don't count yet. " + text
+								+ (text.endsWith(".") ? "" : ".") + " It is tried again at the next start."));
 						}
 					});
 				}

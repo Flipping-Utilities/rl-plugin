@@ -12,6 +12,7 @@ import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.Leg;
 import com.flippingutilities.v2.model.Method;
+import com.flippingutilities.v2.model.MovementRecord;
 import com.flippingutilities.v2.model.Origin;
 import com.flippingutilities.v2.model.Refs;
 import com.flippingutilities.v2.model.TradeRecord;
@@ -20,6 +21,7 @@ import com.flippingutilities.v2.model.TxKind;
 import com.flippingutilities.v2.storage.fills.FillCoalescer;
 import com.flippingutilities.v2.storage.v1.V1Mapping;
 import com.flippingutilities.v2.ui.UiFormat;
+import com.flippingutilities.v2.unresolved.UnresolvedService;
 import com.flippingutilities.v2.ui.model.ActionResult;
 import com.flippingutilities.v2.ui.model.ChangePreview;
 import com.flippingutilities.v2.ui.model.HistoryEntry;
@@ -389,18 +391,28 @@ final class TradeEdits
 		return runtimes.get().options().now();
 	}
 
-	/** The change a choice's key stands for, or null when it is gone meanwhile. */
-	private DecisionRecord change(int itemId, String key)
+	/** The changes a choice's key stands for, none when it is gone meanwhile. */
+	private List<DecisionRecord> changes(int itemId, String key)
 	{
 		String account = accountOf(key);
 		String what = key.substring(account.length() + 1);
 		if (what.startsWith(RECIPE))
 		{
-			DecisionRecord d = read(account, itemId).recipes.get(what.substring(RECIPE.length()));
-			return d == null ? null : reverted(d);
+			// more than one can stand for the same sale (the player's and 1.x's, or 1.x's from two PCs): the next one would take its place
+			Map<String, DecisionRecord> recipes = read(account, itemId).recipes;
+			DecisionRecord d = recipes.get(what.substring(RECIPE.length()));
+			return d == null ? Collections.emptyList() : recipes.values().stream().filter(o -> o == d || sameUnits(o, d)).map(this::reverted)
+				.collect(java.util.stream.Collectors.toList());
 		}
 		String id = what.substring(TRADE.length());
-		return read(account, itemId).editable(id) ? toggle(account, id, DecisionOp.DELETE_TRADE) : null;
+		return read(account, itemId).editable(id) ? Collections.singletonList(toggle(account, id, DecisionOp.DELETE_TRADE)) : Collections.emptyList();
+	}
+
+	/** About units of the same part of a sale, at least one of them the same. */
+	private static boolean sameUnits(DecisionRecord a, DecisionRecord b)
+	{
+		return a.getRef().equals(b.getRef()) && (a.getFrom() == null || b.getTo() == null || a.getFrom() < b.getTo())
+			&& (b.getFrom() == null || a.getTo() == null || b.getFrom() < a.getTo());
 	}
 
 	private static String accountOf(String key)
@@ -412,8 +424,8 @@ final class TradeEdits
 	ChangePreview preview(int itemId, String key)
 	{
 		String account = accountOf(key);
-		DecisionRecord d = change(itemId, key);
-		if (d == null)
+		List<DecisionRecord> changes = changes(itemId, key);
+		if (changes.isEmpty())
 		{
 			return null;
 		}
@@ -421,7 +433,7 @@ final class TradeEdits
 		Preview p;
 		try
 		{
-			p = r.engine().previewInSteps(account, Collections.singletonList(d), itemId);
+			p = r.engine().previewInSteps(account, changes, itemId);
 		}
 		catch (RuntimeException e)
 		{
@@ -442,7 +454,7 @@ final class TradeEdits
 		List<ChangePreview.Line> lines = new ArrayList<>();
 		// taking a recipe apart changes the profit of the items it used too: only the difference is right for all of them
 		Long profit = item.profit(itemId);
-		lines.add(d.getOp() == DecisionOp.RECIPE || profit == null
+		lines.add(changes.get(0).getOp() == DecisionOp.RECIPE || profit == null
 			? new ChangePreview.Line("Profit", null, UiFormat.signedGp(p.getProfitDelta()), Long.signum(p.getProfitDelta()))
 			: new ChangePreview.Line("Profit, all time", UiFormat.gp(profit), UiFormat.gp(profit + p.getProfitDelta()),
 				Long.signum(p.getProfitDelta())));
@@ -458,14 +470,14 @@ final class TradeEdits
 
 	ActionResult apply(int itemId, String key)
 	{
-		DecisionRecord d = change(itemId, key);
-		if (d == null)
+		List<DecisionRecord> changes = changes(itemId, key);
+		if (changes.isEmpty())
 		{
 			return ActionResult.failed("That changed meanwhile");
 		}
-		boolean trade = d.getOp() == DecisionOp.DELETE_TRADE;
-		return apply(accountOf(key), itemId, d, trade ? "Trade deleted. It stays in this item's history, where you can bring it back"
-			: "Not a recipe any more");
+		boolean trade = changes.get(0).getOp() == DecisionOp.DELETE_TRADE;
+		return applyAll(accountOf(key), changes, trade ? "Trade deleted. It stays in this item's history, where you can bring it back"
+			: "Not a recipe any more", itemId);
 	}
 
 	/**
@@ -493,7 +505,9 @@ final class TradeEdits
 		{
 			back.add(marked(t, false, false));
 		}
-		String done = "The trade counts again";
+		List<LedgerRecord> costs = costsInstead(account, itemId, item, t, back);
+		String done = costs.isEmpty() ? "The trade counts again" : "The trade counts again, instead of the cost you entered";
+		back.addAll(costs);
 		Made1x made = new Made1x(account, itemId, item, t.getId());
 		if (!made.choices.isEmpty())
 		{
@@ -508,6 +522,56 @@ final class TradeEdits
 			log.warn("account {}: what 1.x made of {} can't be made again", account, t.getId());
 		}
 		return applyAll(account, back, done, itemId);
+	}
+
+	/**
+	 * What the player said that sales cost, since this purchase of theirs was deleted: taken back with it, or the purchase would be in stock
+	 * and nothing would sell it. Only as far as no sale is without a purchase by that.
+	 *
+	 * @param back what brings the trade back
+	 */
+	private List<LedgerRecord> costsInstead(String account, int itemId, Item item, TradeRecord t, List<LedgerRecord> back)
+	{
+		long since = Long.MAX_VALUE;
+		for (LedgerRecord r : back)
+		{
+			// (deleted twice, on two PCs: since the first)
+			since = Math.min(since, r instanceof DecisionRecord ? ((DecisionRecord) r).getMadeAt() : Edits.markedAt(t));
+		}
+		Map<String, MovementRecord> entered = new HashMap<>();
+		item.facts.stream().filter(s -> s.getRecord() instanceof MovementRecord).map(s -> (MovementRecord) s.getRecord())
+			.forEach(m -> entered.merge(m.getId(), m, (a, b) -> Edits.changedAt(b) >= Edits.changedAt(a) ? b : a));
+		// an answer goes with those for what its order sold later
+		Map<String, List<LedgerRecord>> answers = new LinkedHashMap<>();
+		for (DecisionRecord d : item.choices)
+		{
+			MovementRecord cost = d.getType() != DecisionType.ANSWER || d.getOp() != DecisionOp.NONE ? null
+				: d.getRefs().stream().filter(Refs::isMovement).map(r -> entered.get(Refs.id(r))).filter(m -> m != null && !m.isDeleted() && m.isInflow()).findFirst().orElse(null);
+			if (cost != null && t.isBuy() && account.equals(d.getAccount()) && Edits.changedAt(d) >= since)
+			{
+				List<LedgerRecord> all = answers.computeIfAbsent(UnresolvedService.firstAnswer(d.getId()), k -> new ArrayList<>());
+				all.add(reverted(d));
+				all.add(cost.toBuilder().deleted(true).modifiedAt(after(Edits.changedAt(cost))).build());
+			}
+		}
+		List<LedgerRecord> out = new ArrayList<>();
+		if (!answers.isEmpty())
+		{
+			LedgerEngine engine = runtimes.get().engine();
+			List<LedgerRecord> all = new ArrayList<>(back);
+			long asked = engine.previewInSteps(account, all, itemId).getUnresolvedQtyDelta();
+			for (List<LedgerRecord> answer : answers.values())
+			{
+				List<LedgerRecord> with = new ArrayList<>(all);
+				with.addAll(answer);
+				if (engine.previewInSteps(account, with, itemId).getUnresolvedQtyDelta() <= asked)
+				{
+					all = with;
+					out.addAll(answer);
+				}
+			}
+		}
+		return out;
 	}
 
 	/**
@@ -717,11 +781,6 @@ final class TradeEdits
 		return t.toBuilder().deleted(deleted).excluded(excluded).modifiedAt(after(Edits.markedAt(t))).build();
 	}
 
-	private ActionResult apply(String account, int itemId, DecisionRecord d, String message)
-	{
-		return applyAll(account, Collections.singletonList(d), message, itemId);
-	}
-
 	/**
 	 * What undoes a change made here. A trade's facts can have moved on since: only its marks go back.
 	 *
@@ -733,6 +792,11 @@ final class TradeEdits
 		{
 			DecisionRecord d = (DecisionRecord) r;
 			return d.isActive() ? reverted(d) : d.toBuilder().revertedAt(null).modifiedAt(after(d.getRevertedAt())).build();
+		}
+		if (r instanceof MovementRecord)
+		{
+			MovementRecord m = (MovementRecord) r;
+			return m.toBuilder().deleted(!m.isDeleted()).modifiedAt(after(Edits.changedAt(m))).build();
 		}
 		TradeRecord t = (TradeRecord) r, latest = read(account, item).trade(t.getId());
 		return marked(latest == null ? t : latest, was.isDeleted(), was.isExcluded());

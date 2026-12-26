@@ -768,6 +768,7 @@ public class SyncV2Engine
 		{
 			log.debug("sync v2: last push failed: {}", e.getMessage());
 		}
+		repair(); // (at the next start)
 		// the releases share one bounded wait: offline, each would wait for its own timeout (m-new-5)
 		long until = System.nanoTime() + STOP_RELEASE_NANOS;
 		for (String a : new ArrayList<>(leases.keySet()))
@@ -1109,22 +1110,7 @@ public class SyncV2Engine
 		{
 			requested.set(true); // replaced, or created, during this round
 		}
-		Set<String> repairs = ledger.takeRepairs();
-		if (!repairs.isEmpty())
-		{
-			// derived lines the site refused: pull those accounts' history again, then they are recalculated (M4)
-			for (String a : repairs)
-			{
-				held.merge(a, 0L, Math::min);
-				LeaseState s = leases.get(a);
-				if (s != null)
-				{
-					setWriter(a, s, false);
-				}
-			}
-			host.saveHeld(game, held);
-			again = true;
-		}
+		again |= repair();
 		if (complete)
 		{
 			// another device writes these: what was derived here (offline, or before the lease moved) and never reached
@@ -1147,6 +1133,26 @@ public class SyncV2Engine
 				}
 			}
 		}
+	}
+
+	/** Derived lines the site refused: those accounts' history is pulled again, then they are recalculated (M4). False: none. */
+	private boolean repair()
+	{
+		Set<String> repairs = ledger.takeRepairs();
+		for (String a : repairs)
+		{
+			held.merge(a, 0L, Math::min);
+			LeaseState s = leases.get(a);
+			if (s != null)
+			{
+				setWriter(a, s, false);
+			}
+		}
+		if (!repairs.isEmpty())
+		{
+			host.saveHeld(game, held);
+		}
+		return !repairs.isEmpty();
 	}
 
 	/** Accounts whose derived lines go up: lease held and pulled, and played on this PC (the guard, see the class). */

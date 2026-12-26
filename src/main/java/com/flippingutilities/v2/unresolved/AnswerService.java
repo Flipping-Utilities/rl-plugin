@@ -16,6 +16,7 @@ import com.flippingutilities.v2.unresolved.UnresolvedService.Options;
 import com.flippingutilities.v2.unresolved.UnresolvedService.Plan;
 import com.flippingutilities.v2.unresolved.UnresolvedService.Resolved;
 import com.flippingutilities.v2.unresolved.UnresolvedService.RuleEffect;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -23,6 +24,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.IntFunction;
@@ -124,6 +126,7 @@ final class AnswerService
 			}
 			templates = Collections.singletonList(Guesses.opening(s.getAccount(), s.getItemId(), s.getQty(), each * s.getQty(), c.getSoldFrom() - 1));
 			account = s.getAccount();
+			ids = answerKey == null ? costIds(key) : ids;
 		}
 		else
 		{
@@ -135,6 +138,28 @@ final class AnswerService
 		}
 		List<LedgerRecord> records = Guesses.finish(templates, answerKey != null ? answerKey : key, ids, now, origin, pinned);
 		return new Plan(account, answerKey == null && suggestions.isSelling(s) ? FollowedAnswers.marked(records) : records, c.getItems(), null, c);
+	}
+
+	/**
+	 * The ids of an entered cost and its answer come from the question: two PCs whose player answers it before they sync have one cost then,
+	 * the one said last. With two, the units of the second would be in stock. An answer to the same question that counts already keeps its own.
+	 */
+	private Supplier<String> costIds(String key)
+	{
+		Set<String> taken = new HashSet<>();
+		engine.snapshot().getAnswers().forEach(d -> taken.add(d.getId()));
+		int n = 0;
+		while (taken.contains(costId(key, n, "answer")))
+		{
+			n++;
+		}
+		java.util.Iterator<String> two = java.util.Arrays.asList(costId(key, n, "cost"), costId(key, n, "answer")).iterator();
+		return two::next;
+	}
+
+	private static String costId(String key, int n, String what)
+	{
+		return UUID.nameUUIDFromBytes((key + "|" + n + "|" + what).getBytes(StandardCharsets.UTF_8)).toString();
 	}
 
 	/** What an order sold after its answer gets the same one ({@link FollowedAnswers}). Throws when the ledger refuses it. */

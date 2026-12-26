@@ -11720,7 +11720,7 @@ public class MultiPcSyncTest
 		long day = 86_400_000L;
 		for (MigrationMode second : new MigrationMode[]{MigrationMode.HYBRID, MigrationMode.RECALC})
 		{
-			for (String when : new String[]{"at once", "after a failure and a start", "logged in", "only what the site has"})
+			for (String when : new String[]{"at once", "after a failure and a start", "after its file was gone", "logged in", "only what the site has"})
 			{
 				String msg = second + ", " + when;
 				folderSuffix = String.valueOf(folderRun++);
@@ -11753,7 +11753,12 @@ public class MultiPcSyncTest
 				TradeRecord hidden = b.trades(x).stream().filter(o -> o.getItemId() == 562 && !o.isBuy()).findFirst().get();
 				b.rt.engine().append(x, Collections.singletonList(hidden.toBuilder().excluded(true).modifiedAt(site.now()).build())).join();
 				boolean again = second == MigrationMode.RECALC && more;
-				boolean fails = when.startsWith("after") && again;
+				boolean fails = when.startsWith("after") && again, gone = when.endsWith("gone") && again;
+				Path v1 = b.root.resolve(name + ".json"), elsewhere = b.root.resolve("elsewhere.txt");
+				if (gone)
+				{
+					Files.move(v1, elsewhere);
+				}
 				java.util.concurrent.atomic.AtomicInteger rebuilds = new java.util.concurrent.atomic.AtomicInteger();
 				b.rt.beforeRebuildDoneForTest = hash ->
 				{
@@ -11767,12 +11772,18 @@ public class MultiPcSyncTest
 				settle();
 				if (again)
 				{
-					awaitTrue(msg, () -> rebuilds.get() == 1);
+					awaitTrue(msg, () -> rebuilds.get() == (gone ? 0 : 1));
 				}
 				if (fails)
 				{
+					awaitTrue(msg + ": says so", () -> b.rt.notices().stream().anyMatch(n -> n.getKind() == V2Runtime.Notice.Kind.NOT_CALCULATED
+						&& n.getDetail().contains("only this computer has") && n.getDetail().contains(gone ? name + ".json is gone" : "for the test")));
 					rounds();
 					b.stop();
+					if (gone)
+					{
+						Files.move(elsewhere, v1);
+					}
 					b.restart();
 				}
 				rounds();
@@ -18385,7 +18396,39 @@ public class MultiPcSyncTest
 		one.flip(x, LOGS, 10, 141, 152);
 		settle();
 		assertEquals("what comes after it goes up", 1, results(one.lastTrade, false));
+		assertEquals(stopped, one.engine.status().getAccounts().get(x));
+		assertTrue(one.rt.rebuild(x, null, null, null).join());
+		settle();
+		assertFalse("not after a rebuild", stopped == one.engine.status().getAccounts().get(x));
+		assertEquals(here, 1, results(one.lastTrade, false));
 		refusals.clear();
+		folderSuffix = suffix;
+	}
+
+	/** The site refuses a result in the last push, as RuneLite closes. The account is pulled again at the next start. */
+	@Test
+	public void aRepairAskedForAtTheClose() throws Exception
+	{
+		Assume.assumeTrue("the site refuses a result", isFake());
+		String suffix = folderSuffix;
+		newAccount(2_670);
+		String x = h(NEW_FOLDER);
+		for (int i = 0; i < 6; i++)
+		{
+			one.flip(x, LOGS, 10 + i, 140, 150);
+			settle();
+		}
+		int all = siteState().fills.size();
+		one.flip(x, LOGS, 100, 140, 150);
+		fake().refuseResults = 1;
+		one.stop();
+		assertEquals("refused", 0, fake().refuseResults);
+		refusals.clear();
+		one.restart();
+		long before = one.engine.counters()[2];
+		settle();
+		assertTrue("pulled again: " + (one.engine.counters()[2] - before), one.engine.counters()[2] - before >= all);
+		check("in the end");
 		folderSuffix = suffix;
 	}
 
@@ -19736,6 +19779,72 @@ public class MultiPcSyncTest
 			settle();
 		}
 		site.advance(30_000);
+	}
+
+	/**
+	 * The player says what the same sale's units cost on both PCs, before they sync. One of the two counts, and none of the units is in stock.
+	 * Taken back and answered anew it is the same.
+	 */
+	@Test
+	public void bothPcsAreToldWhatItCost() throws Exception
+	{
+		int id = 7_600;
+		for (boolean otherLast : new boolean[]{true, false})
+		{
+			String msg = (otherLast ? "the other PC" : "the one that plays") + " last: ";
+			linkedPcs(id += 10, true);
+			whipsSold(one, UUID.randomUUID().toString(), 0, 5, 5, site.now(), TradeState.CANCELLED);
+			settle();
+			one.net.offline = other.net.offline = true;
+			Pc first = otherLast ? one : other, last = otherLast ? other : one;
+			assertTrue(msg, answered(first, AnswerId.COST, "1500"));
+			site.advance(60_000);
+			assertTrue(msg, answered(last, AnswerId.COST, "1700"));
+			one.net.offline = other.net.offline = false;
+			for (int i = 0; i < 3; i++)
+			{
+				settle();
+				asks(one);
+			}
+			for (Pc p : Arrays.asList(one, other))
+			{
+				assertEquals(msg + p, "0 asked, 0 waiting, 1 answers", asks(p));
+				assertEquals(msg + p + " in stock", 0, heldWhips(p));
+			}
+			assertEquals(msg, 5 * (2_000 - 40 - 1_700), whipsMade());
+			linkedAgree(msg + "synced");
+
+			assertTrue(msg, undone(first));
+			settle();
+			asks(one);
+			settle();
+			for (Pc p : Arrays.asList(one, other))
+			{
+				assertEquals(msg + p, "5 asked, 0 waiting, 0 answers", asks(p));
+				assertEquals(msg + p + " in stock, taken back", 0, heldWhips(p));
+			}
+			site.advance(60_000);
+			assertTrue(msg, answered(last, AnswerId.COST, "1600"));
+			settle();
+			asks(one);
+			settle();
+			assertEquals(msg, 5 * (2_000 - 40 - 1_600), whipsMade());
+			assertEquals(msg, 0, heldWhips(one) + heldWhips(other));
+			linkedAgree(msg + "answered anew");
+			startOver();
+		}
+	}
+
+	private long heldWhips(Pc p)
+	{
+		com.flippingutilities.v2.ledger.LedgerPosition at = p.rt.snapshot().position(main, WHIP);
+		return at == null ? 0 : at.getHeldQty();
+	}
+
+	private long whipsMade() throws Exception
+	{
+		return siteState().live.values().stream().filter(x -> main.equals(x.getAccount()) && x.getType() == TxKind.FLIP)
+			.mapToLong(TransactionRecord::getProfit).sum();
 	}
 
 	/**

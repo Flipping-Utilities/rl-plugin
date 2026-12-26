@@ -685,9 +685,13 @@ final class ComponentBuilder
 			{
 				old.add(o.account, r);
 			}
-			else if (ItemTags.isLegacy(r) && v.gone.contains(((TransactionRecord) r).getId()))
+			else if (ItemTags.isLegacy(r))
 			{
-				old.ended((TransactionRecord) r);
+				old.of1x((TransactionRecord) r);
+				if (v.gone.contains(((TransactionRecord) r).getId()))
+				{
+					old.ended((TransactionRecord) r);
+				}
 			}
 		}
 		l.state.lostPurchase = old.lost();

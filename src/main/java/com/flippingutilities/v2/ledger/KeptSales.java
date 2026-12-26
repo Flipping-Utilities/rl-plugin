@@ -1,5 +1,6 @@
 package com.flippingutilities.v2.ledger;
 
+import com.flippingutilities.v2.migration.MigrationBuild;
 import com.flippingutilities.v2.model.DecisionOp;
 import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.FillRecord;
@@ -22,6 +23,8 @@ import java.util.function.Function;
  * item from then was deleted. Those count like any later sale, or they would be missing from the profit without a word. They still do when the
  * trade is brought back: the result that ended doesn't return. And except those of a recipe flip
  * that is back with its trade, as a choice ({@link Edits#standsForOne}).
+ *
+ * <p>An account that started at zero ({@link MigrationBuild#STARTS_AT_ZERO}) has no such exception: none of its old sales ever counted.
  *
  * <p>The second rule goes by the trades alone, as does {@link #broughtBack}: an account that is calculated again from its 1.x file, or a new
  * PC, can lack the result that ended.
@@ -50,6 +53,8 @@ final class KeptSales
 	private final List<Fill> sales = new ArrayList<>();
 	private final List<Fill> purchases = new ArrayList<>();
 	private final Set<String> ended = new HashSet<>();
+	/** Purchases that starting at zero closed, by ref. */
+	private final Set<String> atZero = new HashSet<>();
 	private final Map<String, DecisionRecord> choices = new HashMap<>();
 
 	/** @param frozenBefore an account's cutover, or null when 2.0 calculated all of it */
@@ -82,6 +87,15 @@ final class KeptSales
 			{
 				(f.isBuy() ? purchases : sales).add(new Fill(account, f));
 			}
+		}
+	}
+
+	/** A result of 1.x, whether it still counts or not. */
+	void of1x(TransactionRecord x)
+	{
+		if (MigrationBuild.STARTS_AT_ZERO.equals(x.getProvenance()))
+		{
+			x.getInputs().forEach(l -> atZero.add(l.getRef()));
 		}
 	}
 
@@ -130,6 +144,12 @@ final class KeptSales
 		if (!items.isEmpty())
 		{
 			sales.stream().filter(s -> items.contains(s.item())).forEach(s -> out.add(s.f.ref()));
+		}
+		if (!atZero.isEmpty())
+		{
+			Set<String> none = new HashSet<>();
+			purchases.stream().filter(p -> atZero.contains(p.f.ref())).forEach(p -> none.add(p.item()));
+			sales.stream().filter(s -> none.contains(s.item())).forEach(s -> out.remove(s.f.ref()));
 		}
 		return out;
 	}
