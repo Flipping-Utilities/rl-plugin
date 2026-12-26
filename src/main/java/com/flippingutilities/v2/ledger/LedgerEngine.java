@@ -84,7 +84,7 @@ public final class LedgerEngine implements AutoCloseable
 {
 	/** Bump when derived state written by an older engine must be rebuilt. 2: repairs write the lots recipes make. 4: the months count each sale once.
 	 * 5: results depend on the last version of every record. */
-	public static final int ENGINE_VERSION = 5;
+	public static final int ENGINE_VERSION = 6;
 
 	static final String STUB_RECALC = "recalculation on a book seeded";
 
@@ -1017,10 +1017,7 @@ public final class LedgerEngine implements AutoCloseable
 	/** Until when the account's sales are kept as 1.x had them, never matched and never asked about; null: it was recalculated. */
 	public CompletableFuture<Long> frozenBefore(String account)
 	{
-		return run(() -> {
-			AccountRecord a = state.hot.accounts().get(account);
-			return a == null ? null : a.getFrozenBefore();
-		});
+		return run(() -> cutover(account));
 	}
 
 	/**
@@ -1102,7 +1099,7 @@ public final class LedgerEngine implements AutoCloseable
 		return run(() -> {
 			settler.settled(account);
 			Set<String> accounts = graph.cluster(Collections.singleton(account));
-			return ItemHistories.read(state.store, accounts, graph.everLinked(accounts), itemId);
+			return ItemHistories.read(state.store, accounts, graph.everLinked(accounts), itemId, this::cutover);
 		});
 	}
 
@@ -1155,7 +1152,13 @@ public final class LedgerEngine implements AutoCloseable
 				return Collections.emptyMap();
 			}
 		}
-		return read.all();
+		return run(() -> read.all(this::cutover)).join();
+	}
+
+	private Long cutover(String account)
+	{
+		AccountRecord a = account == null ? null : state.hot.accounts().get(account);
+		return a == null ? null : a.getFrozenBefore();
 	}
 
 	/**
@@ -1195,6 +1198,10 @@ public final class LedgerEngine implements AutoCloseable
 	{
 		List<StoredRecord> facts;
 		List<TransactionRecord> transactions;
+		/** The refs of the sales that stay as 1.x had them ({@link KeptSales}): without a known purchase, they aren't asked about. */
+		Set<String> keptSales;
+		/** All results of 1.x, also those that ended. */
+		List<StoredRecord> of1x;
 	}
 
 	@Override
