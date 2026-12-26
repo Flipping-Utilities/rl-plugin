@@ -89,6 +89,7 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.Parameterized;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
@@ -13348,6 +13349,54 @@ public class MultiPcSyncTest
 				.allMatch(r -> r.contains("ACCOUNT_OWNED_BY_OTHER_USER") && r.contains("\"k\":\"acct\"")));
 			refusals.clear();
 		}
+	}
+
+	/**
+	 * An account this PC synced goes to another osrs.cloud user, and comes back while RuneLite stays open. It is shown as this user's with the
+	 * first line the site takes, and all of it goes up then.
+	 */
+	@Test
+	public void anAccountComesBackFromAnotherSiteUser() throws Exception
+	{
+		Assume.assumeTrue("the site gives it away", isFake());
+		com.flippingutilities.v2.sync.SyncV2Status.AccountState theirs = com.flippingutilities.v2.sync.SyncV2Status.AccountState.OTHER_USER;
+		String suffix = folderSuffix;
+		newAccount(2_680);
+		String x = h(NEW_FOLDER);
+		one.flip(x, LOGS, 100, 140, 150);
+		settle();
+		fake().give(x, user + "-other");
+		site.advance(LEASE_OVER_MS);
+		settle(); // (its lease is refused first)
+		assertEquals(theirs, one.engine.status().getAccounts().get(x));
+		one.flip(x, LOGS, 10, 141, 152);
+		String meanwhile = one.lastTrade;
+		settle();
+		assertEquals(theirs, one.engine.status().getAccounts().get(x));
+		assertEquals(0, results(meanwhile, false));
+		fake().give(x, user);
+		one.flip(x, LOGS, 20, 142, 155);
+		String then = one.lastTrade;
+		one.tick();
+		assertNotEquals("at once", theirs, one.engine.status().getAccounts().get(x));
+		settle();
+		assertEquals("its results go up again", 1, results(then, false));
+		assertEquals("those from before, too", 1, results(meanwhile, false));
+		refusals.removeIf(r -> r.contains("ACCOUNT_OWNED_BY_OTHER_USER"));
+		check("back");
+		// one answer that says both: the last line counts
+		List<SyncLedger.Outgoing> sent = new ArrayList<>();
+		for (StoredRecord v : one.rt.read(() -> one.rt.ledgerStore().append(x, Arrays.asList(
+			StoredRecord.of(site.now(), new int[]{LOGS}, one.trades(x).get(0)), StoredRecord.of(site.now(), new int[]{LOGS}, one.trades(x).get(0))))).join())
+		{
+			sent.add(new SyncLedger.Outgoing(x, v.getRecord(), v.getPosition(), v.getArrivedAt(), v.getItems()));
+		}
+		SyncResult yes = SyncResult.ok("t", "x", 1), no = SyncResult.rejected("t", "x", "ACCOUNT_OWNED_BY_OTHER_USER", null);
+		one.ledger.acknowledged(sent, Arrays.asList(yes, no));
+		assertEquals(Collections.singleton(x), one.ledger.foreignAccounts());
+		one.ledger.acknowledged(sent, Arrays.asList(no, yes));
+		assertEquals(Collections.emptySet(), one.ledger.foreignAccounts());
+		folderSuffix = suffix;
 	}
 
 	/** The site voids results this PC never got: nothing to take back here, and the status counts them. */

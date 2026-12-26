@@ -1434,6 +1434,16 @@ public final class LedgerSync implements SyncLedger
 			long p = g.getToken();
 			if (r.isAccepted())
 			{
+				if (foreign.remove(about(g)))
+				{
+					// (its account record went up long ago: any line tells.) What was refused goes now, not in an hour: its results need it there
+					log.info("sync v2: account {} is this osrs.cloud user's again", about(g));
+					AccountRuntime of = writable(about(g));
+					if (of != null)
+					{
+						acct(of.hash, of).retry.values().stream().filter(w -> w[2] == 0).forEach(w -> w[0] = Math.min(w[0], now));
+					}
+				}
 				if (derived(g.getRecord()))
 				{
 					s.acked.add(p);
