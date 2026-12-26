@@ -63,6 +63,10 @@ final class Facts
 
 	void onTrade(TradeRecord t)
 	{
+		if (state.isAnothers(t))
+		{
+			return;
+		}
 		TradeRecord old = state.trades.put(t.getId(), t);
 		if (old == null)
 		{

@@ -113,6 +113,7 @@ final class TradeEdits
 					latest.put(d.getId(), d);
 				}
 			}
+			trades.values().removeIf(TradeRecord::isGivenBack); // not this account's: nothing the player deleted
 			for (DecisionRecord d : latest.values())
 			{
 				if (!d.isActive())

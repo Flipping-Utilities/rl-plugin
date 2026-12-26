@@ -144,6 +144,9 @@ public interface SyncLedger
 	/** Every page of these held accounts is applied. */
 	void pulledAgain(Set<String> accounts);
 
+	/** Feature {@code trade-moves}: a trade an account gives back can be uploaded for another one of the user. */
+	void tradeMoves(boolean can);
+
 	/** The record format the site reads ({@code schema} of its hello): what an older one would cut or refuse waits for a newer. */
 	void siteSchema(int schema);
 
