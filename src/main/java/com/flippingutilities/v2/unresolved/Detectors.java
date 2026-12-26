@@ -299,6 +299,7 @@ public final class Detectors
 				{
 					TradeRecord a = alike.get(i).trade, b = alike.get(k).trade;
 					if (flagged.contains(a.getId()) || flagged.contains(b.getId()) || !f.usable(a.getId(), a) || !f.usable(b.getId(), b)
+						|| RecordedTwice.asksLater(alike.get(i), alike.get(k))
 						|| RecordedTwice.verdict(alike.get(i), alike.get(k), alike, others) != RecordedTwice.Verdict.UNSURE)
 					{
 						continue;

@@ -308,10 +308,33 @@ public class RecordedTwiceTest
 		assertEquals("the other file is behind", Verdict.UNSURE, verdict(seen("a", 0).in1x(300, 98, 60), seen("b", 0).in1x(200, 98, 50)));
 		assertEquals("it went on", Verdict.UNSURE, verdict(seen("a", 0).in1x(300, 98, 60), seen("b", 0).in1x(300, 98, 60).listed(98).to(700, 68_600, HOUR, Quality.LIVE)));
 		assertEquals("found as it was left", Verdict.UNSURE, verdict(seen("a", 0).in1x(300, 98, 60), seen("b", HOUR).listed(98).to(300, 29_400, HOUR, Quality.OFFLINE)));
+		assertEquals("it went on in both, and one found what the other's file had", Verdict.UNSURE, verdict(
+			seen("a", 0).in1x(300, 98, 60).listed(98).to(400, 39_200, HOUR, Quality.OFFLINE).to(1000, 98_000, 2 * HOUR, Quality.LIVE),
+			seen("b", 0).in1x(400, 98, 90).listed(98).to(1000, 98_000, 3 * HOUR, Quality.OFFLINE)));
+		assertEquals("(only one is of a 1.x file: as any other)", Verdict.ONE,
+			verdict(seen("a", 0).in1x(300, 98, 60).listed(98), seen("b", HOUR).listed(98).to(300, 29_400, HOUR, Quality.OFFLINE)));
 		assertEquals("weeks ago", Verdict.UNSURE, verdict(seen("a", 0).in1x(300, 98, 60), seen("b", 1000 * HOUR).in1x(300, 98, 1000 * HOUR)));
 		assertEquals("it had more before", Verdict.TWO, verdict(seen("a", 0).in1x(300, 98, 60), seen("b", 5 * HOUR).in1x(200, 98, 5 * HOUR)));
 		assertEquals("it ended before that", Verdict.TWO, verdict(seen("a", 0).in1x(300, 98, 60).listed(98).to(400, 39_200, HOUR, Quality.LIVE).cancelled(HOUR + 60),
 			seen("b", 5 * HOUR).in1x(500, 98, 5 * HOUR)));
+	}
+
+	/** While it runs an answer would say what is in the slot: an end that somebody saw comes first, not one that was guessed. */
+	@Test
+	public void anOrderOf1xIsAskedAboutOnceItIsOver()
+	{
+		RecordedTwice.Order runs = seen("a", 0).in1x(300, 98, 60).order(), other = seen("b", 0).in1x(300, 98, 60).order(),
+			over = seen("b", 0).in1x(300, 98, 60).listed(98).to(1000, 98_000, HOUR, Quality.LIVE).order(),
+			cancelled = seen("b", 0).in1x(300, 98, 60).listed(98).cancelled(HOUR).order(),
+			gone = seen("b", 0).in1x(300, 98, 60).gone(HOUR).order(),
+			priced = seen("b", 0).in1x(300, 98, 60).listed(98).order(), of2 = seen("c", HOUR).listed(98).to(400, 39_200, HOUR, Quality.OFFLINE).order();
+		assertTrue(RecordedTwice.asksLater(runs, other));
+		assertTrue(RecordedTwice.asksLater(runs, gone));
+		assertTrue(RecordedTwice.asksLater(runs, of2));
+		assertTrue("both are of 1.x files", RecordedTwice.asksLater(priced, seen("a", 0).in1x(300, 98, 60).listed(98).order()));
+		assertFalse(RecordedTwice.asksLater(runs, over));
+		assertFalse(RecordedTwice.asksLater(cancelled, runs));
+		assertFalse("as any two of 2.0", RecordedTwice.asksLater(priced, of2));
 	}
 
 	/** 1.x keeps an average that is rounded down: up to 1 gp for each unit is missing, in either file. */

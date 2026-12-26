@@ -9402,25 +9402,34 @@ public class MultiPcSyncTest
 		}
 	}
 
-	/** How an order went on that was running in both PCs' 1.x files: with so many of its 1,000 units in A's, in B's; what the logins on each PC
-	 * showed then ("a300" found, "a+500" while it watched, "up" B upgrades, "next400" another one just like it); all its units; what counts
-	 * until it is answered (0: at least all); and what a login shows after the answer. */
+	/**
+	 * How an order of 1,000 went on that was running in both PCs' 1.x files: so many units in A's, in B's ("later": B saw it after A); what the
+	 * logins showed then until it was over; all its units; what counts until it is answered (0: more than that); then the logins after the
+	 * answer, and all units then. "a300": A finds 300 (" x" at the end: cancelled), "a+500": it watches, "a-": its slot is empty there,
+	 * "up": B upgrades, "next400": A places another one just like it.
+	 */
 	private static final String[][] RUNNING_IN_1X = {
-		{"it goes on on one PC", "300", "300", "up a300 a+1000", "1000", "1300", ""},
-		{"by turns", "300", "300", "up a300 a+500 b500 b+700 a700 a+1000", "1000", "0", ""},
-		{"it ends before the other one's first sync", "300", "300", "a300 a+1000 up", "1000", "1300", ""},
-		{"the other file is behind", "300", "200", "up a300 a+1000", "1000", "1200", ""},
-		{"the PC with the older file goes on", "300", "200", "up b300 b+1000", "1000", "1200", ""},
-		{"nobody plays before it is answered", "300", "300", "up", "300", "600", "b300 b+1000"},
-		{"then the next one just like it", "300", "300", "up a300 a+1000 next400", "1400", "1700", ""},
-		{"the other file is weeks old, and it was placed again since", "300", "300", "up a300 a+1000", "1300", "1300", ""},
+		{"it ends on one PC, and the other one finds its end", "300", "300", "up a300 a+1000", "1000", "1300", "b1000", "1000"},
+		{"it ends on one PC, and its slot is empty on the other one", "300", "300", "up a300 a+1000", "1000", "1300", "b-", "1000"},
+		{"by turns", "300", "300", "up a300 a+500 b500 b+700 a700 a+1000", "1000", "0", "b-", "1000"},
+		{"it ends before the other one's first sync, and that finds its end", "300", "300", "a300 a+1000 up", "1000", "1300", "b1000", "1000"},
+		{"it ends before the other one's first sync", "300", "300", "a300 a+1000 up", "1000", "1300", "b-", "1000"},
+		{"the other file is behind, and finds its end", "300", "200", "up a300 a+1000", "1000", "1200", "b1000", "1000"},
+		{"the other file is behind", "300", "200", "a300 a+1000 up", "1000", "1200", "b-", "1000"},
+		{"the PC with the older file goes on", "300", "200", "up b300 b+1000", "1000", "1200", "a-", "1000"},
+		{"the other file saw it later, and finds its end", "300", "400", "a400 a+1000 up", "1000", "1400", "b1000", "1000"},
+		{"the other file saw it later", "300", "400", "up a400 a+1000", "1000", "1300", "b-", "1000"},
+		{"it is cancelled as it was", "300", "300", "up a300x", "300", "600", "b-", "300"},
+		{"then the next one just like it", "300", "300", "up a300 a+1000 next400", "1400", "1700", "b400 b+1000", "2000"},
+		{"the other file is weeks old, and it was placed again since", "300", "300", "up a300 a+1000", "1300", "1300", "", "1300"},
 	};
 
 	/**
 	 * An order was running at the upgrade, and both PCs' 1.x files have it, each under an id of its own. 1.x keeps no listed price, so nothing
-	 * tells it from another one just like it: it counts twice and is asked about, the same on every PC, and is never joined by itself. Either
-	 * answer holds on every PC, on a new one and when the account is calculated again, either way. {@code -Dv2.running.only=} picks some by a
-	 * part of their name; with that or {@code -Dv2.running.all=true} each runs with every way to upgrade and both answers.
+	 * tells it from another one just like it: it counts twice, is never joined by itself, and is asked about once it is over on one PC, the same
+	 * on every PC. Either answer holds on every PC, on a new one and when the account is calculated again, either way.
+	 * {@code -Dv2.running.only=} picks some by a part of their name; with that or {@code -Dv2.running.all=true} each runs with every way to
+	 * upgrade and both answers.
 	 */
 	@Test
 	@Category(SlowTests.class)
@@ -9430,34 +9439,46 @@ public class MultiPcSyncTest
 		MigrationMode[][] ways = {{MigrationMode.HYBRID, MigrationMode.HYBRID}, {MigrationMode.RECALC, MigrationMode.RECALC}, {MigrationMode.HYBRID, MigrationMode.RECALC},
 			{MigrationMode.RECALC, MigrationMode.HYBRID}};
 		boolean all = Boolean.getBoolean("v2.running.all") || !only.isEmpty();
+		List<String> wrong = new ArrayList<>();
 		for (int i = 0; i < RUNNING_IN_1X.length; i++)
 		{
 			String[] how = RUNNING_IN_1X[i];
+			boolean old = how[0].contains("weeks");
 			for (int k = 0; k < 2 * ways.length; k++)
 			{
 				boolean one = k < ways.length;
-				if (how[0].contains(only) && (all || k == i % 4 || k == 4 + (i + 1 + i / 4) % 4) && !(one && how[0].contains("weeks")))
+				if (how[0].contains(only) && (all || k == (i % 4) + (old ? 4 : 0) || i % 4 == 0 && k == 4 + i / 4) && !(one && old))
 				{
-					runningInBoth(how, ways[k % 4], one);
+					try
+					{
+						runningInBoth(how, ways[k % 4], one, all);
+					}
+					catch (AssertionError e)
+					{
+						wrong.add(String.valueOf(e.getMessage()));
+					}
+					startOver();
 				}
 			}
 		}
 		folderSuffix = suffix;
+		assertEquals(wrong.size() + " wrong:" + NL + String.join(NL, wrong), 0, wrong.size());
 	}
 
-	private void runningInBoth(String[] how, MigrationMode[] way, boolean one) throws Exception
+	private void runningInBoth(String[] how, MigrationMode[] way, boolean one, boolean all) throws Exception
 	{
 		folderSuffix = String.valueOf(folderRun++);
 		String x = h(NEW_FOLDER), name = "Running" + folderSuffix, what = how[0] + ", " + Arrays.toString(way) + (one ? ", one order" : ", two orders") + ": ";
-		long day = 86_400_000L, t = site.now() - (how[0].contains("weeks") ? 30 : 1) * day;
+		boolean old = how[0].contains("weeks");
+		long day = 86_400_000L, t = site.now() - (old ? 30 : 1) * day;
 		int[] in = {Integer.parseInt(how[1]), Integer.parseInt(how[2])};
 		Pc a = pc("A"), b = pc("B");
 		String had = offerOf(folderSuffix + "old", 561, true, 10, 10, 1_000, t - day, 1);
-		file(a, name, x, "", 561, had, 560, offerOf(folderSuffix + "a", 560, true, in[0], 1000, 100, how[0].contains("weeks") ? site.now() - day : t + 60_000, 3));
-		file(b, name, x, "", 561, had, 560, offerOf(folderSuffix + "b", 560, true, in[1], 1000, 100, t, 3));
+		file(a, name, x, "", 561, had, 560, offerOf(folderSuffix + "a", 560, true, in[0], 1000, 100, old ? site.now() - day : t + 60_000, 3));
+		file(b, name, x, "", 561, had, 560, offerOf(folderSuffix + "b", 560, true, in[1], 1000, 100, how[0].contains("later") ? t + 600_000 : t, 3));
 		upgradedAs(a, x, name, way[0]);
 		rounds();
-		int n = 0;
+		boolean over = false;
 		for (String step : how[3].split(" "))
 		{
 			if (step.equals("up"))
@@ -9468,15 +9489,22 @@ public class MultiPcSyncTest
 					inTheSitesWay(b, x);
 				}
 				rounds();
-				continue;
 			}
-			step(step.startsWith("b") ? b : a, x, name, step, n++);
+			else
+			{
+				step(step.startsWith("b") ? b : a, x, name, step);
+				over |= step.endsWith("1000") || step.endsWith("x");
+			}
+			if (!over && b.rt != null)
+			{
+				assertEquals(what + "it runs still, " + step, Collections.emptyList(), keys(askedEverywhere(what)));
+			}
 		}
 		check(what + "synced");
-		long real = one ? Long.parseLong(how[4]) : 0, twice = Long.parseLong(how[5]);
+		long real = Long.parseLong(how[4]), twice = Long.parseLong(how[5]);
 		for (Pc p : pcs)
 		{
-			assertTrue(what + p + p.dumpItem(x, 560), twice == 0 ? bought(p, x) > real : bought(p, x) == twice);
+			assertTrue(what + "counts " + bought(p, x) + " on " + p + p.dumpItem(x, 560), twice == 0 ? bought(p, x) > real : bought(p, x) == twice);
 		}
 		twice = bought(a, x);
 		assertEquals(what, twice, bought(b, x));
@@ -9485,30 +9513,32 @@ public class MultiPcSyncTest
 		assertEquals(what + keys(asked) + a.dumpItem(x, 560), 1, asked.size());
 		answers(way[0] == way[1] ? a : b, asked.get(0), one);
 		rounds();
-		real = one ? real : twice;
-		if (!how[6].isEmpty())
+		runningNow(what + "answered", x, one ? real : twice, way[0], in, closed);
+		if (one && !how[6].isEmpty())
 		{
-			runningNow(what + "answered", x, real, way[0], in, closed);
 			for (String step : how[6].split(" "))
 			{
-				step(step.startsWith("b") ? b : a, x, name, step, n++);
+				step(step.startsWith("b") ? b : a, x, name, step);
 			}
-			real += 700;
+			real = Long.parseLong(how[7]);
+			runningNow(what + "then " + how[6], x, real, way[0], in, closed);
 		}
-		runningNow(what + "answered", x, real, way[0], in, closed);
 		for (Pc p : new Pc[]{a, b})
 		{
-			for (MigrationMode m : new MigrationMode[]{way[0], way[0] == MigrationMode.HYBRID ? MigrationMode.RECALC : MigrationMode.HYBRID})
+			for (MigrationMode m : new MigrationMode[]{MigrationMode.HYBRID, MigrationMode.RECALC})
 			{
-				assertTrue(what, p.rt.rebuild(x, m, null, null).join());
-				rounds();
-				runningNow(what + "calculated again on " + p + ", " + m, x, real, way[0], in, closed);
+				if (all || p == a == (m == way[0]))
+				{
+					assertTrue(what, p.rt.rebuild(x, m, null, null).join());
+					rounds();
+					runningNow(what + "calculated again on " + p + ", " + m, x, one ? real : twice, way[0], in, closed);
+				}
 			}
 		}
 		brandNew();
 		rounds();
-		runningNow(what + "a new PC", x, real, way[0], in, closed);
-		// the 50 that are sold now come out of it once
+		runningNow(what + "a new PC", x, one ? real : twice, way[0], in, closed);
+		long stock = held(a, x);
 		a.login(x, name);
 		trades(a, x, 560, false, 50, 150, site.now());
 		a.logout(x);
@@ -9516,22 +9546,56 @@ public class MultiPcSyncTest
 		check(what + "a sale");
 		for (Pc p : pcs)
 		{
-			assertEquals(what + p, 0, withoutAPurchase(p, x));
+			assertEquals(what + p, stock < 50 ? 50 : 0, withoutAPurchase(p, x)); // (closed at the upgrade)
 		}
-		startOver();
 	}
 
-	/** One of the steps of {@link #RUNNING_IN_1X}: a login finds the order like this, or it fills up to here while its PC watches. */
-	private void step(Pc p, String x, String name, String step, int n) throws Exception
+	/** One of the steps of {@link #RUNNING_IN_1X}. */
+	private void step(Pc p, String x, String name, String step) throws Exception
 	{
-		boolean next = step.startsWith("next"), live = next || step.contains("+");
+		boolean next = step.startsWith("next"), live = next || step.contains("+"), empty = step.endsWith("-");
 		if (!live || next)
 		{
 			site.advance(3_600_000L);
 		}
 		p.login(x, name);
 		settle();
-		shows(p, x, x + (next ? "-next" : "-" + p), Long.parseLong(step.replaceAll("[^0-9]", "")), !live);
+		long at = site.now(), units = empty ? 0 : Long.parseLong(step.replaceAll("[^0-9]", ""));
+		if (step.endsWith("x"))
+		{
+			TradeRecord t = TradeRecord.builder().id(x + "-" + p.name).account(x).itemId(560).buy(true).slot(3).offerPrice(100L).totalQty(1000).filledQty(units)
+				.spent(units * 100).state(TradeState.CANCELLED).createdAt(at).updatedAt(at).source("plugin").build();
+			p.rt.observe(x, t.toBuilder().state(TradeState.ACTIVE).build(), 0, at, Quality.OFFLINE);
+			site.advanceQuietly(1_000);
+			p.rt.observe(x, t.toBuilder().updatedAt(site.now()).build(), site.now(), site.now(), Quality.LIVE);
+		}
+		else if (!empty && !live && units == 1000)
+		{
+			TradeRecord t = TradeRecord.builder().id(x + "-" + p.name).account(x).itemId(560).buy(true).slot(3).offerPrice(100L).totalQty(1000).filledQty(units)
+				.spent(units * 100).state(TradeState.COMPLETE).createdAt(at).updatedAt(at).source("plugin").build();
+			p.rt.observe(x, new com.flippingutilities.v2.storage.fills.OfferSeen(t, 0, at, Quality.OFFLINE, com.flippingutilities.v2.storage.fills.OfferSeen.Start.OVER));
+		}
+		else if (!empty)
+		{
+			shows(p, x, x + (next ? "-next" : "-" + p.name + (step.contains("400") && p.name.equals("B") ? "-next" : "")), units, !live);
+		}
+		if (!live)
+		{
+			// (another slot has something: a GE that is all empty hasn't loaded)
+			List<com.flippingutilities.v2.storage.fills.SlotSnapshot> slots = new ArrayList<>();
+			for (int i = 0; i < 8; i++)
+			{
+				slots.add(i == 0 ? new com.flippingutilities.v2.storage.fills.SlotSnapshot(0, 565, true, 10, 0, 0, false, false, 50)
+					: i == 3 && !empty ? new com.flippingutilities.v2.storage.fills.SlotSnapshot(3, 560, true, 1000, units, units * 100, units == 1000, false, 100)
+					: com.flippingutilities.v2.storage.fills.SlotSnapshot.empty(i));
+			}
+			if (!step.endsWith("x"))
+			{
+				p.rt.onLoginSlots(x, slots, at);
+			}
+		}
+		p.rt.read(() -> null).join();
+		site.advanceQuietly(1_000);
 		p.logout(x);
 		rounds();
 	}

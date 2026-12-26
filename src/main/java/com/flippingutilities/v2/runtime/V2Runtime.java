@@ -7163,12 +7163,12 @@ public final class V2Runtime implements AutoCloseable
 	}
 
 	/**
-	 * The order had it after the upgrade: that made one fill of what the file had of each. More of it from before then came since, out of
-	 * another PC's 1.x file ({@link SameOrders}).
+	 * The order got it after the upgrade: that made one fill of what the file had of each. More of it with an earlier time came since, from
+	 * another PC, out of its 1.x file or as it had seen it before this one was upgraded ({@link SameOrders}).
 	 */
 	private static boolean since(Rebuild r, FillRecord f, long arrivedAt)
 	{
-		return arrivedAt >= r.cutover || f.getSeq() > 0 && f.getQuality() == Quality.LEGACY;
+		return arrivedAt >= r.cutover || f.getSeq() > 0;
 	}
 
 	/** Reads the journal for what the new history gets of it: without what an account gives back. */

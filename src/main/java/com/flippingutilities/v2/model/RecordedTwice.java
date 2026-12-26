@@ -126,6 +126,12 @@ public final class RecordedTwice
 				: fills.get(fills.size() - 2).getAtMax() : over && end == null ? f.getAtMax() : last;
 		}
 
+		/** It was running in its PC's 1.x file: who saw it there, and when it was placed, isn't known. */
+		private boolean of1x()
+		{
+			return fills.get(0).getQuality() == Quality.LEGACY;
+		}
+
 		private boolean madeAfter(Story o)
 		{
 			long a = trade.getCreatedAt(), b = o.trade.getCreatedAt();
@@ -233,9 +239,18 @@ public final class RecordedTwice
 		if (x.foundAsLeft(y) || y.foundAsLeft(x))
 		{
 			// (a 1.x file can be weeks old, and without the listed price more orders look like this one)
-			return inOrder && SameOrder.hasPrice(x.trade) && SameOrder.hasPrice(y.trade) ? Verdict.ONE : Verdict.UNSURE;
+			return inOrder && SameOrder.hasPrice(x.trade) && SameOrder.hasPrice(y.trade) && !(x.of1x() && y.of1x()) ? Verdict.ONE : Verdict.UNSURE;
 		}
 		return inOrder ? Verdict.UNSURE : Verdict.TWO;
+	}
+
+	/**
+	 * Whether it is too early to ask about two that can be one order: one has no listed price, or both were running in a 1.x file, and nobody
+	 * saw one of them end yet. An answer given while the order runs says what is in the slot, on PCs that go on with it under either id.
+	 */
+	public static boolean asksLater(Order a, Order b)
+	{
+		return (!SameOrder.hasPrice(a.trade) || !SameOrder.hasPrice(b.trade) || a.of1x() && b.of1x()) && !SameOrder.ended(a.trade) && !SameOrder.ended(b.trade);
 	}
 
 	/** An order as far as it is known: a record, with those that are copies of it. */
@@ -263,6 +278,11 @@ public final class RecordedTwice
 				stories.add(new Story(trade, fills, Collections.emptySet()));
 			}
 			return stories;
+		}
+
+		private boolean of1x()
+		{
+			return fills.get(0).getQuality() == Quality.LEGACY;
 		}
 
 		/** What was seen of it: by number. */

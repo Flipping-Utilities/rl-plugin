@@ -329,7 +329,10 @@ other: a year of the same purchase would be hundreds of questions. Then:
   slot in between. And, by the clocks, a sight with fewer units after one with more, or any sight after its end.
 - **One**, with proof: a login found exactly the units and the gp the other PC had last seen. That both know its end is no proof: whole
   orders are all alike, and who buys the same all day has many of them. Never when one of them has no listed price: a 1.x file can be weeks
-  old, and the same was placed again since. The player says so then, and the record that stays gets the price the other one has.
+  old, and the same was placed again since. Nor when both were running in a 1.x file. The player says so then, and the record that stays gets
+  the price the other one has.
+- **Asked later** (`RecordedTwice.asksLater`): those pairs of 1.x files are asked about once somebody saw one of the two end. While the order
+  runs, an answer would say what is in the slot, and the PCs go on with it under either id. Until then it counts twice.
 - **Asked** otherwise: the login found more units than the other PC had seen. Also when there is proof, but the clocks speak against it.
 - **Clocks.** Nothing measures how far apart two PCs' clocks are. What the times say counts from a minute on, against a proof from an hour
   on; up to that the player is asked. Units and gp count whatever the clocks say.
@@ -404,6 +407,8 @@ of the next order would stay on the one that ended. It is the pull the round mak
   of the answer. When the order had become that record in between, all of it is deleted, until "Bring it back".
 - An order that was over in one PC's 1.x file and still running in the other's isn't compared: its units there count besides it, and nothing
   asks.
+- An order that was running in both 1.x files counts twice while it runs, and stays so when no PC sees its end: nothing asks. When it is over
+  and not collected yet, a login that knew it by the other PC's record too can finish that one as well.
 - Two orders under one id, when the first one's end reaches the site between the second PC's pull and its push, so within one round of
   both: the second PC's line replaces that end before anybody reads it, and the two stay one.
 
