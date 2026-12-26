@@ -107,6 +107,9 @@ public final class Migrator
 		Map<String, MigrationBuild.Then> exact;
 		/** The all-time profit of the file the account took over alone, when it has one of its own too; else null. */
 		Long claimedAllTime;
+		/** What was closed of the account's old stock before. */
+		@lombok.With
+		MigrationBuild.Closings closings;
 	}
 
 	/** {@code migration} key: ids of orders from before the upgrade that 1.x only saved after it ({@link MigrationBuild.Then#NOT_YET}). */
@@ -158,7 +161,8 @@ public final class Migrator
 		long upTo = cutover == V1Baseline.ALL ? cutover : Math.min(cutover, V1Baseline.last(data) + 1);
 		return new Baseline(all, sha, now, V1Baseline.periodTotal(data, now - 90 * DAY_MS),
 			V1Baseline.periodTotal(data, now - 30 * DAY_MS), LiveSeed.of(data), V1Baseline.since(data), V1Baseline.until(data),
-			upTo != V1Baseline.ALL && (upTo == cutover || !then.isEmpty()) ? V1Baseline.compute(data, upTo, then) : all, upTo, then, exact, V1Baseline.claimedAllTime(data));
+			upTo != V1Baseline.ALL && (upTo == cutover || !then.isEmpty()) ? V1Baseline.compute(data, upTo, then) : all, upTo, then, exact, V1Baseline.claimedAllTime(data),
+			new MigrationBuild.Closings());
 	}
 
 	/**
@@ -233,6 +237,7 @@ public final class Migrator
 			cutover, carryIn);
 		build.setThen(baseline.getThen());
 		build.setExact(baseline.getExact());
+		build.setClosings(baseline.getClosings());
 		build.setProgress(progress);
 		ConversionReport report = V1Converter.convert(profile, source, hash, displayName, game, build);
 		try

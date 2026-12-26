@@ -32,6 +32,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
 import lombok.extern.slf4j.Slf4j;
@@ -63,21 +64,58 @@ public final class MigrationBuild implements V1Converter.Extra
 	/** What the user carries into 2.0 for one item. */
 	public static final class CarryIn
 	{
+		/** The player doesn't have the item any more, and said before that they did. */
+		public static final CarryIn NONE = new CarryIn(0, null);
+
 		public final long qty;
 		public final Pool pool;
 		/** The units, by the purchase they are of. Null: the newest ones. */
 		private final Map<String, List<long[]>> of;
+		/** Those of them that were noted before: from, to, when the player said so, and when that note changed last (0: never). */
+		private final Map<String, List<long[]>> noted;
+		/** When the player says so of the others. 0: at the upgrade itself. */
+		private final long at;
 
 		public CarryIn(long qty, Pool pool)
 		{
-			this(qty, pool, null);
+			this(qty, pool, null, Collections.emptyMap(), 0);
 		}
 
-		public CarryIn(long qty, Pool pool, Map<String, List<long[]>> of)
+		public CarryIn(long qty, Pool pool, Map<String, List<long[]>> of, Map<String, List<long[]>> noted, long at)
 		{
 			this.qty = qty;
 			this.pool = pool == null ? Pool.FLIP : pool;
 			this.of = of;
+			this.noted = noted;
+			this.at = at;
+		}
+
+		/** {@code r} in pieces that are noted or not: from, to, when, changed. */
+		private List<long[]> pieces(String trade, long[] r)
+		{
+			List<long[]> before = new ArrayList<>(noted.getOrDefault(trade, Collections.emptyList()));
+			before.sort(Comparator.comparingLong(n -> n[0]));
+			List<long[]> out = new ArrayList<>();
+			long from = r[0];
+			for (long[] n : before)
+			{
+				long a = Math.max(from, n[0]), b = Math.min(r[1], n[1]);
+				if (a >= b)
+				{
+					continue;
+				}
+				if (from < a)
+				{
+					out.add(new long[]{from, a, -1, 0});
+				}
+				out.add(new long[]{a, b, n[2], n[3]});
+				from = b;
+			}
+			if (from < r[1])
+			{
+				out.add(new long[]{from, r[1], -1, 0});
+			}
+			return out;
 		}
 
 		/** Which units of [from, to) of a purchase, the last ones first. */
@@ -305,6 +343,60 @@ public final class MigrationBuild implements V1Converter.Extra
 	void setExact(Map<String, Then> exact)
 	{
 		this.exact = exact;
+	}
+
+	/**
+	 * The closings of old stock the account has or had. One that is made again with other units, or that ended, gets another id: osrs.cloud
+	 * keeps what an id stood for, also after it ended.
+	 */
+	public static final class Closings
+	{
+		private final Map<String, TransactionRecord> all = new HashMap<>();
+		/** Those that count, by their units. */
+		private Map<List<Leg>, String> live;
+		private final Set<String> ended = new java.util.HashSet<>();
+
+		public void add(LedgerRecord r)
+		{
+			if (r instanceof com.flippingutilities.v2.model.VoidRecord)
+			{
+				ended.add(((com.flippingutilities.v2.model.VoidRecord) r).getTransactionId());
+			}
+			else if (r instanceof TransactionRecord && ((TransactionRecord) r).getMethod() == Method.LEGACY && ((TransactionRecord) r).getType() == TxKind.WRITEOFF)
+			{
+				all.put(((TransactionRecord) r).getId(), (TransactionRecord) r);
+			}
+		}
+
+		String idFor(String id, List<Leg> units)
+		{
+			if (live == null)
+			{
+				live = new HashMap<>();
+				all.values().stream().filter(x -> !ended.contains(x.getId())).forEach(x -> live.put(x.getInputs(), x.getId()));
+			}
+			String same = live.get(units);
+			return same != null ? same : next(id, all.keySet());
+		}
+
+		/** The first of this id, its ".1", ".2" and so on that isn't taken. */
+		public static String next(String id, Set<String> taken)
+		{
+			int dot = id.lastIndexOf('.');
+			String base = dot < 0 ? id : id.substring(0, dot), next = base;
+			for (int n = 1; taken.contains(next); n++)
+			{
+				next = base + "." + n;
+			}
+			return next;
+		}
+	}
+
+	private Closings closings = new Closings();
+
+	void setClosings(Closings closings)
+	{
+		this.closings = closings;
 	}
 
 	@Override
@@ -837,12 +929,9 @@ public final class MigrationBuild implements V1Converter.Extra
 					for (long[] r : f.take(Math.max(u[0], u[1] - (want - got)), u[1]))
 					{
 						got += r[1] - r[0];
-						if (e.getValue().pool != Pool.FLIP)
+						for (long[] n : e.getValue().pieces(f.tradeId, r))
 						{
-							summary.moves++;
-							add(builder, DecisionRecord.builder().id(id("ci", f.tradeId + "|" + r[0])).account(account)
-								.type(DecisionType.EDIT).op(DecisionOp.MOVE).ref(Refs.fill(f.tradeId, 0)).from(r[0]).to(r[1])
-								.pool(e.getValue().pool).pinned(true).madeAt(Math.min(f.atMax, cutover)).origin(Origin.MIGRATION).build(), cutover, null);
+							held(builder, f, n, e.getValue());
 						}
 					}
 				}
@@ -855,6 +944,35 @@ public final class MigrationBuild implements V1Converter.Extra
 		// the rest of every buy before the cutover: closed, profit 0. Each file's by itself: the site can have the own one's already
 		close(builder, false);
 		close(builder, true);
+	}
+
+	/** Notes that the player still has these units, unless that is noted, and puts them where the player wants them. */
+	private void held(JournalBuilder builder, Fill f, long[] units, CarryIn in) throws IOException
+	{
+		long bought = Math.min(f.atMax, cutover), at = units[2] >= 0 ? units[2] : in.at > 0 ? in.at : bought;
+		if (units[2] < 0)
+		{
+			// (in the refs: a choice with a ref of its own has its place among the others)
+			add(builder, DecisionRecord.builder().id(heldId(account, f.tradeId, units[0])).account(account).type(DecisionType.EDIT)
+				.op(DecisionOp.NONE).itemId(f.itemId).refs(Collections.singletonList(Refs.fill(f.tradeId, 0))).from(units[0]).to(units[1])
+				.pool(in.pool).pinned(true).madeAt(at).origin(Origin.MIGRATION).build(), Math.max(at, cutover), null);
+		}
+		if (in.pool == Pool.FLIP)
+		{
+			return;
+		}
+		summary.moves++;
+		// (said later, or changed: another choice than that of the upgrade, so that what is on osrs.cloud of that one can be taken back)
+		boolean later = at > cutover || units[3] > 0;
+		add(builder, DecisionRecord.builder().id(id("ci", f.tradeId + "|" + units[0] + (later ? "|" + in.pool + "|" + Math.max(at, units[3]) : "")))
+			.account(account).type(DecisionType.EDIT).op(DecisionOp.MOVE).ref(Refs.fill(f.tradeId, 0)).from(units[0]).to(units[1])
+			.pool(in.pool).pinned(true).madeAt(at > cutover ? at + 1 : bought).origin(Origin.MIGRATION).build(), at > cutover ? at + 1 : cutover, null);
+	}
+
+	/** The id of a note that the player still has units of a purchase ({@code Edits.isStillHeld}), by the first of them. */
+	public static String heldId(String account, String trade, long from)
+	{
+		return "sh-" + UUID.nameUUIDFromBytes((account + "|" + trade + "|" + from).getBytes(StandardCharsets.UTF_8));
 	}
 
 	private void close(JournalBuilder builder, boolean claimed) throws IOException
@@ -893,7 +1011,7 @@ public final class MigrationBuild implements V1Converter.Extra
 					cost += fills.get(Refs.id(l.getRef())).valueOf(l.getFrom(), l.getTo());
 				}
 				TransactionRecord.TransactionRecordBuilder x = TransactionRecord.builder()
-					.id(id("lc", e.getKey() + "|" + part + (claimed ? "|claimed" : ""))).account(account).type(TxKind.WRITEOFF).method(Method.LEGACY)
+					.id(closings.idFor(id("lc", e.getKey() + "|" + part + (claimed ? "|claimed" : "")), chunk)).account(account).type(TxKind.WRITEOFF).method(Method.LEGACY)
 					.provenance(mode == MigrationMode.FRESH ? STARTS_AT_ZERO : "legacy@1").writeoffMode(WriteoffMode.CLOSE).reason(WHY_OLDER).cost(cost).proceeds(0L)
 					.profit(0L).openedAt(Math.min(c[2], cutover)).closedAt(cutover).createdAt(cutover);
 				for (Leg l : chunk)
