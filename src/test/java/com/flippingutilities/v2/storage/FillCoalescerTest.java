@@ -19,6 +19,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
 import java.util.concurrent.atomic.AtomicLong;
 import net.runelite.client.util.Filepath;
 import org.junit.Test;
@@ -536,6 +537,184 @@ public class FillCoalescerTest
 					}
 				}
 			}
+		}
+	}
+
+	/**
+	 * An order lacks units, and the client that syncs brings them between two reads of the one that looks: they aren't recorded twice. Or its
+	 * pull just starts then: they wait for its end.
+	 */
+	@Test
+	public void theMissingFillsComeInTheMiddle() throws Exception
+	{
+		for (String how : new String[]{"they came", "they are coming", "they were coming, and are again"})
+		{
+			try (AccountStore s = open(tempRoot("fc")))
+			{
+				TradeRecord t = snap("a", 1, 10, 1_000, TradeState.COMPLETE, T0 + MIN);
+				FillRecord six = FillRecord.builder().tradeId("a").seq(0).account(t.getAccount()).itemId(t.getItemId()).buy(t.isBuy()).qty(6).spent(600)
+					.atMin(T0).atMax(T0).quality(Quality.LIVE).build();
+				FillRecord four = six.toBuilder().seq(1).qty(4).spent(400).atMax(T0 + MIN).build();
+				s.append(Arrays.asList(t, six));
+				boolean[] coming = {how.startsWith("they were")};
+				AtomicInteger asked = new AtomicInteger();
+				FillCoalescer c = new FillCoalescer(s);
+				c.recover();
+				c.setSynced(new FillCoalescer.Synced()
+				{
+					@Override
+					public boolean fillsComing(String id)
+					{
+						boolean now = coming[0];
+						if (asked.incrementAndGet() == 1)
+						{
+							coming[0] = how.endsWith("coming"); // (from right after the answer on)
+							if (how.equals("they came"))
+							{
+								appended(s, four);
+							}
+						}
+						return now;
+					}
+
+					@Override
+					public boolean madeWay(String id)
+					{
+						return coming[0];
+					}
+				});
+				c.observe(t, T0 + MIN, T0 + MIN, Quality.LIVE, true);
+				if (how.startsWith("they were"))
+				{
+					assertEquals(how, 1, fills(s).size());
+					coming[0] = false;
+					c.setSynced(new FillCoalescer.Synced()
+					{
+						@Override
+						public boolean fillsComing(String id)
+						{
+							boolean now = coming[0];
+							coming[0] = true;
+							return now;
+						}
+					});
+					c.catchUp();
+				}
+				if (!how.equals("they came"))
+				{
+					assertEquals(how, 1, fills(s).size());
+					coming[0] = false;
+					c.setSynced(new FillCoalescer.Synced()
+					{
+					});
+					c.catchUp();
+				}
+				assertTiles(s);
+				assertEquals(how, 2, fills(s).size());
+				c.catchUp();
+				c.flushAll();
+				assertEquals(how + ", once", 2, fills(s).size());
+			}
+		}
+	}
+
+	/**
+	 * The client that syncs found the order to be another one than the first with its id, and says so until this one writes under its own id.
+	 * Killed right after that line, this one goes on under its own id: the note is gone by then.
+	 */
+	@Test
+	public void killedAfterItsFirstLineUnderItsOwnId() throws Exception
+	{
+		Filepath root = tempRoot("fc");
+		TradeRecord four = snap("a", 1, 4, 400, TradeState.ACTIVE, T0 + MIN), own = four.toBuilder().id("b").createdAt(T0 + 1).build();
+		FillRecord fill = FillRecord.builder().tradeId("b").seq(0).account(four.getAccount()).itemId(four.getItemId()).buy(four.isBuy()).qty(4).spent(400)
+			.atMin(T0 + MIN).atMax(T0 + MIN).quality(Quality.LIVE).build();
+		try (AccountStore s = open(root))
+		{
+			FillCoalescer c = new FillCoalescer(killedAt(s, 2, 2));
+			c.observe(four, T0 + MIN, T0 + MIN, Quality.LIVE, true);
+			c.flushAll();
+			// the first one ended with 6
+			s.append(Arrays.asList(snap("a", 1, 6, 600, TradeState.CANCELLED, T0 + MIN), fill.toBuilder().tradeId("a").seq(1).qty(2).spent(200).build(), own, fill));
+			c.setSynced(new FillCoalescer.Synced()
+			{
+				@Override
+				public String otherOrder(String id)
+				{
+					return id.equals("a") ? "b" : null;
+				}
+			});
+			try
+			{
+				c.observe(snap("a", 1, 8, 800, TradeState.ACTIVE, T0 + 2 * MIN), T0 + 2 * MIN, T0 + 2 * MIN, Quality.LIVE, true);
+				c.flushAll();
+			}
+			catch (IOException | Error e)
+			{
+				// (killed)
+			}
+			assertEquals(8, trades(s).get("b").getFilledQty());
+		}
+		try (AccountStore s = open(root))
+		{
+			FillCoalescer c = new FillCoalescer(s);
+			c.recover();
+			assertEquals(Collections.singletonList("b"), c.activeTrades().stream().map(TradeRecord::getId).collect(Collectors.toList()));
+			c.observe(own.toBuilder().filledQty(9).spent(900).updatedAt(T0 + 3 * MIN).build(), T0 + 3 * MIN, T0 + 3 * MIN, Quality.LIVE, true);
+			c.flushAll();
+			Map<String, Long> units = fills(s).stream().collect(Collectors.groupingBy(FillRecord::getTradeId, java.util.TreeMap::new, Collectors.summingLong(FillRecord::getQty)));
+			assertEquals("{a=6, b=9}", units.toString());
+		}
+	}
+
+	/** The answers change at each look: nothing is recorded, and it is told, so that somebody looks again. */
+	@Test
+	public void theAnswersKeepChanging() throws Exception
+	{
+		try (AccountStore s = open(tempRoot("fc")))
+		{
+			TradeRecord t = snap("a", 1, 4, 400, TradeState.ACTIVE, T0 + MIN);
+			FillCoalescer c = new FillCoalescer(s);
+			c.observe(t, T0 + MIN, T0 + MIN, Quality.LIVE, true);
+			c.flushAll();
+			int had = fills(s).size();
+			AtomicInteger told = new AtomicInteger();
+			boolean[] still = {false};
+			c.setSynced(new FillCoalescer.Synced()
+			{
+				@Override
+				public Object look()
+				{
+					return still[0] ? this : new Object();
+				}
+
+				@Override
+				public void keepsChanging()
+				{
+					told.incrementAndGet();
+				}
+			});
+			c.journalChanges("a");
+			c.observe(snap("a", 1, 7, 700, TradeState.ACTIVE, T0 + 30 * MIN), T0 + 30 * MIN, T0 + 30 * MIN, Quality.LIVE, true);
+			c.flushAll();
+			assertEquals(had, fills(s).size());
+			assertTrue(told.get() > 0);
+			still[0] = true;
+			c.catchUp();
+			c.flushAll();
+			assertEquals(7, fills(s).stream().mapToLong(FillRecord::getQty).sum());
+		}
+	}
+
+	private static void appended(AccountStore s, LedgerRecord r)
+	{
+		try
+		{
+			s.append(Collections.singletonList(r));
+		}
+		catch (IOException e)
+		{
+			throw new java.io.UncheckedIOException(e);
 		}
 	}
 

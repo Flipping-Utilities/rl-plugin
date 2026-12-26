@@ -36,6 +36,7 @@ import com.flippingutilities.v2.model.Refs;
 import com.flippingutilities.v2.model.TxKind;
 import com.flippingutilities.v2.model.VoidRecord;
 import com.flippingutilities.v2.selfcheck.SelfCheckMetrics;
+import com.flippingutilities.v2.storage.AccountStore;
 import com.flippingutilities.v2.storage.StoreOptions;
 import com.flippingutilities.v2.storage.export.CsvExporter;
 import com.flippingutilities.v2.sync.DeviceIdentity;
@@ -13843,7 +13844,7 @@ public class MultiPcSyncTest
 		folderSuffix = suffix;
 	}
 
-	/** What that doesn't find: this PC started at zero, and only its file says what a sale was made of. The player can bring it in. */
+	/** What that doesn't find: this PC started at zero, and only its file says what a sale was made of. A rebuild "The 2.0 way" would bring it in. */
 	@Test
 	public void startedAtZeroWithARecipeFlipOnlyThisFileHas() throws Exception
 	{
@@ -15286,6 +15287,10 @@ public class MultiPcSyncTest
 			rounds();
 			says(a, x, MigrationMode.HYBRID, 6, 4151);
 			answeredIs(msg + "the whips on A", 6, x, a, b);
+			says(b, x, MigrationMode.HYBRID, 0, 4151);
+			answeredIs(msg + "no whips, said on B", 0, x, a, b);
+			says(a, x, MigrationMode.HYBRID, 6, 4151);
+			answeredIs(msg + "the whips on A again", 6, x, a, b);
 			b.rt.review(x).join();
 			b.await(name + ".json", s -> s.getPreview() != null);
 			assertEquals("what the window has ticked", Collections.singletonMap(4151, Pool.FLIP), b.rt.statusOf(x).getPreview().getHeld());
@@ -15396,6 +15401,161 @@ public class MultiPcSyncTest
 		}
 		folderSuffix = suffix;
 		assertEquals("", bad.toString());
+	}
+
+	/**
+	 * Both PCs said that six units are there before either had synced, and two are sold since: the one whose upgrade was later says that there
+	 * are none any more. And a sale made without a connection, while the other PC says that the units are there: one of the two writes its result.
+	 */
+	@Test
+	public void whatIsThereIsSaidOnBothPcs() throws Exception
+	{
+		String suffix = folderSuffix;
+		long day = 86_400_000L, t = 1_690_000_000_000L, each = 2_000 - 20 - 1_000, live = 3_000 - 60 - 1_000;
+		for (MigrationMode mode : new MigrationMode[]{MigrationMode.HYBRID, MigrationMode.FRESH})
+		{
+			long before = mode == MigrationMode.HYBRID ? 4 * each : 0;
+			for (String what : new String[]{"both said it before their first sync", "sold on A meanwhile", "sold on B meanwhile"})
+			{
+				folderSuffix = String.valueOf(folderRun++);
+				String x = h(NEW_FOLDER), name = "Both" + folderSuffix, msg = mode + ", " + what + ": ";
+				Pc a = pc("A"), b = pc("B"), sells = what.contains("on B") ? b : a, says = sells == a ? b : a;
+				file(a, name, x, "", 4151, offerOf("b1", 4151, true, 10, 10, 1_000, t, 1) + "," + offerOf("s1", 4151, false, 4, 4, 2_000, t + day, 1));
+				Files.copy(a.root.resolve(name + ".json"), b.root.resolve(name + ".json"));
+				boolean first = what.startsWith("both");
+				a.signedIn = b.signedIn = !first;
+				for (Pc p : Arrays.asList(a, b))
+				{
+					upgradedAs(p, x, name, mode);
+					if (first)
+					{
+						says(p, x, mode, 6, 4151);
+					}
+					rounds();
+					site.advance(60_000);
+				}
+				if (first)
+				{
+					for (Pc p : Arrays.asList(a, b))
+					{
+						p.stop();
+						p.signedIn = true;
+						p.restart();
+						rounds();
+						rounds();
+					}
+					answeredIs(msg + "there", 6, x, a, b);
+				}
+				else
+				{
+					sells.net.offline = true;
+				}
+				sells.login(x, name);
+				sells.offer(x, 4151, false, 2, 3_000);
+				sells.logout(x);
+				if (!first)
+				{
+					site.advance(60_000);
+					says(says, x, mode, 6, 4151);
+					rounds();
+					sells.net.offline = false;
+				}
+				site.advance(LEASE_OVER_MS);
+				answeredIs(msg + "two sold", 4, x, a, b);
+				assertEquals(msg + "two sold", before + 2 * live, siteState().profit);
+				says(b, x, mode, 0, 4151);
+				answeredIs(msg + "none there", 0, x, a, b);
+				assertEquals(msg + "none there", before + 2 * live, siteState().profit);
+				startOver();
+			}
+		}
+		folderSuffix = suffix;
+	}
+
+	/**
+	 * Six units are still there on both PCs. Two of them are used on one PC without a connection, and the player says on the other one that
+	 * none are there, before or after that. Those two were there: what used them counts on every PC, and the other four are closed.
+	 */
+	@Test
+	public void whatWasUsedWhileTheOtherPcClosedIt() throws Exception
+	{
+		String suffix = folderSuffix;
+		long day = 86_400_000L, t = 1_690_000_000_000L, sold = 4 * (2_000 - 20 - 1_000);
+		for (String what : new String[]{"sold", "sold afterwards", "lost", "in a recipe", "moved"})
+		{
+			folderSuffix = String.valueOf(folderRun++);
+			String x = h(NEW_FOLDER), z = h("8" + NEW_FOLDER + folderSuffix), name = "Used" + folderSuffix, msg = what + ": ";
+			Pc a = pc("A"), b = pc("B");
+			file(a, name, x, "", 4151, offerOf("b1", 4151, true, 10, 10, 1_000, t, 1) + "," + offerOf("s1", 4151, false, 4, 4, 2_000, t + day, 1));
+			Files.copy(a.root.resolve(name + ".json"), b.root.resolve(name + ".json"));
+			upgradedAs(a, x, name, MigrationMode.HYBRID);
+			rounds();
+			upgradedAs(b, x, name, MigrationMode.HYBRID);
+			rounds();
+			if (what.equals("moved"))
+			{
+				a.login(z, "Other " + folderSuffix);
+				awaitTrue("opened", () -> a.rt.upgraded(z));
+				a.logout(z);
+				rounds();
+				b.login(z, "Other " + folderSuffix);
+				awaitTrue("opened", () -> b.rt.upgraded(z));
+				b.logout(z);
+				rounds();
+			}
+			says(a, x, MigrationMode.HYBRID, 6, 4151);
+			answeredIs(msg + "there", 6, x, a, b);
+			a.net.offline = true;
+			if (what.endsWith("afterwards"))
+			{
+				says(b, x, MigrationMode.HYBRID, 0, 4151);
+				rounds();
+			}
+			long profit = sold;
+			if (what.startsWith("sold"))
+			{
+				a.login(x, name);
+				a.offer(x, 4151, false, 2, 3_000);
+				a.logout(x);
+				profit += 2 * (3_000 - 60 - 1_000);
+			}
+			else if (what.equals("in a recipe"))
+			{
+				a.login(x, name);
+				a.offer(x, 4163, false, 1, 9_000);
+				a.logout(x);
+				a.rt.engine().apply(x, decision(x, DecisionOp.RECIPE).ref("f:" + a.lastTrade + ":0").from(0L).to(1L).ref("f:" + a.lastTrade + ":0")
+					.refs(Collections.singletonList("f:b1:0")).tree(com.flippingutilities.v2.model.RecipeNode.builder().itemId(4163).qty(1).otherCost(0)
+					.child(com.flippingutilities.v2.model.RecipeNode.builder().itemId(4151).qty(2).leg(0).build()).build()).build(), 4163, 4151).join();
+				profit += 9_000 - 180 - 2_000;
+			}
+			else
+			{
+				DecisionRecord.DecisionRecordBuilder d = decision(x, what.equals("lost") ? DecisionOp.WRITEOFF : DecisionOp.TRANSFER).ref("f:b1:0").from(8L).to(10L);
+				a.rt.engine().apply(x, (what.equals("lost") ? d.writeoffMode(com.flippingutilities.v2.model.WriteoffMode.LOSS).reason("gone")
+					: d.toAccount(z).madeAt(site.now())).build(), 4151).join();
+				profit -= what.equals("lost") ? 2_000 : 0;
+			}
+			assertEquals(msg + "used", 4, held(a, x));
+			if (!what.endsWith("afterwards"))
+			{
+				site.advance(1_000);
+				says(b, x, MigrationMode.HYBRID, 0, 4151);
+				rounds();
+			}
+			a.net.offline = false;
+			answeredIs(msg + "not there", 0, x, a, b);
+			for (Pc p : Arrays.asList(a, b))
+			{
+				assertEquals(msg + p + NL + p.dumpItem(x, 4151), profit, totalOf(p, x));
+				assertEquals(msg + p, what.equals("moved") ? 2 : 0, held(p, z));
+				long[] missing = p.rt.snapshot().getUnresolved().get(x);
+				assertEquals(msg + p + " without a purchase", 0, missing == null ? 0 : missing[0]);
+			}
+			assertEquals(msg, profit, siteState().profit);
+			startOver();
+		}
+		folderSuffix = suffix;
 	}
 
 	/**
@@ -18096,6 +18256,485 @@ public class MultiPcSyncTest
 	private TradeRecord upTo(TradeRecord order, int units, TradeState state)
 	{
 		return order.toBuilder().filledQty(units).spent(order.getOfferPrice() * units).state(state).updatedAt(site.now()).build();
+	}
+
+	/**
+	 * {@link #theNextOrderGoesOnWhereThePullBreaksOff} with two clients on the PC: one syncs and finds the two orders under one id, the other
+	 * one plays the second of them. What that one records meanwhile comes through the inbox, under the first order's id and with numbers the
+	 * site has other fills under ({@link LateUnits}).
+	 */
+	@Test
+	public void anotherClientOfThisPcPlaysTheNextOrder() throws Exception
+	{
+		int n = 7890;
+		for (String how : new String[]{"6, plays on", "9, plays on, no break", "9, logs out", "6, closes", "9, killed", "6, the one that syncs is killed",
+			"one order, plays on", "one order, closes", "6, their numbers are taken meanwhile", "6, plays on, seen while it waits", "9, plays on, seen while it waits",
+			"6, seen while it waits, completes just after", "9, seen while it waits, completes just after", "9, completes just after"})
+		{
+			String x = h(String.valueOf(n++));
+			Pc a = pc("A"), b = pc("B");
+			for (Pc p : pcs)
+			{
+				p.seedEmpty("Torn", x);
+				p.start();
+				p.awaitUpgraded("Torn");
+				p.rt.otherPcsMs = 1;
+			}
+			settle();
+			Pc plays = pcOn(a);
+			plays.net.offline = true;
+			plays.start();
+			plays.rt.otherPcsMs = 1;
+			assertFalse(plays.rt.isWriter());
+			awaitTrue(how, () -> plays.rt.upgraded(x));
+			a.login(x, "Torn");
+			long at = site.now();
+			TradeRecord order = TradeRecord.builder().id(UUID.randomUUID().toString()).account(x).itemId(4151).buy(true).slot(5).offerPrice(900L)
+				.totalQty(9).filledQty(1).spent(900).state(TradeState.ACTIVE).createdAt(at - 1_000).updatedAt(at).source("plugin").build();
+			a.rt.observe(x, order, at, at, Quality.LIVE).join();
+			a.logout(x);
+			settle(a, b);
+			site.advance(LEASE_OVER_MS);
+			settle(a, b);
+
+			a.net.offline = true;
+			b.login(x, "Torn");
+			boolean one = how.startsWith("one order"), taken = how.contains("taken");
+			int ended = one ? 5 : how.charAt(0) - '0';
+			for (int units : one ? new int[]{2, 3, 4, 5} : new int[]{2, 3, 4, 5, ended})
+			{
+				site.advanceQuietly(3_600_000);
+				b.rt.observe(x, upTo(order, units, units < 6 ? TradeState.ACTIVE : units == 9 ? TradeState.COMPLETE : TradeState.CANCELLED), site.now(),
+					site.now(), Quality.LIVE).join();
+				settle(b);
+			}
+			b.logout(x);
+			settle(b);
+			site.advance(LEASE_OVER_MS);
+			settle(b);
+
+			plays.login(x, "Torn");
+			int last = one ? 6 : 3;
+			if (!taken)
+			{
+				site.advanceQuietly(3_600_000);
+				plays.rt.observe(x, upTo(order, last, TradeState.ACTIVE), at + 1, site.now(), Quality.OFFLINE).join();
+				site.advanceQuietly(3_600_000);
+				plays.rt.observe(x, upTo(order, ++last, TradeState.ACTIVE), site.now(), site.now(), Quality.LIVE).join();
+				recordedBy(plays, a);
+			}
+			site.advanceQuietly(3_600_000);
+			int[] pages = {0};
+			int next = one ? 8 : 7;
+			boolean goesOff = !how.endsWith("no break") && !taken, later = how.contains("while it waits");
+			a.net.pageLimit = 1;
+			a.net.afterPull = () ->
+			{
+				pages[0]++;
+				if (taken && pages[0] == 1)
+				{
+					plays.rt.observe(x, upTo(order, 3, TradeState.ACTIVE), at + 1, site.now(), Quality.OFFLINE).join();
+				}
+				if (pages[0] == (taken ? 4 : 2))
+				{
+					if (!later)
+					{
+						plays.rt.observe(x, upTo(order, next, TradeState.ACTIVE), site.now(), site.now(), Quality.LIVE).join();
+						recordedBy(plays, a);
+					}
+					a.net.offline = goesOff;
+				}
+			};
+			a.net.offline = false;
+			site.advance(600_000);
+			settle(a);
+			a.net.afterPull = null;
+			if (goesOff)
+			{
+				assertTrue(how, a.rt.read(() -> LedgerSync.fillsComing(a.rt.accountRuntime(x).store.state(), order.getId())).join());
+			}
+			if (how.endsWith("logs out"))
+			{
+				plays.logout(x);
+			}
+			else if (how.endsWith("closes"))
+			{
+				plays.stop();
+				pcs.remove(plays);
+			}
+			else if (how.endsWith("killed"))
+			{
+				Pc dies = how.contains("syncs") ? a : plays;
+				dies.crash();
+				if (dies == a)
+				{
+					awaitTrue(how, () -> plays.rt.isWriter());
+				}
+				dies.restart();
+				awaitTrue(how, () -> dies.rt.upgraded(x));
+				if (dies == plays)
+				{
+					plays.login(x, "Torn");
+				}
+			}
+			boolean[] after = {false};
+			if (later)
+			{
+				// (the first one ended with as many units or more, so this can look like the order that ended)
+				site.advanceQuietly(3_600_000);
+				plays.rt.observe(x, upTo(order, next, TradeState.ACTIVE), site.now(), site.now(), Quality.LIVE).join();
+				recordedBy(plays, a);
+			}
+			if (how.endsWith("just after"))
+			{
+				// (before the client that plays has looked at the files again)
+				a.ledger.settledForTest = () ->
+				{
+					after[0] = true;
+					plays.rt.observe(x, upTo(order, 9, TradeState.COMPLETE), site.now(), site.now(), Quality.LIVE).join();
+				};
+			}
+			for (Pc p : pcs)
+			{
+				p.net.offline = false;
+				p.net.pageLimit = Integer.MAX_VALUE;
+			}
+			for (int i = 0; i < 3; i++)
+			{
+				site.advance(LEASE_OVER_MS);
+				if (later || how.endsWith("just after"))
+				{
+					settle(a, b); // (the client that plays looks by its own timer, which can be long after this)
+				}
+				else
+				{
+					settle();
+				}
+			}
+			int units = after[0] ? 9 : next;
+			assertEquals(how, how.endsWith("just after"), after[0]);
+			if (later || after[0])
+			{
+				// (nothing more is seen of it)
+				plays.logout(x);
+				recordedBy(plays, a);
+			}
+			else if (pcs.contains(plays) && !how.endsWith("logs out"))
+			{
+				units = 9;
+				Quality seen = how.endsWith("killed") ? Quality.OFFLINE : Quality.LIVE;
+				plays.rt.observe(x, upTo(order, 9, TradeState.COMPLETE), site.now(), site.now(), seen).join();
+				recordedBy(plays, plays.rt.isWriter() ? plays : a);
+				plays.logout(x);
+			}
+			rounds(4, LEASE_OVER_MS);
+			refusals.clear();
+			check(how);
+			for (Pc p : pcs)
+			{
+				Map<String, Long> has = new TreeMap<>(p.localState(Collections.singleton(x)).fills);
+				assertEquals(how + ", the first on " + p + ": " + has, Long.valueOf(one ? units : ended), has.remove(order.getId()));
+				assertEquals(how + ", the second on " + p, one ? Collections.emptyList() : Collections.singletonList((long) units), new ArrayList<>(has.values()));
+				assertEquals(how + ", on " + p, calculatedFresh(p, x), calculated(p, x));
+			}
+			startOver();
+		}
+	}
+
+	/**
+	 * The other client records units of an order while the site's fills of it are on their way, and takes over when the one that syncs closes or
+	 * is killed: what came in has the numbers of its next fills.
+	 */
+	@Test
+	public void theClientThatPlaysTakesOver() throws Exception
+	{
+		int n = 7_970;
+		for (String how : new String[]{"closes", "is killed", "closes, and it logs out"})
+		{
+			String x = h(String.valueOf(n++));
+			Pc a = pc("A"), b = pc("B");
+			for (Pc p : pcs)
+			{
+				p.seedEmpty("Over", x);
+				p.start();
+				p.awaitUpgraded("Over");
+				p.rt.otherPcsMs = 1;
+			}
+			settle();
+			Pc plays = pcOn(a);
+			plays.net.offline = true;
+			plays.start();
+			plays.rt.otherPcsMs = 1;
+			awaitTrue(how, () -> plays.rt.upgraded(x));
+			a.login(x, "Over");
+			long at = site.now();
+			TradeRecord order = TradeRecord.builder().id(UUID.randomUUID().toString()).account(x).itemId(4151).buy(true).slot(5).offerPrice(900L)
+				.totalQty(9).filledQty(1).spent(900).state(TradeState.ACTIVE).createdAt(at - 1_000).updatedAt(at).source("plugin").build();
+			a.rt.observe(x, order, at, at, Quality.LIVE).join();
+			a.logout(x);
+			settle(a, b);
+			site.advance(LEASE_OVER_MS);
+			settle(a, b);
+			a.net.offline = true;
+			b.login(x, "Over");
+			for (int units = 2; units < 6; units++)
+			{
+				site.advanceQuietly(3_600_000);
+				b.rt.observe(x, upTo(order, units, TradeState.ACTIVE), site.now(), site.now(), Quality.LIVE).join();
+				settle(b);
+			}
+			b.logout(x);
+			settle(b);
+			site.advance(LEASE_OVER_MS);
+			settle(b);
+
+			plays.login(x, "Over");
+			site.advanceQuietly(3_600_000);
+			plays.rt.observe(x, upTo(order, 5, TradeState.ACTIVE), at + 1, site.now(), Quality.OFFLINE).join();
+			recordedBy(plays, a);
+			site.advanceQuietly(3_600_000);
+			int[] pages = {0};
+			a.net.afterPull = () ->
+			{
+				if (++pages[0] == 1)
+				{
+					plays.rt.observe(x, upTo(order, 7, TradeState.ACTIVE), site.now(), site.now(), Quality.LIVE).join();
+					site.advanceQuietly(3_700_000);
+					plays.rt.tickNow().join();
+				}
+			};
+			a.net.offline = false;
+			site.advanceQuietly(600_000);
+			a.tick();
+			a.net.afterPull = null;
+			if (how.startsWith("closes"))
+			{
+				a.stop();
+			}
+			else
+			{
+				a.crash();
+			}
+			pcs.remove(a);
+			awaitTrue(how, () -> plays.rt.isWriter());
+			site.advanceQuietly(3_600_000);
+			plays.rt.observe(x, upTo(order, 9, TradeState.COMPLETE), site.now(), site.now(), Quality.LIVE).join();
+			recordedBy(plays, plays);
+			if (how.endsWith("logs out"))
+			{
+				plays.logout(x);
+			}
+			plays.net.offline = false;
+			for (int i = 0; i < 3; i++)
+			{
+				site.advance(LEASE_OVER_MS);
+				settle();
+			}
+			rounds(4, LEASE_OVER_MS);
+			refusals.clear();
+			check(how);
+			for (Pc p : pcs)
+			{
+				assertEquals(how + ", " + p, Collections.singletonMap(order.getId(), 9L), p.localState(Collections.singleton(x)).fills);
+				assertEquals(how + ", " + p, calculatedFresh(p, x), calculated(p, x));
+			}
+			startOver();
+		}
+	}
+
+	/**
+	 * What {@link LateUnits} does with each batch of the other client, whenever it comes: before the site's fills are complete, after that, and
+	 * when it comes under a number that another PC's fill took meanwhile. Each one can be read twice.
+	 */
+	@Test
+	public void whatAnotherClientRecordedComesLate() throws Exception
+	{
+		Pc a = pc("A"), b = pc("B");
+		String x = h("7889");
+		for (Pc p : pcs)
+		{
+			p.seedEmpty("Late", x);
+			p.start();
+			p.awaitUpgraded("Late");
+			p.rt.otherPcsMs = 1;
+		}
+		settle();
+		a.login(x, "Late");
+		long at = site.now();
+		TradeRecord order = TradeRecord.builder().id(UUID.randomUUID().toString()).account(x).itemId(4151).buy(true).slot(5).offerPrice(900L)
+			.totalQty(9).filledQty(1).spent(900).state(TradeState.ACTIVE).createdAt(at - 1_000).updatedAt(at).source("plugin").build();
+		a.rt.observe(x, order, at, at, Quality.LIVE).join();
+		a.logout(x);
+		settle();
+		site.advance(LEASE_OVER_MS);
+		settle();
+		a.net.offline = true;
+		b.login(x, "Late");
+		for (int units : new int[]{2, 3, 6})
+		{
+			site.advanceQuietly(3_600_000);
+			b.rt.observe(x, upTo(order, units, units < 6 ? TradeState.ACTIVE : TradeState.CANCELLED), site.now(), site.now(), Quality.LIVE).join();
+			settle(b);
+		}
+		b.logout(x);
+		settle(b);
+		site.advance(LEASE_OVER_MS);
+		settle(b);
+		a.net.offline = false;
+		settle(a);
+		assertEquals(Long.valueOf(6), a.localState(Collections.singleton(x)).fills.get(order.getId()));
+		// the other client saw 4 units of the next order, under the first one's id, and didn't know of any of that
+		site.advanceQuietly(3_600_000);
+		FillRecord first = FillRecord.builder().tradeId(order.getId()).seq(1).account(x).itemId(4151).buy(true).qty(3).spent(2_700).atMin(at)
+			.atMax(site.now()).quality(Quality.OFFLINE).build();
+		List<LedgerRecord> four = Arrays.asList(upTo(order, 4, TradeState.ACTIVE), first);
+		assertEquals("another fill has its number", Collections.emptyList(), late(a, x, four));
+		assertEquals("read twice", Collections.emptyList(), late(a, x, four));
+		site.advanceQuietly(3_600_000);
+		List<LedgerRecord> five = Arrays.asList(upTo(order, 5, TradeState.ACTIVE), first.toBuilder().seq(2).qty(1).spent(900).atMin(site.now()).atMax(site.now())
+			.quality(Quality.LIVE).build());
+		assertEquals("until every fill is here", Collections.emptyList(), late(a, x, five));
+		assertEquals("read twice", Collections.emptyList(), late(a, x, five));
+		site.advance(600_000);
+		settle(a);
+		Map<String, Long> units = new TreeMap<>(a.localState(Collections.singleton(x)).fills);
+		assertEquals(Long.valueOf(6), units.remove(order.getId()));
+		assertEquals(Collections.singletonList(5L), new ArrayList<>(units.values()));
+		// it wrote this before it knew
+		String own = units.keySet().iterator().next();
+		site.advanceQuietly(3_600_000);
+		List<LedgerRecord> eight = Arrays.asList(upTo(order, 8, TradeState.ACTIVE), first.toBuilder().seq(3).qty(3).atMin(site.now()).atMax(site.now())
+			.quality(Quality.LIVE).build());
+		// (the player's client of this PC let the account go, so nothing says that more can come: as if it had not)
+		a.rt.read(() ->
+		{
+			LateUnits.note(a.rt.accountRuntime(x).store.state(), order.getId(), own);
+			return null;
+		}).join();
+		List<LedgerRecord> now = late(a, x, eight);
+		assertEquals(own, ((TradeRecord) now.get(0)).getId());
+		assertEquals(own + "#3", ((FillRecord) now.get(1)).getTradeId() + "#" + ((FillRecord) now.get(1)).getQty());
+		assertEquals("read twice", Collections.emptyList(), late(a, x, eight));
+		assertEquals("older ones", Collections.emptyList(), late(a, x, five));
+		// it knows: from now on the first id is the first order's
+		TradeRecord known = ((TradeRecord) now.get(0)).toBuilder().updatedAt(site.now() + 1).build();
+		assertEquals(Collections.singletonList(known), late(a, x, Collections.singletonList(known)));
+		assertNull(a.rt.read(() -> LateUnits.otherId(a.rt.accountRuntime(x).store.state(), order.getId())).join());
+		site.advance(LEASE_OVER_MS);
+		settle();
+		rounds();
+		refusals.clear();
+		check("late");
+		assertEquals(Long.valueOf(6), b.localState(Collections.singleton(x)).fills.get(order.getId()));
+		assertEquals(Long.valueOf(8), b.localState(Collections.singleton(x)).fills.get(own));
+		assertEquals(calculatedFresh(a, x), calculated(a, x));
+	}
+
+	/**
+	 * One order that both PCs saw units of. The other client of this PC counted from the fills of it that made way for the site's, and writes
+	 * what it saw beyond them just after they are settled: the order has as many units as its line says, whatever number the fill has.
+	 */
+	@Test
+	public void whatAnotherClientCountedFromFillsThatMadeWay() throws Exception
+	{
+		int n = 7_990;
+		// who plays first, what this PC saw, what the other one saw: the first of the second one is what its login found
+		for (Object[] saw : new Object[][]{{"this one", new int[]{3, 4}, new int[]{4, 5}}, {"this one", new int[]{3, 4}, new int[]{5}},
+			{"the other one", new int[]{4, 5}, new int[]{2, 3}}})
+		{
+			String how = saw[0] + " first, " + Arrays.toString((int[]) saw[1]) + " and " + Arrays.toString((int[]) saw[2]), x = h(String.valueOf(n++));
+			Pc a = pc("A"), b = pc("B");
+			for (Pc p : pcs)
+			{
+				p.seedEmpty("Late", x);
+				p.start();
+				p.awaitUpgraded("Late");
+				p.rt.otherPcsMs = 1;
+			}
+			settle();
+			a.login(x, "Late");
+			long at = site.now();
+			TradeRecord order = TradeRecord.builder().id(UUID.randomUUID().toString()).account(x).itemId(4151).buy(true).slot(5).offerPrice(900L)
+				.totalQty(9).filledQty(1).spent(900).state(TradeState.ACTIVE).createdAt(at - 1_000).updatedAt(at).source("plugin").build();
+			a.rt.observe(x, order, at, at, Quality.LIVE).join();
+			a.logout(x);
+			settle();
+			site.advance(LEASE_OVER_MS);
+			settle();
+			a.net.offline = true;
+			long had = 0, out = 0;
+			for (Pc p : saw[0].equals("this one") ? new Pc[]{a, b} : new Pc[]{b, a})
+			{
+				p.login(x, "Late");
+				boolean login = had > 0;
+				for (int units : (int[]) saw[p == a ? 1 : 2])
+				{
+					site.advanceQuietly(3_700_000);
+					p.rt.observe(x, upTo(order, units, TradeState.ACTIVE), login ? at + 1 : site.now(), site.now(), login ? Quality.OFFLINE : Quality.LIVE).join();
+					site.advanceQuietly(3_700_000);
+					p.rt.tickNow().join();
+					had = Math.max(had, units);
+					login = false;
+				}
+				p.logout(x);
+				out = p == a ? site.now() : out;
+				site.advance(LEASE_OVER_MS);
+				settle(b);
+			}
+			site.advance(LEASE_OVER_MS);
+			settle(b);
+			a.net.offline = false;
+			settle(a);
+			assertEquals(how, Collections.singletonMap(order.getId(), had), a.localState(Collections.singleton(x)).fills);
+			int[] mine = (int[]) saw[1];
+			long more = 7 - mine[mine.length - 1];
+			site.advanceQuietly(3_600_000);
+			List<LedgerRecord> seven = Arrays.asList(upTo(order, 7, TradeState.ACTIVE), FillRecord.builder().tradeId(order.getId()).seq(3).account(x)
+				.itemId(4151).buy(true).qty(more).spent(900 * more).atMin(out).atMax(site.now()).quality(Quality.OFFLINE).build());
+			for (int i = 0; i < 2; i++)
+			{
+				late(a, x, seven); // (a batch can be read twice)
+				site.advance(600_000);
+				settle(a);
+				assertEquals(how, Collections.singletonMap(order.getId(), 7L), a.localState(Collections.singleton(x)).fills);
+			}
+			site.advance(LEASE_OVER_MS);
+			settle();
+			rounds();
+			refusals.clear();
+			check(how);
+			for (Pc p : Arrays.asList(a, b))
+			{
+				assertEquals(how + ", " + p, Collections.singletonMap(order.getId(), 7L), p.localState(Collections.singleton(x)).fills);
+				assertEquals(how + ", " + p, calculatedFresh(p, x), calculated(p, x));
+			}
+			startOver();
+		}
+	}
+
+	/** A batch of another client, as the inbox brings it: what is journaled of it now. */
+	private List<LedgerRecord> late(Pc p, String x, List<LedgerRecord> batch) throws Exception
+	{
+		return p.rt.read(() ->
+		{
+			List<AccountStore.Append> in = new ArrayList<>();
+			batch.forEach(r -> in.add(new AccountStore.Append(r, site.now(), null)));
+			List<AccountStore.Append> now = LateUnits.judged(p.rt.accountRuntime(x), p.rt.ledgerStore().dead(x), in, false);
+			List<LedgerRecord> out = now.stream().map(AccountStore.Append::getRecord).collect(java.util.stream.Collectors.toList());
+			if (!out.isEmpty())
+			{
+				p.rt.engine().appendAt(x, out, now.stream().map(AccountStore.Append::getArrivedAt).collect(java.util.stream.Collectors.toList())).join();
+			}
+			return out;
+		}).join();
+	}
+
+	/** The player's client records what it buffered, and the one that writes the journal reads it. */
+	private void recordedBy(Pc plays, Pc writes)
+	{
+		site.advanceQuietly(20_000);
+		plays.rt.tickNow().join();
+		writes.rt.tickNow().join();
 	}
 
 	private static Path journalOf(Pc p, String account) throws IOException
