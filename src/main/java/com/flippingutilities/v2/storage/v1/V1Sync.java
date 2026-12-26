@@ -214,7 +214,7 @@ public final class V1Sync
 	/** Key of the per-month mirror cursor in the {@code v1} section: month → stream offset mirrored up to. */
 	static final String MIRRORED = "mirrored";
 	/** Trade ids a re-import found missing from the file, waiting for the user (apply or keep). */
-	static final String PENDING_DELETIONS = "pendingDeletions";
+	public static final String PENDING_DELETIONS = "pendingDeletions";
 	/** Trade ids to write back into the file at the next flush (the user kept trades 1.x had dropped). */
 	public static final String REMIRROR = "remirror";
 	/**
@@ -774,6 +774,18 @@ public final class V1Sync
 				out.add(e.getAsString());
 			}
 		}
+		return out;
+	}
+
+	/** A set of ids ({@link #KEPT} and the like) with these for those of them that are here. Null when there is none. */
+	public static com.google.gson.JsonElement renamed(com.google.gson.JsonElement set, Map<String, String> ids)
+	{
+		if (set == null || !set.isJsonArray() || ids.isEmpty())
+		{
+			return set;
+		}
+		com.google.gson.JsonArray out = new com.google.gson.JsonArray();
+		set.getAsJsonArray().forEach(id -> out.add(ids.getOrDefault(id.getAsString(), id.getAsString())));
 		return out;
 	}
 
