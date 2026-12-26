@@ -61,6 +61,22 @@ The parts of `Ledger` and `LedgerEngine` are package-private classes, one concer
 - **Account-wide choices** (policies or rules without an item) run on every component of the cluster, one at a time.
 - **Open.** Derived state (`lots.json.gz` open lots, the index, and the engine state) plus the hot window (2 arrival months) plus every choice. Lines journaled after the derived state was saved (after a crash, or lines from another device) refresh only their items. Another PC's lines go to the months they were recorded in, before the position the state was saved at: `lots.json.gz` keeps how far each month was (`ends`) and how many lines were dead, and a state that missed some is refused. Missing or stale derived state means a rebuild, one component at a time.
 
+### Two accounts with the same trades
+
+A player copied a 1.x file to another name: both accounts have its trades under the same ids. The hot ledger has one source per id, the
+account's that was opened first.
+
+- The open lots of the other one are kept next to it, per book (`Book.twins`): compact, in its stock and in its saved figures, never a source.
+- Its trades and movements are calculated with the item's history (as "Needs a recalculation" above), read from its own journal, also for the
+  items the two don't share. The first account's trades keep the fast path, as every other account's do. On an item with 5,800 orders one
+  such calculation takes about half a second on the ledger thread.
+- When the first one is deleted, the other one's lots are normal sources again: a delete opens the engine anew.
+- The ledger keeps one line per trade id, so what an item was last bought or sold for can miss on one of the two when that was a shared trade.
+- Until `ENGINE_VERSION` 7 the second one's lots were left out: it showed no stock, and lost it for good when the first one was deleted
+  after something was recorded on it. A change of the version has every account's figures calculated from its journal at the next start:
+  about 20 s for 180,000 orders, under 1 s for 8,000.
+- Tests: `SameTradesTest` (each one as if it were alone), `MultiPcSyncTest.oneOfTwoWithTheSameFileIsDeleted`.
+
 ### Which journal has a transaction
 
 What follows from a command is written into the journal of the account it was applied to, also when it is another account's: after

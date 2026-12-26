@@ -59,6 +59,12 @@ final class Book
 	 * indexed lots; {@code Ledger.hydrate} replaces it with them before anything reads the book's lots.
 	 */
 	Stubs stubs;
+	/**
+	 * Open lots of trades that another account here has too, under the same ids: a player's 1.x file was copied to another name. A source
+	 * has one owner, the account that was opened first. These only say what this one has in stock, and never become sources: every command
+	 * of the account is a recalculation while there are some ({@code Ledger.needsRecalculation}). Null: none.
+	 */
+	Stubs twins;
 
 	Book(String scope, int item)
 	{
