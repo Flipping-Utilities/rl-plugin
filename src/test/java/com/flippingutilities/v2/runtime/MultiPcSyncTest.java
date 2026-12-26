@@ -7566,11 +7566,13 @@ public class MultiPcSyncTest
 			{
 				// (it had them from the first one's claim before its own: they stay until that one is undone)
 				assertEquals(what, 0, b.rt.unclaimPreview(wrong).join().getTrades());
+				assertEquals(what, taken.size(), b.rt.unclaimPreview(wrong).join().getSentBefore());
 				b.rt.unclaim(wrong).join();
 				renamed(b);
 				hasTheFile(what + ", given back there", wrong);
 			}
 			assertEquals(what, taken.size(), a.rt.unclaimPreview(wrong).join().getTrades());
+			assertEquals(what, 0, a.rt.unclaimPreview(wrong).join().getSentBefore());
 			a.rt.unclaim(wrong).join();
 			renamed(a, b);
 			hasTheFile(what + ", given back", null);

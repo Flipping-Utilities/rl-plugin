@@ -8680,7 +8680,7 @@ public final class V2Runtime implements AutoCloseable
 			int go = (int) live.stream().filter(back::goes).count();
 			return new Claims.Back(withoutJson(back.claim.get("file").getAsString()), go, live.size() - go,
 				(int) choices.values().stream().filter(c -> ((DecisionRecord) c).isActive() && !((DecisionRecord) c).isTaken()
-					&& back.isAbout(c)).count());
+					&& back.isAbout(c)).count(), (int) live.stream().filter(back::wasSentBefore).count());
 		});
 	}
 

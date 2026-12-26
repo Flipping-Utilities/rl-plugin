@@ -60,6 +60,8 @@ final class GivenBack
 	private final Map<String, String> taken;
 	/** The trades the account had before it took the file over. */
 	private final Set<String> before = new HashSet<>();
+	/** @see #wasSentBefore */
+	private final Set<String> sentBefore = new HashSet<>();
 	/** 1.x's results it had before, without what a move on osrs.cloud added to their ids. */
 	private final Set<String> resultsBefore = new HashSet<>();
 	/** What those say that name no trades: a result has another id once its sale has. */
@@ -200,6 +202,17 @@ final class GivenBack
 				b.frozenBefore = acct[0] == null || acct[0].getFrozenBefore() == null ? 0 : acct[0].getFrozenBefore();
 			}
 		}
+		b.sentBefore.addAll(b.inFile.keySet());
+		b.sentBefore.retainAll(b.before);
+		if (!b.sentBefore.isEmpty() && b.own != null)
+		{
+			for (String id : orders(b.source(profile)).keySet())
+			{
+				b.sentBefore.remove(id);
+				b.sentBefore.remove(taken.getOrDefault(id, id));
+			}
+		}
+		b.under2.forEach(b.sentBefore::remove);
 		return b;
 	}
 
@@ -223,6 +236,16 @@ final class GivenBack
 			}
 			throw e;
 		}
+	}
+
+	/**
+	 * Trades of the file that came from osrs.cloud before this PC took it over, and that no 1.x file of the account here has: another
+	 * PC sent them, so they stay ({@link #before}). Whether that one took the file over or the account's own file there has them isn't
+	 * known here.
+	 */
+	boolean wasSentBefore(String trade)
+	{
+		return sentBefore.contains(trade);
 	}
 
 	private boolean hadResult(TransactionRecord x)
@@ -288,6 +311,7 @@ final class GivenBack
 	void notItsOwn(Set<String> gaveBack)
 	{
 		before.removeIf(id -> inFile.containsKey(id) && gaveBack.contains(id));
+		sentBefore.retainAll(before);
 	}
 
 	/**

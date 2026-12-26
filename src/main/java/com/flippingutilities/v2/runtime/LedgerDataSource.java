@@ -361,7 +361,7 @@ public final class LedgerDataSource implements DataSource
 		try
 		{
 			Claims.Back b = r.unclaimPreview(accountId).join();
-			return new OldNameBack(null, b.getTrades(), b.getStaying(), b.getChoices());
+			return new OldNameBack(null, b.getTrades(), b.getStaying(), b.getChoices(), b.getSentBefore());
 		}
 		catch (RuntimeException e)
 		{
