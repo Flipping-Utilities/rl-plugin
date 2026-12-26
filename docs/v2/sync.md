@@ -119,8 +119,10 @@ from rev 0, as a repair does (`held`), and until it has all of it nothing of it 
 - **What was recorded without the site's lines is put right after the pull.** Missing purchases: the results are recalculated. An
   order that went on: this PC numbered its next fill as if the ones the site has weren't there. The site's fills stand, this PC's
   under those numbers are dropped, and what it saw beyond them becomes one more fill (`LedgerSync.overtaken`: 100 before the backup,
-  300 on the site since, 1,000 seen here: a fill of 600). A fill of this PC that the site did take, after
-  refusing the one before it, stays. The same holds for two PCs that recorded one order without
+  300 on the site since, 1,000 seen here: a fill of 600). Until the last page is in,
+  the order's fills are fewer than its line says, and nothing is recorded for it: an offer the game shows in between is kept in
+  `slots.json` and looked at after the pull, also when the pull breaks off or RuneLite is closed (`FillCoalescer.waits`). A fill of this
+  PC that the site did take, after refusing the one before it, stays. The same holds for two PCs that recorded one order without
   knowing of each other's fills, when it has one id on both. And for an order 1.x saved more of after the upgrade, when an
   earlier build of 2.0 rebuilt its account: that made one fill of what the site has as two. `firstParts` keeps how many units its first fill had when it was
   sent; when the site's fill with those units comes, the site's fills stand.

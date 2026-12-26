@@ -80,6 +80,10 @@ public final class FillCoalescer
 	private final Set<String> sells = new HashSet<>();
 	private final Set<Integer> sold = new HashSet<>();
 	private IntFunction<? extends java.util.Collection<Integer>> partsOf = item -> Collections.emptyList();
+	/** Orders some of whose fills sync still brings ({@link #setFillsComing}). */
+	private java.util.function.Predicate<String> fillsComing = id -> false;
+	/** Sights of recorded orders that lack units while their fills are coming, by order: looked at again after that ({@link #complete}). */
+	private final Map<String, OfferSeen> torn = new LinkedHashMap<>();
 	/** What {@link #knows} read of an id, for the {@link #observe} that follows. */
 	private String lookedUpId;
 	private Map<String, Journaled> lookedUp;
@@ -110,6 +114,15 @@ public final class FillCoalescer
 	public void setPartsOf(IntFunction<? extends java.util.Collection<Integer>> partsOf)
 	{
 		this.partsOf = partsOf;
+	}
+
+	/**
+	 * Whether sync brings the fills of an order page by page, at this moment or since it was cut off: what its fills lack can be on the next
+	 * page. {@link #catchUp} looks at it again after that.
+	 */
+	public void setFillsComing(java.util.function.Predicate<String> fillsComing)
+	{
+		this.fillsComing = fillsComing;
 	}
 
 	/** One active trade. */
@@ -313,6 +326,15 @@ public final class FillCoalescer
 		{
 			return Collections.emptyList(); // open here: its next record has them
 		}
+		if (fillsComing.test(id))
+		{
+			// (they can be on the next page, or are what the site's fills replaced, which sync records itself when it has them all)
+			if (this.torn.putIfAbsent(id, new OfferSeen(seen.toBuilder().id(id).build(), atMin, atMax, quality, OfferSeen.Start.RUNNING)) == null)
+			{
+				persist();
+			}
+			return Collections.emptyList();
+		}
 		log.warn("trade {} was recorded with {} units and {} of them in its fills: the others are recorded now", id, torn.trade.getFilledQty(),
 			torn.qty);
 		store.health().count(StorageHealth.Event.FILLS_RECOVERED);
@@ -444,10 +466,16 @@ public final class FillCoalescer
 		return out;
 	}
 
+	/** The journal has fewer units of the order than were written there: what is missing comes with the next pages, or after them. */
+	private boolean waits(Pending p, Journaled covered)
+	{
+		return (covered.isTorn() || covered.qty < p.journaledQty) && fillsComing.test(p.trade.getId());
+	}
+
 	private List<LedgerRecord> flush(String id) throws IOException
 	{
 		Pending p = pending.get(id);
-		if (p == null || p.trade == null)
+		if (p == null || p.trade == null || fillsComing.test(id) && waits(p, journaled(id, p.trade.getItemId())))
 		{
 			return Collections.emptyList();
 		}
@@ -972,6 +1000,10 @@ public final class FillCoalescer
 			arr.add(j);
 		}
 		o.add("trades", arr);
+		if (!torn.isEmpty())
+		{
+			o.add("torn", OfferSeen.toJson(new ArrayList<>(torn.values())));
+		}
 		// not fsync'd (it was half the ledger thread's time per offer event): what makes a fill saved is its journal
 		// line, appended and fsync'd by the store. This file only carries fills still buffered; a process crash keeps it
 		// (OS cache), and after a power loss recover() falls back to the journal and the login reconcile records the
@@ -990,6 +1022,7 @@ public final class FillCoalescer
 	public List<LedgerRecord> recover() throws IOException
 	{
 		pending.clear();
+		torn.clear();
 		byte[] data = store.readFile(FILE);
 		boolean fromFile = false;
 		if (data != null)
@@ -1024,6 +1057,10 @@ public final class FillCoalescer
 						}
 						pending.put(p.trade.getId(), p);
 					}
+					if (o.has("torn"))
+					{
+						OfferSeen.fromJson(o.getAsJsonArray("torn")).forEach(s -> torn.put(s.getTrade().getId(), s));
+					}
 					fromFile = true;
 				}
 			}
@@ -1032,6 +1069,7 @@ public final class FillCoalescer
 				log.warn("slots.json of account {} is unreadable; rebuilding from the journal", store.accountHash(), e);
 				store.health().count(StorageHealth.Event.STATE_UNREADABLE);
 				pending.clear();
+				torn.clear();
 			}
 		}
 		if (!fromFile)
@@ -1056,7 +1094,15 @@ public final class FillCoalescer
 		{
 			try
 			{
+				if (waits(p, journaled(p.trade.getId(), p.trade.getItemId())))
+				{
+					continue;
+				}
 				Journaled covered = goOnAsTheFirst(p);
+				if (waits(p, covered))
+				{
+					continue;
+				}
 				if (p.trade.getState() == TradeState.ACTIVE && covered.trade != null && covered.trade.getState() != TradeState.ACTIVE
 					&& covered.qty >= p.trade.getFilledQty() && !covered.isTorn())
 				{
@@ -1091,6 +1137,26 @@ public final class FillCoalescer
 				// this trade stays buffered (and in slots.json); the others are still recovered
 				p.resync = true;
 				failures.add(p.trade.getId(), e);
+			}
+		}
+		for (OfferSeen s : new ArrayList<>(torn.values()))
+		{
+			String id = s.getTrade().getId();
+			try
+			{
+				if (!fillsComing.test(id))
+				{
+					Journaled j = journaled(id, s.getTrade().getItemId());
+					if (j.isTorn())
+					{
+						out.addAll(complete(j, s.getTrade(), s.getAtMin(), s.getAtMax(), s.getQuality()));
+					}
+					torn.remove(id);
+				}
+			}
+			catch (IOException | RuntimeException e)
+			{
+				failures.add(id, e);
 			}
 		}
 		persist();

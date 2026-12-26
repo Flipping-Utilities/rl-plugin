@@ -2516,15 +2516,13 @@ public final class LedgerSync implements SyncLedger
 	{
 		JsonObject section = a.store.state().section(SECTION);
 		JsonObject orders = cursors(section, OVERTAKEN);
-		if (orders.has(site.getTradeId()))
-		{
-			return;
-		}
 		long[] units = {0, 0, Long.MAX_VALUE, 0, 0};
 		com.flippingutilities.v2.model.Quality[] quality = {com.flippingutilities.v2.model.Quality.LIVE};
 		Set<Integer> seqs = new HashSet<>();
 		JsonObject sent = cursors(section, PUSHED);
 		TwoUnderOneId own = new TwoUnderOneId();
+		Set<Long> gone = new HashSet<>(replaced);
+		int before = replaced.size();
 		a.store.loadItem(site.getItemId(), e ->
 		{
 			if (!dead.contains(e.getPosition()) && site.getTradeId().equals(e.getRecord() instanceof FillRecord ? ((FillRecord) e.getRecord()).getTradeId()
@@ -2532,7 +2530,7 @@ public final class LedgerSync implements SyncLedger
 			{
 				own.line(e);
 			}
-			if (dead.contains(e.getPosition()) || !(e.getRecord() instanceof FillRecord) || !((FillRecord) e.getRecord()).getTradeId().equals(site.getTradeId())
+			if (dead.contains(e.getPosition()) || gone.contains(e.getPosition()) || !(e.getRecord() instanceof FillRecord) || !((FillRecord) e.getRecord()).getTradeId().equals(site.getTradeId())
 				|| !seqs.add(((FillRecord) e.getRecord()).getSeq()))
 			{
 				return;
@@ -2553,8 +2551,25 @@ public final class LedgerSync implements SyncLedger
 				quality[0] = f.getQuality().ordinal() > quality[0].ordinal() ? f.getQuality() : quality[0];
 			}
 		});
+		JsonObject o = orders.getAsJsonObject(site.getTradeId());
+		if (o != null && replaced.size() == before)
+		{
+			return; // they are dropped already
+		}
 		s.dirty = true;
-		JsonObject o = new JsonObject();
+		if (o != null)
+		{
+			// (the order went on here while the site's fills came: after those that were here by then)
+			if (units[0] > o.get("q").getAsLong())
+			{
+				o.addProperty("q", units[0]);
+				o.addProperty("sp", units[1]);
+				o.addProperty("a1", Math.max(units[3], o.get("a1").getAsLong()));
+				o.addProperty("at", Math.max(units[4], o.get("at").getAsLong()));
+			}
+			return;
+		}
+		o = new JsonObject();
 		o.addProperty("it", site.getItemId());
 		o.addProperty("b", site.isBuy());
 		o.addProperty("q", units[0]);
@@ -2570,6 +2585,19 @@ public final class LedgerSync implements SyncLedger
 		orders.add(site.getTradeId(), o);
 		overtaken.add(a.hash);
 		log.info("sync v2: {}: the site has other fills of trade {}: they stand", a.hash, site.getTradeId());
+	}
+
+	/** Fills of this order made way for the site's, and not all of those are here yet. */
+	static boolean fillsComing(com.flippingutilities.v2.storage.AccountState state, String trade)
+	{
+		JsonObject section = state.section(SECTION);
+		return section.has(OVERTAKEN) && section.getAsJsonObject(OVERTAKEN).has(trade);
+	}
+
+	@Override
+	public void pulling(boolean on)
+	{
+		runtime.pulling(on);
 	}
 
 	/** Whether the site has this line of a journal. */
