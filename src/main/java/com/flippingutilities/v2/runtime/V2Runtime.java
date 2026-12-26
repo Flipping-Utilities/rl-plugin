@@ -3892,7 +3892,8 @@ public final class V2Runtime implements AutoCloseable
 		String file = under == null || converting.contains(hash)
 			|| known != null && (under.equals(known.fileAtLogin) || GivenBack.has(known.store.state(), under)) ? null
 			: waiting.remove(displayName.toLowerCase(java.util.Locale.ROOT));
-		if (file != null)
+		// (upgraded: its account logged in while it was read, and the read then put it on the list once more)
+		if (file != null && (statuses.get(file) == null || !statuses.get(file).isUpgraded()))
 		{
 			String f = file;
 			MigrationStatus st = statuses.get(f);
@@ -3905,7 +3906,10 @@ public final class V2Runtime implements AutoCloseable
 				Object[] choice = pendingChoices.remove(f);
 				if (choice == null)
 				{
-					upgrade(f, new String[]{hash, displayName});
+					if (!upgrade(f, new String[]{hash, displayName}))
+					{
+						readAlready(f, hash, displayName, at, login);
+					}
 					return;
 				}
 				try
@@ -3952,6 +3956,30 @@ public final class V2Runtime implements AutoCloseable
 			}
 		}
 		openNew(hash, displayName);
+	}
+
+	/**
+	 * A login came for a file that waited for one, or was being read, and there is nothing left to upgrade: that failed, without knowing
+	 * whose the file is, or the file is an account's by now. Migration thread.
+	 */
+	private void readAlready(String file, String hash, String name, long at, Login login)
+	{
+		if (closed || !primary)
+		{
+			return; // the client that writes the profile now sees the login too
+		}
+		MigrationStatus s = statuses.get(file);
+		if (s != null && s.getState() == MigrationStatus.State.FAILED && !s.isOpen())
+		{
+			publish(file, s.withIds(hash, name));
+			failedFor(file, hash, name);
+			return;
+		}
+		engine.submit(() ->
+		{
+			loginSeen(hash, name, at, login);
+			return null;
+		}).whenComplete((v, x) -> logged("the login of " + hash, x));
 	}
 
 	/**
@@ -4972,14 +5000,16 @@ public final class V2Runtime implements AutoCloseable
 	 * Upgrades one v1 file (migration thread) in the recommended mode, without asking
 	 * ({@link MigrationPolicy#defaultMode}: a large history's dry run decides). {@code login}: the account hash and name
 	 * learned at login, for files that don't record their account id; without it such a file waits for that login.
+	 *
+	 * @return false: there is nothing to upgrade, or not here
 	 */
-	private void upgrade(String file, String[] login)
+	private boolean upgrade(String file, String[] login)
 	{
 		MigrationStatus s = statuses.get(file);
 		if (s == null || closed || !primary
 			|| (s.getState() != MigrationStatus.State.QUEUED && s.getState() != MigrationStatus.State.WAITING))
 		{
-			return; // done meanwhile (a login started it first), or another client writes the profile now
+			return false; // done meanwhile (a login started it first), or another client writes the profile now
 		}
 		String hash = login != null ? login[0] : s.getAccountHash();
 		String name = login != null ? login[1] : s.getDisplayName();
@@ -4999,7 +5029,7 @@ public final class V2Runtime implements AutoCloseable
 				publish(file, statuses.get(file).chose(mode));
 				pendingChoices.put(file, new Object[]{mode, Collections.emptyMap(), old});
 				waitForLogin(file, name);
-				return;
+				return true;
 			}
 			convert(file, hash, name, mode, Collections.emptyMap(), old, base, true);
 		}
@@ -5007,6 +5037,7 @@ public final class V2Runtime implements AutoCloseable
 		{
 			fail(file, hash, name, e);
 		}
+		return true;
 	}
 
 	private void waitForLogin(String file, String name)
@@ -5604,6 +5635,12 @@ public final class V2Runtime implements AutoCloseable
 		}
 		publish(file, s.failed(msg, w.toString()).withIds(hash, name));
 		host.metrics().invariant(M_UPGRADED, false);
+		failedFor(file, hash, name);
+	}
+
+	/** The upgrade of this account's file failed. {@code hash} null: nobody knows whose it is, until a login says so. */
+	private void failedFor(String file, String hash, String name)
+	{
 		AccountRuntime a = hash == null ? null : accounts.get(hash);
 		if (a != null && a.v1.fileName() != null && !file.equals(a.v1.fileName()))
 		{
