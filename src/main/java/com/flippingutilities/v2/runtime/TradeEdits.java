@@ -538,7 +538,8 @@ final class TradeEdits
 					{
 						items.computeIfAbsent(i, k -> read(account, k));
 					}
-					(x.getType() == TxKind.RECIPE ? recipe(x) : closed(x)).forEach(d -> choices.add(latest(d)));
+					TransactionRecord now = Copied1x.placed(x, this::placed);
+					(x.getType() == TxKind.RECIPE ? recipe(now) : closed(now)).forEach(d -> choices.add(latest(d)));
 				}
 			}
 		}
@@ -600,15 +601,13 @@ final class TradeEdits
 			return id.equals(back) || items.values().stream().anyMatch(i -> i.trades.containsKey(id) && i.counts(i.trades.get(id)));
 		}
 
-		/** The record that has the units of this one, when another PC recorded the order too. A choice about the copy's goes there by itself. */
+		/** The record that has the units of this one, when another PC recorded the order too. */
 		private String first(String trade)
 		{
 			String id = trade;
 			for (int n = 0; n < 16; n++)
 			{
-				String now = id;
-				String next = items.values().stream().map(i -> i.trades.get(now)).filter(java.util.Objects::nonNull).map(TradeRecord::copyOf)
-					.filter(java.util.Objects::nonNull).findFirst().orElse(null);
+				String next = id.equals(back) ? null : copyOf(id);
 				if (next == null)
 				{
 					return id;
@@ -618,17 +617,49 @@ final class TradeEdits
 			return trade;
 		}
 
+		private String copyOf(String trade)
+		{
+			for (Item i : items.values())
+			{
+				TradeRecord t = i.trades.get(trade);
+				if (t != null)
+				{
+					DecisionRecord d = i.toggles.get(trade);
+					List<String> two = d == null || d.getOp() != DecisionOp.DELETE_TRADE ? Collections.emptyList() : MovedChoices.twoOrders(d.getKey());
+					return t.copyOf() != null ? t.copyOf() : two.size() == 2 && two.contains(trade) ? two.get(two.get(0).equals(trade) ? 1 : 0) : null;
+				}
+			}
+			return null;
+		}
+
+		/** Units of a copy as the first record has them: a choice about the copy's would be about a deleted trade. */
+		private List<Leg> placed(Leg l)
+		{
+			String trade = Refs.isFill(l.getRef()) ? Refs.id(l.getRef()) : null, first = trade == null ? null : first(trade);
+			return trade == null || trade.equals(first) ? Collections.singletonList(l) : MovedChoices.now(l, fills(trade), fills(first));
+		}
+
+		private List<FillRecord> fills(String trade)
+		{
+			Map<Integer, FillRecord> out = new java.util.TreeMap<>();
+			items.values().stream().flatMap(i -> i.facts.stream()).filter(s -> s.getRecord() instanceof FillRecord)
+				.map(s -> (FillRecord) s.getRecord()).filter(f -> f.getTradeId().equals(trade)).forEach(f -> out.putIfAbsent(f.getSeq(), f));
+			return new ArrayList<>(out.values());
+		}
+
 		/** The units the player said nothing about yet. What an upgrade made of 1.x's flip goes with the next change of how the past counts. */
 		private List<Leg> notChosen(Leg l, DecisionOp op)
 		{
 			List<long[]> free = Collections.singletonList(new long[]{l.getFrom(), l.getTo()});
-			for (Item i : items.values())
+			// (each of two PCs can have closed the same stock: once is enough)
+			for (List<DecisionRecord> some : java.util.stream.Stream.concat(items.values().stream().map(i -> i.choices), java.util.stream.Stream.of(choices))
+				.collect(java.util.stream.Collectors.toList()))
 			{
-				for (DecisionRecord d : i.choices)
+				for (DecisionRecord d : some)
 				{
 					if (d.getOp() == op && d.getOrigin() != Origin.MIGRATION && on(d, l))
 					{
-						free = without(free, d.getFrom(), d.getTo());
+						free = StillHeld.without(free, d.getFrom(), d.getTo());
 					}
 				}
 			}
@@ -654,23 +685,6 @@ final class TradeEdits
 			}
 			return null;
 		}
-	}
-
-	private static List<long[]> without(List<long[]> ranges, long from, long to)
-	{
-		List<long[]> out = new ArrayList<>();
-		for (long[] u : ranges)
-		{
-			if (u[0] < Math.min(u[1], from))
-			{
-				out.add(new long[]{u[0], Math.min(u[1], from)});
-			}
-			if (Math.max(u[0], to) < u[1])
-			{
-				out.add(new long[]{Math.max(u[0], to), u[1]});
-			}
-		}
-		return out;
 	}
 
 	/** Without the suffix of a copy that keeps its numbers only, or that was moved to other units ({@link LedgerSync}): that is it, too. */

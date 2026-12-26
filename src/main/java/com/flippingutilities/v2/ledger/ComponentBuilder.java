@@ -1041,7 +1041,17 @@ final class ComponentBuilder
 			}
 		}
 		with.lots.forEach(m -> made.add(CHANGED.equals(m.getModifiedAt()) ? m.toBuilder().modifiedAt(at).build() : m));
-		made.addAll(with.rec.missing);
+		for (TransactionRecord x : with.rec.missing)
+		{
+			if (ItemTags.isLegacy(x))
+			{
+				with.stored.put(x.getId(), x); // its trade was deleted, and is back before anybody voided it: its line still counts
+			}
+			else
+			{
+				made.add(x);
+			}
+		}
 		return new Applied(with, made, new HashMap<>());
 	}
 

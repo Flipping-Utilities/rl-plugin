@@ -27,6 +27,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -64,24 +65,33 @@ public final class MigrationBuild implements V1Converter.Extra
 	{
 		public final long qty;
 		public final Pool pool;
-		/** Units by the purchase they are of. Null: the newest ones. */
-		private final Map<String, Long> of;
+		/** The units, by the purchase they are of. Null: the newest ones. */
+		private final Map<String, List<long[]>> of;
 
 		public CarryIn(long qty, Pool pool)
 		{
 			this(qty, pool, null);
 		}
 
-		public CarryIn(long qty, Pool pool, Map<String, Long> of)
+		public CarryIn(long qty, Pool pool, Map<String, List<long[]>> of)
 		{
 			this.qty = qty;
 			this.pool = pool == null ? Pool.FLIP : pool;
 			this.of = of;
 		}
 
-		private long of(String trade)
+		/** Which units of [from, to) of a purchase, the last ones first. */
+		private List<long[]> of(String trade, long from, long to)
 		{
-			return of == null ? qty : of.getOrDefault(trade, 0L);
+			List<long[]> out = new ArrayList<>();
+			for (long[] r : of == null ? Collections.singletonList(new long[]{from, to}) : of.getOrDefault(trade, Collections.emptyList()))
+			{
+				if (Math.max(from, r[0]) < Math.min(to, r[1]))
+				{
+					out.add(0, new long[]{Math.max(from, r[0]), Math.min(to, r[1])});
+				}
+			}
+			return out;
 		}
 	}
 
@@ -164,6 +174,12 @@ public final class MigrationBuild implements V1Converter.Extra
 			return out;
 		}
 
+		/** What {@link #take} gave isn't used after all. */
+		void giveBack(long from, long to)
+		{
+			used.removeIf(r -> r[0] == from && r[1] == to);
+		}
+
 		List<long[]> complement()
 		{
 			List<long[]> free = new ArrayList<>();
@@ -239,7 +255,10 @@ public final class MigrationBuild implements V1Converter.Extra
 		FillRecord fill;
 		/** What came since: its later fills by number, then its last trade. */
 		List<StoredRecord> since;
-		/** 1.x took it out of the file: it drops an order that runs once the next one is in its slot. */
+		/**
+		 * The file lacks it, though it isn't deleted here: 1.x drops an order that runs once the next one is in its slot, and one that was
+		 * removed there can be brought back in 2.0.
+		 */
 		boolean dropped;
 	}
 
@@ -272,17 +291,20 @@ public final class MigrationBuild implements V1Converter.Extra
 		}
 	}
 
-	/** Orders as 2.0 has them, by offer id, for those the file has with an estimated price only: a released 1.x drops the fraction of an average. */
+	/**
+	 * Orders as 2.0 has them, by offer id, for those the file knows less of: a released 1.x drops the fraction of an average, and none has more
+	 * than one time for an order.
+	 */
 	void setExact(Map<String, Then> exact)
 	{
 		this.exact = exact;
 	}
 
 	@Override
-	public TradeRecord exact(String id, long units, long price)
+	public TradeRecord exact(String id, long units, long price, Long spent)
 	{
 		Then t = exact.get(id);
-		if (t == null || t.getTrade().getFilledQty() != units || t.getTrade().getSpent() / units != price)
+		if (t == null || t.getTrade().getFilledQty() != units || (spent == null ? t.getTrade().getSpent() / units != price : t.getTrade().getSpent() != spent))
 		{
 			return null;
 		}
@@ -621,14 +643,12 @@ public final class MigrationBuild implements V1Converter.Extra
 			{
 				// a legacy flip with legs on both sides must have equal units: keep the side that is complete
 				long want = s.getSale().getTo() - s.getSale().getFrom();
-				if (outQ == want)
+				List<Leg> dropped = outQ == want ? ins : outs;
+				for (Leg l : dropped)
 				{
-					ins = Collections.emptyList();
+					fills.get(Refs.id(l.getRef())).giveBack(l.getFrom(), l.getTo());
 				}
-				else
-				{
-					outs = Collections.emptyList();
-				}
+				dropped.clear();
 			}
 			for (Leg l : ins)
 			{
@@ -720,6 +740,8 @@ public final class MigrationBuild implements V1Converter.Extra
 			long want = e.getValue().qty;
 			List<V1Baseline.Part> unsold = new ArrayList<>(baseline.getUnsold().getOrDefault(e.getKey(), Collections.emptyList()));
 			Collections.reverse(unsold);
+			// (those of a file the account took over last: the player had its own ones)
+			unsold.sort(Comparator.comparing(p -> fills.containsKey(p.getUuid()) && fills.get(p.getUuid()).claimed));
 			long got = 0;
 			for (V1Baseline.Part p : unsold)
 			{
@@ -732,20 +754,18 @@ public final class MigrationBuild implements V1Converter.Extra
 				{
 					continue;
 				}
-				long q = Math.min(Math.min(want - got, e.getValue().of(f.tradeId)), p.getTo() - p.getFrom());
-				if (q <= 0)
+				for (long[] u : e.getValue().of(f.tradeId, p.getFrom(), p.getTo()))
 				{
-					continue;
-				}
-				for (long[] r : f.take(p.getTo() - q, p.getTo()))
-				{
-					got += r[1] - r[0];
-					if (e.getValue().pool != Pool.FLIP)
+					for (long[] r : f.take(Math.max(u[0], u[1] - (want - got)), u[1]))
 					{
-						summary.moves++;
-						add(builder, DecisionRecord.builder().id(id("ci", f.tradeId + "|" + r[0])).account(account)
-							.type(DecisionType.EDIT).op(DecisionOp.MOVE).ref(Refs.fill(f.tradeId, 0)).from(r[0]).to(r[1])
-							.pool(e.getValue().pool).pinned(true).madeAt(Math.min(f.atMax, cutover)).origin(Origin.MIGRATION).build(), cutover, null);
+						got += r[1] - r[0];
+						if (e.getValue().pool != Pool.FLIP)
+						{
+							summary.moves++;
+							add(builder, DecisionRecord.builder().id(id("ci", f.tradeId + "|" + r[0])).account(account)
+								.type(DecisionType.EDIT).op(DecisionOp.MOVE).ref(Refs.fill(f.tradeId, 0)).from(r[0]).to(r[1])
+								.pool(e.getValue().pool).pinned(true).madeAt(Math.min(f.atMax, cutover)).origin(Origin.MIGRATION).build(), cutover, null);
+						}
 					}
 				}
 			}
@@ -766,7 +786,8 @@ public final class MigrationBuild implements V1Converter.Extra
 		for (Fill f : fills.values())
 		{
 			TradeRecord t = trades.get(f.tradeId);
-			if (!f.buy || f.claimed != claimed || t == null || t.isExcluded() || t.isDeleted() || f.atMin >= cutover
+			if (!f.buy || f.claimed != claimed || t == null || t.isExcluded() || t.isDeleted()
+				|| f.atMax >= cutover // (one that was only placed before it: no unit had come yet, or its first fill has what had)
 				|| then.get(f.tradeId) == Then.NOT_YET && !f.claimed) // (2.0 has had that open since it came)
 			{
 				continue;
