@@ -9,18 +9,21 @@ import com.flippingutilities.v2.storage.LongIntMap;
 import com.google.gson.JsonObject;
 import java.io.IOException;
 import java.time.YearMonth;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 /**
  * Trades that two accounts of this computer both have, as one's 1.x file was made by copying the other's. A 1.x order has the same id in
  * both, and osrs.cloud keeps it as the account's that sends it first, for good. So it goes as one account's only, whether that one is on
  * the site, waits to go up, is still being upgraded or is switched off: the one the site has it of, else the one whose id its file named,
- * else the one with more trades from 1.x. When they are equal in all of that, neither sends it until the player deletes one of them or
+ * else the one with more trades from 1.x. An order that took the id the site has it under counts under its old one too. When they are equal in all of that, neither sends it until the player deletes one of them or
  * switches it off. Ledger thread.
  */
 final class SharedTrades
@@ -79,6 +82,8 @@ final class SharedTrades
 		final Map<YearMonth, Long> upTo = new HashMap<>();
 		LongIntMap ids = new LongIntMap(256);
 		int old;
+		/** The ids that orders had in its file, by the one osrs.cloud has them under ({@link OldOrders}): another account's copy has those. */
+		final Map<String, List<String>> before = new HashMap<>();
 		/** Its file named the account. */
 		boolean named;
 		/** How many trades it gets isn't known yet: the file is to be upgraded. */
@@ -92,12 +97,15 @@ final class SharedTrades
 	}
 
 	private final V2Runtime runtime;
+	/** Whether an account's orders are getting the ids osrs.cloud has them under. */
+	private final Predicate<String> renaming;
 	private final Map<String, Has> accounts = new HashMap<>();
 	private final Map<String, Has> files = new HashMap<>();
 
-	SharedTrades(V2Runtime runtime)
+	SharedTrades(V2Runtime runtime, Predicate<String> renaming)
 	{
 		this.runtime = runtime;
+		this.renaming = renaming;
 	}
 
 	/** The trades of a file that is to be upgraded. */
@@ -148,6 +156,10 @@ final class SharedTrades
 			if (h == null || h.store != a.store)
 			{
 				h = new Has(hash, a.store);
+				for (Map.Entry<String, String> e : a.v1 == null ? Collections.<Map.Entry<String, String>>emptySet() : a.v1.takenIds().entrySet())
+				{
+					h.before.computeIfAbsent(e.getValue(), k -> new ArrayList<>(1)).add(e.getKey());
+				}
 				accounts.put(hash, h);
 			}
 			JsonObject m = a.store.state().section("migration");
@@ -196,7 +208,12 @@ final class SharedTrades
 					long id = LongIntMap.hash(t.getId());
 					int was = has.ids.get(id, NONE);
 					boolean old = !en.isRemote() && t.getCreatedAt() < converted;
-					has.old += old && (was == NONE || (was & OLD) == 0) ? 1 : 0;
+					List<String> before = has.before.getOrDefault(t.getId(), Collections.emptyList());
+					has.old += old && (was == NONE || (was & OLD) == 0) ? Math.max(1, before.size()) : 0;
+					for (String b : before)
+					{
+						put(has, LongIntMap.hash(b), REMOTE | OLD); // (that is where the other id is from)
+					}
 					put(has, id, (en.isRemote() || lines.isSent(p) ? REMOTE : 0) | (lines.isRefused(p) ? REFUSED : 0) | (old ? OLD : 0));
 				});
 				h.upTo.put(month, stopped[0] >= 0 ? stopped[0] : end);
@@ -343,12 +360,22 @@ final class SharedTrades
 		{
 			return Whose.ITS;
 		}
+		if (b.store != null && isMadeAgain(b))
+		{
+			return Whose.WAITS; // whether the site has it as that one's, under another id, is known then
+		}
 		if (a.named == b.named && b.waits)
 		{
 			return Whose.WAITS;
 		}
 		int is = compare(a, b);
 		return is > 0 || is == 0 && b.store == null ? Whose.ITS : Whose.OTHERS; // (a file that can't be upgraded is no account's yet)
+	}
+
+	private boolean isMadeAgain(Has b)
+	{
+		AccountRuntime r = runtime.accountRuntime(b.account);
+		return renaming.test(b.account) || r != null && r.store != b.store;
 	}
 
 	private static boolean equal(Has a, Has b)

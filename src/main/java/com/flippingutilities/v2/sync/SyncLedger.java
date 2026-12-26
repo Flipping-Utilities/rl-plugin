@@ -195,6 +195,15 @@ public interface SyncLedger
 	 */
 	Set<String> needsWriter();
 
+	/** The site took these, and another PC had written there since this one last pulled. Called before {@link #acknowledged}. */
+	void sentBehind(List<Outgoing> sent);
+
+	/** Whether an account sends nothing yet, as another PC can still be sending its orders: the site is asked again soon. */
+	boolean waitsForOthers();
+
+	/** Whether another PC wrote to the site since this one last pulled, as far as is known when a round starts or has pulled. */
+	void behind(boolean others);
+
 	/** The site answered a lease of the account, held or not: it knows now that a plugin writes its results. */
 	void leased(String account);
 
