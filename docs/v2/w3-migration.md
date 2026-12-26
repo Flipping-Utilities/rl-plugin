@@ -207,7 +207,8 @@ unless the player ticks it. That can be said, changed and taken back at any time
 items that were ticked or unticked there.
 - **The note.** Per purchase, one choice says which units are still there (`Edits.isStillHeld`: an EDIT without an operation, origin
   `migration`, id `sh-…` of account, purchase and first unit). It changes no figure by itself. Without it, that units are open would only
-  show in what isn't closed, and another PC that closes the same old stock couldn't know. A tick taken back reverts the note.
+  show in what isn't closed, and another PC that closes the same old stock couldn't know. A tick taken back reverts the note, and what it had
+  opened is closed.
 - **Ticked later, open from then on.** A replay leaves the units reserved until the time the player said so (`LegacyFreeze.claimHeld`,
   `releaseHeld`). Then the sales since the upgrade that had no purchase take them, oldest first, and To review doesn't ask about those
   any more. A sale that has a purchase already keeps it.

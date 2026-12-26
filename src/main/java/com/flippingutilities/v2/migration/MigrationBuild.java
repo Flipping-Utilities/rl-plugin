@@ -390,12 +390,19 @@ public final class MigrationBuild implements V1Converter.Extra
 		public static String next(String id, Set<String> taken)
 		{
 			int dot = id.lastIndexOf('.');
-			String base = dot < 0 ? id : id.substring(0, dot), next = base;
-			for (int n = 1; taken.contains(next); n++)
+			String next = dot < 0 ? id : id.substring(0, dot);
+			while (taken.contains(next))
 			{
-				next = base + "." + n;
+				next = after(next);
 			}
 			return next;
+		}
+
+		/** The one that comes after this id. */
+		public static String after(String id)
+		{
+			int dot = id.lastIndexOf('.');
+			return dot < 0 ? id + ".1" : id.substring(0, dot + 1) + (Integer.parseInt(id.substring(dot + 1)) + 1);
 		}
 	}
 
@@ -988,6 +995,14 @@ public final class MigrationBuild implements V1Converter.Extra
 		return "sh-" + UUID.nameUUIDFromBytes((account + "|" + trade + "|" + from).getBytes(StandardCharsets.UTF_8));
 	}
 
+	/** What every closing of old stock has. */
+	public static TransactionRecord closing(String account, MigrationMode mode, long cutover)
+	{
+		return TransactionRecord.builder().account(account).type(TxKind.WRITEOFF).method(Method.LEGACY)
+			.provenance(mode == MigrationMode.FRESH ? STARTS_AT_ZERO : "legacy@1").writeoffMode(WriteoffMode.CLOSE).reason(WHY_OLDER).proceeds(0L)
+			.profit(0L).closedAt(cutover).createdAt(cutover).build();
+	}
+
 	private void close(JournalBuilder builder, boolean claimed) throws IOException
 	{
 		Map<Integer, List<Leg>> byItem = new TreeMap<>();
@@ -1023,10 +1038,8 @@ public final class MigrationBuild implements V1Converter.Extra
 				{
 					cost += fills.get(Refs.id(l.getRef())).valueOf(l.getFrom(), l.getTo());
 				}
-				TransactionRecord.TransactionRecordBuilder x = TransactionRecord.builder()
-					.id(closings.idFor(id("lc", e.getKey() + "|" + part + (claimed ? "|claimed" : "")), chunk)).account(account).type(TxKind.WRITEOFF).method(Method.LEGACY)
-					.provenance(mode == MigrationMode.FRESH ? STARTS_AT_ZERO : "legacy@1").writeoffMode(WriteoffMode.CLOSE).reason(WHY_OLDER).cost(cost).proceeds(0L)
-					.profit(0L).openedAt(Math.min(c[2], cutover)).closedAt(cutover).createdAt(cutover);
+				TransactionRecord.TransactionRecordBuilder x = closing(account, mode, cutover).toBuilder()
+					.id(closings.idFor(id("lc", e.getKey() + "|" + part + (claimed ? "|claimed" : "")), chunk)).cost(cost).openedAt(Math.min(c[2], cutover));
 				for (Leg l : chunk)
 				{
 					x.input(l);
