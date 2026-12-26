@@ -360,6 +360,45 @@ public class MultiPcSyncTest
 		twoOff(false);
 	}
 
+	/** The sale whose result waits for an account that is off is deleted meanwhile: its result never goes, and nothing waits for it. */
+	@Test
+	public void aWaitingSaleIsDeleted() throws Exception
+	{
+		for (boolean back : new boolean[]{false, true})
+		{
+			String what = back ? "brought back" : "deleted";
+			Pc a = pc("A");
+			String main = h("8201"), alt = h("8202");
+			a.start();
+			a.login(alt, "Alt");
+			awaitTrue("opened", () -> a.rt.upgraded(alt));
+			a.logout(alt);
+			a.rt.keepHere(alt, true).join();
+			linkedSale(a, main, alt);
+			assertEquals(what, 1, a.engine.status().getLinkedWaiting());
+			TradeRecord sale = a.trades(main).stream().filter(t -> t.getItemId() == 4151 && !t.isBuy()).findFirst().get();
+			DecisionRecord del = decision(main, DecisionOp.DELETE_TRADE).tradeId(sale.getId()).build();
+			a.rt.engine().apply(main, del, 4151).join();
+			settle();
+			if (back)
+			{
+				site.advance(1_000);
+				a.rt.engine().apply(main, del.toBuilder().revertedAt(site.now()).modifiedAt(site.now()).build(), 4151).join();
+				settle();
+			}
+			a.rt.keepHere(alt, false).join();
+			rounds(4, LEASE_OVER_MS);
+			assertEquals(what, 0, a.engine.status().getLinkedWaiting());
+			assertEquals(what, a.localState(ids(main, alt)).liveJson, siteState().liveJson);
+			assertEquals(what, back ? 2 : 1, siteState().live.values().stream().filter(x -> x.getType() == TxKind.FLIP).count());
+			Pc b = pc("B");
+			b.start();
+			settle();
+			check(what);
+			anotherUser();
+		}
+	}
+
 	private void twoOff(boolean second) throws Exception
 	{
 		Pc a = pc("A");
@@ -1119,6 +1158,214 @@ public class MultiPcSyncTest
 			settle();
 			check(what);
 		}
+	}
+
+	/** The 1.x file with n items 1.x never had before, at the front as 1.x puts them, one bought and sold each. */
+	private byte[] grown(byte[] file, int n)
+	{
+		JsonObject o = new JsonParser().parse(new String(file, StandardCharsets.UTF_8)).getAsJsonObject();
+		com.google.gson.JsonArray was = o.getAsJsonArray("trades"), now = new com.google.gson.JsonArray();
+		for (int i = 0; i < n; i++)
+		{
+			JsonObject item = new JsonParser().parse(was.get(0).toString()).getAsJsonObject();
+			int id = 28_000 + i;
+			item.addProperty("id", id);
+			item.addProperty("name", "New " + i);
+			JsonObject h = item.getAsJsonObject("h");
+			com.google.gson.JsonArray offers = new com.google.gson.JsonArray();
+			for (int k = 0; k < 2; k++)
+			{
+				JsonObject of = new JsonParser().parse(h.getAsJsonArray("sO").get(0).toString()).getAsJsonObject();
+				of.addProperty("uuid", UUID.randomUUID().toString());
+				of.addProperty("b", k == 0);
+				of.addProperty("id", id);
+				of.addProperty("cQIT", 10);
+				of.addProperty("tQIT", 10);
+				of.addProperty("p", 1_000 + 100 * k);
+				of.addProperty("t", 1_796_000_000_000L + i * 60_000L + k * 600_000L);
+				of.addProperty("st", k == 0 ? "BOUGHT" : "SOLD");
+				offers.add(of);
+			}
+			h.add("sO", offers);
+			now.add(item);
+		}
+		now.addAll(was);
+		o.add("trades", now);
+		return o.toString().getBytes(StandardCharsets.UTF_8);
+	}
+
+	/** B's copy of the claimed file isn't A's: 1.x put new items in front of it since, or the first ones are deleted on A. */
+	@Test
+	public void anotherCopyOfAClaimedFile() throws Exception
+	{
+		for (int n = 0; n < 6; n++)
+		{
+			int more = n / 2 == 0 ? 0 : n / 2 == 1 ? 6 : 40;
+			boolean before = (n & 1) != 0;
+			String what = more + " new items" + (before ? ", claimed before" : "");
+			Pc a = withAnOldName(215, true);
+			String z = h("9813"), name = oldFile.replace(".json", "");
+			byte[] onB = more == 0 ? oldBytes : grown(oldBytes, more);
+			Pc b = pc("B");
+			b.waitsForOthers = true;
+			b.characters.put(V2Runtime.nameKey(name), ids(z));
+			if (!before)
+			{
+				Files.write(b.root.resolve(oldFile), onB);
+				b.net.offline = true;
+				b.start();
+				b.awaitUpgraded(name);
+			}
+			claimsWrongly(a);
+			if (more == 0)
+			{
+				// the first items of the file, which 1.x changed last
+				com.google.gson.JsonArray items = new JsonParser().parse(new String(oldBytes, StandardCharsets.UTF_8)).getAsJsonObject().getAsJsonArray("trades");
+				Set<Integer> first = new HashSet<>();
+				for (int i = 0; i < items.size() / 2; i++)
+				{
+					first.add(items.get(i).getAsJsonObject().get("id").getAsInt());
+				}
+				for (TradeRecord t : a.trades(wrong))
+				{
+					if (first.contains(t.getItemId()) && fromFile.containsKey(t.getId()))
+					{
+						a.rt.engine().apply(wrong, decision(wrong, DecisionOp.DELETE_TRADE).tradeId(t.getId()).build(), t.getItemId()).join();
+					}
+				}
+				settle();
+			}
+			if (before)
+			{
+				b.start();
+				settle();
+				Files.write(b.root.resolve(oldFile), onB);
+				b.rt.scanFilesForTest().join();
+				readsTheFiles(b);
+			}
+			else
+			{
+				b.net.offline = false;
+			}
+			days(2);
+			assertEquals(what, ids(wrong, right), siteState().accounts);
+			assertTrue(what, before ? !b.rt.ledgerStore().accounts().contains(z) : b.rt.leftOut().contains(z));
+			synchronized (refusals)
+			{
+				assertEquals(what, Collections.emptyList(), refusals);
+			}
+			anotherUser();
+		}
+	}
+
+	/**
+	 * Alt.json was made by copying Main.json, and Alt plays: once the player switches it on, its own trades and results go up, and those of
+	 * the file, which are Main's, are refused once each. With nothing of its own it stays off.
+	 */
+	@Test
+	public void anAccountWithACopyOfAnothersFile() throws Exception
+	{
+		for (int n : new int[]{0, 2, 3})
+		{
+			boolean mainLarge = (n & 1) != 0, login = (n & 2) != 0;
+			String what = (mainLarge ? "large" : "small") + (login ? ", logged in at once" : "");
+			String m = h("7101"), z = h("7102");
+			Pc a = pc("A");
+			a.waitsForOthers = true;
+			String name = a.seedFuzz(7_100 + n, mainLarge ? 1_500 : 40, m);
+			String alt = n % 2 == 0 ? "Aaa Alt" : "Zzz Alt";
+			JsonObject o = new JsonParser().parse(new String(Files.readAllBytes(a.root.resolve(name + ".json")), StandardCharsets.UTF_8)).getAsJsonObject();
+			o.remove("accountId");
+			Files.write(a.root.resolve(alt + ".json"), o.toString().getBytes(StandardCharsets.UTF_8));
+			a.characters.put(V2Runtime.nameKey(alt), ids(z));
+			a.start();
+			if (login)
+			{
+				a.login(z, alt);
+			}
+			readsTheFiles(a);
+			settle();
+			days(1);
+			if (!login && a.rt.upgraded(z))
+			{
+				assertTrue(what, a.rt.leftOut().contains(z));
+				a.rt.keepHere(z, false).join();
+				rounds(6, 60_000);
+				assertTrue(what + ": nothing of its own", a.rt.leftOut().contains(z));
+				assertEquals(what, ids(m), siteState().accounts);
+			}
+			a.login(z, alt);
+			awaitTrue("opened", () -> a.rt.upgraded(z));
+			a.flip(z, WHIP, 2, 900, 950);
+			String t = a.lastTrade;
+			settle();
+			boolean off = a.rt.leftOut().contains(z);
+			if (off)
+			{
+				assertEquals(what + ": the delete warns", -1, unsent(a, z));
+				a.rt.keepHere(z, false).join();
+			}
+			rounds(6, 60_000);
+			assertFalse(what, a.rt.leftOut().contains(z));
+			assertTrue(what + ": its own trade is there", siteState().fills.containsKey(t));
+			assertTrue(what + ": and its result", siteResults(z).contains("FLIP"));
+			int refused = refusals.size();
+			assertTrue(what, !off || refused > 0);
+			a.stop();
+			a.restart();
+			a.login(z, alt);
+			a.flip(z, WHIP, 3, 900, 950);
+			String next = a.lastTrade;
+			rounds(30, 60_000);
+			assertTrue(what, siteState().fills.containsKey(next));
+			assertFalse(what, a.rt.leftOut().contains(z));
+			System.out.println("[e2e] a copied file, " + what + ": off " + off + ", refusals " + refused + ", " + refusals.size() + " after 30 min more, "
+				+ a.engine.status());
+			if (off)
+			{
+				assertEquals(what + ": once each", refused, refusals.size());
+				assertEquals(what, new HashSet<>(refusals).size(), refusals.size());
+				assertEquals(what, 0, unsent(a, z));
+			}
+			anotherUser();
+			refusals.clear();
+		}
+	}
+
+	private static int unsent(Pc p, String account)
+	{
+		return p.rt.read(() -> LedgerSync.unsentTrades(p.rt.accountRuntime(account))).join();
+	}
+
+	/** A synced character is renamed to a name that is switched off: that says nothing about the character. */
+	@Test
+	public void aSyncedAccountTakesASwitchedOffName() throws Exception
+	{
+		Pc a = pc("A");
+		String was = h("7301"), is = h("7302");
+		a.seedEmpty("Known", is);
+		a.start();
+		a.login(is, "Known");
+		awaitTrue("opened", () -> a.rt.upgraded(is));
+		settle();
+		a.flip(is, WHIP, 2, 900, 950);
+		settle();
+		assertEquals(ids(is), siteState().accounts);
+		a.logout(is);
+		a.stop();
+		a.seedFuzz(361, 3_000, h("7303"));
+		String name = a.seedFuzz(419, 4_000, was);
+		forgetId(a, name);
+		a.characters.put(V2Runtime.nameKey(name), ids(was));
+		a.restart();
+		awaitTrue("known", () -> a.rt.statuses().get(name + ".json") != null && was.equals(a.rt.statuses().get(name + ".json").getAccountHash()));
+		a.rt.keepHere(was, true).join();
+		a.login(is, name);
+		readsTheFiles(a);
+		a.flip(is, WHIP, 2, 900, 950);
+		rounds(6, 60_000);
+		assertFalse(a.rt.leftOut().contains(is));
+		assertTrue(siteState().fills.containsKey(a.lastTrade));
 	}
 
 	// ================================================================== scenarios

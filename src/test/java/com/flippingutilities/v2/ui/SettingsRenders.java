@@ -164,6 +164,11 @@ public final class SettingsRenders
 			r.data.check = RestoreCheck.refused("This backup is of Pak hem, not Novitas");
 		}, r -> r.data().restoreRow().press()));
 		m.put("26-delete-ask", new Shot(r -> r.pakHem().cloud.signedIn(CloudSnapshot.Sync.SYNCED), r -> r.data().deleteRow().press(), FOLD, ALL));
+		m.put("26-delete-unsent", new Shot(r ->
+		{
+			r.pakHem().cloud.signedIn(CloudSnapshot.Sync.SYNCED);
+			r.data.unsent = 3;
+		}, r -> r.data().deleteRow().press(), FOLD, NARROW));
 		m.put("27-deleted", new Shot(Run::pakHem, r ->
 		{
 			DataScreen s = r.data();

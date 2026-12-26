@@ -3813,7 +3813,7 @@ public final class V2Runtime implements AutoCloseable
 			: waiting.remove(displayName.toLowerCase(java.util.Locale.ROOT));
 		if (file != null && offByName.remove(file))
 		{
-			keepHere(hash, true);
+			offWithItsName(hash);
 		}
 		if (file == null && displayName != null && login != Login.CRASHED)
 		{
@@ -3887,6 +3887,16 @@ public final class V2Runtime implements AutoCloseable
 		migrationThread.execute(this::nextUpgrade);
 	}
 
+	/** The player switched this name off, whoever's it is. An account that is synced already keeps its own switch. Ledger thread. */
+	private void offWithItsName(String hash)
+	{
+		AccountRuntime a = accounts.get(hash);
+		if (a == null || !LedgerSync.isRegistered(a.store.state()))
+		{
+			keepHere(hash, true);
+		}
+	}
+
 	/** The file that was being upgraded for an account is another one's ({@link #takeBack}). */
 	private static final class TakenBack extends RuntimeException
 	{
@@ -3939,7 +3949,7 @@ public final class V2Runtime implements AutoCloseable
 				log.info("{}: RuneLite had it as account {}'s; {} logged in under that name", file, s.getAccountHash(), hash);
 				if (leftOut.contains(s.getAccountHash()))
 				{
-					keepHere(hash, true); // the player switched this name off, whoever's it is
+					offWithItsName(hash);
 				}
 				publish(file, MigrationStatus.queued(hash, name, file).withFound(s.getFound()));
 				return file;
@@ -5001,7 +5011,7 @@ public final class V2Runtime implements AutoCloseable
 	}
 
 	/** How many trades tell that two histories are one: they have the same ids wherever a 1.x file is upgraded. */
-	private static final int SAME_TRADES = 5;
+	private static final int SAME_TRADES = 20;
 
 	/**
 	 * Another account has the file's trades: it took the file over on another PC ({@link #claim}), and they came from osrs.cloud. RuneLite's
@@ -5020,6 +5030,26 @@ public final class V2Runtime implements AutoCloseable
 			log.info("{} is account {}'s by RuneLite's list, but account {} has its trades: it waits for its login", file, hash, has);
 		}
 		return has != null;
+	}
+
+	/** The ids of an item's trades in the accounts other than this one. Ledger thread. */
+	Set<String> tradesOfOthers(int item, String but) throws IOException
+	{
+		Set<String> out = new HashSet<>();
+		for (AccountRuntime a : accounts.values())
+		{
+			if (!a.hash.equals(but))
+			{
+				a.store.loadItem(item, en ->
+				{
+					if (en.getRecord() instanceof TradeRecord)
+					{
+						out.add(((TradeRecord) en.getRecord()).getId());
+					}
+				});
+			}
+		}
+		return out;
 	}
 
 	/** An account other than this one that has one of these trades (id to item), or null. Ledger thread. */
@@ -5042,14 +5072,16 @@ public final class V2Runtime implements AutoCloseable
 
 	/**
 	 * Before anything of an account goes up whose 1.x file is its own by name only: the same, for a claim that came from the site after the
-	 * upgrade. The account stays on this computer then. Ledger thread.
+	 * upgrade. The account stays on this computer then, unless the player switched it on all the same and it has something of its own:
+	 * the site takes that, and refuses the rest once ({@link AccountState#KEPT_ON}). Ledger thread.
 	 *
 	 * @return false: it doesn't go up
 	 */
 	boolean isItsOwn(AccountRuntime a) throws IOException
 	{
 		JsonObject m = a.store.state().section("migration");
-		if (!m.has(AccountState.BY_NAME) || m.has(AccountState.OWN))
+		String known = a.store.state().own();
+		if (!m.has(AccountState.BY_NAME) || known != null && !known.equals(AccountState.OTHERS_TOO))
 		{
 			return true;
 		}
@@ -5062,10 +5094,58 @@ public final class V2Runtime implements AutoCloseable
 			a.store.saveState();
 			return true;
 		}
+		// (switched off for this before: only the player switches it on)
+		if ((AccountState.OTHERS_TOO.equals(known) || switchedOn.contains(a.hash)) && hasItsOwn(a))
+		{
+			log.info("account {}: account {} has the trades of its 1.x file, but the player wants it synced", a.hash, has);
+			m.addProperty(AccountState.OWN, AccountState.KEPT_ON);
+			a.store.saveState();
+			return true;
+		}
 		log.info("account {}: account {} has the trades of its 1.x file, so it isn't synced", a.hash, has);
+		switchedOn.remove(a.hash);
 		keepHere(a.hash, true);
+		leftOut.save(); // before the note, which says that the player saw it off
+		m.addProperty(AccountState.OWN, AccountState.OTHERS_TOO);
+		a.store.saveState();
 		return false;
 	}
+
+	/** Whether an account has anything but its 1.x file: osrs.cloud had it, or a trade was recorded since. Ledger thread. */
+	private static boolean hasItsOwn(AccountRuntime a) throws IOException
+	{
+		if (LedgerSync.isRegistered(a.store.state()))
+		{
+			return true;
+		}
+		JsonObject m = a.store.state().section("migration");
+		long since = m.has("convertedAt") ? m.get("convertedAt").getAsLong() : 0;
+		YearMonth first = YearMonth.from(java.time.Instant.ofEpochMilli(since).atZone(java.time.ZoneOffset.UTC)).minusMonths(1);
+		boolean[] own = {false};
+		for (YearMonth month : a.store.months())
+		{
+			if (month.isBefore(first))
+			{
+				continue;
+			}
+			a.store.scanMonthFrom(month, 0, en ->
+			{
+				if (en.getRecord() instanceof TradeRecord && (en.isRemote() || ((TradeRecord) en.getRecord()).getCreatedAt() >= since))
+				{
+					own[0] = true;
+					throw AccountStore.StopScan.INSTANCE;
+				}
+			});
+			if (own[0])
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/** Accounts the player switched on since the start. */
+	private final Set<String> switchedOn = ConcurrentHashMap.newKeySet();
 
 	/** A few trades of a file that is the account's by name only ({@link #isItsOwn}), else null. Migration thread. */
 	private Map<String, Integer> ofItsName(String file, V1Source source) throws IOException
@@ -5994,7 +6074,7 @@ public final class V2Runtime implements AutoCloseable
 		JsonObject imports;
 		/** Its file is its own by name only ({@link AccountState#BY_NAME}), and what is known of that ({@link AccountState#OWN}). Or null. */
 		com.google.gson.JsonElement byName;
-		boolean byNameAsked;
+		com.google.gson.JsonElement byNameOwn;
 		/** It stands in as a compressed copy: the account has a file of its own. */
 		boolean claimsCopy;
 		/** The claimed file as it was, for a way back ({@link V1Archive#original}). */
@@ -6137,7 +6217,7 @@ public final class V2Runtime implements AutoCloseable
 		// (nor does an account that took its file over hold only what came from it)
 		r.claimed = a.store.state().claim();
 		r.byName = m.get(AccountState.BY_NAME);
-		r.byNameAsked = m.has(AccountState.OWN);
+		r.byNameOwn = m.get(AccountState.OWN);
 		r.imports = state.has(AccountState.IMPORTS) ? state.getAsJsonObject(AccountState.IMPORTS) : null;
 		if (claims == null && r.claimed == null && !m.has("merged") && !(r.sync != null && r.sync.has(LedgerSync.RECONCILED) && r.sync.get(LedgerSync.RECONCILED).getAsBoolean()))
 		{
@@ -6802,9 +6882,9 @@ public final class V2Runtime implements AutoCloseable
 		if (r.byName != null)
 		{
 			m.add(AccountState.BY_NAME, r.byName);
-			if (r.byNameAsked)
+			if (r.byNameOwn != null)
 			{
-				m.addProperty(AccountState.OWN, true);
+				m.add(AccountState.OWN, r.byNameOwn);
 			}
 		}
 		com.google.gson.JsonArray later = new com.google.gson.JsonArray();
@@ -7419,7 +7499,8 @@ public final class V2Runtime implements AutoCloseable
 		{
 			try
 			{
-				Rebuild r = onLedger(() -> claimStart(file, hash));
+				Map<String, Integer> some = someTradesOf(file);
+				Rebuild r = onLedger(() -> claimStart(file, hash, some));
 				if (r == null)
 				{
 					claimNew(file, hash, name);
@@ -7448,8 +7529,21 @@ public final class V2Runtime implements AutoCloseable
 		return done;
 	}
 
+	/** Read before, so the ledger doesn't wait for it. Null: it can't be read, which {@link #claimStart} says. Migration thread. */
+	private Map<String, Integer> someTradesOf(String file)
+	{
+		try
+		{
+			return file == null || !profile.gameRoot().joinSegment(file).exists() ? null : sourceOf(file).someTrades(SAME_TRADES);
+		}
+		catch (IOException | RuntimeException e)
+		{
+			return null;
+		}
+	}
+
 	/** Ledger thread. Null: the account has nothing here yet. */
-	private Rebuild claimStart(String file, String hash) throws IOException
+	private Rebuild claimStart(String file, String hash, Map<String, Integer> some) throws IOException
 	{
 		if (file == null || hash == null || !hash.matches("[0-9]{1,20}"))
 		{
@@ -7480,7 +7574,7 @@ public final class V2Runtime implements AutoCloseable
 		{
 			throw new IllegalStateException(name + " is being set up; try again once it is done");
 		}
-		if (whoHas(sourceOf(file).someTrades(SAME_TRADES), hash) != null)
+		if (whoHas(some == null ? sourceOf(file).someTrades(SAME_TRADES) : some, hash) != null)
 		{
 			// taken over on another PC, or it joined an account at a login: a file without an account id says neither
 			throw new IllegalStateException("Another account has the trades of " + name + " already");
@@ -8312,6 +8406,10 @@ public final class V2Runtime implements AutoCloseable
 	/** Whether the account stays on this computer, or is synced with osrs.cloud. Shown at once, saved behind it. Never waits. */
 	public CompletableFuture<Void> keepHere(String hash, boolean here)
 	{
+		if (!here)
+		{
+			switchedOn.add(hash); // (nothing but the player does)
+		}
 		leftOut.set(hash, here);
 		changed();
 		return engine.submit(() ->

@@ -16,12 +16,14 @@ import com.flippingutilities.v2.model.Method;
 import com.flippingutilities.v2.model.MovementRecord;
 import com.flippingutilities.v2.model.Origin;
 import com.flippingutilities.v2.model.PolicyRecord;
+import com.flippingutilities.v2.model.Refs;
 import com.flippingutilities.v2.model.RecordCodec;
 import com.flippingutilities.v2.model.SuggestionRecord;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TransactionRecord;
 import com.flippingutilities.v2.model.TxKind;
 import com.flippingutilities.v2.model.VoidRecord;
+import com.flippingutilities.v2.storage.AccountState;
 import com.flippingutilities.v2.storage.AccountStore;
 import com.flippingutilities.v2.storage.JournalEntry;
 import com.flippingutilities.v2.storage.JournalLedgerStore;
@@ -220,6 +222,8 @@ public final class LedgerSync implements SyncLedger
 	private boolean laneFull;
 	/** The accounts it was full for. */
 	private final Set<String> laneLeft = new HashSet<>();
+	/** For {@link #isAnothers}, since the round began: an item's trades of the other accounts. Ledger thread. */
+	private final Map<Integer, Set<String>> othersTrades = new ConcurrentHashMap<>();
 	/** Accounts nobody plays whose facts were all offered this round: their results may go. Sync thread. */
 	private final Set<String> factsOffered = ConcurrentHashMap.newKeySet();
 	/** Accounts the player removed on the site ({@link #REMOVED}). */
@@ -537,6 +541,7 @@ public final class LedgerSync implements SyncLedger
 		lane = LANE;
 		laneFull = false;
 		laneLeft.clear();
+		othersTrades.clear();
 		factsOffered.clear();
 		leaveOut(out);
 	}
@@ -1976,6 +1981,14 @@ public final class LedgerSync implements SyncLedger
 			settledVoids++;
 			return;
 		}
+		if (AccountState.KEPT_ON.equals(a.store.state().own()) && isAnothers(g, r, s.retry.get(p)))
+		{
+			// the account has a 1.x file that is another one's too, and is synced for what is its own: this line isn't
+			s.retry.remove(p);
+			s.refused.add(p);
+			s.dirty = true;
+			return;
+		}
 		if (!s.linked.isEmpty() && derived(rec) && r.getReason() != null
 			&& (r.getReason().startsWith("UNKNOWN_REF m:") || r.getReason().startsWith("CRAFT_WITHOUT_PRODUCER")))
 		{
@@ -2129,6 +2142,71 @@ public final class LedgerSync implements SyncLedger
 		long wait = Math.min(RETRY_MAX_MS, RETRY_FIRST_MS << Math.min(attempts, 20));
 		s.retry.put(p, new long[]{now + wait, attempts + 1, derived(rec) ? 1 : 0});
 		s.dirty = true;
+	}
+
+	/** Whether the site refused a line because another account has the trade it is, or is made of. */
+	private boolean isAnothers(Outgoing g, SyncResult r, long[] before) throws IOException
+	{
+		LedgerRecord rec = g.getRecord();
+		String code = String.valueOf(r.code());
+		if (!(rec instanceof TransactionRecord))
+		{
+			return rec instanceof TradeRecord && code.equals("accountId") || rec instanceof FillRecord && code.equals("FILL_TRADE_MISMATCH");
+		}
+		if (code.equals("WRONG_ACCOUNT") || code.equals("UNKNOWN_REF") && before != null && before[1] > 0) // (made of a result refused so)
+		{
+			return true;
+		}
+		if (code.equals(SyncResult.OVER_ALLOCATED))
+		{
+			Set<String> theirs = new HashSet<>();
+			for (int item : g.getItems() == null ? new int[0] : g.getItems())
+			{
+				Set<String> of = othersTrades.get(item);
+				if (of == null)
+				{
+					othersTrades.put(item, of = runtime.tradesOfOthers(item, g.getAccount()));
+				}
+				theirs.addAll(of);
+			}
+			TransactionRecord x = (TransactionRecord) rec;
+			return java.util.stream.Stream.concat(x.getInputs().stream(), x.getOutputs().stream())
+				.anyMatch(l -> l.getRef().startsWith("f:") && theirs.contains(Refs.id(l.getRef())));
+		}
+		return false;
+	}
+
+	/**
+	 * Trades of this account that osrs.cloud doesn't have, without those another account has there. Or -1: it has nothing of the account.
+	 * Ledger thread.
+	 */
+	static int unsentTrades(AccountRuntime a) throws IOException
+	{
+		if (!isRegistered(a.store.state()))
+		{
+			return -1;
+		}
+		JsonObject section = a.store.state().section(SECTION);
+		Set<Long> retry = new HashSet<>(), refused = new HashSet<>();
+		readPositions(section, RETRY, retry);
+		readPositions(section, REFUSED, refused);
+		Map<YearMonth, Long> waits = new HashMap<>();
+		retry.forEach(p -> waits.merge(JournalLines.monthOf(p), JournalLines.offsetOf(p), Math::min));
+		JsonObject cursors = cursors(section, PUSHED);
+		Set<String> out = new HashSet<>();
+		for (YearMonth m : a.store.months())
+		{
+			long cursor = cursorOf(cursors, m);
+			a.store.scanMonthFrom(m, Math.min(cursor, waits.getOrDefault(m, cursor)), en ->
+			{
+				if (en.getRecord() instanceof TradeRecord && !en.isRemote() && !refused.contains(en.getPosition())
+					&& (JournalLines.offsetOf(en.getPosition()) >= cursor || retry.contains(en.getPosition())))
+				{
+					out.add(((TradeRecord) en.getRecord()).getId());
+				}
+			});
+		}
+		return out.size();
 	}
 
 	/**

@@ -71,16 +71,21 @@ results and its name go up by themselves.
 - **A name proves less than a login.** A file matched by its name doesn't join an account that has a file of its own (only a login does
   that), and doesn't bring back one that was deleted here. If another character turns out to have the name, by logging in, an
   upgrade that runs is stopped and the file goes to that character (`takeBack`), which is switched off too if the player had switched the
-  name off. If it was upgraded and the site doesn't have it yet, the account is kept here until the player switches it on
+  name off and that character isn't synced here yet (`offWithItsName`). If it was upgraded and the site doesn't have it yet, the account is kept here until the player switches it on
   (`keepWrongName`). What the site has stays there.
 - **A file another account took over** (`V2Runtime.claim`, on another PC) is that account's, whatever name RuneLite's list has for it. A
-  1.x order has the same trade id on every PC, so a few of the file's trades tell. If they came from the site already, the file isn't
+  1.x order has the same trade id on every PC, so some of the file's trades tell: 20 from all over it (`V1Source.someTrades`), as 1.x puts
+  a new item at the front and two copies of a file can have others there. If they came from the site already, the file isn't
   upgraded for the name and waits as unknown (`isOthersAlready`). If they came after the upgrade, the account made of the file stays on
-  this computer, also when it is switched on (`isItsOwn`, asked once after its first complete pull and before anything of it goes up). The
-  account's folder has a few of the file's trades for that (`migration.byName`), also after its past is counted another way or a backup
-  is restored.
-- **Known limits.** Such an account counts twice on that computer, and switching it on turns it off again without a word. The way out: log
-  out, delete the account on that computer, and switch it on again; what osrs.cloud has of it comes back. And if the PC that took the file over
+  this computer (`isItsOwn`, asked once after its first complete pull and before anything of it goes up). The account's folder has those
+  trades for that (`migration.byName`), also after its past is counted another way or a backup is restored.
+- **Such an account can be somebody's that plays** (an `Alt.json` that was made by copying `Main.json`). Once it has something of its own,
+  a trade recorded here or a history on the site, and the player switches it on, it stays on (`migration.own` = `keptOn`): its own trades
+  and their results go up. The trades of the file are the other account's on the site, which refuses each line of them once; then they are
+  refused for good (`isAnothers`). They still count here. With nothing of its own it is switched off again.
+- **Known limits.** Such an account counts twice on that computer. The way out when nothing of it is its own: log out, delete it on that
+  computer, and switch it on again; what osrs.cloud has of it comes back. The delete warns when it takes trades that osrs.cloud doesn't
+  have (`LedgerSync.unsentTrades`). And if the PC that took the file over
   was offline, and the second one sent the file for its name first, the site has the trades as the other account's and refuses them for
   the right one: the first PC counts them for both.
 - **A login doesn't wait**: its own file is upgraded next, and its trades are recorded meanwhile.
