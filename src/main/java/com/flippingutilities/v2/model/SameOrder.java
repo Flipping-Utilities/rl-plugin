@@ -112,11 +112,33 @@ public final class SameOrder
 		return t.getState() == TradeState.ACTIVE ? Long.MAX_VALUE : guessed(t) ? t.getUpdatedAt() + LATE_MS + 1 : t.getUpdatedAt();
 	}
 
-	/** Nothing the GE keeps of an order tells them apart. False when the listed price of one isn't known. */
+	/** Nothing that is known of what the GE keeps of an order tells them apart. */
 	public static boolean alike(TradeRecord a, TradeRecord b)
 	{
 		return a.getSlot() != null && a.getSlot() >= 0 && a.getSlot().equals(b.getSlot()) && a.getItemId() == b.getItemId() && a.isBuy() == b.isBuy()
-			&& a.getTotalQty() == b.getTotalQty() && a.getOfferPrice() != null && a.getOfferPrice() > 0 && a.getOfferPrice().equals(b.getOfferPrice());
+			&& a.getTotalQty() == b.getTotalQty() && Math.max(lowestPrice(a), lowestPrice(b)) <= Math.min(highestPrice(a), highestPrice(b));
+	}
+
+	public static boolean hasPrice(TradeRecord t)
+	{
+		return t.getOfferPrice() != null && t.getOfferPrice() > 0;
+	}
+
+	/**
+	 * What an order was listed at, at least. 1.x keeps no listed price, but a buy never costs more than that, and a sale never brings less
+	 * ({@link #highestPrice}). One that was over in the 1.x file has no price at all here, so it is like no other: who buys the same all
+	 * year has hundreds of them.
+	 */
+	public static long lowestPrice(TradeRecord t)
+	{
+		return hasPrice(t) ? t.getOfferPrice() : t.isBuy() && t.getFilledQty() > 0 ? (t.getSpent() + t.getFilledQty() - 1) / t.getFilledQty() : 1;
+	}
+
+	/** (1.x's average is rounded down: a sale can have brought almost 1 gp more for each.) */
+	public static long highestPrice(TradeRecord t)
+	{
+		return hasPrice(t) ? t.getOfferPrice() : ended(t) ? 0 : t.isBuy() || t.getFilledQty() == 0 ? Long.MAX_VALUE
+			: (t.getSpent() + t.getFilledQty() - 1) / t.getFilledQty();
 	}
 
 	/** Its end was seen: not guessed because the slot showed something else once. */

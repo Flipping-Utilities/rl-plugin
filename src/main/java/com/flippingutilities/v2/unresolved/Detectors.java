@@ -299,13 +299,15 @@ public final class Detectors
 				{
 					TradeRecord a = alike.get(i).trade, b = alike.get(k).trade;
 					if (flagged.contains(a.getId()) || flagged.contains(b.getId()) || !f.usable(a.getId(), a) || !f.usable(b.getId(), b)
+						|| RecordedTwice.asksLater(alike.get(i), alike.get(k))
 						|| RecordedTwice.verdict(alike.get(i), alike.get(k), alike, others) != RecordedTwice.Verdict.UNSURE)
 					{
 						continue;
 					}
 					TradeRecord extra = a.getFilledQty() < b.getFilledQty() ? a : b, kept = extra == a ? b : a;
 					flagged.add(extra.getId());
-					add(out, brokenSuggestion(account, f, extra, kept, "The same item, slot, size and price, probably seen on two PCs: one saw "
+					add(out, brokenSuggestion(account, f, extra, kept, "The same item, slot" + (SameOrder.hasPrice(a) && SameOrder.hasPrice(b)
+						? ", size and price" : " and size") + ", probably seen on two PCs: one saw "
 						+ UiFormat.qty(extra.getFilledQty()) + " of " + UiFormat.qty(extra.getTotalQty()) + ", the other "
 						+ UiFormat.qty(kept.getFilledQty()) + ". It's one order, unless you placed it again in between."));
 				}

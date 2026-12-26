@@ -9406,6 +9406,227 @@ public class MultiPcSyncTest
 		}
 	}
 
+	/**
+	 * How an order of 1,000 went on that was running in both PCs' 1.x files: so many units in A's, in B's ("later": B saw it after A); what the
+	 * logins showed then until it was over; all its units; what counts until it is answered (0: more than that); then the logins after the
+	 * answer, and all units then. "a300": A finds 300 (" x" at the end: cancelled), "a+500": it watches, "a-": its slot is empty there,
+	 * "up": B upgrades, "next400": A places another one just like it.
+	 */
+	private static final String[][] RUNNING_IN_1X = {
+		{"it ends on one PC, and the other one finds its end", "300", "300", "up a300 a+1000", "1000", "1300", "b1000", "1000"},
+		{"it ends on one PC, and its slot is empty on the other one", "300", "300", "up a300 a+1000", "1000", "1300", "b-", "1000"},
+		{"by turns", "300", "300", "up a300 a+500 b500 b+700 a700 a+1000", "1000", "0", "b-", "1000"},
+		{"it ends before the other one's first sync, and that finds its end", "300", "300", "a300 a+1000 up", "1000", "1300", "b1000", "1000"},
+		{"it ends before the other one's first sync", "300", "300", "a300 a+1000 up", "1000", "1300", "b-", "1000"},
+		{"the other file is behind, and finds its end", "300", "200", "up a300 a+1000", "1000", "1200", "b1000", "1000"},
+		{"the other file is behind", "300", "200", "a300 a+1000 up", "1000", "1200", "b-", "1000"},
+		{"the PC with the older file goes on", "300", "200", "up b300 b+1000", "1000", "1200", "a-", "1000"},
+		{"the other file saw it later, and finds its end", "300", "400", "a400 a+1000 up", "1000", "1400", "b1000", "1000"},
+		{"the other file saw it later", "300", "400", "up a400 a+1000", "1000", "1300", "b-", "1000"},
+		{"it is cancelled as it was", "300", "300", "up a300x", "300", "600", "b-", "300"},
+		{"then the next one just like it", "300", "300", "up a300 a+1000 next400", "1400", "1700", "b400 b+1000", "2000"},
+		{"the other file is weeks old, and it was placed again since", "300", "300", "up a300 a+1000", "1300", "1300", "", "1300"},
+	};
+
+	/**
+	 * An order was running at the upgrade, and both PCs' 1.x files have it, each under an id of its own. 1.x keeps no listed price, so nothing
+	 * tells it from another one just like it: it counts twice, is never joined by itself, and is asked about once it is over on one PC, the same
+	 * on every PC. Either answer holds on every PC, on a new one and when the account is calculated again, either way.
+	 * {@code -Dv2.running.only=} picks some by a part of their name; with that or {@code -Dv2.running.all=true} each runs with every way to
+	 * upgrade and both answers.
+	 */
+	@Test
+	@Category(SlowTests.class)
+	public void anOrderRunningInBoth1xFilesIsAsked() throws Exception
+	{
+		String suffix = folderSuffix, only = System.getProperty("v2.running.only", "").replace('_', ' ');
+		MigrationMode[][] ways = {{MigrationMode.HYBRID, MigrationMode.HYBRID}, {MigrationMode.RECALC, MigrationMode.RECALC}, {MigrationMode.HYBRID, MigrationMode.RECALC},
+			{MigrationMode.RECALC, MigrationMode.HYBRID}};
+		boolean all = Boolean.getBoolean("v2.running.all") || !only.isEmpty();
+		List<String> wrong = new ArrayList<>();
+		for (int i = 0; i < RUNNING_IN_1X.length; i++)
+		{
+			String[] how = RUNNING_IN_1X[i];
+			boolean old = how[0].contains("weeks");
+			for (int k = 0; k < 2 * ways.length; k++)
+			{
+				boolean one = k < ways.length;
+				if (how[0].contains(only) && (all || k == (i % 4) + (old ? 4 : 0) || i % 4 == 0 && k == 4 + i / 4) && !(one && old))
+				{
+					try
+					{
+						runningInBoth(how, ways[k % 4], one, all);
+					}
+					catch (AssertionError e)
+					{
+						wrong.add(String.valueOf(e.getMessage()));
+					}
+					startOver();
+				}
+			}
+		}
+		folderSuffix = suffix;
+		assertEquals(wrong.size() + " wrong:" + NL + String.join(NL, wrong), 0, wrong.size());
+	}
+
+	private void runningInBoth(String[] how, MigrationMode[] way, boolean one, boolean all) throws Exception
+	{
+		folderSuffix = String.valueOf(folderRun++);
+		String x = h(NEW_FOLDER), name = "Running" + folderSuffix, what = how[0] + ", " + Arrays.toString(way) + (one ? ", one order" : ", two orders") + ": ";
+		boolean old = how[0].contains("weeks");
+		long day = 86_400_000L, t = site.now() - (old ? 30 : 1) * day;
+		int[] in = {Integer.parseInt(how[1]), Integer.parseInt(how[2])};
+		Pc a = pc("A"), b = pc("B");
+		String had = offerOf(folderSuffix + "old", 561, true, 10, 10, 1_000, t - day, 1);
+		file(a, name, x, "", 561, had, 560, offerOf(folderSuffix + "a", 560, true, in[0], 1000, 100, old ? site.now() - day : t + 60_000, 3));
+		file(b, name, x, "", 561, had, 560, offerOf(folderSuffix + "b", 560, true, in[1], 1000, 100, how[0].contains("later") ? t + 600_000 : t, 3));
+		upgradedAs(a, x, name, way[0]);
+		rounds();
+		boolean over = false;
+		for (String step : how[3].split(" "))
+		{
+			if (step.equals("up"))
+			{
+				upgradedAs(b, x, name, way[1]);
+				if (way[0] != way[1])
+				{
+					inTheSitesWay(b, x);
+				}
+				rounds();
+			}
+			else
+			{
+				step(step.startsWith("b") ? b : a, x, name, step);
+				over |= step.endsWith("1000") || step.endsWith("x");
+			}
+			if (!over && b.rt != null)
+			{
+				assertEquals(what + "it runs still, " + step, Collections.emptyList(), keys(askedEverywhere(what)));
+			}
+		}
+		check(what + "synced");
+		long real = Long.parseLong(how[4]), twice = Long.parseLong(how[5]);
+		for (Pc p : pcs)
+		{
+			assertTrue(what + "counts " + bought(p, x) + " on " + p + p.dumpItem(x, 560), twice == 0 ? bought(p, x) > real : bought(p, x) == twice);
+		}
+		twice = bought(a, x);
+		assertEquals(what, twice, bought(b, x));
+		long closed = one ? 0 : twice + 10 - held(a, x);
+		List<com.flippingutilities.v2.unresolved.Suggestion> asked = askedEverywhere(what);
+		assertEquals(what + keys(asked) + a.dumpItem(x, 560), 1, asked.size());
+		answers(way[0] == way[1] ? a : b, asked.get(0), one);
+		rounds();
+		runningNow(what + "answered", x, one ? real : twice, way[0], in, closed);
+		if (one && !how[6].isEmpty())
+		{
+			for (String step : how[6].split(" "))
+			{
+				step(step.startsWith("b") ? b : a, x, name, step);
+			}
+			real = Long.parseLong(how[7]);
+			runningNow(what + "then " + how[6], x, real, way[0], in, closed);
+		}
+		for (Pc p : new Pc[]{a, b})
+		{
+			for (MigrationMode m : new MigrationMode[]{MigrationMode.HYBRID, MigrationMode.RECALC})
+			{
+				if (all || p == a == (m == way[0]))
+				{
+					assertTrue(what, p.rt.rebuild(x, m, null, null).join());
+					rounds();
+					runningNow(what + "calculated again on " + p + ", " + m, x, one ? real : twice, way[0], in, closed);
+				}
+			}
+		}
+		brandNew();
+		rounds();
+		runningNow(what + "a new PC", x, one ? real : twice, way[0], in, closed);
+		long stock = held(a, x);
+		a.login(x, name);
+		trades(a, x, 560, false, 50, 150, site.now());
+		a.logout(x);
+		rounds();
+		check(what + "a sale");
+		for (Pc p : pcs)
+		{
+			assertEquals(what + p, stock < 50 ? 50 : 0, withoutAPurchase(p, x)); // (closed at the upgrade)
+		}
+	}
+
+	/** One of the steps of {@link #RUNNING_IN_1X}. */
+	private void step(Pc p, String x, String name, String step) throws Exception
+	{
+		boolean next = step.startsWith("next"), live = next || step.contains("+"), empty = step.endsWith("-");
+		if (!live || next)
+		{
+			site.advance(3_600_000L);
+		}
+		p.login(x, name);
+		settle();
+		long at = site.now(), units = empty ? 0 : Long.parseLong(step.replaceAll("[^0-9]", ""));
+		if (step.endsWith("x"))
+		{
+			TradeRecord t = TradeRecord.builder().id(x + "-" + p.name).account(x).itemId(560).buy(true).slot(3).offerPrice(100L).totalQty(1000).filledQty(units)
+				.spent(units * 100).state(TradeState.CANCELLED).createdAt(at).updatedAt(at).source("plugin").build();
+			p.rt.observe(x, t.toBuilder().state(TradeState.ACTIVE).build(), 0, at, Quality.OFFLINE);
+			site.advanceQuietly(1_000);
+			p.rt.observe(x, t.toBuilder().updatedAt(site.now()).build(), site.now(), site.now(), Quality.LIVE);
+		}
+		else if (!empty && !live && units == 1000)
+		{
+			TradeRecord t = TradeRecord.builder().id(x + "-" + p.name).account(x).itemId(560).buy(true).slot(3).offerPrice(100L).totalQty(1000).filledQty(units)
+				.spent(units * 100).state(TradeState.COMPLETE).createdAt(at).updatedAt(at).source("plugin").build();
+			p.rt.observe(x, new com.flippingutilities.v2.storage.fills.OfferSeen(t, 0, at, Quality.OFFLINE, com.flippingutilities.v2.storage.fills.OfferSeen.Start.OVER));
+		}
+		else if (!empty)
+		{
+			shows(p, x, x + (next ? "-next" : "-" + p.name + (step.contains("400") && p.name.equals("B") ? "-next" : "")), units, !live);
+		}
+		if (!live)
+		{
+			// (another slot has something: a GE that is all empty hasn't loaded)
+			List<com.flippingutilities.v2.storage.fills.SlotSnapshot> slots = new ArrayList<>();
+			for (int i = 0; i < 8; i++)
+			{
+				slots.add(i == 0 ? new com.flippingutilities.v2.storage.fills.SlotSnapshot(0, 565, true, 10, 0, 0, false, false, 50)
+					: i == 3 && !empty ? new com.flippingutilities.v2.storage.fills.SlotSnapshot(3, 560, true, 1000, units, units * 100, units == 1000, false, 100)
+					: com.flippingutilities.v2.storage.fills.SlotSnapshot.empty(i));
+			}
+			if (!step.endsWith("x"))
+			{
+				p.rt.onLoginSlots(x, slots, at);
+			}
+		}
+		p.rt.read(() -> null).join();
+		site.advanceQuietly(1_000);
+		p.logout(x);
+		rounds();
+	}
+
+	/** @param closed so many units weren't in stock when it was asked; "two orders" changes nothing. 0: it is one order */
+	private void runningNow(String what, String x, long units, MigrationMode way, int[] in, long closed) throws Exception
+	{
+		check(what);
+		assertEquals(what, Collections.emptyList(), keys(askedEverywhere(what)));
+		long held = held(pcs.get(0), x) - (way == MigrationMode.RECALC ? 10 : 0);
+		for (Pc p : pcs)
+		{
+			assertEquals(what + " on " + p + p.dumpItem(x, 560), units, bought(p, x));
+			assertEquals(what + " on " + p, held, held(p, x) - (way == MigrationMode.RECALC ? 10 : 0));
+			assertEquals(what + " on " + p, calculatedFresh(p, x), calculated(p, x));
+		}
+		if (way == MigrationMode.RECALC)
+		{
+			assertEquals(what + ", in stock", units, held);
+		}
+		else
+		{
+			// (what 1.x showed as bought at the upgrade stays closed)
+			assertTrue(what + ", in stock " + held, closed == 0 ? held == units - in[0] || held == units - in[1] : held == units - closed + 10);
+		}
+	}
+
 	/** The PC that has the deleted record goes on with the order before it hears of the answer: the units it has more count, once. */
 	@Test
 	public void theOrderGoesOnWhereTheAnswerIsntKnown() throws Exception
@@ -10341,7 +10562,7 @@ public class MultiPcSyncTest
 			StringBuilder story = new StringBuilder("seed " + seed);
 			try
 			{
-				ordersApart(seed, story, false);
+				ordersApart(seed, story, false, false);
 			}
 			catch (Exception | AssertionError e)
 			{
@@ -10380,7 +10601,7 @@ public class MultiPcSyncTest
 			StringBuilder story = new StringBuilder("seed " + seed);
 			try
 			{
-				ordersApart(seed, story, true);
+				ordersApart(seed, story, true, false);
 			}
 			catch (Exception | AssertionError e)
 			{
@@ -10392,16 +10613,147 @@ public class MultiPcSyncTest
 		assertEquals(String.join(NL, failed), 0, failed.size());
 	}
 
+	/**
+	 * The same, with orders that were running when the PCs upgraded, and that several of their 1.x files have, each as it saw them last: every
+	 * other seed with orders just alike. {@code -Dv2.running.from=1 -Dv2.running.count=100} plays a range and lists what failed.
+	 */
+	@Test
+	@Category(SlowTests.class)
+	public void randomOrdersRunningAtTheUpgrade() throws Exception
+	{
+		if (!(site instanceof Fake))
+		{
+			return;
+		}
+		long from = Long.getLong("v2.running.from", 1);
+		List<String> failed = new ArrayList<>();
+		for (long seed = from; seed < from + Integer.getInteger("v2.running.count", 6); seed++)
+		{
+			StringBuilder story = new StringBuilder("seed " + seed);
+			try
+			{
+				ordersApart(seed, story, seed % 2 == 0, true);
+			}
+			catch (Exception | AssertionError e)
+			{
+				failed.add(story + ": " + e);
+				System.out.println("RUNNING FAILED " + story + ": " + e);
+			}
+			startOver();
+		}
+		System.out.println("RUNNING from " + from + ", " + apart + ", failed " + failed.size());
+		assertEquals(String.join(NL, failed), 0, failed.size());
+	}
+
+	/**
+	 * Before the upgrade 1.x ran on every PC, and each file has the orders in the slots as it saw them last: some are behind, some lack one.
+	 * An order can have ended since the last sight of it, and another one, just like it or not, is in its slot on the PCs that didn't see it.
+	 * (One file that has its end, while it runs in another one: those stay two, sync.md.)
+	 */
+	private void upgradedWhileTheyRan(GameSim game, Random rnd, StringBuilder story, boolean alike, int price, Map<Pc, Map<GameSim.Order, Integer>> known,
+		Map<GameSim.Order, Map<Integer, Long>> cost) throws Exception
+	{
+		Map<Pc, Map<Integer, List<String>>> files = new java.util.LinkedHashMap<>();
+		pcs.forEach(p -> files.put(p, new TreeMap<>()));
+		story.append("\n1.x:");
+		for (int slot = 0; slot < (alike ? 2 : 3); slot++)
+		{
+			Set<Pc> not = new HashSet<>(); // (their files have the one before)
+			for (int n = rnd.nextInt(3) == 0 ? 2 : 1; n > 0; n--)
+			{
+				// (sizes that no later order has: until it goes on, that is all there is to tell it by)
+				GameSim.Order o = alike ? game.place(slot, 560, true, 100, 100)
+					: game.place(slot, new int[]{LOGS, 560, 561}[rnd.nextInt(3)], rnd.nextInt(5) < 3, 600 + 100 * slot + n * 40 + rnd.nextInt(40), price - 6 + 2 * slot + n);
+				Map<Pc, String> last = new java.util.LinkedHashMap<>();
+				for (int looks = 1 + rnd.nextInt(3); looks > 0; looks--)
+				{
+					site.advanceQuietly(60_000 + rnd.nextInt(3_600_000));
+					game.fill(slot, 1 + rnd.nextInt((o.total - o.filled) / 2), alike ? 100 : o.price - (o.buy ? 1 : -1) * rnd.nextInt(4));
+					cost.computeIfAbsent(o, k -> new TreeMap<>()).put(o.filled, o.spent);
+					for (Pc p : pcs)
+					{
+						if (!not.contains(p) && rnd.nextInt(3) > 0)
+						{
+							site.advanceQuietly(5_000);
+							last.put(p, offerOf(UUID.randomUUID().toString(), o.item, o.buy, o.filled, o.total, o.spent / o.filled, site.now(), slot));
+							known.get(p).put(o, o.filled);
+						}
+					}
+				}
+				last.forEach((p, line) ->
+				{
+					files.get(p).computeIfAbsent(o.item, k -> new ArrayList<>()).add(line);
+					story.append(' ').append(p).append(' ').append(known.get(p).get(o)).append(" of ").append(o).append(';');
+				});
+				if (last.size() > 2 || !not.isEmpty() || n > 1)
+				{
+					maybeTwice.add(o);
+				}
+				not.addAll(last.keySet());
+				if (n > 1)
+				{
+					game.fill(slot, rnd.nextInt(2) == 0 ? o.total : 1);
+					site.advanceQuietly(60_000 + rnd.nextInt(3) * 7L * 24 * 3_600_000L);
+					game.collect(slot);
+				}
+			}
+		}
+		site.advanceQuietly(3_600_000);
+		for (Pc p : pcs)
+		{
+			MigrationMode mode = rnd.nextBoolean() ? MigrationMode.HYBRID : MigrationMode.RECALC;
+			List<Object> offers = new ArrayList<>();
+			files.get(p).forEach((item, lines) ->
+			{
+				offers.add(item);
+				offers.add(String.join(",", lines));
+			});
+			file(p, "Mover", game.account, "", offers.toArray());
+			p.waitsForOthers = true;
+			p.net.offline = true;
+			p.start();
+			p.awaitUpgraded("Mover");
+			if (p.rt.statusOf(game.account).getMode() != mode)
+			{
+				assertTrue(p.rt.rebuild(game.account, mode, null, null).join());
+			}
+			story.append(' ').append(p).append(' ').append(mode);
+			if (rnd.nextInt(3) > 0)
+			{
+				p.net.offline = false;
+				settle();
+				story.append(" synced");
+			}
+		}
+	}
+
+	/**
+	 * Orders of 1.x files that can count twice after all (sync.md, "What stays wrong"): nobody saw them end, so nothing asks; a login found
+	 * them over and not collected yet, and finished the other PC's record of it as well; three files had one; or a file still had the order that
+	 * was in the slot before, and what its PC made of that at its first login looks like another one in between.
+	 */
+	private final Set<GameSim.Order> maybeTwice = Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+
 	/** What the random play came to, over all seeds. */
 	private final Map<String, Integer> apart = new TreeMap<>();
 	private int apartRun = 6200;
 
-	/** @param alike every order is for the same */
-	private void ordersApart(long seed, StringBuilder story, boolean alike) throws Exception
+	/**
+	 * @param alike every order is for the same
+	 * @param running some were there before the upgrade
+	 */
+	private void ordersApart(long seed, StringBuilder story, boolean alike, boolean running) throws Exception
 	{
 		Random rnd = new Random(seed), online = new Random(~seed);
-		String x = twoWith(String.valueOf(apartRun++));
-		if (seed % 3 == 0)
+		String x = running ? h(String.valueOf(apartRun++)) : twoWith(String.valueOf(apartRun++));
+		if (running)
+		{
+			for (int i = 0; i < (seed % 3 == 0 ? 3 : 2); i++)
+			{
+				pc(String.valueOf((char) ('A' + i)));
+			}
+		}
+		else if (seed % 3 == 0)
 		{
 			Pc c = pc("C");
 			c.waitsForOthers = true;
@@ -10411,12 +10763,6 @@ public class MultiPcSyncTest
 			settle();
 		}
 		GameSim game = new GameSim(x, ((Fake) site).clock);
-		Map<Pc, GeRecorder> recorders = new java.util.HashMap<>();
-		int[] plugins = {0};
-		for (Pc p : pcs)
-		{
-			recorders.put(p, game.plugIn(RecordingFixture.over(() -> p.rt), p.name + ++plugins[0] + "-"));
-		}
 		// what each PC was shown of the orders it knew, and what each order had cost when
 		Map<Pc, Map<GameSim.Order, Integer>> known = new java.util.HashMap<>();
 		pcs.forEach(p -> known.put(p, new java.util.IdentityHashMap<>()));
@@ -10432,6 +10778,19 @@ public class MultiPcSyncTest
 		};
 		int[] items = alike ? new int[]{560} : new int[]{LOGS, 560, 561};
 		int price = 100;
+		maybeTwice.clear();
+		if (running)
+		{
+			upgradedWhileTheyRan(game, rnd, story, alike, price, known, cost);
+		}
+		Set<GameSim.Order> of1x = Collections.newSetFromMap(new java.util.IdentityHashMap<>()), ended = Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+		of1x.addAll(game.orders);
+		Map<Pc, GeRecorder> recorders = new java.util.HashMap<>();
+		int[] plugins = {0};
+		for (Pc p : pcs)
+		{
+			recorders.put(p, game.plugIn(RecordingFixture.over(() -> p.rt), p.name + ++plugins[0] + "-"));
+		}
 		int sessions = 6 + rnd.nextInt(6);
 		for (int session = 0; session <= sessions + 1; session++)
 		{
@@ -10457,6 +10816,10 @@ public class MultiPcSyncTest
 					if (o != null)
 					{
 						cost.computeIfAbsent(o, k -> new TreeMap<>()).put(o.filled, o.spent);
+						if (!o.active() && known.get(p).containsKey(o))
+						{
+							ended.add(o);
+						}
 						if (o.active() || known.get(p).containsKey(o))
 						{
 							known.get(p).merge(o, o.filled, Math::max);
@@ -10478,8 +10841,23 @@ public class MultiPcSyncTest
 				}
 			}
 			look.run();
+			for (GameSim.Order o : game.slots)
+			{
+				if (of1x.contains(o) && !o.active())
+				{
+					maybeTwice.add(o);
+				}
+			}
 			if (session == sessions)
 			{
+				for (int i = 0; running && i < 3; i++)
+				{
+					if (game.slots[i] != null && game.slots[i].active() && of1x.contains(game.slots[i]))
+					{
+						game.fill(i, game.slots[i].total); // (while it runs it counts twice)
+						look.run();
+					}
+				}
 				game.place(7, LOGS, true, 1_000, ++price);
 				look.run();
 				game.fill(7, 1, price);
@@ -10574,18 +10952,38 @@ public class MultiPcSyncTest
 		settle();
 		site.advance(LEASE_OVER_MS);
 		settle();
+		of1x.stream().filter(o -> !ended.contains(o)).forEach(maybeTwice::add);
 		if (alike)
 		{
-			everyUnit(x, known, true);
+			everyUnit(x, known, true, running);
 		}
 		else
 		{
-			for (com.flippingutilities.v2.unresolved.Suggestion s : askedEverywhere("in the end"))
+			for (com.flippingutilities.v2.unresolved.Suggestion s : running ? Collections.<com.flippingutilities.v2.unresolved.Suggestion>emptyList() : askedEverywhere("in the end"))
 			{
 				answers(pcs.get(online.nextInt(pcs.size())), s, true);
 				apart.merge("questions", 1, Integer::sum);
 			}
-			assertEveryOrderOnce(x, game, known, cost);
+			// (three PCs can have it: an answer can end another question, or bring one)
+			for (int i = 0; running && i < 20; i++)
+			{
+				Pc asks = null;
+				Set<List<String>> asked = new HashSet<>();
+				for (Pc p : pcs)
+				{
+					List<String> its = keys(oneOrTwo(p, null, null));
+					asked.add(its);
+					asks = asks == null && !its.isEmpty() ? p : asks;
+				}
+				apart.merge(asked.size() == 1 ? "looks, all PCs asking the same" : "looks, not all PCs asking the same", 1, Integer::sum);
+				if (asks == null)
+				{
+					break;
+				}
+				answers(asks, oneOrTwo(asks, null, null).get(0), true);
+				apart.merge("questions", 1, Integer::sum);
+			}
+			assertEveryOrderOnce(x, game, known, cost, of1x);
 		}
 		synchronized (refusals)
 		{
@@ -10603,20 +11001,26 @@ public class MultiPcSyncTest
 		settle();
 		if (alike)
 		{
-			everyUnit(x, known, false);
+			everyUnit(x, known, false, running);
 			check("rebuilt");
+			if (running)
+			{
+				brandNew();
+				check("a new PC");
+				everyUnit(x, known, false, running);
+			}
 			return;
 		}
-		assertEveryOrderOnce(x, game, known, cost);
+		assertEveryOrderOnce(x, game, known, cost, of1x);
 		check("rebuilt");
 		Pc c = brandNew();
 		check("a new PC");
-		assertEveryOrderOnce(x, game, known, cost);
+		assertEveryOrderOnce(x, game, known, cost, of1x);
 		assertTrue(c.name, pcs.contains(c));
 	}
 
 	/** Orders just alike: what every PC counts, together, is what the PCs were shown. */
-	private void everyUnit(String x, Map<Pc, Map<GameSim.Order, Integer>> known, boolean ask) throws Exception
+	private void everyUnit(String x, Map<Pc, Map<GameSim.Order, Integer>> known, boolean ask, boolean running) throws Exception
 	{
 		Map<GameSim.Order, Integer> shown = new java.util.IdentityHashMap<>();
 		known.values().forEach(m -> m.forEach((o, q) -> shown.merge(o, o.item == 560 ? q : 0, Math::max)));
@@ -10636,11 +11040,26 @@ public class MultiPcSyncTest
 		}
 		for (Pc p : pcs)
 		{
-			assertEquals(p + p.dumpItem(x, 560), units, bought(p, x));
+			long counts = bought(p, x);
+			if (counts > units && !maybeTwice.isEmpty())
+			{
+				apart.merge("alike, with more units", 1, Integer::sum);
+				continue;
+			}
+			// (a PC that had another one's lines can have found the rest of it)
+			assertTrue(p + " counts " + counts + " of " + units + p.dumpItem(x, 560), counts == units || running && counts > units
+				&& counts <= shown.keySet().stream().filter(o -> o.item == 560).mapToLong(o -> o.filled).sum());
 		}
 	}
 
-	private void assertEveryOrderOnce(String x, GameSim game, Map<Pc, Map<GameSim.Order, Integer>> known, Map<GameSim.Order, Map<Integer, Long>> cost)
+	/** Each has a price of its own; one of a 1.x file has none until it goes on, but a size that no other has. */
+	private static boolean isOf(TradeRecord t, GameSim.Order o)
+	{
+		return t.getOfferPrice() != null ? t.getOfferPrice() == o.price : t.getItemId() == o.item && t.isBuy() == o.buy && t.getTotalQty() == o.total;
+	}
+
+	private void assertEveryOrderOnce(String x, GameSim game, Map<Pc, Map<GameSim.Order, Integer>> known, Map<GameSim.Order, Map<Integer, Long>> cost,
+		Set<GameSim.Order> of1x)
 	{
 		for (Pc p : pcs)
 		{
@@ -10674,9 +11093,8 @@ public class MultiPcSyncTest
 			{
 				List<TradeRecord> of = new ArrayList<>();
 				// (one with nothing filled is a note for the other PCs, and ends when a slot loads late)
-				trades.values().stream().filter(t -> t.getOfferPrice() == o.price && t.getFilledQty() > 0 && !t.isDeleted() && !answered.contains(t.getId()))
-					.forEach(of::add);
-				assertEquals(p + ": " + o + " still runs", Collections.emptyList(), trades.values().stream().filter(t -> t.getOfferPrice() == o.price
+				trades.values().stream().filter(t -> isOf(t, o) && t.getFilledQty() > 0 && !t.isDeleted() && !answered.contains(t.getId())).forEach(of::add);
+				assertEquals(p + ": " + o + " still runs", Collections.emptyList(), trades.values().stream().filter(t -> isOf(t, o)
 					&& t.getState() == TradeState.ACTIVE && !t.isDeleted() && !answered.contains(t.getId()) && !Arrays.asList(game.slots).contains(o))
 					.collect(java.util.stream.Collectors.toList()));
 				int least = known.values().stream().mapToInt(k -> k.getOrDefault(o, 0)).max().getAsInt();
@@ -10690,6 +11108,13 @@ public class MultiPcSyncTest
 						spent += f.getSpent();
 					}
 				}
+				if (of.size() > 1 && of1x.contains(o) && (maybeTwice.contains(o) || of.stream().noneMatch(com.flippingutilities.v2.model.SameOrder::ended)))
+				{
+					long most = of.stream().mapToLong(TradeRecord::getFilledQty).max().getAsLong();
+					assertTrue(what, most >= least && most <= o.filled);
+					apart.merge("twice", 1, Integer::sum);
+					continue;
+				}
 				if (of.size() > 1)
 				{
 					StringBuilder b = new StringBuilder();
@@ -10701,7 +11126,9 @@ public class MultiPcSyncTest
 					fail(what + NL + b + p.dumpItem(x, o.item));
 				}
 				assertTrue(what + " with " + qty + (qty >= least && qty <= o.filled ? "" : p.dumpItem(x, o.item)), qty >= least && qty <= o.filled);
-				assertEquals(what + " with " + qty, qty == 0 ? Long.valueOf(0) : cost.get(o).get((int) qty), Long.valueOf(spent));
+				long exact = qty == 0 ? 0 : cost.get(o).get((int) qty);
+				// (1.x keeps an average, rounded down)
+				assertTrue(what + " with " + qty + " for " + spent + ", not " + exact, spent == exact || of1x.contains(o) && spent < exact && spent > exact - qty);
 				if (qty > 0)
 				{
 					assertEquals(what, qty, of.get(0).getFilledQty());
@@ -10711,7 +11138,7 @@ public class MultiPcSyncTest
 				if (p == pcs.get(0))
 				{
 					apart.merge("orders", 1, Integer::sum);
-					apart.merge("copies", (int) trades.values().stream().filter(t -> t.getOfferPrice() == o.price && t.copyOf() != null).count(), Integer::sum);
+					apart.merge("copies", (int) trades.values().stream().filter(t -> isOf(t, o) && t.copyOf() != null).count(), Integer::sum);
 				}
 			}
 		}
@@ -11049,7 +11476,7 @@ public class MultiPcSyncTest
 	@Test
 	public void anOrderRecordedOnceMoreIsStillOne() throws Exception
 	{
-		int n = 6985;
+		int n = 6990;
 		for (String then : new String[]{"A plays on", "A plays on at once", "A comes back offline", "A comes back offline, restarted", "A had 4", "A had 4, restarted",
 			"A had 4, offline", "A had 4, offline, restarted"})
 		{
@@ -11122,16 +11549,17 @@ public class MultiPcSyncTest
 	public void theEndOfAnOrderWithNothingFilledIsNoOrderInBetween() throws Exception
 	{
 		int n = 6980;
-		for (boolean knows : new boolean[]{false, true})
+		for (String offline : new String[]{"A", "A once Y is placed", "B while it plays", "A once B played"})
 		{
 			for (boolean mobile : new boolean[]{false, true})
 			{
 				Turns t = new Turns(String.valueOf(n++));
-				t.a.net.offline = !knows;
+				t.a.net.offline = offline.equals("A");
+				t.b.net.offline = offline.startsWith("B");
 				t.in(t.a);
 				t.game.place(0, 561, true, 5, 90);
 				t.out();
-				t.a.net.offline = true;
+				t.a.net.offline |= offline.contains("placed");
 				if (!mobile)
 				{
 					t.in(t.b);
@@ -11150,6 +11578,7 @@ public class MultiPcSyncTest
 				t.pass(60_000);
 				t.game.fill(0, 4);
 				t.out();
+				t.a.net.offline = !offline.startsWith("B");
 				t.in(t.a);
 				t.settled();
 				t.pass(60_000);
@@ -11157,7 +11586,7 @@ public class MultiPcSyncTest
 				t.settled();
 				t.pass(60_000);
 				t.out();
-				t.counts("the first one gone on " + (mobile ? "mobile" : "B") + ", its line known: " + knows, 7, 1);
+				t.counts("Y gone on " + (mobile ? "mobile" : "B") + ", offline: " + offline, 7, 1);
 				startOver();
 			}
 		}
@@ -11167,7 +11596,7 @@ public class MultiPcSyncTest
 	@Test
 	public void theClientGoesWhileTheLoginStillWaits() throws Exception
 	{
-		int n = 6985;
+		int n = 6990;
 		for (boolean exit : new boolean[]{true, false})
 		{
 			for (int first : new int[]{10, 4})
@@ -16353,6 +16782,11 @@ public class MultiPcSyncTest
 					rounds();
 					a.net.offline = b.net.offline = false;
 					rounds();
+					rounds();
+					// (both have it from a 1.x file: the player says that it is one)
+					List<com.flippingutilities.v2.unresolved.Suggestion> two = askedEverywhere(msg);
+					assertEquals(msg + keys(two), 1, two.size());
+					answers(bFirst ? a : b, two.get(0), true);
 					rounds();
 					// (the old stock of a PC that comes later, closed after the first one's upgrade, doesn't count: LedgerSync.reconcile. When it
 					// does, its answer about the order comes after the other one's)
