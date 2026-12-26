@@ -1525,9 +1525,10 @@ public class MultiPcSyncTest
 	@Test
 	public void twoWithTheSameFile() throws Exception
 	{
-		for (int n = 0; n < 2; n++)
+		for (int n = 0; n < 4; n++)
 		{
-			String m = h(n == 0 ? "7141" : "7142"), z = h(n == 0 ? "7142" : "7141");
+			boolean off = n >= 2;
+			String m = h((n & 1) == 0 ? "7141" : "7142"), z = h((n & 1) == 0 ? "7142" : "7141");
 			Pc a = pc("A");
 			String name = a.seedFuzz(7_140, 40, m);
 			copiedFile(a, name, "Aaa Alt", z, 1_000);
@@ -1559,12 +1560,26 @@ public class MultiPcSyncTest
 			rounds(3, 60_000);
 			assertEquals(both, a.engine.status().getShares());
 			assertEquals(4, siteState().fills.size());
-			a.rt.deleteAccount(z, false).join();
+			if (off)
+			{
+				a.rt.keepHere(z, true).join();
+			}
+			else
+			{
+				a.rt.deleteAccount(z, false).join();
+			}
 			rounds(6, 60_000);
+			if (off)
+			{
+				a.rt.keepHere(z, false).join();
+				rounds(6, 60_000);
+				assertEquals("Alt's own stay there", 2, fillsOf(z, m));
+			}
 			site.advance(LEASE_OVER_MS);
 			settle();
 			assertEquals(new ArrayList<>(), new ArrayList<>(refusals));
 			assertEquals(Collections.emptyMap(), a.engine.status().getShares());
+			assertEquals(Collections.emptySet(), a.engine.status().getSending());
 			assertEquals(a.rt.read(() -> liveFills(a, m)).join().intValue(), fillsOf(m, z));
 			Pc b = pc("New");
 			b.start();
@@ -1574,6 +1589,59 @@ public class MultiPcSyncTest
 			assertEquals(profitOf(a, m), profitOf(b, m));
 			anotherUser();
 		}
+	}
+
+	/** After a rename the player copied the file to the new name: the old one waits for a login, and holds nothing back. */
+	@Test
+	public void aFileCopiedAfterARename() throws Exception
+	{
+		String x = h("7161");
+		Pc a = pc("A");
+		String name = a.seedFuzz(7_160, 40, x);
+		copiedFile(a, name, "New name", x, 1_000);
+		forgetId(a, name);
+		a.start();
+		a.login(x, "New name");
+		awaitTrue("opened", () -> a.rt.upgraded(x));
+		a.flip(x, LOGS, 2, 900, 950);
+		rounds(6, 60_000);
+		assertEquals(new ArrayList<>(), new ArrayList<>(refusals));
+		assertEquals(ids(x), siteState().accounts);
+		assertEquals(a.rt.read(() -> liveFills(a, x)).join().intValue(), siteState().fills.size());
+		assertEquals(Collections.emptySet(), a.engine.status().getSending());
+		assertEquals(Collections.emptyMap(), a.engine.status().getShares());
+	}
+
+	/** The one whose file is known by its name only goes off by itself. The player says it is that one's: the other off, this one on. */
+	@Test
+	public void thePlayerSaysWhoseTheFileIs() throws Exception
+	{
+		String x = h("7171"), y = h("7172");
+		Pc a = pc("A");
+		a.waitsForOthers = true;
+		String name = a.seedFuzz(7_170, 40, x);
+		copiedFile(a, name, "Aaa Copy", y, 1_000);
+		forgetId(a, name);
+		a.net.offline = true;
+		a.start();
+		a.awaitUpgraded("Aaa Copy");
+		a.login(x, name);
+		awaitTrue("opened", () -> a.rt.upgraded(x) && a.rt.upgraded(y));
+		a.logout(x);
+		a.rt.keepHere(x, true).join();
+		a.net.offline = false;
+		settle();
+		assertTrue(a.rt.leftOut().contains(y));
+		assertEquals(0, siteState().fills.size());
+		a.rt.keepHere(y, false).join();
+		rounds(6, 60_000);
+		assertFalse(a.rt.leftOut().contains(y));
+		assertEquals(a.rt.read(() -> liveFills(a, y)).join().intValue(), fillsOf(y, x));
+		a.rt.keepHere(x, false).join();
+		rounds(6, 60_000);
+		assertEquals(new ArrayList<>(), new ArrayList<>(refusals));
+		assertEquals(0, fillsOf(x, y));
+		assertEquals(Collections.emptySet(), a.engine.status().getSending());
 	}
 
 	/** An earlier version sent the copy first: the site has the trades as Alt's. That stays so, and Main's are not sent again and again. */

@@ -101,7 +101,7 @@ final class CloudAccounts extends Stack
 			Back back = backs.get(a.getId());
 			String other = c.getSharedWith().get(a.getId());
 			back.why.set(Glyph.ALERT, Theme.WARN, a.getGone() == null ? other == null ? null : other
-				+ " has the same 1.x trades, so neither sends them. Delete the account they don't belong to." : a.getGone() == CloudSnapshot.Gone.REMOVED
+				+ " has the same 1.x trades, so neither sends them. Switch off or delete the account they aren't from. Then the other one sends them." : a.getGone() == CloudSnapshot.Gone.REMOVED
 				? "You removed it on osrs.cloud. Allow it there, then send it again." : "It isn't on osrs.cloud any more.");
 			if (a.getGone() == null && back.again.isFocusOwner())
 			{

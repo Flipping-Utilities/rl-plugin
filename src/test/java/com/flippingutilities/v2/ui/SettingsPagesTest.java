@@ -246,7 +246,7 @@ public class SettingsPagesTest
 			r.cloud.sameTrades();
 			CloudScreen s = r.cloud();
 			s.refresh();
-			assertTrue(text(s), text(s).contains("Novitas has the same 1.x trades, so neither sends them. Delete the account they don't belong to."));
+			assertTrue(text(s), text(s).contains("Novitas has the same 1.x trades, so neither sends them. Switch off or delete the account they aren't from. Then the other one sends them."));
 			assertTrue(text(s), text(s).contains("Old main has the same 1.x trades"));
 			assertNull(s.accounts().again("22"));
 		});

@@ -88,10 +88,12 @@ results and its name go up by themselves.
   from 1.x, as a copy is older. The other one's lines of these trades, and the results made of them, are put with the refused ones without
   being sent, and its sync section says of whom they are (`sharedWith`). They still count here, and so does a sale of units that only the
   copy has, whose result the site can't take.
-  - Equal in all of that: neither sends them (`doubt`), and the page says so under both names. Deleting one of the two settles it.
+  - Equal in all of that: neither sends them (`doubt`), and the page says so under both names. The player deletes one of the two or
+    switches it off, and they go as the other one's by themselves. That stays so when it is switched on again.
   - Deleted on this computer and never on the site: the shared trades go as the one's that is left. If the site has the deleted one
     (`there`), they stay its own; switching the account that is left off and on tries once more.
-  - A file that waits for its character's login is nobody's: it doesn't hold back an account with the same trades.
+  - A file that waits for its character's login is nobody's: it doesn't hold back an account with the same trades. So a player who copied
+    the file to a new name after a rename has everything go up.
   - What the site refuses all the same because it has the trade as another account's is refused for good (`isAnothers`). A result made of
     a purchase that isn't there yet is sent again until it is.
 - **Known limits.** Such an account counts twice on that computer. The way out when nothing of it is its own: log out, delete it on that

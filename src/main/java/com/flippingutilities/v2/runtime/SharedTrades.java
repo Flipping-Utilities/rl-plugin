@@ -20,17 +20,20 @@ import java.util.function.Function;
  * Trades that two accounts of this computer both have, as one's 1.x file was made by copying the other's. A 1.x order has the same id in
  * both, and osrs.cloud keeps it as the account's that sends it first, for good. So it goes as one account's only, whether that one is on
  * the site, waits to go up, is still being upgraded or is switched off: the one the site has it of, else the one whose id its file named,
- * else the one with more trades from 1.x. When they are equal in all of that, neither sends it. Ledger thread.
+ * else the one with more trades from 1.x. When they are equal in all of that, neither sends it until the player deletes one of them or
+ * switches it off. Ledger thread.
  */
 final class SharedTrades
 {
 	/**
-	 * Sync section key: the accounts that have trades of this one, which it doesn't send, by hash: true, {@link #THERE}, {@link #DOUBT}, or
-	 * false once that one is gone and the trades went.
+	 * Sync section key: the accounts that have trades of this one, which it doesn't send, by hash: {@link #THEIRS}, {@link #THERE},
+	 * {@link #DOUBT}, or {@link #MINE} once that one is gone or off and the trades went.
 	 */
 	static final String WITH = "sharedWith";
 	/** The other account is on the site: the trades stay its own when it is deleted on this computer. */
 	static final String THERE = "there";
+	static final String THEIRS = "true";
+	static final String MINE = "false";
 	/** Nothing tells whose they are: neither sends them. */
 	static final String DOUBT = "doubt";
 
@@ -268,9 +271,9 @@ final class SharedTrades
 	 * Whose the trade is on the site.
 	 *
 	 * @param with what is known of the account before: the others in {@link #WITH}
-	 * @param note gets the account whose it is instead, and whether that is in doubt
+	 * @param note gets what is known now of the others, as in {@link #WITH}
 	 */
-	Whose whose(String account, String trade, Set<String> with, Map<String, Boolean> note)
+	Whose whose(String account, String trade, Set<String> with, Map<String, String> note)
 	{
 		if (accounts.size() + files.size() < 2)
 		{
@@ -287,11 +290,13 @@ final class SharedTrades
 			{
 				if (b.ids.get(id, NONE) != NONE)
 				{
-					Whose w = whose(b.account, trade, Collections.emptySet(), note);
+					Map<String, String> its = new HashMap<>();
+					Whose w = whose(b.account, trade, Collections.emptySet(), its);
 					if (w == Whose.ITS)
 					{
 						return w;
 					}
+					note.putAll(its);
 					of = of == Whose.WAITS ? of : w;
 				}
 			}
@@ -311,8 +316,12 @@ final class SharedTrades
 				if (w == Whose.OTHERS)
 				{
 					// (what the site has isn't in doubt)
-					note.merge(b.account, ((mine | its) & REMOTE) == 0 && compare(a, b) == 0, Boolean::logicalOr);
+					note.put(b.account, ((mine | its) & REMOTE) == 0 && compare(a, b) == 0 ? DOUBT : THEIRS);
 					return w;
+				}
+				if (w == Whose.ITS && b.store != null && ((mine | its) & (REMOTE | REFUSED)) == 0 && equal(a, b))
+				{
+					note.put(b.account, MINE); // stays so when the other one is switched on again
 				}
 				out = w == Whose.WAITS ? w : out;
 			}
@@ -320,7 +329,7 @@ final class SharedTrades
 		return out == Whose.ITS && !with.isEmpty() ? whenTheOtherIsClosed(account, trade, with) : out;
 	}
 
-	private static Whose between(Has a, int mine, Has b, int its)
+	private Whose between(Has a, int mine, Has b, int its)
 	{
 		if ((mine & REMOTE) != (its & REMOTE))
 		{
@@ -338,13 +347,34 @@ final class SharedTrades
 		{
 			return Whose.WAITS;
 		}
-		return compare(a, b) > 0 ? Whose.ITS : Whose.OTHERS;
+		int is = compare(a, b);
+		return is > 0 || is == 0 && b.store == null ? Whose.ITS : Whose.OTHERS; // (a file that can't be upgraded is no account's yet)
+	}
+
+	private static boolean equal(Has a, Has b)
+	{
+		return a.named == b.named && a.old == b.old;
 	}
 
 	/** Above 0: a trade both have is the first one's. 0: nothing tells. */
-	private static int compare(Has a, Has b)
+	private int compare(Has a, Has b)
 	{
-		return a.named != b.named ? Boolean.compare(a.named, b.named) : Integer.compare(a.old, b.old);
+		if (!equal(a, b))
+		{
+			return a.named != b.named ? Boolean.compare(a.named, b.named) : Integer.compare(a.old, b.old);
+		}
+		// the player's switch does, and that stays so
+		boolean mine = won(a, b), its = won(b, a);
+		return mine != its ? Boolean.compare(mine, its)
+			: Boolean.compare(runtime.leftOut().contains(b.account), runtime.leftOut().contains(a.account));
+	}
+
+	private boolean won(Has a, Has b)
+	{
+		AccountRuntime r = runtime.accountRuntime(a.account);
+		JsonObject s = r == null ? null : r.store.state().section(LedgerSync.SECTION);
+		return s != null && s.has(WITH) && s.getAsJsonObject(WITH).has(b.account)
+			&& s.getAsJsonObject(WITH).get(b.account).getAsString().equals(MINE);
 	}
 
 	/** An account it shares trades with is on this computer, but can't be read now: which ones isn't known. */

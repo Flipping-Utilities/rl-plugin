@@ -606,7 +606,7 @@ public final class LedgerSync implements SyncLedger
 				{
 					// the player switched it on: what it shares with an account that is gone from here is tried once more
 					sharedWith(section).stream().filter(b -> !shared.isHere(b))
-						.forEach(b -> section.getAsJsonObject(SharedTrades.WITH).addProperty(b, "true"));
+						.forEach(b -> section.getAsJsonObject(SharedTrades.WITH).addProperty(b, SharedTrades.THEIRS));
 				}
 				if (OUT.equals(now) && section.has(PULL))
 				{
@@ -2389,7 +2389,7 @@ public final class LedgerSync implements SyncLedger
 		}
 		JsonObject section = a.store.state().section(SECTION);
 		Set<String> with = sharedWith(section);
-		Map<String, Boolean> note = new HashMap<>();
+		Map<String, String> note = new HashMap<>();
 		String account = of && accountOf(r) != null ? accountOf(r) : hash;
 		SharedTrades.Whose out = SharedTrades.Whose.ITS;
 		if (r instanceof TradeRecord)
@@ -2426,17 +2426,21 @@ public final class LedgerSync implements SyncLedger
 				x.getMakes().forEach(l -> s.othersLots.add(l.getRef()));
 			}
 		}
-		if (out == SharedTrades.Whose.OTHERS)
+		if (!note.isEmpty())
 		{
 			JsonObject w = section.has(SharedTrades.WITH) ? section.getAsJsonObject(SharedTrades.WITH) : new JsonObject();
-			note.forEach((b, doubt) ->
+			note.forEach((b, is) ->
 			{
-				if (!b.equals(hash) && (!with.contains(b) || doubt && !w.get(b).getAsString().equals(SharedTrades.DOUBT)))
+				String was = w.has(b) ? w.get(b).getAsString() : null;
+				// (one that was in doubt is settled between the rounds, as its lines have to go again then)
+				if (!b.equals(hash) && !is.equals(was) && (was == null || is.equals(SharedTrades.DOUBT)
+					|| is.equals(SharedTrades.THEIRS) && was.equals(SharedTrades.MINE)))
 				{
-					w.addProperty(b, doubt ? SharedTrades.DOUBT : "true");
+					w.addProperty(b, is);
 					section.add(SharedTrades.WITH, w);
 					s.dirty = true;
-					log.info("sync v2: {} has trades of {} too, which don't go up as its own{}", hash, b, doubt ? ": nothing tells whose they are" : "");
+					log.info("sync v2: {} and {} have the same trades: {}", hash, b, is.equals(SharedTrades.DOUBT) ? "nothing tells whose they are"
+						: is.equals(SharedTrades.MINE) ? "they go as the first one's, the other one is off" : "they don't go as the first one's");
 				}
 			});
 		}
@@ -2453,7 +2457,7 @@ public final class LedgerSync implements SyncLedger
 		Set<String> out = new TreeSet<>();
 		section.getAsJsonObject(SharedTrades.WITH).entrySet().forEach(e ->
 		{
-			if (!e.getValue().getAsString().equals("false"))
+			if (!e.getValue().getAsString().equals(SharedTrades.MINE))
 			{
 				out.add(e.getKey());
 			}
@@ -2462,7 +2466,8 @@ public final class LedgerSync implements SyncLedger
 	}
 
 	/**
-	 * An account with the same trades isn't here any more, and the site didn't have it; or it is known now that they are this one's: they go.
+	 * An account with the same trades isn't here any more, and the site didn't have it; or the player switched it off, and nothing else told
+	 * whose they are: they go as this one's.
 	 * Ledger thread, between rounds.
 	 */
 	private void whenTheOtherIsGone() throws IOException
@@ -2483,21 +2488,21 @@ public final class LedgerSync implements SyncLedger
 				AccountRuntime other = runtime.accountRuntime(b);
 				if (!shared.isHere(b))
 				{
-					now = is.equals(SharedTrades.THERE) ? is : "false";
+					now = is.equals(SharedTrades.THERE) ? is : SharedTrades.MINE;
 				}
 				else if (is.equals(SharedTrades.DOUBT))
 				{
 					int clear = shared.clear(hash, b);
-					now = clear > 0 ? "false" : clear < 0 ? "true" : is;
+					now = clear > 0 ? SharedTrades.MINE : clear < 0 ? SharedTrades.THEIRS : is;
 				}
 				else if (other != null)
 				{
 					JsonObject its = other.store.state().section(SECTION);
-					now = registered(its) && !its.has(REMOVED) && !its.has(VANISHED) ? SharedTrades.THERE : "true";
+					now = registered(its) && !its.has(REMOVED) && !its.has(VANISHED) ? SharedTrades.THERE : SharedTrades.THEIRS;
 				}
 				w.addProperty(b, now);
 				changed |= !now.equals(is);
-				go |= now.equals("false");
+				go |= now.equals(SharedTrades.MINE);
 			}
 			Acct s = acct(hash, a);
 			if (!go)

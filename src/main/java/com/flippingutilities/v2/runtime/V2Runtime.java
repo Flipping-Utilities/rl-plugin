@@ -5202,7 +5202,8 @@ public final class V2Runtime implements AutoCloseable
 			return true;
 		}
 		// (switched off for this before: only the player switches it on)
-		if ((AccountState.OTHERS_TOO.equals(known) || switchedOn.contains(a.hash)) && hasItsOwn(a))
+		// (the other one switched off, and this one on: the player says whose the file is)
+		if ((AccountState.OTHERS_TOO.equals(known) || switchedOn.contains(a.hash)) && (hasItsOwn(a) || leftOut.contains(has)))
 		{
 			log.info("account {}: account {} has the trades of its 1.x file, but the player wants it synced", a.hash, has);
 			m.addProperty(AccountState.OWN, AccountState.KEPT_ON);
