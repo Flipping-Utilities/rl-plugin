@@ -3623,15 +3623,21 @@ public class MultiPcSyncTest
 		{
 			check("claimed");
 		}
-		fromFile = counted(a.rt, wrong);
-		fromFile.keySet().removeAll(wrongHad.keySet());
+		theFileCame(a, wrongHad);
 		assertTrue(fromFile.size() > 20);
 		assertEquals(fromFile.size() + wrongHad.size(), counted(a.rt, wrong).size());
-		soldOfFile = soldOfFile(a.localState(Collections.singleton(wrong)));
 		assertTrue(soldOfFile > 0 || ownFileAs == MigrationMode.HYBRID);
 	}
 
-	/** Units of the file's purchases that results have, as {@link #claimsWrongly} left it. */
+	/** The account just took the file over: what it has besides {@code had} came with it. */
+	private void theFileCame(Pc a, Map<String, Long> had) throws Exception
+	{
+		fromFile = counted(a.rt, wrong);
+		fromFile.keySet().removeAll(had.keySet());
+		soldOfFile = soldOfFile(a.localState(Collections.singleton(wrong)));
+	}
+
+	/** Units of the file's purchases that results have, as the claim left it. */
 	private long soldOfFile;
 
 	private long soldOfFile(State s)
@@ -3880,8 +3886,7 @@ public class MultiPcSyncTest
 				fromFile = new TreeMap<>();
 				if (claimed)
 				{
-					fromFile = counted(a.rt, wrong);
-					fromFile.keySet().removeAll(wrongHad.keySet());
+					theFileCame(a, wrongHad);
 					assertTrue(what, fromFile.size() > 20);
 				}
 				hasTheFile(what, claimed ? wrong : null);
@@ -3895,8 +3900,7 @@ public class MultiPcSyncTest
 					readsTheFile(a);
 					Map<String, Long> had = wrongHad;
 					a.rt.claim(oldFile, wrong, "Wrong").join();
-					fromFile = counted(a.rt, wrong);
-					fromFile.keySet().removeAll(had.keySet());
+					theFileCame(a, had);
 				}
 				assertTrue(a.rt.rebuild(wrong, com.flippingutilities.v2.migration.MigrationMode.RECALC, null, null).join());
 				settle();
@@ -3946,8 +3950,7 @@ public class MultiPcSyncTest
 					if (before)
 					{
 						a.rt.claim(oldFile, wrong, "Wrong").join();
-						fromFile = counted(a.rt, wrong);
-						fromFile.keySet().removeAll(wrongHad.keySet());
+						theFileCame(a, wrongHad);
 						assertTrue(what, fromFile.size() > 20);
 					}
 					plays(a, wrong);
@@ -4828,8 +4831,7 @@ public class MultiPcSyncTest
 				Map<String, Long> before = counted(a.rt, wrong);
 				a.rt.claim(oldFile, wrong, "Wrong").join();
 				rounds(6, 20_000);
-				fromFile = counted(a.rt, wrong);
-				fromFile.keySet().removeAll(before.keySet());
+				theFileCame(a, before);
 				assertTrue(what, fromFile.size() > 20);
 				assertEquals(what + ", claimed", was, siteResults(right));
 
