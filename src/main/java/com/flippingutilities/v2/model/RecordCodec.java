@@ -218,6 +218,7 @@ public final class RecordCodec
 		o.flag("del", r.isDeleted());
 		o.en("pl", r.getPool());
 		o.num("mt", r.getModifiedAt());
+		o.str("sa", r.getSameAs());
 		return o.done(r.getExtra());
 	}
 
@@ -243,6 +244,7 @@ public final class RecordCodec
 			.deleted(in.flag("del"))
 			.pool(in.en("pl", Pool::fromWire))
 			.modifiedAt(in.lng("mt"))
+			.sameAs(in.str("sa"))
 			.extra(in.extra())
 			.build();
 	}

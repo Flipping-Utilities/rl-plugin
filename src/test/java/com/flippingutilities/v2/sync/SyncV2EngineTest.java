@@ -3,9 +3,12 @@ package com.flippingutilities.v2.sync;
 import com.flippingutilities.Logged;
 import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
+import com.flippingutilities.v2.model.Method;
 import com.flippingutilities.v2.model.Quality;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TradeState;
+import com.flippingutilities.v2.model.TransactionRecord;
+import com.flippingutilities.v2.model.TxKind;
 import com.google.gson.JsonObject;
 import java.io.IOException;
 import java.util.ArrayList;
@@ -296,6 +299,8 @@ public class SyncV2EngineTest
 		long ttl = 120_000;
 		SyncException helloError;
 		long serverCursor;
+		/** The hello says how far the site is. */
+		boolean seen;
 		long acquiredRev;
 		boolean heldByOther;
 		final Set<String> foreign = new TreeSet<>();
@@ -329,7 +334,7 @@ public class SyncV2EngineTest
 				throw helloError;
 			}
 			return SyncWire.Hello.builder().protocol(protocol).protocols(protocols).minClient(minClient).maxPushRecords(100)
-				.maxPull(2).leaseRenewMs(30_000).leaseTtlMs(ttl).cursor(serverCursor)
+				.maxPull(2).leaseRenewMs(30_000).leaseTtlMs(ttl).cursor(serverCursor).seen(seen)
 				.resync(since != null && since > serverCursor).build();
 		}
 
@@ -412,6 +417,44 @@ public class SyncV2EngineTest
 		engine.tick();
 		assertEquals(0, host.cursor);
 		assertEquals("everything queued again", 1, ledger.resends);
+	}
+
+	/**
+	 * A result is refused for units another one has. When the answer says that others wrote since this PC pulled, that is what the pull
+	 * brings; the repair, a pull of the whole account, is for a refusal without that.
+	 */
+	@Test
+	public void unitsThatAreTakenWhenOthersWroteMeanPullFirst()
+	{
+		for (long others : new long[]{3, 0})
+		{
+			Host host = new Host();
+			host.cursor = 10;
+			Stub stub = new Stub()
+			{
+				@Override
+				public SyncWire.PushResponse push(String game, String deviceId, long since, Long seen, List<SyncLedger.Outgoing> records)
+				{
+					List<SyncResult> results = new ArrayList<>();
+					records.forEach(o -> results.add(SyncResult.rejected("x", SyncWire.idOf(o.getRecord()), SyncResult.OVER_ALLOCATED, null)));
+					return SyncWire.PushResponse.builder().results(results).base(10 + others).cursor(10 + others).build();
+				}
+			};
+			stub.serverCursor = 10;
+			stub.seen = true;
+			Ledger ledger = new Ledger();
+			ledger.outbox.add(result("mine", Method.V2));
+			ledger.outbox.add(result("from1x", Method.LEGACY));
+			new SyncV2Engine(stub, ledger, host, clock::get, new Random(1)).tick();
+			assertEquals(others > 0 ? SyncResult.PULL_REQUIRED : SyncResult.OVER_ALLOCATED, ledger.acks.get(0).get(0).code());
+			assertEquals("1.x's results are looked at on their own", SyncResult.OVER_ALLOCATED, ledger.acks.get(0).get(1).code());
+			assertEquals("pulled", others > 0, stub.pulls > 0);
+		}
+	}
+
+	private static TransactionRecord result(String id, Method method)
+	{
+		return TransactionRecord.builder().id(id).account("1").type(TxKind.FLIP).method(method).build();
 	}
 
 	@Test
@@ -1296,6 +1339,30 @@ public class SyncV2EngineTest
 		assertEquals(5, ledger.applied.size());
 		assertEquals(3, stub.pulls);
 		assertTrue(engine.isWriter("1"));
+	}
+
+	/** Others wrote while it was away: an order it knew can have ended there, and the site keeps the units a trade once had. */
+	@Test
+	public void whatOthersWroteComesBeforeItsOwnGoesUp()
+	{
+		for (int since : new int[]{5, 4, 0})
+		{
+			Host host = new Host();
+			Stub stub = new Stub();
+			Ledger ledger = new Ledger();
+			SyncV2Engine engine = withANewFolder(host, stub, ledger, 5);
+			ledger.fresh.clear();
+			stub.seen = true;
+			host.cursor = since;
+			ledger.outbox.add(trade("mine", "1"));
+			int[] waiting = {-1};
+			stub.onPull = () -> waiting[0] = waiting[0] < 0 ? ledger.outbox.size() : waiting[0];
+			engine.tick();
+			assertEquals(5 - since, ledger.applied.size());
+			assertEquals("nothing new, the first sync ever, or away", since == 4 ? 1 : 0, Math.max(0, waiting[0]));
+			assertEquals("pushed", 1, ledger.acks.size());
+			assertEquals("not asked twice", since == 0 ? 3 : 1, Math.max(1, stub.pulls));
+		}
 	}
 
 	/** What the file of the pull positions lost (a crash, a disk) is noticed: the account says it isn't done. */

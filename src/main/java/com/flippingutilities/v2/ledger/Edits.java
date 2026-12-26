@@ -8,6 +8,7 @@ import com.flippingutilities.v2.model.Leg;
 import com.flippingutilities.v2.model.MovementRecord;
 import com.flippingutilities.v2.model.Origin;
 import com.flippingutilities.v2.model.PolicyRecord;
+import com.flippingutilities.v2.model.Shares;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TransactionRecord;
 import com.flippingutilities.v2.model.TxKind;
@@ -55,14 +56,30 @@ public final class Edits
 	public static boolean sameMarks(TradeRecord a, TradeRecord b)
 	{
 		return a.isExcluded() == b.isExcluded() && a.isDeleted() == b.isDeleted() && Objects.equals(a.getPool(), b.getPool())
-			&& Objects.equals(a.getNote(), b.getNote());
+			&& Objects.equals(a.getNote(), b.getNote()) && Objects.equals(a.copyOf(), b.copyOf());
 	}
 
 	/** {@code last}, with the marks of {@code best}. What the offer did doesn't depend on who marked it. */
 	public static TradeRecord withMarksOf(TradeRecord last, TradeRecord best)
 	{
 		return last.toBuilder().excluded(best.isExcluded()).deleted(best.isDeleted()).pool(best.getPool()).note(best.getNote())
-			.modifiedAt(markedAt(best)).build();
+			.sameAs(best.getSameAs()).modifiedAt(markedAt(best)).build();
+	}
+
+	/**
+	 * The part of a choice that is about units {@code [a, b)} of those it was made for: of what the whole range has (a recipe's
+	 * quantities, a cost), its share.
+	 */
+	public static DecisionRecord part(DecisionRecord d, long a, long b)
+	{
+		long q = d.getTo() - d.getFrom();
+		if (a == 0 && b == q)
+		{
+			return d;
+		}
+		return d.toBuilder().from(d.getFrom() + a).to(d.getFrom() + b)
+			.otherCost(d.getOtherCost() == null ? null : (Long) Shares.share(d.getOtherCost(), a, b, q))
+			.tree(d.getTree() == null ? null : RecipeMatcher.scaleTree(d.getTree(), a, b, q).toBuilder().qty(b - a).build()).build();
 	}
 
 	/** The trade both lines say: what the later one says the offer did, and the marks set last. */

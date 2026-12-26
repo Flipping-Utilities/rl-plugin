@@ -426,6 +426,32 @@ public class V1SyncTest
 		}
 	}
 
+	/** Two PCs recorded an order, so one record is a copy. What 1.x saw of it on the way, read late, is of the other one. */
+	@Test
+	public void whatTheFileHasOfAnOrderWithACopyIsOfTheFirst() throws Exception
+	{
+		try (Fixture f = new Fixture(v1Account()))
+		{
+			long now = f.clock.get(), hour = 3600_000;
+			TradeRecord first = trade("first", 200, true, 8, 400, now).toBuilder().slot(5).totalQty(10).offerPrice(50L).state(TradeState.ACTIVE)
+				.updatedAt(now + 3 * hour).build();
+			f.store.append(Arrays.asList(first, fill("first", 0, 200, true, 3, 150, now), fill("first", 1, 200, true, 5, 250, now + 3 * hour),
+				first.toBuilder().id("second").filledQty(4).spent(200).createdAt(now + hour).updatedAt(now + hour).deleted(true).sameAs("first")
+					.modifiedAt(now + hour).build(), fill("second", 0, 200, true, 4, 200, now + hour)));
+			AccountData d = readV1(f.root);
+			FlippingItem item = new FlippingItem(200, "Item 200", 100, NAME);
+			item.getHistory().getCompressedOfferEvents().add(offer("x1", 200, true, 6, 10, 50, now + 2 * hour, 5, GrandExchangeOfferState.BUYING));
+			d.getTrades().add(item);
+			writeAs1x(f.root, d, now + 2 * hour);
+			f.clock.addAndGet(2 * DAY);
+			ConversionReport r = f.sync.checkForExternalChanges();
+			assertEquals(1, r.continued);
+			assertEquals(0, r.newTrades);
+			assertEquals(8, latestTrades(f.store).get("first").getFilledQty());
+			assertEquals(4, latestTrades(f.store).get("second").getFilledQty());
+		}
+	}
+
 	@Test
 	public void notesSetIn20SurviveAnOlder1xRewrite() throws Exception
 	{

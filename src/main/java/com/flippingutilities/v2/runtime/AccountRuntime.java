@@ -570,6 +570,14 @@ final class AccountRuntime
 						recentBuys.handedOn(f, store.options().now());
 					}
 				}
+
+				@Override
+				public void goesOnAs(String id, String as) throws IOException
+				{
+					aliases().replaceAll((seen, trade) -> trade.equals(id) ? as : trade);
+					replaced.replaceAll((seen, r) -> r.getId().equals(id) ? new RecordedAs(as, r.getAnotherSince()) : r);
+					remember(id, as);
+				}
 			});
 		}
 
@@ -836,6 +844,7 @@ final class AccountRuntime
 
 		void loginSlots(List<SlotSnapshot> slots, long loginAt) throws IOException
 		{
+			geRead = true;
 			if (!leased)
 			{
 				loginSlots = slots;
@@ -860,6 +869,9 @@ final class AccountRuntime
 			long since = offlineSince();
 			coalescer.reconcileLogin(slots, elsewhere, since > 0 ? since : loginAt, loginAt);
 		}
+
+		/** The slots are what the GE shows: they were read since the login. */
+		boolean geRead;
 
 		private Map<String, String> aliases;
 
