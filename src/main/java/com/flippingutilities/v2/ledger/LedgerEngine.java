@@ -83,8 +83,8 @@ import lombok.extern.slf4j.Slf4j;
 public final class LedgerEngine implements AutoCloseable
 {
 	/** Bump when derived state written by an older engine must be rebuilt. 2: repairs write the lots recipes make. 4: the months count each sale once.
-	 * 5: results depend on the last version of every record. */
-	public static final int ENGINE_VERSION = 6;
+	 * 5: results depend on the last version of every record. 7: the stock of an account whose file was copied to another one. */
+	public static final int ENGINE_VERSION = 7;
 
 	static final String STUB_RECALC = "recalculation on a book seeded";
 

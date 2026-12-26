@@ -39,6 +39,8 @@ final class LedgerState
 	/** One instance per account id: every source keeps its account, ~25k open lots on a large history (perf follow-up). */
 	final Map<String, String> accountIds = new HashMap<>();
 	final Map<String, Book> books = new HashMap<>();
+	/** The items with {@link Book#twins}, by scope. */
+	final Map<String, Set<Integer>> twins = new HashMap<>();
 	/** Active transactions by id. */
 	final Map<String, Tx> active = new LinkedHashMap<>();
 	final Map<String, AccountRecord> accounts = new LinkedHashMap<>();
