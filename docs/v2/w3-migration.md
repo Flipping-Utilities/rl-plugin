@@ -203,7 +203,8 @@ in every one of the three ways. Offers that arrive during a conversion or rebuil
 
 **What the player still has.** 1.x's list of what was never sold is mostly wrong, so "As 1.x showed it" and "Start at zero" close all of it,
 unless the player ticks it. That can be said, changed and taken back at any time, also when osrs.cloud has the account: Data screen,
-"Compare with 1.x". The window shows what was ticked before, and Apply is off until something differs. Apply makes the account again.
+"Compare with 1.x". The window shows what was ticked before, and Apply is off until something differs. Apply makes the account again, and changes only the
+items that were ticked or unticked there.
 - **The note.** Per purchase, one choice says which units are still there (`Edits.isStillHeld`: an EDIT without an operation, origin
   `migration`, id `sh-…` of account, purchase and first unit). It changes no figure by itself. Without it, that units are open would only
   show in what isn't closed, and another PC that closes the same old stock couldn't know. A tick taken back reverts the note.

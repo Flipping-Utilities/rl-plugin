@@ -626,9 +626,9 @@ public final class MigrationWizard extends JPanel
 			for (MigrationPreview.Unsold u : s.getPreview().getUnsold())
 			{
 				Pool pool = ticked.get(u.getItemId());
-				if (pool != null)
+				if (pool != before.get(u.getItemId())) // (only what was changed here: the rest can have been said on another PC since)
 				{
-					carry.put(u.getItemId(), new MigrationBuild.CarryIn(u.getQty(), pool));
+					carry.put(u.getItemId(), pool == null ? MigrationBuild.CarryIn.NONE : new MigrationBuild.CarryIn(u.getQty(), pool));
 				}
 			}
 		}

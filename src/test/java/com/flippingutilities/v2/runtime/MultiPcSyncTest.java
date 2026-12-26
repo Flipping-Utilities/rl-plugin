@@ -13254,7 +13254,8 @@ public class MultiPcSyncTest
 				{
 					boolean ticks = step.equals("ticks");
 					assertTrue(answers.rt.rebuild(x, MigrationMode.HYBRID, ticks
-						? Collections.singletonMap(4151, new com.flippingutilities.v2.migration.MigrationBuild.CarryIn(6, Pool.FLIP)) : Collections.emptyMap(), null).join());
+						? Collections.singletonMap(4151, new com.flippingutilities.v2.migration.MigrationBuild.CarryIn(6, Pool.FLIP))
+						: Collections.singletonMap(4151, com.flippingutilities.v2.migration.MigrationBuild.CarryIn.NONE), null).join());
 					if (ticks)
 					{
 						held = 6 - (profit - 4 * (2_000 - 20 - 1_000)) / each;
@@ -13379,6 +13380,161 @@ public class MultiPcSyncTest
 					bad.append(msg).append(": ").append(e).append(NL);
 				}
 				startOver();
+			}
+		}
+		folderSuffix = suffix;
+		assertEquals("", bad.toString());
+	}
+
+	/** The wizard's answer about some items. @param has so many are still there; 0: not any more */
+	private static void says(Pc p, String x, MigrationMode mode, int has, int... items)
+	{
+		Map<Integer, com.flippingutilities.v2.migration.MigrationBuild.CarryIn> answer = new TreeMap<>();
+		for (int item : items)
+		{
+			answer.put(item, has == 0 ? com.flippingutilities.v2.migration.MigrationBuild.CarryIn.NONE
+				: new com.flippingutilities.v2.migration.MigrationBuild.CarryIn(has, Pool.FLIP));
+		}
+		assertTrue(p.rt.rebuild(x, mode, answer, null).join());
+	}
+
+	/**
+	 * What the player says on one PC to have still says nothing of the other items: the other PC's 1.x file can have some that this one's
+	 * lacks, or the player answered there while the window was open here.
+	 */
+	@Test
+	public void whatIsStillThereIsAnsweredByItem() throws Exception
+	{
+		String suffix = folderSuffix;
+		long day = 86_400_000L, t = 1_690_000_000_000L;
+		for (boolean same : new boolean[]{false, true})
+		{
+			folderSuffix = String.valueOf(folderRun++);
+			String x = h(NEW_FOLDER), name = "Items" + folderSuffix, msg = (same ? "equal files" : "a file without the whip") + ": ";
+			Pc a = pc("A"), b = pc("B");
+			String whip = offerOf("b1", 4151, true, 10, 10, 1_000, t, 1) + "," + offerOf("s1", 4151, false, 4, 4, 2_000, t + day, 1),
+				sword = offerOf("b2", 1333, true, 5, 5, 700, t, 2) + "," + offerOf("s2", 1333, false, 2, 2, 900, t + day, 2);
+			file(a, name, x, "", 4151, whip, 1333, sword);
+			if (same)
+			{
+				file(b, name, x, "", 4151, whip, 1333, sword);
+			}
+			else
+			{
+				file(b, name, x, "", 1333, sword);
+			}
+			upgradedAs(a, x, name, MigrationMode.HYBRID);
+			rounds();
+			upgradedAs(b, x, name, MigrationMode.HYBRID);
+			rounds();
+			says(a, x, MigrationMode.HYBRID, 6, 4151);
+			answeredIs(msg + "the whips on A", 6, x, a, b);
+			b.rt.review(x).join();
+			b.await(name + ".json", s -> s.getPreview() != null);
+			assertEquals("what the window has ticked", Collections.singletonMap(4151, Pool.FLIP), b.rt.statusOf(x).getPreview().getHeld());
+			b.rt.cancelReview(x).join();
+			says(b, x, MigrationMode.HYBRID, 3, 1333);
+			answeredIs(msg + "the swords on B", 9, x, a, b);
+			says(b, x, MigrationMode.HYBRID, 0, 1333);
+			answeredIs(msg + "no swords any more", 6, x, a, b);
+			says(a, x, MigrationMode.HYBRID, 3, 1333);
+			answeredIs(msg + "the swords on A", 9, x, a, b);
+			says(a, x, MigrationMode.HYBRID, 0, 4151, 1333);
+			answeredIs(msg + "nothing any more", 0, x, a, b);
+			startOver();
+		}
+		folderSuffix = suffix;
+	}
+
+	/** So much is in stock on every PC and by the site, also after each PC made the account again. */
+	private void answeredIs(String msg, long held, String x, Pc... on) throws Exception
+	{
+		for (int i = 0; i <= on.length; i++)
+		{
+			rounds();
+			rounds();
+			for (Pc p : on)
+			{
+				assertEquals(msg + ", " + p + (i == 0 ? "" : ", rebuilt " + i) + NL + p.dumpItem(x, 4151), held, held(p, x));
+			}
+			check(msg);
+			if (i < on.length)
+			{
+				assertTrue(on[i].rt.rebuild(x, null, null, null).join());
+			}
+			else
+			{
+				sameOnANewPc(msg, on[0], x);
+			}
+		}
+	}
+
+	/**
+	 * What is still there was said before anything of the account went up, so the site never had it closed, or afterwards. Taken back on
+	 * either PC it is closed on both, also by the one whose upgrade was later than the one the site has.
+	 */
+	@Test
+	public void notThereAnyMoreIsSaidOnEitherPc() throws Exception
+	{
+		String suffix = folderSuffix;
+		long day = 86_400_000L, t = 1_690_000_000_000L;
+		StringBuilder bad = new StringBuilder();
+		for (MigrationMode mode : new MigrationMode[]{MigrationMode.HYBRID, MigrationMode.FRESH})
+		{
+			for (String when : System.getProperty("when", mode == MigrationMode.HYBRID ? "A before the first sync,B before the first sync" : "A before the first sync,A").split(","))
+			{
+				for (boolean later : Boolean.getBoolean("both") ? new boolean[]{true, false} : new boolean[]{true})
+				{
+					folderSuffix = String.valueOf(folderRun++);
+					String x = h(NEW_FOLDER), name = "Back" + folderSuffix, msg = mode + ", said on " + when + ", taken back on " + (later ? "B" : "A") + ": ";
+					try
+					{
+						Pc a = pc("A"), b = pc("B");
+						file(a, name, x, "", 4151, offerOf("b1", 4151, true, 10, 10, 1_000, t, 1) + "," + offerOf("s1", 4151, false, 4, 4, 2_000, t + day, 1));
+						Files.copy(a.root.resolve(name + ".json"), b.root.resolve(name + ".json"));
+						Pc says = when.startsWith("A") ? a : b;
+						a.signedIn = b.signedIn = false;
+						for (Pc p : Arrays.asList(a, b))
+						{
+							upgradedAs(p, x, name, mode);
+							if (p == says && when.length() > 1)
+							{
+								says(p, x, mode, 6, 4151);
+							}
+							site.advance(60_000);
+						}
+						for (Pc p : Arrays.asList(a, b))
+						{
+							p.stop();
+							p.signedIn = true;
+							p.restart();
+							rounds();
+							rounds();
+						}
+						if (when.length() == 1)
+						{
+							says(says, x, mode, 6, 4151);
+						}
+						for (long until = System.nanoTime() + 20_000_000_000L; (held(a, x) != 6 || held(b, x) != 6) && System.nanoTime() < until; Thread.sleep(50))
+						{
+							site.advance(60_000);
+							rounds();
+						}
+						answeredIs(msg + "there", 6, x, a, b);
+						says(later ? b : a, x, mode, 0, 4151);
+						answeredIs(msg + "not there", 0, x, a, b);
+						says(later ? b : a, x, mode, 6, 4151);
+						answeredIs(msg + "there again", 6, x, a, b);
+						says(later ? a : b, x, mode, 0, 4151);
+						answeredIs(msg + "not there again", 0, x, a, b);
+					}
+					catch (AssertionError e)
+					{
+						bad.append(msg).append(e.getMessage(), 0, Math.min(Integer.getInteger("chars", 300), e.getMessage().length())).append(NL);
+						refusals.clear();
+					}
+					startOver();
+				}
 			}
 		}
 		folderSuffix = suffix;

@@ -255,6 +255,20 @@ public final class LedgerEngine implements AutoCloseable
 		return out;
 	}
 
+	/** What the player said to have still of an account's old stock ({@link Edits#isStillHeld}), each note as it was changed last. Ledger thread. */
+	public List<LedgerRecord> stillHeld(String account)
+	{
+		List<LedgerRecord> out = new ArrayList<>();
+		for (EngineState.Held h : state.latestChoices.values())
+		{
+			if (account.equals(h.account) && Edits.isStillHeld(h.line.getRecord()))
+			{
+				out.add(h.line.getRecord());
+			}
+		}
+		return out;
+	}
+
 	/** From when on trades and transactions are in memory (the start of last month, at the last open). Ledger thread. */
 	public long hotStart()
 	{

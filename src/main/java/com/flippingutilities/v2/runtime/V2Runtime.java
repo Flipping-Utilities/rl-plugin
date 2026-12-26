@@ -6338,16 +6338,8 @@ public final class V2Runtime implements AutoCloseable
 						AccountRuntime b = accounts.get(hash);
 						if (reviewing.remove(hash, asked) && b != null && !converting.contains(hash))
 						{
-							List<LedgerRecord> choices = new ArrayList<>();
-							b.store.loadAll(e ->
-							{
-								if (com.flippingutilities.v2.ledger.Edits.isStillHeld(e.getRecord()))
-								{
-									choices.add(e.getRecord());
-								}
-							});
 							Map<Integer, com.flippingutilities.v2.model.Pool> held = new HashMap<>();
-							StillHeld.of(StillHeld.notes(choices)).forEach((item, in) -> held.put(item, in.pool));
+							StillHeld.of(StillHeld.notes(engine.stillHeld(hash))).forEach((item, in) -> held.put(item, in.pool));
 							reviews.put(hash, p.withHeld(held));
 							publishUpgraded(b);
 						}
@@ -6492,7 +6484,8 @@ public final class V2Runtime implements AutoCloseable
 	 * folder back, until the new one is marked finished ({@link #rebuildFinish}).
 	 *
 	 * @param mode     null = as before when that is osrs.cloud's or the user's, else the recommended mode ({@link MigrationPolicy#defaultMode})
-	 * @param carry    the wizard's ticked carry-in (null = none)
+	 * @param carry    the items the player ticked or unticked ({@link MigrationBuild.CarryIn#NONE}) in the wizard; every other one stays as it
+	 *                 was said before
 	 * @param oldStock the old-stock answer (null = decide later)
 	 */
 	public CompletableFuture<Boolean> rebuild(String hash, MigrationMode mode, Map<Integer, MigrationBuild.CarryIn> carry,
@@ -7375,8 +7368,7 @@ public final class V2Runtime implements AutoCloseable
 			// (the player wasn't asked about the stock of a file the account takes over: none of that stays open)
 			// ("The 2.0 way" closes nothing, and the window doesn't ask: what was ticked stays noted for the other two)
 			Map<Integer, MigrationBuild.CarryIn> held = m == MigrationMode.RECALC ? Collections.emptyMap()
-				: carry != null ? StillHeld.answered(r.choices, carry, r.heldUsed, options.now())
-				: StillHeld.of(StillHeld.notes(StillHeld.records(r.choices)));
+				: StillHeld.answered(r.choices, carry == null ? Collections.emptyMap() : carry, r.heldUsed, options.now());
 			if (m == MigrationMode.RECALC && base.getClaimedAllTime() != null && !r.claimed.has(Claims.RECALCULATED))
 			{
 				V1Source alone = Claims.history(profile.gameRoot(), r.hash, r.file, r.orderIdsByFile, null);

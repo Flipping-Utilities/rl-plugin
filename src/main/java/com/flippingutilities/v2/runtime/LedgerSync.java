@@ -4731,7 +4731,7 @@ public final class LedgerSync implements SyncLedger
 				{
 					drop.add(e.getKey()); // moved, and stopped before the one it was moved from died: once more
 				}
-				else if (!again && !fresh && sv.siteFz != null && closed(x) && x.getClosedAt() >= sv.siteFz && closedAgain(x, sv) != null)
+				else if (!again && (!fresh || fresh(x)) && sv.siteFz != null && closed(x) && x.getClosedAt() >= sv.siteFz && closedAgain(x, sv) != null)
 				{
 					overlapping.put(e.getKey(), closedAgain(x, sv));
 				}
@@ -5000,12 +5000,12 @@ public final class LedgerSync implements SyncLedger
 	private static final String STILL_HELD = "held";
 
 	/**
-	 * What this PC closed of the units that were opened for the player, who doesn't have them any more by what was said last. This PC's
-	 * upgrade was later than the site's, so its closings don't count otherwise. Null: nothing.
+	 * What this PC closed of the units that were opened for the player, or never closed on the site as the player had them already, and doesn't
+	 * have any more by what was said last. This PC's upgrade was later than the site's, so its closings don't count otherwise. Null: nothing.
 	 */
 	private static TransactionRecord closedAgain(TransactionRecord x, Survey sv)
 	{
-		Map<String, List<long[]>> opened = new HashMap<>(), others = new HashMap<>();
+		Map<String, List<long[]>> opened = StillHeld.takenBack(sv.held), others = new HashMap<>();
 		sv.closings.values().stream().filter(c -> sv.opened.contains(c.getId())).forEach(c -> claim(c, opened));
 		TransactionRecord rest = opened.isEmpty() ? x : withoutTaken(x, opened, "");
 		if (rest != null)
