@@ -693,7 +693,8 @@ All additive (schema version stays 1), except the schema 2 entry below.
   `<hash>.failed-<t>`, never adopted), and `migration.build.recipeOutputsDropped/recipeFifoUnits/recipeCycleUnits`.
 
 - **`acct.fz` (W2, for W3's hybrid migration)**: freeze cutover, epoch ms. Outflows of the account ordered before it
-  keep their v1 result and are never matched by the engine, nor listed as missing buys; inflow units the legacy
+  keep their v1 result and are never matched by the engine, nor listed as missing buys, unless they lost their purchase
+  since (`KeptSales`, w3-migration.md); inflow units the legacy
   results don't use stay open and fund later sales in FIFO order. Changing or removing `fz` is a recalculation of the
   account (previewable like any rematch). Without `fz` an account is fully v2. `fz` is sticky: an `acct` record
   without it keeps the cutover an earlier one set (sync v2: another PC's upgrade of an empty 1.x file writes such a
@@ -715,7 +716,7 @@ All additive (schema version stays 1), except the schema 2 entry below.
     under their root item, missing buys on rows with `kind = null` in the sale's month). `parts` (`sp`): how many of a row's
     results are further parts of a sale the month already counts; `across` (`sm`): the ids of the row's sales that other
     months count too. Only results with a known profit count. `ENGINE_VERSION` 4 (5: results depend on the last version of every
-    record, §7): older files are made again at the first start.
+    record, §7; 6: sales from before the cutover that lost their purchase): older files are made again at the first start.
 - **Recipe root leftovers**: the §6.3 node rule applies to the root too: a root whose batch makes more units (`mk`) than
   the decision's sold range gets a leftover craft lot (`lo`) for the extra units, at the last batch's remaining cost. Built by
   `RecipeCatalog.decision` (W8 seam) when the sold units are not a whole number of batches; the engine books it over the parts

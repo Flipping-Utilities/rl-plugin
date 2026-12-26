@@ -44,6 +44,10 @@ final class ItemFacts
 	final Map<String, java.util.TreeMap<Integer, FillRecord>> recorded = new LinkedHashMap<>();
 	/** The accounts that share their lots with the one loaded (its group). */
 	Set<String> group = java.util.Collections.emptySet();
+	/** Sales that are as 1.x had them. */
+	private final java.util.Set<String> keptSales;
+	/** A purchase was deleted: the item isn't one that was made. */
+	private boolean deletedPurchase;
 	/** Inflow movements that aren't the engine's (opening stock, produced, gifts...). */
 	int userInflows;
 	/** Active transactions covering units of a source of this item: ref -> [from, to, tx index]. */
@@ -189,6 +193,7 @@ final class ItemFacts
 	ItemFacts(int itemId, LedgerEngine.ItemHistory h)
 	{
 		this.itemId = itemId;
+		this.keptSales = h.getKeptSales();
 		List<FillRecord> raw = new ArrayList<>();
 		Map<String, DecisionRecord> tradeDecisions = new LinkedHashMap<>();
 		for (StoredRecord s : h.getFacts())
@@ -242,6 +247,7 @@ final class ItemFacts
 			}
 			if (!usable(f.getTradeId(), t))
 			{
+				deletedPurchase |= f.isBuy() && !(t != null && t.isExcluded() && com.flippingutilities.v2.storage.v1.V1Mapping.repeats(t));
 				continue;
 			}
 			Fill x = new Fill(f, t);
@@ -359,7 +365,7 @@ final class ItemFacts
 
 	boolean everBought()
 	{
-		return !buys.isEmpty() || userInflows > 0;
+		return !buys.isEmpty() || deletedPurchase || userInflows > 0;
 	}
 
 	/** Trades of the item on an account (for the low-frequency rule). */
@@ -398,6 +404,12 @@ final class ItemFacts
 		return out;
 	}
 
+	/** Whether the units of a sale that nothing covers are asked about: not those 1.x had no purchase for, where its results were kept. */
+	boolean asksAbout(Fill sale)
+	{
+		return !keptSales.contains(sale.ref());
+	}
+
 	/** Missing-buy runs of every sale, in sale order. */
 	List<Run> missing()
 	{
@@ -406,7 +418,7 @@ final class ItemFacts
 		{
 			for (Run r : runs(s))
 			{
-				if (r.tx == null)
+				if (r.tx == null && asksAbout(s))
 				{
 					out.add(r);
 				}

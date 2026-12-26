@@ -174,6 +174,17 @@ changing those. Rules (`LatestEdits`, `LedgerSync.keepLatestEdits`, before the p
   one's was set back: else the result would go up without its lot, and the site refuses it.
 - **Made and voided before it went up.** Such a result isn't sent. Its void is, in case an answer was lost and the site has it. The site
   answers `UNKNOWN_TRANSACTION` when it never had the result, and the void is dropped: the plugin relies on that code.
+- **A trade of a 1.x result is deleted.** The result ends, on the PC like on the site (`LastVersions.gone`): a recalculation neither claims its
+  units nor makes it again from the journal. When its purchase was deleted, its sale counts like one from after the upgrade: it is matched with
+  what is in stock, or asked about (w3-migration.md, "Sales from before the upgrade"). An account that isn't on the site gets the result 1.x
+  would show now from "Recalculate".
+- **The trade is brought back.** What says that a 1.x recipe flip is there again is an ordinary choice (w3-migration.md, "A deleted trade
+  that is brought back"), sent like any other. Its id is made of the ended result's (`again-…`), so two PCs that do it at once make one.
+- **A 1.x result that has ended never goes elsewhere.** Voided here, with a trade that is deleted or excluded, or with a choice that stands
+  for it (`Edits.takesOver`), it doesn't count on any PC. So it isn't sent (`LatestEdits.ends`). Nor is it moved to free units, or replaced by
+  a copy of its numbers, when the site had other results on its units before this PC knew. It is marked dead, except a recipe flip and stock
+  the upgrade closed that ended with a trade: only those lines say what was made of what, if the trade comes back (`staysWhenEnded`). They
+  stay in the journal under `refused`, and get a void if this PC had none, so that they don't count again by themselves.
 - **Which results stand.** Only the account's writer replaces results, and what it calculates follows from the last versions of the
   trades, fills and choices alone (records.md §7, "Replay"), whoever writes next. A PC whose plugin has an older engine version can
   bring its own results back when it writes.
@@ -464,7 +475,7 @@ A page went to the month of its first line before, and item reads that start at 
 - `UNKNOWN_TRANSACTION` on a void, whose transaction never reached the site (dead, refused, or never pushed): settled
   here (M4). Both sides agree it doesn't count.
 - `FILLS_INCONSISTENT` on a fill whose number the site has: the first one stays there.
-- A refused result this PC has voided meanwhile (its fill has the site's version now): the result and its void are marked dead.
+- A refused result this PC has voided meanwhile (its fill has the site's version now): the result and its void are marked dead. Not a 1.x recipe flip ("A 1.x result that has ended", above).
 - `OVER_ALLOCATED` where this PC voided every result in the way: sent again. The site takes a push's voids first, so a result
   that goes up together with its void is there for one more round.
 - `INVALID` on a result: the site's rules don't allow it. It stays here and counts, and isn't sent again (`refusedForGood`).
@@ -617,6 +628,10 @@ the engine match a sale after the cutover themselves.
 - 1.x takes an order that goes on out of its list and adds it at the end, and it pairs in the list's order. `V1Baseline` puts such an
   order back in front of what was saved after its last change before the upgrade. Another sale got a 1.x result otherwise, and the site
   had one too many (`anOrderThatWentOnKeepsItsPlace`).
+- The same when 1.x saved more of an order with a time from before the upgrade, and for the orders of its recipes: a dearer rest changes the
+  order's average, and with it what the recipe made. 1.x drops an order that runs from its file once the next one is in its slot: what the
+  upgrade read of it comes from the journal too (`Then.dropped`). An order the clock had dated after the upgrade was in the file and counts;
+  its id is in account.json (`migration.ahead`). Test: `ordersThat1xChangedSinceKeepTheirResults`.
 - A released 1.x saves an average price without its fraction, for every order of the file: also those 2.0 wrote into it, and those 1.x found
   finished in their GE slots at a login. Where the journal has the exact price of an order and the file as many units for the estimate, a
   rebuild takes the order from the journal, with its parts (`V2Runtime.noteExact`). The site refuses a fill that has other gp than the one it

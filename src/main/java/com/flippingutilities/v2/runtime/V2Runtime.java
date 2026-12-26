@@ -5805,6 +5805,8 @@ public final class V2Runtime implements AutoCloseable
 		catchUp(a);
 		V1BackupFile.Content file = new V1BackupFile.Content(claims != null ? V1Source.file(profile, claims)
 			: Claims.history(profile.gameRoot(), hash, r.file, a.v1.orderIds(), a.store.state().claim()));
+		V1BackupFile.Content own = claims == null || r.ownFile == null ? file
+			: new V1BackupFile.Content(new V1Source(r.file, r.ownFile).withOrderIds(a.v1.orderIds()));
 		// a history the site has too comes back from there (and holds trades that never were in this file)
 		// (nor does an account that took its file over hold only what came from it)
 		r.claimed = a.store.state().claim();
@@ -5887,7 +5889,7 @@ public final class V2Runtime implements AutoCloseable
 				}
 				if (claims == null || r.ownFile != null)
 				{
-					noteThen(a, r, dead); // (else no upgrade read any of its orders here)
+					noteThen(a, r, id -> file.has(id) || own.has(id), dead); // (else no upgrade read any of its orders here)
 				}
 				noteExact(a, r, file, dead);
 				if (claims != null && r.ownFile != null && modeOf(a) != MigrationMode.RECALC)
@@ -6125,17 +6127,34 @@ public final class V2Runtime implements AutoCloseable
 		log.info("account {}: {} orders were open in {} and went on in 2.0", r.hash, same.size(), r.claims);
 	}
 
+	private static void note(JsonObject migration, String key, Rebuild r, MigrationBuild.Then as)
+	{
+		com.google.gson.JsonArray ids = new com.google.gson.JsonArray();
+		r.then.entrySet().stream().filter(e -> e.getValue() == as).map(Map.Entry::getKey).sorted().forEach(id -> ids.add(id));
+		if (ids.size() > 0)
+		{
+			migration.add(key, ids);
+		}
+	}
+
+	private static List<String> noted(AccountRuntime a, String key)
+	{
+		JsonElement ids = a.store.state().section("migration").get(key);
+		List<String> out = new ArrayList<>();
+		if (ids != null && ids.isJsonArray())
+		{
+			ids.getAsJsonArray().forEach(id -> out.add(id.getAsString()));
+		}
+		return out;
+	}
+
 	/**
 	 * The lines the upgrade made of the orders that went on since ({@link Rebuild#then}), for those the file has; and the orders from before
 	 * the upgrade that 1.x only saved after it. A rebuild can give those their own time in the journal, so their ids are kept.
 	 */
-	private static void noteThen(AccountRuntime a, Rebuild r, Set<Long> dead) throws IOException
+	private static void noteThen(AccountRuntime a, Rebuild r, java.util.function.Predicate<String> has, Set<Long> dead) throws IOException
 	{
-		JsonElement before = a.store.state().section("migration").get(Migrator.CAME_LATER);
-		if (before != null && before.isJsonArray())
-		{
-			before.getAsJsonArray().forEach(id -> r.then.put(id.getAsString(), MigrationBuild.Then.NOT_YET));
-		}
+		noted(a, Migrator.CAME_LATER).forEach(id -> r.then.put(id, MigrationBuild.Then.NOT_YET));
 		Set<String> wentOn = new HashSet<>();
 		for (StoredRecord s : r.facts)
 		{
@@ -6188,7 +6207,8 @@ public final class V2Runtime implements AutoCloseable
 				List<StoredRecord> since = new ArrayList<>(parts.getOrDefault(id, Collections.emptyMap()).values());
 				since.removeIf(s -> f != null && ((FillRecord) s.getRecord()).getSeq() == 0);
 				since.add(last.get(id));
-				r.then.put(id, new MigrationBuild.Then(t, f, since));
+				r.then.put(id, new MigrationBuild.Then(t, f, since, f != null && f.getQuality() == Quality.LEGACY && t.getState() == TradeState.ACTIVE
+					&& !has.test(id) && !((TradeRecord) last.get(id).getRecord()).isDeleted()));
 			}
 		});
 		for (StoredRecord s : r.facts)
@@ -6200,6 +6220,9 @@ public final class V2Runtime implements AutoCloseable
 				r.then.put(f.getTradeId(), MigrationBuild.Then.NOT_YET);
 			}
 		}
+		// (one that went on counts from after the upgrade: what it had then isn't known)
+		noted(a, Migrator.AHEAD).stream().filter(id -> parts.getOrDefault(id, Collections.emptyMap()).size() < 2)
+			.forEach(id -> r.then.put(id, MigrationBuild.Then.AHEAD));
 	}
 
 	/**
@@ -6236,7 +6259,7 @@ public final class V2Runtime implements AutoCloseable
 			long spent = parts.stream().mapToLong(s -> ((FillRecord) s.getRecord()).getSpent()).sum();
 			if (units == t.getFilledQty() && spent == t.getSpent() && ((FillRecord) parts.get(0).getRecord()).getSeq() == 0)
 			{
-				r.exact.put(id, new MigrationBuild.Then(t, (FillRecord) parts.get(0).getRecord(), new ArrayList<>(parts.subList(1, parts.size()))));
+				r.exact.put(id, new MigrationBuild.Then(t, (FillRecord) parts.get(0).getRecord(), new ArrayList<>(parts.subList(1, parts.size())), false));
 			}
 		});
 	}
@@ -6388,6 +6411,10 @@ public final class V2Runtime implements AutoCloseable
 			{
 				r.choices.removeIf(c -> CarriedChoices.isOldStock(c.getRecord())); // answered anew
 			}
+			if (m == MigrationMode.RECALC)
+			{
+				r.choices.removeIf(c -> Recipes1x.isClosing(c.getRecord())); // (nothing of 1.x's stock is closed then)
+			}
 			MigrationMode chosen = m;
 			// (the player wasn't asked about the stock of a file the account takes over: none of that stays open)
 			Map<Integer, MigrationBuild.CarryIn> held = carry != null ? new HashMap<>(carry)
@@ -6469,13 +6496,8 @@ public final class V2Runtime implements AutoCloseable
 		// then puts the history aside back at the next start (recoverRebuilds)
 		m.addProperty(Migrator.LARGE, !MigrationPolicy.small(base.getResult().getOrders()));
 		m.addProperty("rebuiltAt", options.now());
-		com.google.gson.JsonArray later = new com.google.gson.JsonArray();
-		r.then.entrySet().stream().filter(e -> e.getValue() == MigrationBuild.Then.NOT_YET).map(Map.Entry::getKey).sorted()
-			.forEach(id -> later.add(id));
-		if (later.size() > 0)
-		{
-			m.add(Migrator.CAME_LATER, later);
-		}
+		note(m, Migrator.CAME_LATER, r, MigrationBuild.Then.NOT_YET);
+		note(m, Migrator.AHEAD, r, MigrationBuild.Then.AHEAD);
 		if (r.sync != null)
 		{
 			// the rebuilt history waits for a complete pull to be reconciled with the site's before anything goes up

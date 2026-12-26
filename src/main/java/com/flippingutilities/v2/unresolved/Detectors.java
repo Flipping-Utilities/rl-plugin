@@ -140,6 +140,10 @@ public final class Detectors
 			{
 				if (r.tx == null)
 				{
+					if (!f.asksAbout(s))
+					{
+						continue;
+					}
 					missing.computeIfAbsent(s.f.getTradeId(), k -> new ArrayList<>()).add(r);
 				}
 				else if (ItemFacts.isRegularFlip(r.tx))
