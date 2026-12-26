@@ -9784,6 +9784,137 @@ public class MultiPcSyncTest
 	}
 
 	/**
+	 * An ingredient of a recipe flip of 1.x was bought with an order that ran on while the PC was upgraded, and that another PC recorded too:
+	 * before that one, or after it. It is one order then, and the flip stays as 1.x had it, whichever record it was made with.
+	 */
+	@Test
+	public void aRecipeOf1xWithAnOrderTwoPcsRecorded() throws Exception
+	{
+		String suffix = folderSuffix;
+		long hour = 3_600_000L;
+		StringBuilder bad = new StringBuilder();
+		for (String named : new String[]{"the first record", "the copy", "the copy, and its sale was deleted before that",
+			"the copy, as both PCs were told apart"})
+		{
+			folderSuffix = String.valueOf(folderRun++);
+			String msg = named + ": ";
+			try
+			{
+				boolean first = named.endsWith("first record"), apart = named.endsWith("apart"), sale = named.contains("its sale");
+				String x = h(NEW_FOLDER), name = "Twice" + folderSuffix;
+				Pc a = pc("A"), b = pc("B");
+				a.net.offline = b.net.offline = true;
+				b.seedEmpty(name, x);
+				b.start();
+				b.awaitUpgraded(name);
+				if (!first)
+				{
+					b.login(x, name);
+					shows(b, x, x + "-b", 100, false);
+					if (!apart) // (else a login finds more units than B had seen: the player is asked)
+					{
+						shows(b, x, x + "-b", 300, false);
+					}
+					b.logout(x);
+					site.advance(hour);
+				}
+				long t = site.now();
+				file(a, name, x, recipeOf(t + 2_000, x + "-a", 560, x + "-m", 4163), 560, offerOf(x + "-a", 560, true, 300, 1_000, 100, t, 3),
+					4163, offerOf(x + "-m", 4163, false, 2, 2, 9_000, t + 1_000, 4));
+				site.advance(hour);
+				upgradedAs(a, x, name, MigrationMode.HYBRID);
+				a.net.offline = true;
+				long all = totalOf(a, x);
+				assertEquals(msg, 2 * (9_000 - 180) - 2 * 100, all);
+				if (sale)
+				{
+					marked(a, x, x + "-m", true);
+				}
+				a.login(x, name);
+				shows(a, x, x + "-a", 300, true);
+				shows(a, x, x + "-a", first ? 500 : 1_000, false);
+				a.logout(x);
+				site.advance(hour);
+				if (first)
+				{
+					b.login(x, name);
+					shows(b, x, x + "-b", 500, true);
+					shows(b, x, x + "-b", 1_000, false);
+					b.logout(x);
+				}
+				a.net.offline = b.net.offline = false;
+				rounds();
+				rounds();
+				List<com.flippingutilities.v2.unresolved.Suggestion> asked = askedEverywhere(msg);
+				assertEquals(msg, apart ? 1 : 0, asked.size());
+				if (apart)
+				{
+					a.net.offline = b.net.offline = true;
+					answers(a, asked.get(0), true);
+					answers(b, asked.get(0), true);
+					a.net.offline = b.net.offline = false;
+					rounds();
+					rounds();
+				}
+				if (sale)
+				{
+					assertEquals(msg, 0, totalOf(a, x));
+					back(a, x, x + "-m");
+					rounds();
+					rounds();
+				}
+				for (MigrationMode mode : new MigrationMode[]{null, MigrationMode.HYBRID, MigrationMode.RECALC, MigrationMode.HYBRID})
+				{
+					if (mode != null)
+					{
+						assertTrue(a.rt.rebuild(x, mode, null, null).join());
+						rounds();
+						rounds();
+					}
+					String when = msg + mode + ": ";
+					for (Pc p : new Pc[]{a, b})
+					{
+						assertEquals(when + p + p.dumpItem(x, 560), Collections.singletonList(1_000L), new ArrayList<>(counted(p, x, 560).values()));
+						// (1.x's stock counts as used up)
+						assertEquals(when + p, 1_000 - 300, held(p, x));
+						assertEquals(when + p, all, totalOf(p, x));
+						assertEquals(when + p, "", asked(p, x, null));
+					}
+					assertEquals(when + "the site", all, siteState().profit);
+					check(when);
+					sameOnANewPc(when, a, x);
+					pcs.get(2).stop();
+					pcs.remove(2);
+				}
+				// (the record that counts, deleted and brought back)
+				String order = x + (first ? "-a" : "-b");
+				marked(b, x, order, true);
+				rounds();
+				assertEquals(msg + "deleted", 0, totalOf(a, x));
+				back(b, x, order);
+				rounds();
+				rounds();
+				for (Pc p : new Pc[]{a, b})
+				{
+					assertEquals(msg + "back on " + p, all, totalOf(p, x));
+					assertEquals(msg + "back on " + p, "", asked(p, x, null));
+					assertEquals(msg + "back on " + p, 1_000 - 300, held(p, x));
+				}
+				assertEquals(msg + "back on the site", all, siteState().profit);
+				check(msg + "back");
+			}
+			catch (AssertionError e)
+			{
+				bad.append(msg).append(e.getMessage(), 0, Math.min(Integer.getInteger("chars", 1_500), e.getMessage().length())).append(NL);
+				refusals.clear();
+			}
+			startOver();
+		}
+		folderSuffix = suffix;
+		assertEquals("", bad.toString());
+	}
+
+	/**
 	 * Two PCs upgraded the same file while they were signed out, and closed what was left of a purchase as old stock. One deletes the purchase,
 	 * then both sync: no PC's closing is on the site. "Bring it back" on any of them closes it again on both.
 	 */
@@ -9837,117 +9968,6 @@ public class MultiPcSyncTest
 			startOver();
 		}
 		folderSuffix = suffix;
-	}
-
-	/**
-	 * An ingredient of a recipe flip of 1.x was bought with an order that ran on while the PC was upgraded, and that another PC recorded too:
-	 * before that one, or after it. It is one order then, and the flip stays as 1.x had it, whichever record it was made with.
-	 */
-	@Test
-	public void aRecipeOf1xWithAnOrderTwoPcsRecorded() throws Exception
-	{
-		String suffix = folderSuffix;
-		long hour = 3_600_000L;
-		StringBuilder bad = new StringBuilder();
-		for (String named : new String[]{"the first record", "the copy"})
-		{
-			folderSuffix = String.valueOf(folderRun++);
-			String msg = named + ": ";
-			try
-			{
-				boolean first = named.endsWith("first record");
-				String x = h(NEW_FOLDER), name = "Twice" + folderSuffix;
-				Pc a = pc("A"), b = pc("B");
-				a.net.offline = b.net.offline = true;
-				b.seedEmpty(name, x);
-				b.start();
-				b.awaitUpgraded(name);
-				if (!first)
-				{
-					b.login(x, name);
-					shows(b, x, x + "-b", 100, false);
-					shows(b, x, x + "-b", 300, false);
-					b.logout(x);
-					site.advance(hour);
-				}
-				long t = site.now();
-				file(a, name, x, recipeOf(t + 2_000, x + "-a", 560, x + "-m", 4163), 560, offerOf(x + "-a", 560, true, 300, 1_000, 100, t, 3),
-					4163, offerOf(x + "-m", 4163, false, 2, 2, 9_000, t + 1_000, 4));
-				site.advance(hour);
-				upgradedAs(a, x, name, MigrationMode.HYBRID);
-				a.net.offline = true;
-				long all = totalOf(a, x);
-				assertEquals(msg, 2 * (9_000 - 180) - 2 * 100, all);
-				a.login(x, name);
-				shows(a, x, x + "-a", 300, true);
-				shows(a, x, x + "-a", first ? 500 : 1_000, false);
-				a.logout(x);
-				site.advance(hour);
-				if (first)
-				{
-					b.login(x, name);
-					shows(b, x, x + "-b", 500, true);
-					shows(b, x, x + "-b", 1_000, false);
-					b.logout(x);
-				}
-				a.net.offline = b.net.offline = false;
-				rounds();
-				rounds();
-				List<com.flippingutilities.v2.unresolved.Suggestion> asked = askedEverywhere(msg);
-				if (!asked.isEmpty())
-				{
-					answers(b, asked.get(0), true);
-					rounds();
-				}
-				for (MigrationMode mode : new MigrationMode[]{null, MigrationMode.HYBRID, MigrationMode.RECALC, MigrationMode.HYBRID})
-				{
-					if (mode != null)
-					{
-						assertTrue(a.rt.rebuild(x, mode, null, null).join());
-						rounds();
-						rounds();
-					}
-					String when = msg + mode + ": ";
-					for (Pc p : new Pc[]{a, b})
-					{
-						assertEquals(when + p + p.dumpItem(x, 560), Collections.singletonList(1_000L), new ArrayList<>(counted(p, x, 560).values()));
-						// (1.x's stock counts as used up)
-						assertEquals(when + p, 1_000 - 300, held(p, x));
-						assertEquals(when + p, all, totalOf(p, x));
-						assertEquals(when + p, "", asked(p, x, null));
-					}
-					assertEquals(when + "the site", all, siteState().profit);
-					check(when);
-					sameOnANewPc(when, a, x);
-					pcs.get(2).stop();
-					pcs.remove(2);
-				}
-				// (the record that counts, deleted and brought back)
-				String order = x + (first ? "-a" : "-b");
-				marked(b, x, order, true);
-				rounds();
-				assertEquals(msg + "deleted", 0, totalOf(a, x));
-				back(b, x, order);
-				rounds();
-				rounds();
-				for (Pc p : new Pc[]{a, b})
-				{
-					assertEquals(msg + "back on " + p, all, totalOf(p, x));
-					assertEquals(msg + "back on " + p, "", asked(p, x, null));
-					assertEquals(msg + "back on " + p, 1_000 - 300, held(p, x));
-				}
-				assertEquals(msg + "back on the site", all, siteState().profit);
-				check(msg + "back");
-			}
-			catch (AssertionError e)
-			{
-				bad.append(msg).append(e.getMessage(), 0, Math.min(Integer.getInteger("chars", 1_500), e.getMessage().length())).append(NL);
-				refusals.clear();
-			}
-			startOver();
-		}
-		folderSuffix = suffix;
-		assertEquals("", bad.toString());
 	}
 
 	/**
