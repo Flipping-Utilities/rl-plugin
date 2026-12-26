@@ -255,7 +255,7 @@ public final class V2Runtime implements AutoCloseable
 	 * offers wait in {@link #pre}.
 	 */
 	private final java.util.Set<String> converting = ConcurrentHashMap.newKeySet();
-	/** The accounts {@link #countTheSitesWay} asked for in this session. Ledger thread. */
+	/** The accounts {@link #countTheSitesWay} asked for in this session, and that weren't calculated yet. Ledger thread. */
 	private final java.util.Set<String> siteWayAsked = new HashSet<>();
 	/** Accounts whose folder a rebuild that runs has set aside, until one is opened again ({@link #heldAside}: one that couldn't). */
 	private final java.util.Set<String> away = ConcurrentHashMap.newKeySet();
@@ -3955,6 +3955,7 @@ public final class V2Runtime implements AutoCloseable
 		{
 			namesSeen.put(nameKey(displayName), hash);
 			keepWrongName(hash, displayName);
+			isItsName(hash, displayName);
 			try
 			{
 				settleName(hash, displayName);
@@ -4056,7 +4057,7 @@ public final class V2Runtime implements AutoCloseable
 		AccountRuntime a = accounts.get(hash);
 		if (a == null || !LedgerSync.isRegistered(a.store.state()))
 		{
-			keepHere(hash, true);
+			keep(hash, true);
 		}
 	}
 
@@ -4135,8 +4136,50 @@ public final class V2Runtime implements AutoCloseable
 			{
 				log.info("{} was upgraded as account {}'s by RuneLite's list, but {} has that name: not synced unless the player wants it",
 					o.v1.fileName(), o.hash, hash);
-				keepHere(o.hash, true);
+				keep(o.hash, true);
 			}
+		}
+	}
+
+	/**
+	 * RuneLite's list gave the file of this name to the account, and it logs in under that name: the file is its own, as after a login that
+	 * came before the upgrade. If it went off by itself, as another account has the same trades ({@link #isItsOwn}), it goes on again:
+	 * those trades are looked at one by one ({@link SharedTrades}). Ledger thread.
+	 */
+	private void isItsName(String hash, String name)
+	{
+		statuses.forEach((file, s) ->
+		{
+			if (hash.equals(s.getAccountHash()) && file.equalsIgnoreCase(name + ".json"))
+			{
+				byName.remove(file); // (its upgrade can still be running)
+			}
+		});
+		AccountRuntime a = accounts.get(hash);
+		if (a == null || converting.contains(hash) || suspended.containsKey(hash) || !a.store.holdsLease() || !(name + ".json").equalsIgnoreCase(a.v1.fileName()))
+		{
+			return;
+		}
+		JsonObject m = a.store.state().section("migration");
+		String own = a.store.state().own();
+		if (!m.has(AccountState.BY_NAME) || AccountState.KEPT_ON.equals(own))
+		{
+			return;
+		}
+		m.remove(AccountState.BY_NAME);
+		m.remove(AccountState.OWN);
+		if (AccountState.OTHERS_TOO.equals(own) && leftOut.contains(hash))
+		{
+			log.info("account {} went off by itself and logged in under the name of its 1.x file: it is synced again", hash);
+			keep(hash, false);
+		}
+		try
+		{
+			a.store.saveState();
+		}
+		catch (IOException | RuntimeException e)
+		{
+			log.warn("account {}: couldn't save that its 1.x file is its own", hash, e);
 		}
 	}
 
@@ -5357,7 +5400,7 @@ public final class V2Runtime implements AutoCloseable
 		}
 		log.info("account {}: account {} has the trades of its 1.x file, so it isn't synced", a.hash, has);
 		switchedOn.remove(a.hash);
-		keepHere(a.hash, true);
+		keep(a.hash, true);
 		leftOut.save(); // before the note, which says that the player saw it off
 		m.addProperty(AccountState.OWN, AccountState.OTHERS_TOO);
 		a.store.saveState();
@@ -8674,23 +8717,39 @@ public final class V2Runtime implements AutoCloseable
 		}
 	}
 
-	/** Calculates the accounts with {@link Migrator#SITE_WAY} again. One that can't be now is tried at the next start. Any thread. */
-	void countTheSitesWay()
+	/**
+	 * Calculates the accounts with {@link Migrator#SITE_WAY} again. One that can't be now is tried at the next start. Any thread.
+	 *
+	 * @param madeAnew accounts whose folder is being made anew already: that reads the 1.x file the site's way too
+	 */
+	void countTheSitesWay(java.util.Set<String> madeAnew)
 	{
 		engine.submit(() ->
 		{
 			for (AccountRuntime a : new ArrayList<>(accounts.values()))
 			{
-				if (a.store.state().section("migration").has(Migrator.SITE_WAY) && !converting.contains(a.hash) && a.store.holdsLease()
-					&& !a.store.isReadOnly() && siteWayAsked.add(a.hash))
+				if (a.store.state().section("migration").has(Migrator.SITE_WAY) && !converting.contains(a.hash) && !madeAnew.contains(a.hash)
+					&& a.store.holdsLease() && !a.store.isReadOnly() && siteWayAsked.add(a.hash))
 				{
-					log.info("account {}: osrs.cloud counts it as 1.x did, so its 1.x file is read once more that way", a.hash);
+					log.info("account {}: osrs.cloud counts it another way ({}), so its 1.x file is read once more that way", a.hash,
+						modeOf(a).wire());
 					rebuild(a.hash, null, null, null, false, Collections.emptyMap()).whenComplete((v, e) ->
 					{
 						if (e != null)
 						{
 							log.warn("account {} couldn't be calculated the way osrs.cloud has it", a.hash, e);
+							return;
 						}
+						engine.submit(() ->
+						{
+							if (!v && a.store.holdsLease())
+							{
+								a.store.state().section("migration").remove(Migrator.SITE_WAY); // there is no 1.x file here to read
+								a.store.saveState();
+							}
+							siteWayAsked.remove(a.hash); // (another rebuild can choose another way again)
+							return null;
+						});
 					});
 				}
 			}
@@ -9035,14 +9094,29 @@ public final class V2Runtime implements AutoCloseable
 	{
 		if (!here)
 		{
-			switchedOn.add(hash); // (nothing but the player does)
+			switchedOn.add(hash);
 		}
+		return keep(hash, here, true);
+	}
+
+	private void keep(String hash, boolean here)
+	{
+		keep(hash, here, false);
+	}
+
+	private CompletableFuture<Void> keep(String hash, boolean here, boolean player)
+	{
 		leftOut.set(hash, here);
 		changed();
 		return engine.submit(() ->
 		{
 			leftOut.save();
 			AccountRuntime a = accounts.get(hash);
+			if (player && here && a != null && AccountState.OTHERS_TOO.equals(a.store.state().own()) && a.store.holdsLease())
+			{
+				a.store.state().section("migration").remove(AccountState.OWN); // it isn't off by itself any more: a login leaves it off
+				a.store.saveState();
+			}
 			if (a != null)
 			{
 				showInReview(a);

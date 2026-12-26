@@ -4447,7 +4447,7 @@ public final class LedgerSync implements SyncLedger
 		{
 			any |= openHeld(hash);
 		}
-		runtime.countTheSitesWay();
+		runtime.countTheSitesWay(renaming);
 		return any;
 	}
 
@@ -4630,8 +4630,19 @@ public final class LedgerSync implements SyncLedger
 		final Map<Long, JournalEntry> ownLegacy = new LinkedHashMap<>();
 		/** Old stock the player still has, by what was said on this PC or another one ({@link StillHeld}). */
 		final List<LedgerRecord> held = new ArrayList<>();
-		/** When the first sale was that only this PC has; looked for when its upgrade was "The 2.0 way", which makes no 1.x results. */
+		/** When the first sale was that only this PC has; not looked for when both have 1.x's results. */
 		long firstOnlyHere = Long.MAX_VALUE;
+		/** This PC's upgrade counted "The 2.0 way". */
+		boolean recalculated;
+		/** The sales a choice says what they were made of. */
+		final Set<String> recipes = new HashSet<>();
+
+		/** One of this PC's 1.x results says what a sale was made of, and nothing of the site does. */
+		boolean hasRecipeOnlyHere()
+		{
+			return ownLegacy.values().stream().map(e -> (TransactionRecord) e.getRecord()).filter(x -> x.getType() == TxKind.RECIPE)
+				.flatMap(x -> x.getOutputs().stream()).anyMatch(l -> !recipes.contains(l.getRef()) && !claimed.containsKey(l.getRef()));
+		}
 		/** Units of the fills some of this PC's results must move on (second pass). */
 		final Map<String, Long> fillQty = new HashMap<>();
 	}
@@ -4662,6 +4673,9 @@ public final class LedgerSync implements SyncLedger
 	 * An upgrade "The 2.0 way" made no 1.x results. When the site counts as 1.x did, and this PC's file has sales from then that the site
 	 * doesn't have, nobody has a result of them: the account is calculated once more the site's way ({@link Migrator#SITE_WAY}). Not for a
 	 * sale the site has without a result: 1.x had no purchase for it.
+	 * The other way round, the site has no cutover and this PC's upgrade kept 1.x's figures or started at zero: its results are dropped, and
+	 * with them what 1.x's recipes made of what. When the site lacks one of those sales, or what one was made of, that is calculated once more
+	 * too, as "The 2.0 way" reads the recipes as choices. (It has all of it when the player only chose another way for the same history.)
 	 * Sync thread.
 	 */
 	private boolean reconcile(String hash)
@@ -4816,7 +4830,8 @@ public final class LedgerSync implements SyncLedger
 		}
 		int noLots = onNoLot;
 		boolean startsAtZero = fresh;
-		boolean onlyHere = sv.siteFz != null && !fresh && sv.firstOnlyHere < sv.siteFz;
+		boolean onlyHere = sv.siteFz != null ? sv.recalculated && !fresh && sv.firstOnlyHere < sv.siteFz
+			: sv.ownFz != null && (sv.firstOnlyHere < sv.ownFz || sv.hasRecipeOnlyHere());
 		int[] counts = runtime.read(() ->
 		{
 			AccountRuntime a = writable(hash);
@@ -5030,6 +5045,7 @@ public final class LedgerSync implements SyncLedger
 	{
 		Set<Long> dead = runtime.ledgerStore().dead(hash);
 		List<YearMonth> months = a.store.months();
+		sv.recalculated = V2Runtime.modeOf(a) == MigrationMode.RECALC;
 		for (; sv.month < months.size(); sv.month++, sv.resume = -1)
 		{
 			YearMonth m = months.get(sv.month);
@@ -5056,9 +5072,20 @@ public final class LedgerSync implements SyncLedger
 				}
 				else if (r instanceof FillRecord)
 				{
-					if (!en.isRemote() && !((FillRecord) r).isBuy() && V2Runtime.modeOf(a) == MigrationMode.RECALC && !hasSite(acct(hash, a), r))
+					if (!en.isRemote() && !((FillRecord) r).isBuy() && (sv.recalculated || sv.siteFz == null) && !hasSite(acct(hash, a), r))
 					{
 						sv.firstOnlyHere = Math.min(sv.firstOnlyHere, ((FillRecord) r).getAtMin());
+					}
+				}
+				else if (Edits.isStillHeld(r))
+				{
+					sv.held.add(r);
+				}
+				else if (r instanceof DecisionRecord)
+				{
+					if (((DecisionRecord) r).getOp() == DecisionOp.RECIPE && ((DecisionRecord) r).getRef() != null)
+					{
+						sv.recipes.add(((DecisionRecord) r).getRef());
 					}
 				}
 				else if (r instanceof VoidRecord)
@@ -5089,10 +5116,6 @@ public final class LedgerSync implements SyncLedger
 						sv.ownAcct.add(p);
 						sv.ownFz = ((AccountRecord) r).getFrozenBefore();
 					}
-				}
-				else if (Edits.isStillHeld(r))
-				{
-					sv.held.add(r);
 				}
 				else if (r instanceof TransactionRecord)
 				{
