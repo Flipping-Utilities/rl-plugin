@@ -41,11 +41,17 @@ final class TwiceUpgraded
 	/** Its trades (by the hash of their id): the units that were filled, or {@link #FOUND}. */
 	private final LongIntMap units = new LongIntMap(1 << 12);
 	private int left;
+	/** The ids orders had in the 1.x file, by the one the other account has them under now ({@link OldOrders}). */
+	private final Map<String, String> before = new HashMap<>();
 
-	TwiceUpgraded(AccountRuntime a, AccountRuntime other)
+	TwiceUpgraded(AccountRuntime a, AccountRuntime other) throws IOException
 	{
 		this.a = a;
 		this.other = other;
+		if (other.v1 != null)
+		{
+			other.v1.takenIds().forEach((was, is) -> before.put(is, was));
+		}
 	}
 
 	/**
@@ -123,7 +129,7 @@ final class TwiceUpgraded
 				if (en.getRecord() instanceof TradeRecord)
 				{
 					TradeRecord t = (TradeRecord) en.getRecord();
-					long key = LongIntMap.hash(t.getId());
+					long key = LongIntMap.hash(before.getOrDefault(t.getId(), t.getId()));
 					int its = units.get(key, FOUND);
 					if (its != FOUND && t.getFilledQty() >= its)
 					{

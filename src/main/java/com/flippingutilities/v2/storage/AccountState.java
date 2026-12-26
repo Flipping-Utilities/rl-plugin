@@ -184,8 +184,27 @@ public final class AccountState
 	 * {@code {"<id>": item}}.
 	 */
 	public static final String BY_NAME = "byName";
-	/** {@code migration} key beside it: no other account has these trades. */
+	/** {@code migration} key: the 1.x file it was made of said that it is this account's. */
+	public static final String NAMED = "named";
+	/**
+	 * {@code migration} key: the name of the 1.x file it was made of, and the names 1.x wrote to the items in it, in lower case. 1.x writes
+	 * the account's name to an item once, when it first sees it, so in a copy of another account's file they are still that one's:
+	 * {@code {"file": "alt", "names": ["main"]}}.
+	 */
+	public static final String RECORDED_AS = "recordedAs";
+	/** {@code migration} key beside {@link #BY_NAME}: true, no other account has these trades. Or {@link #OTHERS_TOO}, {@link #KEPT_ON}. */
 	public static final String OWN = "own";
+	/** Another account has them, so this one was switched off. */
+	public static final String OTHERS_TOO = "othersToo";
+	/** Another account has them, and the player switched this one on: what is only its own goes to osrs.cloud. */
+	public static final String KEPT_ON = "keptOn";
+
+	/** Of {@link #OWN}: null, "true" or one of the others. */
+	public String own()
+	{
+		JsonObject m = section("migration");
+		return m.has(OWN) ? m.get(OWN).getAsString() : null;
+	}
 
 	/** Restored, the account has its file by name only as before, and whether that is right is asked again. */
 	public void keepByName(AccountState now)
@@ -195,6 +214,14 @@ public final class AccountState
 		if (was.has(BY_NAME))
 		{
 			m.add(BY_NAME, was.get(BY_NAME).deepCopy());
+		}
+		for (String key : new String[]{NAMED, RECORDED_AS})
+		{
+			m.remove(key);
+			if (was.has(key))
+			{
+				m.add(key, was.get(key).deepCopy());
+			}
 		}
 		m.remove(OWN);
 	}

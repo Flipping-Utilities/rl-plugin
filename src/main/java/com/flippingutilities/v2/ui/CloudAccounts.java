@@ -7,6 +7,7 @@ import com.flippingutilities.v2.ui.components.Stack;
 import com.flippingutilities.v2.ui.components.Theme;
 import com.flippingutilities.v2.ui.components.Ui;
 import com.flippingutilities.v2.ui.components.WrapText;
+import com.flippingutilities.v2.sync.SyncV2Status;
 import com.flippingutilities.v2.ui.model.CloudSnapshot;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -99,7 +100,10 @@ final class CloudAccounts extends Stack
 			JCheckBox box = boxes.get(a.getId());
 			box.setSelected(a.isSynced());
 			Back back = backs.get(a.getId());
-			back.why.set(Glyph.ALERT, Theme.WARN, a.getGone() == null ? staysOff(a) : a.getGone() == CloudSnapshot.Gone.REMOVED
+			CloudSnapshot.Shared shared = a.getGone() == null ? c.getSharedWith().get(a.getId()) : null;
+			boolean settled = shared != null && shared.getWhy() == SyncV2Status.Shared.Why.SYNCED;
+			back.why.set(settled ? Glyph.INFO : Glyph.ALERT, settled ? Theme.LIGHT : Theme.WARN, shared != null ? words(shared)
+				: a.getGone() == null ? staysOff(a) : a.getGone() == CloudSnapshot.Gone.REMOVED
 				? "You removed it on osrs.cloud. Allow it there, then send it again." : "It isn't on osrs.cloud any more.");
 			if (a.getGone() == null && back.again.isFocusOwner())
 			{
@@ -111,10 +115,11 @@ final class CloudAccounts extends Stack
 		{
 			head.setVisible(!c.getAccounts().isEmpty());
 		}
-		say(off, c.getAccounts().stream().allMatch(CloudSnapshot.Account::isSynced) ? null
+		boolean allOn = c.getAccounts().stream().allMatch(CloudSnapshot.Account::isSynced);
+		say(off, allOn ? null
 			: "Off: this computer sends nothing more of it. Another one that has the account can still sync it.");
 		int n = c.getLinkedWaiting();
-		say(linked, n == 0 ? null : n == 1 ? "1 sale isn't sent: it was bought on an account that is off."
+		say(linked, n == 0 || allOn ? null : n == 1 ? "1 sale isn't sent: it was bought on an account that is off."
 			: n + " sales aren't sent: they were bought on an account that is off.");
 		int f = c.getUnknownFiles().size();
 		say(files, f == 0 ? null : String.join(", ", c.getUnknownFiles())
@@ -126,8 +131,34 @@ final class CloudAccounts extends Stack
 
 	private static String staysOff(CloudSnapshot.Account a)
 	{
-		return a.isSynced() || a.getSameAs() == null ? null : "Stays off: " + a.getSameAs() + " has the same history. "
-			+ (a.isOnSite() ? "Delete it here to get it back from osrs.cloud." : "Its profit counts twice on this computer.");
+		return a.isSynced() || a.getSameAs() == null ? null : "Went off by itself: " + a.getSameAs()
+			+ " has the same 1.x history. If it has trades of its own, switch it on to send those. If not, you can delete it.";
+	}
+
+	/** Why 1.x trades that another one has too aren't sent as the account's, and what the player can do. */
+	private static String words(CloudSnapshot.Shared s)
+	{
+		String x = s.getName();
+		switch (s.getWhy())
+		{
+			case ASK:
+				return x + " has the same 1.x trades, so neither sends them. Switch off or delete the account they aren't from. Then the other one sends them.";
+			case ASK_OFF:
+				return x + " is off and has the same 1.x trades, so they aren't sent. If they are from this account, delete " + x
+					+ " here. If they are from " + x + ", switch this one off and that one on.";
+			case FILE:
+				return "The 1.x file " + x + " has the same trades, so they aren't sent. If " + x
+					+ " is this account's old name, log in to this one and press Renamed? below. If not, log in to " + x + ".";
+			case FAILED_ASK:
+				return x + " has the same 1.x trades, but its history couldn't be added, so they aren't sent. If they are from this account, switch "
+					+ x + " off.";
+			case FAILED:
+				return "Its 1.x trades that " + x + " has too are " + x + "'s. They are sent once " + x + "'s history could be added.";
+			case CLOSED:
+				return x + " has the same 1.x trades and can't be opened now. They wait until it can.";
+			default:
+				return "Its 1.x trades that " + x + " has too are synced as " + x + "'s.";
+		}
 	}
 
 	private static void say(WrapText line, String words)

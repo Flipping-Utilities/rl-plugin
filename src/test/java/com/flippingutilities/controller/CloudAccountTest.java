@@ -294,11 +294,20 @@ public class CloudAccountTest
 		assertEquals(now - 60_000, cloud.cloud().getSyncedAt());
 		assertEquals(CloudSnapshot.Sync.SYNCED, sync(SyncV2Status.State.FOLLOWER, null));
 		assertEquals(CloudSnapshot.Sync.SYNCED, sync(SyncV2Status.State.SYNCED, null));
+		status = SyncV2Status.builder().state(SyncV2Status.State.WRITER).syncedAt(now).sending(Collections.singleton("7")).build();
+		assertEquals("something that is due didn't go yet", CloudSnapshot.Sync.STARTING, cloud.cloud().getSync());
 		assertEquals(CloudSnapshot.Sync.OTHER_WINDOW, sync(SyncV2Status.State.IDLE, SyncV2Status.Reason.OTHER_CLIENT));
 		assertEquals(CloudSnapshot.Sync.LATER, sync(SyncV2Status.State.IDLE, SyncV2Status.Reason.FIRST_SYNC_LATER));
 		assertEquals(CloudSnapshot.Sync.OFFLINE, sync(SyncV2Status.State.OFFLINE, SyncV2Status.Reason.NO_CONNECTION));
 		assertEquals(CloudSnapshot.Sync.SITE_ERROR, sync(SyncV2Status.State.OFFLINE, SyncV2Status.Reason.SITE_ERROR));
 		assertEquals(CloudSnapshot.Sync.PLUGIN_TOO_OLD, sync(SyncV2Status.State.INCOMPATIBLE, SyncV2Status.Reason.PLUGIN_TOO_OLD));
+
+		status = SyncV2Status.builder().state(SyncV2Status.State.WRITER).syncedAt(now).shares(Collections.singletonMap("8",
+			new SyncV2Status.Shared("7", SyncV2Status.Shared.Why.ASK))).build();
+		assertEquals(Collections.singletonMap("8", new CloudSnapshot.Shared("Pak hem", SyncV2Status.Shared.Why.ASK)), cloud.cloud().getSharedWith());
+		status = status.toBuilder().shares(Collections.singletonMap("8", new SyncV2Status.Shared("Old name.json", SyncV2Status.Shared.Why.FILE))).build();
+		assertEquals("Old name", cloud.cloud().getSharedWith().get("8").getName());
+		assertEquals(CloudSnapshot.Sync.SYNCED, cloud.cloud().getSync());
 
 		status = SyncV2Status.builder().state(SyncV2Status.State.WRITER).syncedAt(now)
 			.accounts(Collections.singletonMap("7", SyncV2Status.AccountState.OTHER_USER)).build();

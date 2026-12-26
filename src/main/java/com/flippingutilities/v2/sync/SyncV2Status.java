@@ -64,9 +64,43 @@ public class SyncV2Status
 	 * the site or other devices): their writer, or the site, writes their results.
 	 */
 	int notPlayedHere;
+	/** Accounts (hashes) that aren't synced yet: something of them is due and goes with one of the next rounds. */
+	@Builder.Default
+	java.util.Set<String> sending = java.util.Collections.emptySet();
+	/** Accounts (hashes) with trades that another one of this computer has too, and that don't go as their own. */
+	@Builder.Default
+	java.util.Map<String, Shared> shares = java.util.Collections.emptyMap();
 	/** Per account (hash): how it syncs here, see {@link AccountState}. */
 	@Builder.Default
 	java.util.Map<String, AccountState> accounts = java.util.Collections.emptyMap();
+
+	/** The one that has the same 1.x trades, and what that means for them. */
+	@Value
+	public static class Shared
+	{
+		/** Its hash, or the name of its 1.x file ({@link Why#FILE}). */
+		String with;
+		Why why;
+
+		/** For an account that shares trades with several, the first of these is told. */
+		public enum Why
+		{
+			/** Nothing tells whose they are, so neither sends them until the player says. */
+			ASK,
+			/** The same, and the other one is off. */
+			ASK_OFF,
+			/** The same with a 1.x file that waits for a login. */
+			FILE,
+			/** The same with an account whose 1.x file couldn't be upgraded. */
+			FAILED_ASK,
+			/** They are the other one's, whose 1.x file couldn't be upgraded. */
+			FAILED,
+			/** The other one can't be opened, so which ones it has isn't known now. */
+			CLOSED,
+			/** The site has them as the other one's. */
+			SYNCED
+		}
+	}
 
 	/** How one account syncs on this PC. */
 	public enum AccountState

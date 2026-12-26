@@ -113,6 +113,33 @@ public class OldStockTest
 		}
 	}
 
+	/** 1.x counted a purchase twice (tracked, and imported from the GE history) and sold both at once: nothing of the good one is still there. */
+	@Test
+	public void aSaleOfAPurchaseThat1xHadTwice() throws Exception
+	{
+		Path root = Files.createTempDirectory("old-stock-");
+		Files.write(root.resolve("Acc.json"), new V1Json().offer("good", 4151, true, 5, 1_000, T0).geImport("again", 4151, true, 5, 1_000, T0 + 60_000)
+			.offer("broken", 4151, true, 5, 900, 0).offer("sold", 4151, false, 10, 1_500, T0 + DAY).json().getBytes(StandardCharsets.UTF_8));
+		try (ProfileStore p = profile(root))
+		{
+			Migrator.Baseline base = Migrator.baseline(p, "Acc.json", RuneLiteAPI.GSON);
+			Migrator.migrate(p, "Acc.json", HASH, "Acc", "osrs", MigrationMode.HYBRID, Collections.emptyMap(), NOW, RuneLiteAPI.GSON, base, false);
+			LedgerEngine e = new LedgerEngine(new JournalLedgerStore(p), LedgerEngine.Options.builder().inline(true).clock(() -> NOW).build());
+			e.open().join();
+			try
+			{
+				LedgerPosition held = e.snapshot().getPositions().getOrDefault(HASH, Collections.emptyMap()).get(4151);
+				assertEquals(0, held == null ? 0 : held.getOpenLots().stream().mapToLong(u -> u.qty()).sum());
+				assertEquals(base.getResult().getAllTime(), e.totals(0, Long.MAX_VALUE, Collections.singleton(HASH)).join().getTotal().getProfit());
+				assertEquals(5_000, base.getResult().getAllTime());
+			}
+			finally
+			{
+				e.close();
+			}
+		}
+	}
+
 	@Test
 	public void usedUpKeepAndLaterAtUpgrade() throws Exception
 	{

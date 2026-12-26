@@ -1,12 +1,12 @@
 package com.flippingutilities.v2.storage.v1;
 
 import com.flippingutilities.v2.storage.export.RollingBackups;
-import com.flippingutilities.v2.storage.AccountStore;
 import com.flippingutilities.v2.storage.ProfileStore;
 import java.io.EOFException;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
@@ -74,35 +74,82 @@ public class V1Source
 		return own == null ? Collections.singletonList(this) : Arrays.asList(own, this);
 	}
 
-	/** A few of the file's trades of different items: 2.0's id of each to its item. */
+	/**
+	 * A few of the file's trades of different items: 2.0's id of each to its item. From all over it, first the items at the end: 1.x puts a
+	 * new item at the front, so another copy of the file can have others there.
+	 */
 	public Map<String, Integer> someTrades(int most) throws IOException
 	{
-		Map<String, Integer> out = new HashMap<>();
+		List<Map.Entry<String, Integer>> all = new ArrayList<>();
 		try (InputStream in = open())
 		{
 			V1Reader.read(in, (itemId, name, by, offers) ->
 			{
 				if (!offers.isEmpty())
 				{
-					rename(offers.get(0));
-					out.put(V1Mapping.tradeId(offers.get(0), itemId), itemId);
-				}
-				if (out.size() >= most)
-				{
-					throw AccountStore.StopScan.INSTANCE;
+					rename(offers.get(0), itemId);
+					all.add(new java.util.AbstractMap.SimpleEntry<>(V1Mapping.tradeId(offers.get(0), itemId), itemId));
 				}
 			});
 		}
-		catch (AccountStore.StopScan e)
+		Map<String, Integer> out = new java.util.LinkedHashMap<>();
+		int ofTheEnd = Math.min(most / 2, all.size()), rest = all.size() - ofTheEnd, spread = Math.min(most - ofTheEnd, rest);
+		for (int i = 1; i <= ofTheEnd; i++)
 		{
-			return out;
+			out.put(all.get(all.size() - i).getKey(), all.get(all.size() - i).getValue());
+		}
+		for (int i = 0; i < spread; i++)
+		{
+			Map.Entry<String, Integer> t = all.get((int) ((long) i * rest / spread));
+			out.put(t.getKey(), t.getValue());
 		}
 		return out;
 	}
 
-	void rename(V1Offer o)
+	/**
+	 * 2.0's id of every trade of the file.
+	 *
+	 * @param out   gets them, of a damaged file those before the damage
+	 * @param names gets the names 1.x wrote to its items ({@link #names})
+	 */
+	public void allTrades(java.util.Set<String> out, java.util.Set<String> names) throws IOException
 	{
-		String id = o.uuid == null ? null : orderIds.get(o.uuid);
+		try (InputStream in = open())
+		{
+			V1Reader.read(in, (itemId, name, by, offers) ->
+			{
+				add(names, by);
+				offers.forEach(o ->
+				{
+					rename(o, itemId);
+					out.add(V1Mapping.tradeId(o, itemId));
+				});
+			});
+		}
+	}
+
+	/** The account names under which 1.x first saw the items of the file: one, or a few after a rename. */
+	public java.util.Set<String> names() throws IOException
+	{
+		java.util.Set<String> out = new java.util.TreeSet<>();
+		try (InputStream in = open())
+		{
+			V1Reader.read(in, (itemId, name, by, offers) -> add(out, by));
+		}
+		return out;
+	}
+
+	private static void add(java.util.Set<String> names, String by)
+	{
+		if (by != null && !by.isEmpty() && names.size() < 50)
+		{
+			names.add(by);
+		}
+	}
+
+	void rename(V1Offer o, int itemId)
+	{
+		String id = orderIds.isEmpty() ? null : orderIds.get(V1Mapping.tradeId(o, itemId));
 		if (id != null)
 		{
 			o.uuid = id;

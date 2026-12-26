@@ -2,6 +2,7 @@ package com.flippingutilities.v2.runtime;
 
 import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.Quality;
+import com.flippingutilities.v2.model.SameOrder;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TradeState;
 import com.flippingutilities.v2.runtime.GameSim.Order;
@@ -386,15 +387,33 @@ public class OtherPcsTest extends RecordingFixture
 		game.slots[0] = null;
 		login();
 		long at = now.get() - 60_000;
-		c.rt.engine().append(A, Arrays.asList(
-			t.toBuilder().filledQty(1000).spent(50_000).state(TradeState.COMPLETE).updatedAt(at).build(),
+		TradeRecord ended = t.toBuilder().filledQty(1000).spent(50_000).state(TradeState.COMPLETE).updatedAt(at).build();
+		c.rt.engine().append(A, Arrays.asList(ended,
 			FillRecord.builder().tradeId(t.getId()).seq(1).account(A).itemId(ITEM).buy(true).qty(800).spent(40_000).atMin(at).atMax(at)
 				.quality(Quality.LIVE).build())).join();
 		answer();
+		TradeRecord noted = SameOrder.collected(ended, now.get());
 		logout();
 		assertUnits("all of it", 1000, ITEM);
-		assertEquals(TradeState.COMPLETE, trades(c, ITEM).get(0).getState());
-		assertNull(trades(c, ITEM).get(0).getExtra());
+		assertEquals("its end as the other PC saw it, and that the slot is without it now", noted, trades(c, ITEM).get(0));
+		assertEquals("known, ended, noted", 3, linesOf(t.getId()));
+		now.addAndGet(600_000);
+		login();
+		answer();
+		logout();
+		assertEquals("(noted once)", noted, trades(c, ITEM).get(0));
+		assertEquals(3, linesOf(t.getId()));
+	}
+
+	/** How often a trade was written. */
+	private int linesOf(String trade)
+	{
+		return c.rt.read(() ->
+		{
+			int[] n = {0};
+			c.rt.ledgerStore().loadItem(A, ITEM, s -> n[0] += s.getRecord() instanceof TradeRecord && ((TradeRecord) s.getRecord()).getId().equals(trade) ? 1 : 0);
+			return n[0];
+		}).join();
 	}
 
 	/** Nothing is waited for without sync, or while the site can't be reached. */

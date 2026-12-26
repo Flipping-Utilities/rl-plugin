@@ -228,7 +228,7 @@ public final class V1Files
 	}
 
 	/** {@code accountId} from the tail of a v1 file, or null. */
-	static String accountIdOf(Filepath f)
+	public static String accountIdOf(Filepath f)
 	{
 		try (FileChannel ch = f.openFileChannel(StandardOpenOption.READ))
 		{

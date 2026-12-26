@@ -104,6 +104,13 @@ final class AccountRuntime
 	 * the import goes first and the player waits for it. Writer; null: none.
 	 */
 	String fileAtLogin;
+	/** A 1.x file of this account couldn't be read yet, though a login brought it in. */
+	java.util.function.BooleanSupplier fileWaits = () -> false;
+	/**
+	 * By slot: orders that were over when a login showed them first, seen while {@link #fileWaits}. Nobody knows of them; the file can,
+	 * when 1.x had them open ({@link Player#overAgain}). In memory: a restart loses them.
+	 */
+	private final Map<Integer, OfferSeen> overAtLogin = new java.util.TreeMap<>();
 	/** What the account bought lately (its GE limits), or null before its first login here. */
 	RecentBuys recentBuys;
 	/**
@@ -129,7 +136,17 @@ final class AccountRuntime
 		this.inbox = new Inbox(store);
 		this.v1 = new V1Sync(store, gameRoot, gson);
 		this.v1.setUnfilled(this::unfilledSlots);
+		this.v1.setPlacedAt(slot -> placedAt(session(), slot));
 		relinkName();
+	}
+
+	/** {@code session.json}: {@code {"<slot>": <time>}}, when an offer was last placed in front of a client. */
+	private static final String PLACED = "placed";
+
+	private static long placedAt(JsonObject session, int slot)
+	{
+		JsonElement at = session.has(PLACED) ? session.getAsJsonObject(PLACED).get(String.valueOf(slot)) : null;
+		return at == null ? 0 : at.getAsLong();
 	}
 
 	private List<TradeRecord> unfilledSlots()
@@ -246,6 +263,18 @@ final class AccountRuntime
 		}
 	}
 
+	/** Sync is between the pages of a pull, or has yet to bring the other fills of this order. */
+	java.util.function.Predicate<String> siteHasMore = trade -> false;
+	/** Something asked that and was told so: it is looked at again when it is over. */
+	volatile boolean fillsWait;
+
+	private boolean fillsComing(String trade)
+	{
+		boolean more = siteHasMore.test(trade);
+		fillsWait |= more;
+		return more;
+	}
+
 	/**
 	 * Before a 1.x save is imported: fills still buffered go to the inbox, those of the player here, or of one that crashed.
 	 * 1.x can have gone on with the same orders; without their first part in the journal they would count as new ones.
@@ -270,8 +299,33 @@ final class AccountRuntime
 				inbox.repairEnd();
 				if (buffered)
 				{
-					new FillCoalescer(log).recover();
+					FillCoalescer left = new FillCoalescer(log);
+					left.setFillsComing(this::fillsComing);
+					left.recover();
 				}
+			}
+			finally
+			{
+				store.releasePlayer();
+			}
+		}
+	}
+
+	/**
+	 * The order open here under this id is another one than the journal has there. Also when the player has logged out since: what it had
+	 * seen of the order waits in its file.
+	 */
+	void goesOnAs(String trade, TradeRecord as) throws IOException
+	{
+		if (player != null)
+		{
+			player.coalescer.goesOnAs(trade, as);
+		}
+		else if (store.tryAcquirePlayer())
+		{
+			try
+			{
+				new FillCoalescer(new InboxFactLog(store, inbox, null)).leftGoesOnAs(trade, as);
 			}
 			finally
 			{
@@ -541,6 +595,7 @@ final class AccountRuntime
 			inbox.forgetWriteSegment();
 			coalescer = new FillCoalescer(new InboxFactLog(store, inbox, afterAppend, direct));
 			coalescer.setPartsOf(partsOf);
+			coalescer.setFillsComing(AccountRuntime.this::fillsComing);
 			coalescer.setListener(new FillCoalescer.FillListener()
 			{
 				@Override
@@ -559,6 +614,14 @@ final class AccountRuntime
 					{
 						recentBuys.handedOn(f, store.options().now());
 					}
+				}
+
+				@Override
+				public void goesOnAs(String id, String as) throws IOException
+				{
+					aliases().replaceAll((seen, trade) -> trade.equals(id) ? as : trade);
+					replaced.replaceAll((seen, r) -> r.getId().equals(id) ? new RecordedAs(as, r.getAnotherSince()) : r);
+					remember(id, as);
 				}
 			});
 		}
@@ -585,6 +648,42 @@ final class AccountRuntime
 			{
 				store.releasePlayer();
 				leased = false;
+			}
+		}
+
+		/** The file that waited is in: the orders a login showed as over are judged again, now that it says what 1.x saw of them. */
+		void overAgain(Runnable afterAppend) throws IOException
+		{
+			boolean mine = leased;
+			if (overAtLogin.isEmpty() || !mine && !store.tryAcquirePlayer())
+			{
+				return;
+			}
+			if (!mine)
+			{
+				begin(afterAppend, null);
+			}
+			try
+			{
+				if (!mine)
+				{
+					coalescer.recover();
+				}
+				List<OfferSeen> over = new ArrayList<>(overAtLogin.values());
+				overAtLogin.clear();
+				for (OfferSeen o : over)
+				{
+					observeLeased(o, true);
+				}
+				coalescer.flushAll();
+			}
+			finally
+			{
+				if (!mine)
+				{
+					store.releasePlayer();
+					leased = false;
+				}
 			}
 		}
 
@@ -679,6 +778,7 @@ final class AccountRuntime
 				// an order is journaled with its first fill. What it says already: the one before it in the slot is over. Told now,
 				// or an import of what 1.x does with this one meanwhile would take it for that one
 				coalescer.endOthers(offer.getTrade().getSlot(), null, slotTrades.get(), offer.getAtMax(), waited);
+				notePlaced(offer.getTrade().getSlot(), offer.getTrade().getCreatedAt());
 				return;
 			}
 			String seenAs = offer.getTrade().getId();
@@ -751,6 +851,7 @@ final class AccountRuntime
 			{
 				log.info("account {}: slot {}: trade {} is an earlier sight of {}", hash, slot, was, since.getId());
 				remember(seenAs, since.getId());
+				coalescer.seenAgain(since, offer);
 				return null;
 			}
 			boolean past = !ended && FillCoalescer.isPast(offer, elsewhere, waited);
@@ -759,8 +860,17 @@ final class AccountRuntime
 				offer = offer.firstSeen();
 			}
 			TradeRecord finished = coalescer.finishedAlready(offer, elsewhere, waited);
+			if (finished != null)
+			{
+				coalescer.seenAgain(finished, offer);
+			}
 			if (finished != null || offer.getStart() == OfferSeen.Start.OVER)
 			{
+				if (finished == null && fileWaits.getAsBoolean())
+				{
+					// (the first login that shows it says it was over by then: at the next one it was so long before)
+					overAtLogin.merge(slot, watchedSince(offer).withId(seenAs), (first, now) -> now.getTrade().getId().equals(first.getTrade().getId()) ? first : now);
+				}
 				coalescer.endOthers(slot, null, elsewhere, offer.getAtMax(), waited);
 				return null;
 			}
@@ -784,6 +894,7 @@ final class AccountRuntime
 
 		void loginSlots(List<SlotSnapshot> slots, long loginAt) throws IOException
 		{
+			geRead = true;
 			if (!leased)
 			{
 				loginSlots = slots;
@@ -809,6 +920,9 @@ final class AccountRuntime
 			coalescer.reconcileLogin(slots, elsewhere, since > 0 ? since : loginAt, loginAt);
 		}
 
+		/** The slots are what the GE shows: they were read since the login. */
+		boolean geRead;
+
 		private Map<String, String> aliases;
 
 		private Map<String, String> aliases()
@@ -823,6 +937,19 @@ final class AccountRuntime
 				}
 			}
 			return aliases;
+		}
+
+		private void notePlaced(Integer slot, long at) throws IOException
+		{
+			if (slot != null && placedAt(session(), slot) < at)
+			{
+				writeSession(j ->
+				{
+					JsonObject placed = j.has(PLACED) ? j.getAsJsonObject(PLACED) : new JsonObject();
+					placed.addProperty(String.valueOf(slot), at);
+					j.add(PLACED, placed);
+				}, false);
+			}
 		}
 
 		/** Saved before the snapshot is recorded. */

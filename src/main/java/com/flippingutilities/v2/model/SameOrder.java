@@ -1,5 +1,8 @@
 package com.flippingutilities.v2.model;
 
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import lombok.Builder;
 import lombok.Value;
 
@@ -71,9 +74,20 @@ public final class SameOrder
 	}
 
 	/**
+	 * An order ends once: one that was {@code over} at {@code then} isn't that which somebody saw running later, or with more units,
+	 * however well they {@link #fits fit}. The same was placed again.
+	 *
+	 * @param runs {@code now} is open, as somebody saw it at {@code at}
+	 */
+	public static boolean endsOnce(Seen before, boolean over, long then, Seen now, boolean runs, long at)
+	{
+		return !over || now.filled <= before.filled && !(runs && at > then);
+	}
+
+	/**
 	 * Since when the first units of an order can be there, as its first fill says. When that isn't after the order's own time, nobody saw
-	 * it start: it was running when it was first seen, at a login. What fills right after the login is in one record with that, so when
-	 * the record ends says nothing.
+	 * it start: it was running when it was first seen, at a login. What filled right after the login can be in one record with that (it
+	 * always was until 2.0 kept them apart), so when the record ends says nothing.
 	 */
 	public static long filledFrom(FillRecord first)
 	{
@@ -87,6 +101,66 @@ public final class SameOrder
 	public static boolean placedAfter(Long placedAt, long otherFilledAt)
 	{
 		return placedAt != null && placedAt > otherFilledAt;
+	}
+
+	/**
+	 * From when on another record can't be this order. A login that didn't take the order in the slot for this one ended it with a guess,
+	 * and recorded the other one: when this one's lines came between the login's offers and the look at the GE.
+	 */
+	public static long overAt(TradeRecord t)
+	{
+		return t.getState() == TradeState.ACTIVE ? Long.MAX_VALUE : guessed(t) ? t.getUpdatedAt() + LATE_MS + 1 : t.getUpdatedAt();
+	}
+
+	/** Nothing the GE keeps of an order tells them apart. False when the listed price of one isn't known. */
+	public static boolean alike(TradeRecord a, TradeRecord b)
+	{
+		return a.getSlot() != null && a.getSlot() >= 0 && a.getSlot().equals(b.getSlot()) && a.getItemId() == b.getItemId() && a.isBuy() == b.isBuy()
+			&& a.getTotalQty() == b.getTotalQty() && a.getOfferPrice() != null && a.getOfferPrice() > 0 && a.getOfferPrice().equals(b.getOfferPrice());
+	}
+
+	/** Its end was seen: not guessed because the slot showed something else once. */
+	public static boolean ended(TradeRecord t)
+	{
+		return t.getState() == TradeState.COMPLETE || t.getState() != TradeState.ACTIVE && !guessed(t);
+	}
+
+	/** Extra key on a trade that was closed because its slot showed something else. */
+	public static final String UNOBSERVED = "unobs";
+
+	/**
+	 * Extra key on a trade whose end was seen: when its slot was without it. From then on an order just like it, whole at a login, is
+	 * another one. It is noted at the logout, for the last order of a slot: the next one's record says it of all others.
+	 */
+	private static final String COLLECTED = "col";
+
+	/** Null: not known. */
+	public static Long collectedAt(TradeRecord t)
+	{
+		if (t.getExtra() == null || !t.getExtra().contains("\"" + COLLECTED + "\""))
+		{
+			return null;
+		}
+		JsonElement at = extra(t).get(COLLECTED);
+		return at == null || !at.isJsonPrimitive() || !at.getAsJsonPrimitive().isNumber() ? null : (Long) at.getAsLong();
+	}
+
+	public static TradeRecord collected(TradeRecord t, long at)
+	{
+		JsonObject o = extra(t);
+		o.addProperty(COLLECTED, at);
+		return t.toBuilder().extra(o.toString()).build();
+	}
+
+	@SuppressWarnings("deprecation")
+	private static JsonObject extra(TradeRecord t)
+	{
+		return t.getExtra() == null ? new JsonObject() : new JsonParser().parse(t.getExtra()).getAsJsonObject();
+	}
+
+	public static boolean guessed(TradeRecord t)
+	{
+		return t.getExtra() != null && t.getExtra().contains("\"" + UNOBSERVED + "\"");
 	}
 
 	/** What a sight under the id of a recorded order is. */
@@ -135,6 +209,11 @@ public final class SameOrder
 		{
 			return Is.ANOTHER;
 		}
+		boolean raced = known.getState() == TradeState.CANCELLED && Math.abs(at - known.getUpdatedAt()) <= RACE_MS;
+		if (!raced && !endsOnce(shown, now.getState() != TradeState.ACTIVE, at, before, !later && known.getState() == TradeState.ACTIVE, known.getUpdatedAt()))
+		{
+			return Is.ANOTHER;
+		}
 		boolean grew = further && shown.filled > before.filled;
 		if (known.getState() == TradeState.ACTIVE && !known.isDeleted())
 		{
@@ -142,8 +221,9 @@ public final class SameOrder
 		}
 		if (known.isDeleted())
 		{
-			// (deleted while it ran: what fills since is of that order, and as unwanted)
-			return grew && known.getState() != TradeState.ACTIVE ? Is.ANOTHER : Is.KNOWN;
+			// (deleted while it ran: what fills since is of that order, and stays deleted with it. Recorded, or bringing it back lacks that.
+			// A copy isn't unwanted: the order goes on as the first)
+			return !grew ? Is.KNOWN : known.getState() == TradeState.ACTIVE && known.copyOf() == null ? Is.IT : Is.ANOTHER;
 		}
 		if (guessed && further)
 		{
@@ -153,11 +233,11 @@ public final class SameOrder
 		{
 			return grew ? Is.IT : Is.KNOWN;
 		}
-		if (known.getState() == TradeState.CANCELLED && further && watched && Math.abs(at - known.getUpdatedAt()) <= RACE_MS)
+		if (raced && further && watched)
 		{
 			return Is.IT;
 		}
-		boolean endAgain = !watched && now.getState() != TradeState.ACTIVE && shown.filled == before.filled;
+		boolean endAgain = !watched && now.getState() != TradeState.ACTIVE && shown.filled == before.filled && collectedAt(known) == null;
 		return endAgain ? Is.KNOWN : Is.ANOTHER;
 	}
 

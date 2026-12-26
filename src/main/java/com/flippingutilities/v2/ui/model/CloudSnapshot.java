@@ -1,5 +1,6 @@
 package com.flippingutilities.v2.ui.model;
 
+import com.flippingutilities.v2.sync.SyncV2Status;
 import java.util.Collections;
 import java.util.List;
 import lombok.Builder;
@@ -58,6 +59,18 @@ public class CloudSnapshot
 		}
 	}
 
+	/** Accounts (ids) with the same 1.x trades as another one, that aren't synced as their own. */
+	@Builder.Default
+	java.util.Map<String, Shared> sharedWith = java.util.Collections.emptyMap();
+
+	/** The account, or 1.x file, with the same trades. */
+	@Value
+	public static class Shared
+	{
+		String name;
+		SyncV2Status.Shared.Why why;
+	}
+
 	/** An account of this computer. */
 	@Value
 	public static class Account
@@ -68,24 +81,21 @@ public class CloudSnapshot
 		boolean synced;
 		/** Why osrs.cloud doesn't have it any more, so nothing of it is synced until it is sent again; null: it does, or it never had it. */
 		Gone gone;
-		/** It can't be switched on: the account of this computer that has the same history. Else null. */
+		/** It went off by itself: the account of this computer that has the same history. Else null. */
 		String sameAs;
-		/** osrs.cloud has it. */
-		boolean onSite;
 
-		public Account(String id, String name, boolean synced, Gone gone, String sameAs, boolean onSite)
+		public Account(String id, String name, boolean synced, Gone gone, String sameAs)
 		{
 			this.id = id;
 			this.name = name;
 			this.synced = synced;
 			this.gone = gone;
 			this.sameAs = sameAs;
-			this.onSite = onSite;
 		}
 
 		public Account(String id, String name, boolean synced, Gone gone)
 		{
-			this(id, name, synced, gone, null, false);
+			this(id, name, synced, gone, null);
 		}
 	}
 

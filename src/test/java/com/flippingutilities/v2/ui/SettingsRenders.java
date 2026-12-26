@@ -1,6 +1,7 @@
 package com.flippingutilities.v2.ui;
 
 import com.flippingutilities.v2.ui.components.Theme;
+import com.flippingutilities.v2.sync.SyncV2Status;
 import com.flippingutilities.v2.ui.model.CloudSnapshot;
 import com.flippingutilities.v2.ui.model.ActionResult;
 import com.flippingutilities.v2.ui.model.DataSnapshot;
@@ -151,8 +152,13 @@ public final class SettingsRenders
 			r.cloud.set(b -> b.linkedWaiting(3).unknownFiles(Arrays.asList("Zezima", "Woox")));
 		}, cloud, FOLD, TALL, NARROW_FOLD));
 		m.put("15-other-user", new Shot(r -> r.cloud.signedIn(CloudSnapshot.Sync.SYNCED).set(b -> b.othersAccounts(Arrays.asList("Pak hem"))), cloud));
-		m.put("19-same-history", new Shot(r -> r.cloud.sameHistory(true), cloud, FOLD, TALL, NARROW_FOLD));
-		m.put("19-same-history-here", new Shot(r -> r.cloud.sameHistory(false), cloud, FOLD));
+		m.put("19-same-history", new Shot(r -> r.cloud.sameHistory(), cloud, FOLD, TALL, NARROW_FOLD));
+		SyncV2Status.Shared.Why[] whys = SyncV2Status.Shared.Why.values();
+		for (int i = 0; i < whys.length; i += 2)
+		{
+			SyncV2Status.Shared.Why first = whys[i], second = whys[Math.min(i + 1, whys.length - 1)];
+			m.put("19-same-trades" + (i == 0 ? "" : "-" + i), new Shot(r -> r.cloud.sameTrades(first, second), cloud, FOLD, TALL, NARROW_FOLD));
+		}
 		m.put("19-removed", new Shot(r -> r.cloud.gone(CloudSnapshot.Gone.REMOVED), cloud, FOLD, TALL, NARROW_FOLD));
 		m.put("19-vanished", new Shot(r -> r.cloud.gone(CloudSnapshot.Gone.VANISHED), cloud, FOLD, TALL, NARROW_FOLD));
 		m.put("20-data", new Shot(none, data, FOLD, TALL, NARROW_FOLD));
@@ -166,6 +172,11 @@ public final class SettingsRenders
 			r.data.check = RestoreCheck.refused("This backup is of Pak hem, not Novitas");
 		}, r -> r.data().restoreRow().press()));
 		m.put("26-delete-ask", new Shot(r -> r.pakHem().cloud.signedIn(CloudSnapshot.Sync.SYNCED), r -> r.data().deleteRow().press(), FOLD, ALL));
+		m.put("26-delete-unsent", new Shot(r ->
+		{
+			r.pakHem().cloud.signedIn(CloudSnapshot.Sync.SYNCED);
+			r.data.unsent = 3;
+		}, r -> r.data().deleteRow().press(), FOLD, NARROW));
 		m.put("27-deleted", new Shot(Run::pakHem, r ->
 		{
 			DataScreen s = r.data();

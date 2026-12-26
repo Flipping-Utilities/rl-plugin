@@ -76,7 +76,7 @@ final class CloudAccount implements CloudSource
 			.healthReport(settings.get(Option.HEALTH_REPORT)).tradesTurnedOff(settings.tradesTurnedOff());
 		List<V2Runtime.Synced> all = accounts.all();
 		b.accounts(all.stream().filter(a -> a.getHash() != null)
-			.map(a -> new CloudSnapshot.Account(a.getHash(), a.getName(), !a.isLeftOut(), null, a.getSameAs(), a.isOnSite())).collect(Collectors.toList()))
+			.map(a -> new CloudSnapshot.Account(a.getHash(), a.getName(), !a.isLeftOut(), null, a.getSameAs())).collect(Collectors.toList()))
 			.unknownFiles(all.stream().filter(a -> a.getHash() == null).map(V2Runtime.Synced::getName).collect(Collectors.toList()));
 		OsrsCloudSession.SignIn s = session.signIn();
 		if (session.isLoggedIn())
@@ -87,6 +87,10 @@ final class CloudAccount implements CloudSource
 			if (settings.get(Option.SYNC_TRADES) && status != null)
 			{
 				b.accounts(withGone(b.build().getAccounts(), status));
+				Map<String, CloudSnapshot.Shared> shares = new TreeMap<>();
+				status.getShares().forEach((hash, x) -> shares.put(hash, new CloudSnapshot.Shared(x.getWhy() == SyncV2Status.Shared.Why.FILE
+					? x.getWith().replaceFirst("\\.json$", "") : accountNames.apply(x.getWith()), x.getWhy())));
+				b.sharedWith(shares);
 			}
 		}
 		else if (s.isPending())
@@ -120,7 +124,7 @@ final class CloudAccount implements CloudSource
 		for (CloudSnapshot.Account a : here)
 		{
 			CloudSnapshot.Gone why = gone.remove(a.getId());
-			out.add(new CloudSnapshot.Account(a.getId(), a.getName(), a.isSynced(), a.isSynced() ? why : null, a.getSameAs(), a.isOnSite()));
+			out.add(new CloudSnapshot.Account(a.getId(), a.getName(), a.isSynced(), a.isSynced() ? why : null, a.getSameAs()));
 		}
 		gone.forEach((hash, why) -> out.add(new CloudSnapshot.Account(hash, accountNames.apply(hash), true, why)));
 		return out;
@@ -175,7 +179,7 @@ final class CloudAccount implements CloudSource
 				|| s.getState() == SyncV2Status.State.SYNCED;
 			boolean pulling = s.getAccounts().values().stream().anyMatch(a -> a == SyncV2Status.AccountState.MERGING
 				|| a == SyncV2Status.AccountState.CATCHING_UP);
-			return ok && !asked(s) && !pulling ? CloudSnapshot.Sync.SYNCED : CloudSnapshot.Sync.STARTING;
+			return ok && !asked(s) && !pulling && s.getSending().isEmpty() ? CloudSnapshot.Sync.SYNCED : CloudSnapshot.Sync.STARTING;
 		}
 		switch (s.getReason())
 		{

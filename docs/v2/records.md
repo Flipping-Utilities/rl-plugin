@@ -102,6 +102,7 @@ The sync contract's trade, short keys. `f`/`sp` are cumulative and never decreas
 | `n`, `x`, `del` | note, excluded, deleted | an excluded/deleted trade's fills are ignored (voids what used them) |
 | `pl` | pool | per-trade pool tag (beats every policy), null = default |
 | `mt` | modifiedAt | |
+| `sa` | sameAs | with `del`: this is a second record of that trade's order, made by a PC that didn't know of the first. That trade has its units (sync.md, "One order, two PCs") |
 
 A trade line is written **with every fill flush** (same write batch), so every journal file that holds a fill also
 holds its trade, and a month can be read without the month the order was placed in.
@@ -692,7 +693,8 @@ All additive (schema version stays 1), except the schema 2 entry below.
   `<hash>.failed-<t>`, never adopted), and `migration.build.recipeOutputsDropped/recipeFifoUnits/recipeCycleUnits`.
 
 - **`acct.fz` (W2, for W3's hybrid migration)**: freeze cutover, epoch ms. Outflows of the account ordered before it
-  keep their v1 result and are never matched by the engine, nor listed as missing buys; inflow units the legacy
+  keep their v1 result and are never matched by the engine, nor listed as missing buys, unless they lost their purchase
+  since (`KeptSales`, w3-migration.md); inflow units the legacy
   results don't use stay open and fund later sales in FIFO order. Changing or removing `fz` is a recalculation of the
   account (previewable like any rematch). Without `fz` an account is fully v2. `fz` is sticky: an `acct` record
   without it keeps the cutover an earlier one set (sync v2: another PC's upgrade of an empty 1.x file writes such a
@@ -714,7 +716,7 @@ All additive (schema version stays 1), except the schema 2 entry below.
     under their root item, missing buys on rows with `kind = null` in the sale's month). `parts` (`sp`): how many of a row's
     results are further parts of a sale the month already counts; `across` (`sm`): the ids of the row's sales that other
     months count too. Only results with a known profit count. `ENGINE_VERSION` 4 (5: results depend on the last version of every
-    record, §7): older files are made again at the first start.
+    record, §7; 6: sales from before the cutover that lost their purchase): older files are made again at the first start.
 - **Recipe root leftovers**: the §6.3 node rule applies to the root too: a root whose batch makes more units (`mk`) than
   the decision's sold range gets a leftover craft lot (`lo`) for the extra units, at the last batch's remaining cost. Built by
   `RecipeCatalog.decision` (W8 seam) when the sold units are not a whole number of batches; the engine books it over the parts
@@ -743,6 +745,9 @@ All additive (schema version stays 1), except the schema 2 entry below.
     plugin had already tracked (same item, side, filled quantity and gp within 14 days, or an earlier import of the
     same order within an hour).
   - `unobs: 1` on a `t` closed at login because its slot showed another offer (it ended while logged out, unobserved).
+  - `col: <time>` on an ended `t`: when its slot was seen without it, or with the next order and nothing filled. Written at the logout, for
+    the last order of each slot. A whole order just like it at a later login is another one then (sync.md, "One order, two PCs"). It
+    changes nothing else, and the site keeps it as it came.
 - **Fill quality on re-imports (W1)**: units 1.x recorded after the cutover (rollback) become `legacy` fills with
   `a0` = the trade's last known update and `a1` = the v1 offer's time.
 - **Answers to §19 for W1**:

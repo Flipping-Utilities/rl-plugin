@@ -5,6 +5,7 @@ import com.flippingutilities.v2.ui.components.Glyph;
 import com.flippingutilities.v2.ui.components.PressRow;
 import com.flippingutilities.v2.ui.components.WrapText;
 import com.flippingutilities.v2.ui.components.Txt;
+import com.flippingutilities.v2.sync.SyncV2Status;
 import com.flippingutilities.v2.ui.model.CloudSnapshot;
 import com.flippingutilities.v2.ui.model.DataSnapshot;
 import com.flippingutilities.v2.ui.model.RestoreCheck;
@@ -238,6 +239,25 @@ public class SettingsPagesTest
 	}
 
 	@Test
+	public void twoAccountsWithTheSameTradesSaySo() throws Exception
+	{
+		edt(() ->
+		{
+			SettingsRenders.Run r = opened();
+			r.cloud.sameTrades(SyncV2Status.Shared.Why.ASK, SyncV2Status.Shared.Why.ASK);
+			CloudScreen s = r.cloud();
+			s.refresh();
+			assertTrue(text(s), text(s).contains("Novitas has the same 1.x trades, so neither sends them. Switch off or delete the account they aren't from. Then the other one sends them."));
+			assertTrue(text(s), text(s).contains("Old main has the same 1.x trades"));
+			assertNull(s.accounts().again("22"));
+			r.cloud.sameTrades(SyncV2Status.Shared.Why.SYNCED, SyncV2Status.Shared.Why.FILE);
+			s.refresh();
+			assertTrue(text(s), text(s).contains("Its 1.x trades that Old main has too are synced as Old main's."));
+			assertTrue(text(s), text(s).contains("The 1.x file Novitas has the same trades, so they aren't sent."));
+		});
+	}
+
+	@Test
 	public void anAccountThatIsGoneFromTheSiteCanBeSentAgain() throws Exception
 	{
 		edt(() ->
@@ -260,21 +280,18 @@ public class SettingsPagesTest
 	}
 
 	@Test
-	public void anAccountThatCantBeSwitchedOnSaysWhy() throws Exception
+	public void anAccountThatWentOffByItselfSaysWhy() throws Exception
 	{
 		edt(() ->
 		{
 			SettingsRenders.Run r = opened();
 			CloudScreen s = r.cloud();
-			r.cloud.sameHistory(true);
+			r.cloud.sameHistory();
 			s.refresh();
-			assertTrue(text(s), text(s).contains("Stays off: Novitas has the same history. Delete it here to get it back from osrs.cloud."));
-			r.cloud.sameHistory(false);
-			s.refresh();
-			assertTrue(text(s), text(s).contains("Stays off: Novitas has the same history. Its profit counts twice on this computer."));
+			assertTrue(text(s), text(s).contains("Went off by itself: Novitas has the same 1.x history. If it has trades of its own, switch it on"));
 			r.cloud.accounts();
 			s.refresh();
-			assertFalse(text(s), text(s).contains("Stays off"));
+			assertFalse(text(s), text(s).contains("Went off by itself"));
 		});
 	}
 
@@ -361,6 +378,21 @@ public class SettingsPagesTest
 			r.cloud.signedIn(CloudSnapshot.Sync.SYNCED);
 			s.deleteRow().press();
 			assertTrue(text(s.deleteCard()), text(s.deleteCard()).contains("osrs.cloud also brings it back at the next login"));
+			assertFalse(text(s.deleteCard()), text(s.deleteCard()).contains("Only this page"));
+			button(s.deleteCard(), "Cancel").doClick();
+			r.data.unsent = 3;
+			s.refresh();
+			s.deleteRow().press();
+			assertTrue(text(s.deleteCard()), text(s.deleteCard()).contains("3 trades of Pak hem aren't on osrs.cloud. Only this page can bring them back."));
+			assertTrue(text(s.deleteCard()), text(s.deleteCard()).contains("osrs.cloud also brings the rest back at the next login"));
+			button(s.deleteCard(), "Cancel").doClick();
+			r.data.unsent = null;
+			s.refresh();
+			s.deleteRow().press();
+			assertTrue(text(s.deleteCard()), text(s.deleteCard()).contains("osrs.cloud doesn't have the trades of Pak hem. Only this page can bring them back."));
+			assertFalse(text(s.deleteCard()), text(s.deleteCard()).contains("next login"));
+			r.data.unsent = 0;
+			s.refresh();
 			button(s.deleteCard(), "Cancel").doClick();
 			r.cloud.signedIn(CloudSnapshot.Sync.OFF);
 			s.deleteRow().press();

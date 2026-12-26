@@ -71,19 +71,56 @@ results and its name go up by themselves.
 - **A name proves less than a login.** A file matched by its name doesn't join an account that has a file of its own (only a login does
   that), and doesn't bring back one that was deleted here. If another character turns out to have the name, by logging in, an
   upgrade that runs is stopped and the file goes to that character (`takeBack`), which is switched off too if the player had switched the
-  name off. If it was upgraded and the site doesn't have it yet, the account is kept here until the player switches it on
+  name off and that character isn't synced here yet (`offWithItsName`). If it was upgraded and the site doesn't have it yet, the account is kept here until the player switches it on
   (`keepWrongName`). What the site has stays there.
 - **A file another account took over** (`V2Runtime.claim`, on another PC) is that account's, whatever name RuneLite's list has for it. A
-  1.x order has the same trade id on every PC, so a few of the file's trades tell. If they came from the site already, the file isn't
-  upgraded for the name and waits as unknown (`isOthersAlready`). If they came after the upgrade, nothing of the account made of the file
-  goes up (`isItsOwn`, asked after its first complete pull). The account's folder has a few of the file's trades for that
-  (`migration.byName`), also after its past is counted another way or a backup is restored.
+  1.x order has the same trade id on every PC, so some of the file's trades tell: 20 from all over it (`V1Source.someTrades`), as 1.x puts
+  a new item at the front and two copies of a file can have others there. If they came from the site already, the file isn't
+  upgraded for the name and waits as unknown (`isOthersAlready`). If they came after the upgrade, the account made of the file stays on
+  this computer (`isItsOwn`, asked once after its first complete pull and before anything of it goes up). The account's folder has those
+  trades for that (`migration.byName`), also after its past is counted another way or a backup is restored.
   - **It is set aside by itself** when nothing in it would be missed: the site doesn't have it, nobody played it here, the player decided
     nothing about it, and the other account has every trade of it (`TwiceUpgraded`, read a month at a time while nobody is logged in here).
     Its folder goes to `accounts/.deleted/<hash>-<ms>-twice`, and "Deleted accounts" lists it with the reason and "Bring back". It doesn't
     count as deleted: what is played as that account elsewhere comes here. The mark (`migration.twice`) is written before the move, so a
     client killed in between does it again at the next start, and one that was brought back stays.
-  - **Else it stays on this computer**, switched off, and switching it on turns it off again. The page says why (`migration.sameAs`).
+  - **Else it stays on this computer**, switched off, and its row says of whom it has the history (`migration.sameAs`).
+- **Such an account can be somebody's that plays** (an `Alt.json` that was made by copying `Main.json`). Once it has something of its own,
+  a trade recorded here or a history on the site, and the player switches it on, it stays on (`migration.own` = `keptOn`): its own trades
+  and their results go up. With nothing of its own it is switched off again. A login under the name of the file says that the file is the
+  account's, whenever it comes: the account is then as one whose file waited for that login, and if it went off by itself it goes on
+  again. What the player switched off stays off.
+- **A trade that two accounts of this computer have goes up as one's only** (`SharedTrades`), as the site keeps it as the account's that
+  sends it first, for good. It doesn't matter whether that other one is on the site, waits to go up, is still being upgraded or is switched
+  off. Whose it is: the one the site has it of; else the one whose id its file named (`migration.named`); else the one that has trades from
+  1.x of its own besides, when the other one has none: that one is the copy. The other one's lines of these trades, and the results made
+  of them, are put with the refused ones without being sent, and its sync section says of whom they are (`sharedWith`). They still count
+  here, and so does a sale of units that only the copy has, whose result the site can't take.
+  - Both have trades of their own, or neither has: neither sends the shared ones (`doubt`), everything else of both goes up, and the page
+    says so under both names. The player deletes one of the two or switches it off, and they go as the other one's by themselves. That
+    stays so when it is switched on again. An account that went off by itself (above) is no answer.
+  - The answer counts on every PC with both files: one that asks too, and gets the trades from the site as one account's, takes that for
+    the answer (`told`, until its own lines went) and stops asking.
+  - 1.x writes the account's name to an item when it first sees it, and never again (`migration.recordedAs`). So a copy of `Main.json`
+    still says Main. That alone doesn't settle it, as a name can move to another account, but it can't be against the answer: the one
+    with trades of its own isn't taken for the original when its items say the other one's name. The player is asked then too.
+  - The released 1.x writes no account id, so at a first upgrade no file names its account.
+  - Deleted on this computer and never on the site: the shared trades go as the one's that is left. If the site has the deleted one
+    (`there`), they stay its own; switching the account that is left off and on tries once more.
+  - A file that waits for its character's login: an account with the same trades sends them when it has trades of its own and the file has
+    none, as after a rename, when the player copied the file to the new name and went on; or when the file has
+    the account's own name. When RuneLite knows the name as another character's, the items' names count here too. Otherwise the account's
+    row asks: "Renamed?" adds the file to it, or a login to the other character makes that an account, and the two are compared as above.
+  - A file whose upgrade failed: the same, and the account's row says so. When the file names its account, the trades are that one's and
+    wait for its upgrade. Of a damaged file, what can be read before the damage is compared.
+  - An account that can't be opened now (`heldAside`, or its folder can't be read): what is known to be shared with it waits, and the row
+    says so. Known limit: when it couldn't be opened from the start, nothing tells that it has the same trades.
+  - The row of an account whose shared trades the site has as another one's says that they are synced as that one's.
+  - An order from before 1.x had ids can have taken the id the site has it under (`OldOrders`, below). The copy in the other
+    account still has the old one, so it counts under both. While an account gets those ids, the other one's copies wait. Limit: is the
+    account they belong to switched off here, nobody looks for it on the site, and the copies can go as the other one's.
+  - What the site refuses all the same because it has the trade as another account's is refused for good (`isAnothers`). A result made of
+    a purchase that isn't there yet is sent again until it is.
 - **Known limits.** While both are here, the file's profit counts for both. Its open units show under one of the two only, as the engine has
   each order once: the account that took the file over can show too few. Deleting the one that stays ends both (the others made of the file
   are calculated again), and what osrs.cloud has of it comes back when it is switched on. And if the PC that took the file over
@@ -109,6 +146,11 @@ results and its name go up by themselves.
   here, because the site would refuse a result whose purchase it doesn't have. It counts here, and the page says how many wait
   (`linkedWaiting`). Section key `linked` holds them. Once the other account is switched on and all of it is on the site, they go, whichever
   others are still off (`stillLinked`: each line is looked at again when an account goes off or comes back).
+- **"Synced" waits for all of it.** After each round `SyncLedger.sending` names the accounts with something due that didn't go: results
+  due again, more than one round takes, an account that is coming back, sales that waited for it. While there are any, the page says
+  "Syncing", and when they changed the next round starts at once. Not among them: what waits for a set time after a refusal, and what
+  waits for an account that is still off. `derivedWaiting` is only noted for an account that was looked at: one passed over because its
+  history isn't complete yet is asked again, or its results would wait here until a restart.
 - **A line about an account that is off can be in another one's journal**: a choice made without sync is written with its result in the
   journal of the account it was made on. So a line waits when the account it names is off, not only its journal's
   (`waitsForItsAccount`), and goes when that one is switched on.
@@ -149,7 +191,8 @@ here until that PC's lines come, and then count twice. So:
   journal itself: it doesn't read the pulled lines any more (`V2Runtime.leavesThemWaiting`).
 - The GE history can't be added from meanwhile ("Still syncing"): what waits looks untracked there.
 
-**What remains**, where an order placed on another PC and recorded here before its lines come counts twice:
+Where an order placed on another PC is recorded here before its lines come, it counts twice until both PCs have synced ("One order, two
+PCs"):
 
 - the other PC was offline, crashed or was signed out before it pushed, or the site refused its version as too old (so the
   osrs.cloud page asks to restart RuneLite on every PC before signing in);
@@ -176,7 +219,11 @@ from rev 0, as a repair does (`held`), and until it has all of it nothing of it 
 - **What was recorded without the site's lines is put right after the pull.** Missing purchases: the results are recalculated. An
   order that went on: this PC numbered its next fill as if the ones the site has weren't there. The site's fills stand, this PC's
   under those numbers are dropped, and what it saw beyond them becomes one more fill (`LedgerSync.overtaken`: 100 before the backup,
-  300 on the site since, 1,000 seen here: a fill of 600). The same holds for two PCs that recorded one order without
+  300 on the site since, 1,000 seen here: a fill of 600). Until the last page is in,
+  the order's fills are fewer than its line says, and nothing is recorded for it: an offer the game shows in between is kept in
+  `slots.json` and looked at after the pull, also when the pull breaks off or RuneLite is closed (`FillCoalescer.waits`). What this PC
+  records of an open order after lines of it came goes behind them (`journalChanges`): the numbers it knew are taken. A fill of this
+  PC that the site did take, after refusing the one before it, stays. The same holds for two PCs that recorded one order without
   knowing of each other's fills, when it has one id on both. And for an order 1.x saved more of after the upgrade, when an
   earlier build of 2.0 rebuilt its account: that made one fill of what the site has as two. `firstParts` keeps how many units its first fill had when it was
   sent; when the site's fill with those units comes, the site's fills stand.
@@ -230,6 +277,17 @@ changing those. Rules (`LatestEdits`, `LedgerSync.keepLatestEdits`, before the p
   one's was set back: else the result would go up without its lot, and the site refuses it.
 - **Made and voided before it went up.** Such a result isn't sent. Its void is, in case an answer was lost and the site has it. The site
   answers `UNKNOWN_TRANSACTION` when it never had the result, and the void is dropped: the plugin relies on that code.
+- **A trade of a 1.x result is deleted.** The result ends, on the PC like on the site (`LastVersions.gone`): a recalculation neither claims its
+  units nor makes it again from the journal. When its purchase was deleted, its sale counts like one from after the upgrade: it is matched with
+  what is in stock, or asked about (w3-migration.md, "Sales from before the upgrade"). An account that isn't on the site gets the result 1.x
+  would show now from "Recalculate".
+- **The trade is brought back.** What says that a 1.x recipe flip is there again is an ordinary choice (w3-migration.md, "A deleted trade
+  that is brought back"), sent like any other. Its id is made of the ended result's (`again-…`), so two PCs that do it at once make one.
+- **A 1.x result that has ended never goes elsewhere.** Voided here, with a trade that is deleted or excluded, or with a choice that stands
+  for it (`Edits.takesOver`), it doesn't count on any PC. So it isn't sent (`LatestEdits.ends`). Nor is it moved to free units, or replaced by
+  a copy of its numbers, when the site had other results on its units before this PC knew. It is marked dead, except a recipe flip and stock
+  the upgrade closed that ended with a trade: only those lines say what was made of what, if the trade comes back (`staysWhenEnded`). They
+  stay in the journal under `refused`, and get a void if this PC had none, so that they don't count again by themselves.
 - **Which results stand.** Only the account's writer replaces results, and what it calculates follows from the last versions of the
   trades, fills and choices alone (records.md §7, "Replay"), whoever writes next. A PC whose plugin has an older engine version can
   bring its own results back when it writes.
@@ -245,6 +303,92 @@ the sales of those stay here (`later`): counted, not sent, no retries or repairs
 plugin had sent cut. The format isn't known before the first hello of a start, so lines wait in `later` then too, and go up right
 after it. An answer of an old site after a hello of a new one (a deploy) puts them back, and another hello is asked for after 30 s,
 then twice as long each time. They are never refused for good. A new PC has the site's cut version until then.
+
+## One order, two PCs
+
+A PC that was offline or signed out goes on with an order another PC had recorded, and can't know: it records it as an order of its own,
+from its first unit. Once the account's writer has every line of the site, it makes one of the two (`SameOrders`), when it is proven that
+they are one. The result is what the second PC would have recorded, had it had the first one's lines.
+
+**When the player is asked.** When one order explains what both PCs saw, but it could also have been cancelled or collected and placed
+again where nobody recorded it, both records stay and "To review" asks once whether they are one order. A wrong double can be answered; units
+joined by mistake would be gone, and nobody would notice.
+
+**Which ones** (`RecordedTwice`). Same slot, item, side, size and listed price; an order without a listed price is never
+matched, so none of a 1.x file that was over at the upgrade. Then:
+
+- **Two**, when anything contradicts one order. Its units and gp only grow, it ends once, and one PC at a time is logged in. So: units that
+  one PC saw fill while the other one had some of them; fewer gp for more units; more units than it had at its end; another order in the
+  slot in between. And, by the clocks, a sight with fewer units after one with more, or any sight after its end.
+- **One**, with proof: a login found exactly the units and the gp the other PC had last seen. That both know its end is no proof: whole
+  orders are all alike, and who buys the same all day has many of them.
+- **Asked** otherwise: the login found more units than the other PC had seen. Also when there is proof, but the clocks speak against it.
+- **Clocks.** Nothing measures how far apart two PCs' clocks are. What the times say counts from a minute on, against a proof from an hour
+  on; up to that the player is asked. Units and gp count whatever the clocks say.
+- **An end that was only guessed**, because a login found the slot changed, counts 90 seconds later (`SameOrder.overAt`): the login that
+  recorded the second one may have ended the first itself.
+- **Collected.** At the logout an ended order whose slot is empty, or has the next one without units, gets the time of that (`col`,
+  records.md). A whole order just like it that a later login finds elsewhere is the next one then, and nobody is asked.
+- **Only neighbours in time are compared** (`RecordedTwice.near`). Who buys the same all year has thousands of alike orders, and each was
+  compared with every other one, on the ledger thread. An order that was over an hour before the next one began is another one. One that a
+  login found whole, or that nobody saw end, is compared back or on to the next one like it whose times are known.
+
+**When they are one:**
+
+- **The first record stays.** It gets the units the second one has beyond it as fills of its own, with the times and the arrival the
+  second PC gave them, and the end one of them saw.
+- **The second one is a copy**: deleted, with `sa` naming the first. It isn't among the "Deleted trades", nor in the buy limits, nor in
+  the exported tables. The log says how many were found.
+- **Marks and choices** made on the copy go to the same units of the first (`MovedChoices`). A choice about units that are in several fills
+  there is one for each: the first part keeps its id, another is `<id>.s<n>`, from the `n`-th unit of the choice on. So are the lots of a
+  transfer or a recipe, and the choices about those. If both were marked, or units of both were written off or moved, the last edit counts
+  for those units.
+- **Results of 1.x** that name the copy (its order ran on while the PC was upgraded) end, as with a deleted trade. A sale finds the same
+  purchase in the first record. What a recipe flip was made of, and the stock 1.x had closed, are said again as "Bring it back" says them
+  (w3-migration.md), on the first record's units, so the profit is 1.x's (`Copied1x`). Units the other PC sold are not closed. When both
+  PCs were upgraded, one's 1.x can have closed as old stock what the other one's used in a recipe flip: the flip has the units, and the
+  closing is said again without them. The units go by their place in the order.
+- **The writer does it** after each pull that brought orders, before its results are calculated, and once for the whole history of a folder
+  (`same`). Everything follows from the last versions of the lines, ids and times too: two PCs that both do it, apart, write the same,
+  and doing it again changes nothing. When a PC that didn't know lets the copy grow, marks it or chooses about it, the first one follows.
+  When what it adds can't be of the first one, the copy counts by itself again.
+- **The PC that plays it** goes on under the first one's id as soon as it reads that (`FillCoalescer.goOnAsTheFirst`), unless that one is
+  over and the slot has more units: then it is the next order.
+
+**The answers** are choices like any other, so they sync. "Remove the extra order" deletes the one with fewer units, with the question as its
+key (`broken:<item>:<ids>`): it is a copy as above for as long as that answer stands, and the sales it had are matched to the other one.
+"Both orders are real" keeps them apart for good. Taking the first answer back makes them two again, with two exceptions. What filled since
+and was recorded under the kept one stays there. And when the kept one's units are known from later on only (its PC had never played the
+account), they are joined for good, or sales in between would lose their purchase. The order is then the record with fewer units, which the
+answer deleted. If the player had also deleted that record by hand, where nobody had heard of the answer, that was about its few units:
+it is taken back (`MovedChoices.withoutOlderDeletes`).
+
+**Two orders under one id** (`TwoUnderOneId`). Both PCs knew an open order; it ended on one of them, offline, and the same was placed again;
+the other one takes that for the order it knew. The site has the fills of the PC that came first. The other PC's are an order of their own
+then, `<id>.<time>`, with the choices made about them, and what waited in `slots.json` (`AccountRuntime.goesOnAs`): the player can have
+logged out before the pull was complete. What both knew is of the order that ended first (`RecordedTwice.withoutTheOneBefore`).
+Not in a folder that doesn't have all of the site's lines yet: after a restored backup it is this PC's own order that the site has.
+
+**A PC that was away pulls before it pushes** (the first round after a hello): the site keeps the units a trade once had, so what this PC saw
+of the next order would stay on the one that ended. It is the pull the round makes anyway.
+
+**What stays wrong**, all of it only when PCs played offline or signed out:
+
+- One record can span two orders: its PC had the first one open, that ended elsewhere, and it found at least as many units of the next one
+  just like it. It contradicts both other records, so it counts besides them, and nothing asks.
+- A finished order that no login saw running isn't recorded, as on one PC: it is mostly one recorded before, not collected yet.
+- Two orders are joined, and nothing asks, when the second one looks exactly like the first where nobody watched: one PC, offline, last saw 8
+  of 100, the order was cancelled and placed again on mobile, and it has 8 again, for the same gp, when the other PC logs in. 8 units are
+  missing then. What that login found is what proves one order otherwise.
+- The player answers "one order" on one PC, and deletes the record with fewer units by hand on the other one after that, but before it hears
+  of the answer. When the order had become that record in between, all of it is deleted, until "Bring it back".
+- An order of a 1.x file has no listed price until it fills further, so one that two PCs' files have with the same units, and that fills
+  further on one of them only, isn't matched, and nothing asks.
+- Two orders under one id, when the first one's end reaches the site between the second PC's pull and its push, so within one round of
+  both: the second PC's line replaces that end before anybody reads it, and the two stay one.
+
+Tests: `RecordedTwiceTest`, `SameOrdersTest`, `TwoUnderOneIdTest`, `OneOrderOrTwoTest`; in `MultiPcSyncTest` `anOrderTwoPcsRecordedApart*`,
+`oneOrderOrTwoIsAskedOnce`, `theSamePurchaseAllDayAsksNothing`, `theNextOrderIsTakenForOneBothKnow`, `randomOrdersJustAlike`.
 
 ## Who writes an account
 
@@ -286,7 +430,7 @@ of the account's site lease (`POST lease`) once its pull reached the lease's `ac
   failed (`LOCAL_AFTER_MS` until a hello gave the TTL): every account this PC plays is written here, as without sync (`LedgerEngine.setSyncWriterAll(true, played)`);
   one only pulled here stays a follower, and one that gets an offer recorded or a login meanwhile writes from then on. When back online, accounts follow until their leases say who
   writes. Derived lines made meanwhile are pushed if this PC gets the lease. If another device holds it, they are marked
-  dead (`JournalLedgerStore.markDead`, kept in `account.json`; reads skip them) and their items recalculated:
+  dead (`JournalLedgerStore.markDead`, storage.md "Dead lines"; reads skip them) and their items recalculated:
   the writer's results arrive with the pull.
 - **A result left to the writer isn't forgotten.** That writer can give the lease back before it pulls the trades of this PC, and a PC
   leaves what pulled trades need to whoever made them: the site then never got the result. So the PC that drops a result asks for the
@@ -305,6 +449,7 @@ of the account's site lease (`POST lease`) once its pull reached the lease's `ac
    Push results are matched to the batch by kind and record id; an answer that doesn't name the batch's records
    leaves it unsent. Pulled records this version can't read are skipped, and the first page that had one is kept with
    the plugin version: after an update the pull starts there again.
+   When others wrote since this PC was here last, that is pulled now, before anything goes up ("One order, two PCs").
 2. Push facts and choices, of the accounts played now first. An account's `acct` record goes first until the site accepted it: it registers the account,
    which its other lines and the lease need. (An account without that record would never sync: `V2Runtime.named` sees to it.)
    The derived lines of accounts that already write go in the same push, with `seen` (below).
@@ -450,11 +595,14 @@ A page went to the month of its first line before, and item reads that start at 
 - `UNKNOWN_TRANSACTION` on a void, whose transaction never reached the site (dead, refused, or never pushed): settled
   here (M4). Both sides agree it doesn't count.
 - `FILLS_INCONSISTENT` on a fill whose number the site has: the first one stays there.
-- A refused result this PC has voided meanwhile (its fill has the site's version now): the result and its void are marked dead.
+- A refused result this PC has voided meanwhile (its fill has the site's version now): the result and its void are marked dead. Not a 1.x recipe flip ("A 1.x result that has ended", above).
 - `OVER_ALLOCATED` where this PC voided every result in the way: sent again. The site takes a push's voids first, so a result
   that goes up together with its void is there for one more round.
 - `INVALID` on a result: the site's rules don't allow it. It stays here and counts, and isn't sent again (`refusedForGood`).
 - A recipe with several products, or the sale of one of them, on a site of format 1: see above.
+- `OVER_ALLOCATED` when the answer says that others wrote since this PC last pulled: pulled first, then sent again if it still stands
+  (`SyncV2Engine.pullFirst`). A computer that slept while another one played pushes before it knows; the site checks the lease for
+  automatic results only, so a sale the player matched is refused for its units.
 - Other `OVER_ALLOCATED` on a derived line, or a derived line refused three times: the line is marked dead and the account
   **repaired**: held from rev 0, pulled again, and its components recalculated before it may write again (M4). Repairs
   are 30 s, 2 min, 8 min, 32 min, about 2 h and 8.5 h apart (saved in `account.json`, `repairs`), and stop after six:
@@ -602,6 +750,10 @@ the engine match a sale after the cutover themselves.
 - 1.x takes an order that goes on out of its list and adds it at the end, and it pairs in the list's order. `V1Baseline` puts such an
   order back in front of what was saved after its last change before the upgrade. Another sale got a 1.x result otherwise, and the site
   had one too many (`anOrderThatWentOnKeepsItsPlace`).
+- The same when 1.x saved more of an order with a time from before the upgrade, and for the orders of its recipes: a dearer rest changes the
+  order's average, and with it what the recipe made. 1.x drops an order that runs from its file once the next one is in its slot: what the
+  upgrade read of it comes from the journal too (`Then.dropped`). An order the clock had dated after the upgrade was in the file and counts;
+  its id is in account.json (`migration.ahead`). Test: `ordersThat1xChangedSinceKeepTheirResults`.
 - A released 1.x saves an average price without its fraction, for every order of the file: also those 2.0 wrote into it, and those 1.x found
   finished in their GE slots at a login. Where the journal has the exact price of an order and the file as many units for the estimate, a
   rebuild takes the order from the journal, with its parts (`V2Runtime.noteExact`). The site refuses a fill that has other gp than the one it
@@ -611,8 +763,14 @@ the engine match a sale after the cutover themselves.
   2.0 heard of it (a purchase is in stock). `noteThen` marks it `Then.NOT_YET`, and its id stays in account.json (`migration.cameLater`), as
   a rebuild can give it its own time in the journal. A file the account took over that has it too keeps the result it had with it
   (`aLatePurchaseLeaves1xResultsAlone`).
-- A recipe made in 1.x after the upgrade isn't a recipe in 2.0, as before the rebuild: its purchases and sales count by themselves.
-  Only "The 2.0 way" reads all of the file's recipes, whenever they were made. One can use more units of an order than that had at the
+- A recipe flip made in 1.x after the upgrade is one here in every mode (`V2Runtime.recipesOf1x`, after each import that brings a newer one,
+  and after a rebuild). It becomes the decision a recalculation makes of it. Its id is made from what it is (`MigrationBuild.nameOf`), not
+  from its place in the file, so another PC or a rebuild makes the same one, and one the player undid stays undone. In "As 1.x showed it" and
+  "Start at zero" the units an order had at the upgrade are closed: the recipe is about the others, with their share of the ingredients
+  (`aRecipeMadeIn1xIsOneHere`). A recipe flip removed in 1.x later stays here. One whose ingredients aren't in stock (the upgrade closed them,
+  or their purchase was deleted) has no effect: its trades count as without it, until the ingredients are there
+  (`aRecipeOf1xWithoutItsItems`).
+- "The 2.0 way" reads all of the file's recipes, whenever they were made. One can use more units of an order than that had at the
   upgrade: then all parts of the order are converted, each a fill as osrs.cloud has it, and the recipe names the units in each
   (`MigrationBuild.since`, `pieces`). A sale in two parts has a decision for each, with its share of the ingredients
   (`aRecipeOfAnOrderThatWasRunning`).
@@ -622,11 +780,68 @@ the engine match a sale after the cutover themselves.
 results: each rebuild, and each PC that upgraded the file, added them to the site once more. A 1.x client does the same and saves it.
 When 2.0 reads such a file again it knows the offers by what they hold (`V1Mapping.madeId`) and remembers 1.x's ids as `aliases`.
 
+A client that stops during that first pull does it at the next start: `reconciled` is false from the moment the site's account record
+is here. It was absent before, which reads as "from before there was a reconcile", so nothing was compared and this PC's upgrade went up.
+
+**Old orders under two ids** (`OldOrders`). 1.x has given its orders ids since January 2022. Older ones got a random one at a later start,
+another on every PC that had a copy of the file, so a second PC sent them all once more. Before anything of an account goes up, this
+PC's orders of before March 2022 that the site doesn't have are compared with the site's that this PC doesn't have. (An
+id in the file doesn't say if the order always had it. From March 2022 on all of them did, and two orders with ids of their own are two
+orders.)
+
+- The same order: item, side, slot, time to the millisecond, units and gp. A slot holds one order at a time, so equal ones are one order
+  that a file has twice. As many of them as both sides have are the same, and what one side has more goes up: an upload that stopped
+  halfway has one of two. (An id 2.0 made from the content stands for every copy.) Anything else, and every later order, keeps its id.
+- An order that goes up as another account's of this computer (`SharedTrades`) is compared too, but this account doesn't wait because of
+  it. An account that is off, or whose file another account took over, isn't compared: nothing of it goes up.
+- This PC takes the site's ids. It keeps them in `order-ids.json.gz` (`V1Sync.takenIds`) and makes the account again from the 1.x file
+  once (`V2Runtime.renameOrders`, a rebuild in the mode it has). The player's choices about those orders go along, and offers made
+  meanwhile wait and are recorded after it, as in any rebuild. A client that dies meanwhile finds the old folder at the next start and
+  does it again. After three failures the orders keep their ids.
+- An order can have come to the site, or to this PC, later than that: 1.x's file got it after the upgrade, or an old file was taken over.
+  When one side has old orders that the other doesn't, all months are read, not only those up to March 2022 (`OLD_LATE`).
+- An order can go back to an id it had: the site lost the account, and another PC with the same file sent it anew. The last id counts
+  (`OldOrders.take`). A restored backup can bring the earlier id back, and then this PC takes the site's once more, three times at most
+  until the client is restarted.
+- The key of a question names the orders it is about, so it changes too: what the player dismissed isn't asked again.
+- Two PCs at once: the answer to the account record says if somebody wrote since the last pull (`sentBehind`). That can be about another
+  account of the user, so this PC pulls first. It waits with its old orders only when that brought lines of this account, and only until
+  a round brings no more of them, 30 s after the other's last old order at least (`stillSending`, `STILL_SENDING_MS`). It asks the site
+  every 30 s meanwhile (`waitsForOthers`), so that is about a minute after that order. What the other plays meanwhile doesn't make it
+  longer: only old orders do, and those end. What this PC sent
+  itself comes back after a rebuild, a claim or a restore: nobody is waited for then. A PC that went away halfway through its first upload
+  compares again before it sends the rest (`OLD_UNSENT`, `behind`).
+
+A choice in another account's journal about units of such an order doesn't go along.
+
+**What 2.0 calculated** has an id of its own on every PC and after every rebuild, so the site and this PC have the same flips under
+other ids. This PC keeps the site's and drops its own where they say the same (`result`: units, money and rule, without id, account
+and time of creation), so a rebuild that changes nothing sends no results. Where they differ this PC, once it holds the lease, voids
+the site's and sends its own: a rebuild is how a wrong result is put right. Before, all of them were voided and sent again. A recipe
+that gives an item still is, because the item it made has another id each time.
+
 So nothing is lost and nothing counts twice. The cost is that a moved result's cost basis is 1.x's FIFO guess, as for
 any 1.x result.
 
-Known limit: a second PC that upgraded "The 2.0 way" has no 1.x results. A sale that only its 1.x file has, from before the site's
-cutover, then counts nowhere when the site keeps 1.x's figures: it is frozen, and nobody made a result of it.
+**A second PC that upgraded "The 2.0 way" has no 1.x results.** When the site keeps 1.x's figures, a sale from before its cutover that only
+this PC's file has would count nowhere: it is frozen, and nobody made a result of it. So when the reconcile finds a sale of its own that the
+site doesn't have (one it has without a result is a sale 1.x had no purchase for), it marks the account
+(`migration.siteWay`), and `V2Runtime.countTheSitesWay` calculates it once more, now as the site does (`aSecondPcBringsItsOwnSales`). That is a rebuild like any other: what 2.0 recorded and what the player chose is carried over. The mark
+goes with the old folder, and the new one is reconciled like any second PC that kept 1.x's figures. A rebuild that fails is tried again at
+the next start.
+
+**The other way round, the site has no figures of 1.x**, because the first PC's 1.x file was small or empty, or it had none, and this one
+kept 1.x's (or started at zero). The site's way wins here too, also when nearly all of the history is on this PC: what the first PC recorded
+with 2.0 is on the site with its results, and this PC's cutover would freeze those sales, also for every other PC. So this PC's 1.x results
+are dropped, and when the site lacks one of those sales, or the recipe flip of one, the account is calculated once more in the same way
+(`migration.siteWay`), as an upgrade "The 2.0 way" would have: the sales are matched by 2.0, 1.x's recipe flips become choices, and what the
+player chose or 2.0 recorded here is carried over. Without that, the recipe flips were gone: their products counted as sold without a
+purchase (`theLargeHistoryComesToARecalculatedSite`). The profit from before the upgrade is 2.0's then, not what 1.x showed; "Compare with
+1.x" has both. Old stock that the upgrade had closed is in stock again, also when the player had said how much of it is left: 2.0 can have
+sold other units of it than 1.x, so that answer has to be given once more. A player who only chooses another way for an account whose sales
+are on the site gets the site's results back, without another calculation (`anotherWayWhileSyncWasOff`). Not found: this PC started at zero,
+both 1.x files have the same sales, and only this one's has a recipe flip. An upgrade that starts at zero doesn't write down 1.x's recipe
+flips, so nothing here says that one is missing; "The 2.0 way" chosen on this PC brings it in.
 
 The reconcile only knows what the site has at that pull. When the other PC's first upload was cut short (RuneLite
 closed, offline) and resumes after this one reconciled, its pushes are answered by the refusal rules above: a 1.x result
@@ -710,7 +925,9 @@ Checked against prices.osrs.cloud `origin/main` (2026-12-22): v2-only clients ne
   An account with a new folder: `restored*`, `deleted*`, `rebuiltWithSyncOn`, `choicesStayAfterARebuild`, `anOrderInPartsStaysAfterARebuild`,
   `anOrder1xFilledFurtherCountsOnce`, `onlyOnePcMakesTheHistoryAgain`,
   `aRecipeOf1xTakenApartStaysApart`, `deletedOnTwoPcsAndRebuilt`, `crashBetweenTheRestoreAndThePull`,
-  `keptResultsStayAfterARebuild`, `twoPcsCountOnePastInTwoWays`, `oneXGaveTheOffersIdsAfterTheUpgrade`, `aSwapTriedAgainOrUndoneIsPulledAgain`,
+  `keptResultsStayAfterARebuild`, `twoPcsCountOnePastInTwoWays`, `oneXGaveTheOffersIdsAfterTheUpgrade`, `theSameResultsArentSentAgain`,
+  `aRebuildCorrectsAWrongResultOnTheSite`, `closedDuringASecondPcsFirstPull`, `ordersFromBefore1xGaveThemIdsAreTheSameOnTwoPcs`,
+  `twoPcsSendOldOrdersForTheFirstTimeAtOnce`, `aCrashWhileOldOrdersGetTheSitesIds`, `onlyCertainOrdersGetTheSitesIds`, `aSwapTriedAgainOrUndoneIsPulledAgain`,
   `aDeletedAccountStaysDeleted`, `aDeletedAccountFrom1xStaysDeleted`, `deletedWhileItsLinesArrive`,
   `aBackupFromBeforeItsLinesWentUp`, `aLargeHistoryIsPulledAgain` (prints time, requests, memory), and in `SyncV2EngineTest` the
   failing, capped and lost pulls.

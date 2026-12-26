@@ -40,11 +40,11 @@ public final class SampleCloud implements CloudSource
 			new CloudSnapshot.Account("22", "Old main", true, null))).unknownFiles(java.util.Collections.singletonList("Zezima")));
 	}
 
-	/** "Old main" can't be switched on: Novitas has its history. */
-	public SampleCloud sameHistory(boolean onSite)
+	/** "Old main" went off by itself: Novitas has its history. */
+	public SampleCloud sameHistory()
 	{
 		return accounts().signedIn(CloudSnapshot.Sync.SYNCED).set(b -> b.accounts(java.util.Arrays.asList(
-			new CloudSnapshot.Account("11", "Novitas", true, null), new CloudSnapshot.Account("22", "Old main", false, null, "Novitas", onSite)))
+			new CloudSnapshot.Account("11", "Novitas", true, null), new CloudSnapshot.Account("22", "Old main", false, null, "Novitas")))
 			.unknownFiles(java.util.Collections.emptyList()));
 	}
 
@@ -54,6 +54,14 @@ public final class SampleCloud implements CloudSource
 		return accounts().signedIn(CloudSnapshot.Sync.SYNCED).set(b -> b.accounts(java.util.Arrays.asList(
 			new CloudSnapshot.Account("11", "Novitas", true, null), new CloudSnapshot.Account("22", "Old main", true, why)))
 			.unknownFiles(java.util.Collections.emptyList()));
+	}
+
+	public SampleCloud sameTrades(com.flippingutilities.v2.sync.SyncV2Status.Shared.Why first, com.flippingutilities.v2.sync.SyncV2Status.Shared.Why second)
+	{
+		java.util.Map<String, CloudSnapshot.Shared> with = new java.util.TreeMap<>();
+		with.put("11", new CloudSnapshot.Shared("Old main", first));
+		with.put("22", new CloudSnapshot.Shared("Novitas", second));
+		return gone(null).set(b -> b.sharedWith(with));
 	}
 
 	@Override

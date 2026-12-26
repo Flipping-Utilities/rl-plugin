@@ -1,6 +1,8 @@
 package com.flippingutilities.v2.sync;
 
 import com.flippingutilities.v2.model.LedgerRecord;
+import com.flippingutilities.v2.model.Method;
+import com.flippingutilities.v2.model.TransactionRecord;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -183,6 +185,8 @@ public class SyncV2Engine
 	private final Set<String> foreignWriters = new TreeSet<>();
 	/** Accounts the player keeps on this computer, as the last tick or page of a push saw them ({@link SyncV2Host#leftOut}). */
 	private Set<String> leftOut = Collections.emptySet();
+	/** {@link SyncLedger#sending} after the last round. */
+	private Set<String> sending = Collections.emptySet();
 	/** Accounts refused a lease or a push this session: never played on this PC (logged once each, status). */
 	private final Set<String> notPlayed = new TreeSet<>();
 	/** Local mode: accounts logged in here that write (one logged in meanwhile writes from then on). */
@@ -556,6 +560,9 @@ public class SyncV2Engine
 			{
 				nextSyncAt = now + SYNC_INTERVAL_MS;
 			}
+			Set<String> due = ledger.sending();
+			again |= !due.isEmpty() && !due.equals(sending); // one round can make the next one's work (an account that is back lets others' go)
+			sending = due;
 			boolean anyWriter = false, anyAccount = false;
 			for (String a : host.accounts())
 			{
@@ -566,7 +573,8 @@ public class SyncV2Engine
 				: anyWriter ? SyncV2Status.State.WRITER : SyncV2Status.State.FOLLOWER;
 			publish(SyncV2Status.builder().state(state).cursor(cursor).pushed(counts.pushed).pulled(counts.pulled)
 				.rejected(counts.rejected).nextAttemptAt(nextContactAt()).refusedForGood(ledger.refusedForGood())
-				.linkedWaiting(ledger.linkedWaiting()).orphanVoids(ledger.orphanVoids()).notPlayedHere(notPlayed.size()).accounts(accountStates(now)));
+				.linkedWaiting(ledger.linkedWaiting()).orphanVoids(ledger.orphanVoids()).notPlayedHere(notPlayed.size()).sending(sending).shares(ledger.shares())
+				.accounts(accountStates(now)));
 		}
 		catch (Incompatible e)
 		{
@@ -790,6 +798,7 @@ public class SyncV2Engine
 	private void syncRound(long now, boolean news, Counts counts) throws IOException, SyncException, Incompatible
 	{
 		latest = null;
+		boolean back = hello == null;
 		if (cursor < 0)
 		{
 			cursor = host.loadCursor(game);
@@ -847,6 +856,7 @@ public class SyncV2Engine
 			if (h.isSeen() && h.getCursor() != null)
 			{
 				learned(h.getCursor());
+				ledger.behind(latest > known);
 			}
 			if (h.getMaxPushRecords() > 0)
 			{
@@ -876,6 +886,17 @@ public class SyncV2Engine
 			ledger.pullsEverything(true);
 		}
 		pullNewFoldersAgain();
+
+		if (back && cursor > 0 && latest != null && latest > known)
+		{
+			// while this PC was away others wrote: an order it knew can have ended there, and what it saw since can be of the next one just
+			// like it. The site keeps the units a trade once had, so that has to be known before anything goes up
+			int before = counts.pulled;
+			boolean all = pullAll(counts);
+			changedAt = counts.pulled > before ? now : changedAt;
+			ledger.pullDone();
+			again |= all && held.isEmpty() && ledger.pulledAll();
+		}
 
 		// facts and choices first: an acct record registers the account, which the lease needs. The derived lines of accounts
 		// that write already go along, on condition that nobody else wrote since this PC last pulled
@@ -983,7 +1004,16 @@ public class SyncV2Engine
 		{
 			int before = counts.pulled;
 			boolean elsewhere = latest == null || latest > known;
-			complete = pullAll(counts);
+			ledger.behind(elsewhere);
+			ledger.pulling(true);
+			try
+			{
+				complete = pullAll(counts);
+			}
+			finally
+			{
+				ledger.pulling(false);
+			}
 			if (elsewhere && counts.pulled > before)
 			{
 				changedAt = now;
@@ -1007,6 +1037,10 @@ public class SyncV2Engine
 		pullNewFoldersAgain(); // those the pull created, for another PC's lines
 		int behind = held.size();
 		boolean caughtUp = catchUpHeld(counts);
+		if (complete)
+		{
+			ledger.behind(false);
+		}
 		ledger.pullDone();
 		if (complete && caughtUp)
 		{
@@ -1027,6 +1061,10 @@ public class SyncV2Engine
 			}
 		}
 
+		if (ledger.waitsForOthers())
+		{
+			nextCheckAt = Math.min(nextCheckAt, now + SYNC_INTERVAL_MS);
+		}
 		unreconciled = ledger.unreconciled();
 		if (complete)
 		{
@@ -1523,6 +1561,10 @@ public class SyncV2Engine
 				throw e;
 			}
 			boolean behind = pushed(answer);
+			if (behind)
+			{
+				results = pullFirst(batch, results);
+			}
 			Set<String> leaseTrouble = new TreeSet<>();
 			for (int i = 0; i < batch.size(); i++)
 			{
@@ -1545,7 +1587,14 @@ public class SyncV2Engine
 					pullAnyway |= SyncResult.MERGED.equals(r.getStatus());
 				}
 			}
+			if (behind)
+			{
+				ledger.sentBehind(batch);
+			}
+			Set<String> back = new TreeSet<>(ledger.foreignAccounts());
 			ledger.acknowledged(batch, results);
+			back.removeAll(ledger.foreignAccounts());
+			foreignUntil.keySet().removeAll(back); // the site took something of it again: its lease is asked for now, not in an hour
 			pushedTotal += batch.size();
 			for (String a : leaseTrouble)
 			{
@@ -1600,6 +1649,27 @@ public class SyncV2Engine
 			}
 		}
 		return since;
+	}
+
+	/**
+	 * Others wrote since this PC last pulled: units that a result of its shares with another one are perhaps only the units of what they
+	 * wrote. (The site looks at the lease for automatic results only, so a sale the player matched gets this far from a computer that slept
+	 * while another one played.) That comes with the pull, and what still differs then is refused again. Without this the account would
+	 * be repaired, a pull of all of it.
+	 */
+	private static List<SyncResult> pullFirst(List<SyncLedger.Outgoing> batch, List<SyncResult> results)
+	{
+		List<SyncResult> out = new ArrayList<>(results);
+		for (int i = 0; i < batch.size(); i++)
+		{
+			SyncResult r = results.get(i);
+			LedgerRecord line = batch.get(i).getRecord();
+			if (SyncResult.OVER_ALLOCATED.equals(r.code()) && line instanceof TransactionRecord && ((TransactionRecord) line).getMethod() != Method.LEGACY)
+			{
+				out.set(i, SyncResult.rejected(r.getKind(), r.getId(), SyncResult.PULL_REQUIRED, r.getConflicts()));
+			}
+		}
+		return out;
 	}
 
 	/**
@@ -1805,6 +1875,7 @@ public class SyncV2Engine
 		int limit = pullLimit();
 		long at = from;
 		boolean done = false;
+		ledger.pulling(true);
 		try
 		{
 			for (int page = 0; page < MAX_PAGES_PER_TICK && !done; page++)
@@ -1840,6 +1911,7 @@ public class SyncV2Engine
 		}
 		finally
 		{
+			ledger.pulling(false);
 			if (!done)
 			{
 				// the page cap, or a failure: what was pulled up to here is applied, the rest goes on from there. A long history
