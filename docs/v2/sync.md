@@ -778,7 +778,10 @@ the engine match a sale after the cutover themselves.
   neither and a result can be numbers only by then (another PC's results had its units). `V1Baseline.notIn` leaves out the ones the file still
   makes: same time first, then the same units, then a part. The others are read as if the file had them (`KeptRecipe`), so any way counts
   them as it would have. Not made again: one the player changed or took apart in 2.0 (that choice is carried), and one with an order that was
-  deleted. If 1.x removed an order and the player answered "delete", its recipe flip goes with it, in "As 1.x showed it" too
+  deleted. If 1.x removed an order and the player answered "delete", its recipe flip goes with it, in "As 1.x showed it" too.
+  osrs.cloud goes on with the account as 1.x showed it, so after "The 2.0 way" and a sync the journal has a flip twice: as a choice, and as
+  the site's result. `RecipeOrigins` says which flip a choice stands for (`KeptRecipe.of`, kept in account.json): back in "As 1.x showed it" it
+  is made once, with the time and the id it had (`aLostRecipeFlipCountsOnceInEitherWay`). The tests of the rest:
   (`recipeFlipsThat1xLostStay`, `aRecipeFlipThat1xLostBeforeTheFirstPull`, `aRecipeTakenApartInAChangedFile`).
 - "The 2.0 way" reads all of the file's recipes, whenever they were made. One can use more units of an order than that had at the
   upgrade: then all parts of the order are converted, each a fill as osrs.cloud has it, and the recipe names the units in each
