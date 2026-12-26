@@ -1208,6 +1208,10 @@ public final class LedgerSync implements SyncLedger
 					waitsForAnother.add(hash);
 					return;
 				}
+				if (result && saysTheRest(h, section, s, (TransactionRecord) r))
+				{
+					return; // (after the void, or the site finds its units taken)
+				}
 				if (fly.contains(p) || r instanceof AccountRecord && !isThere(hash))
 				{
 					return;
@@ -1245,6 +1249,27 @@ public final class LedgerSync implements SyncLedger
 			moveCursor(s, cursors, m, cursor, scan.blocked >= 0 ? scan.blocked : end, done);
 		}
 		return true;
+	}
+
+	/** Whether this closing is what is left of one that ended ({@link MigrationBuild.Closings#next}), and the site doesn't know that yet. */
+	private static boolean saysTheRest(Hashes h, JsonObject section, Acct s, TransactionRecord x)
+	{
+		int dot = x.getId().lastIndexOf('.');
+		if (!legacy(x) || !closed(x) || dot < 0 || !x.getId().substring(dot + 1).matches("[0-9]{1,6}"))
+		{
+			return false;
+		}
+		JsonObject cursors = cursors(section, PUSHED_DERIVED);
+		for (String id = x.getId().substring(0, dot); !id.equals(x.getId()); id = MigrationBuild.Closings.after(id))
+		{
+			long p = h.voidPos.get(voidHash(id));
+			if (p != LongLongMap.MISSING && p >= 0 && JournalLines.offsetOf(p) >= cursorOf(cursors, JournalLines.monthOf(p)) && !s.acked.contains(p)
+				&& !s.refused.contains(p))
+			{
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/** Moves a month's cursor forward and forgets the acknowledgements it passed. */
@@ -3184,11 +3209,14 @@ public final class LedgerSync implements SyncLedger
 				if (a != null)
 				{
 					Acct s = acct(hash, a);
+					boolean notes = usedHere(hash, a, out.get(hash));
 					// (on disk before the lines: a client killed in between looks at nothing new, one killed after them at all of them)
 					JsonObject section = a.store.state().section(SECTION);
 					int look = look(section) | (out.get(hash).isEmpty() ? 0 : KEEP_EDITS)
 						| (out.get(hash).stream().anyMatch(x -> x.getRecord() instanceof VoidRecord) ? CHECK : 0)
-						| (out.get(hash).stream().anyMatch(x -> Edits.isStillHeld(x.getRecord())) ? HELD_UNITS : 0);
+						| (out.get(hash).stream().anyMatch(x -> Edits.isStillHeld(x.getRecord())
+							|| notes && x.getRecord() instanceof TransactionRecord && ((TransactionRecord) x.getRecord()).getMethod() == Method.LEGACY
+							&& closed((TransactionRecord) x.getRecord())) ? HELD_UNITS : 0);
 					if (look != look(section))
 					{
 						section.addProperty(LOOK, look);
@@ -3241,6 +3269,33 @@ public final class LedgerSync implements SyncLedger
 			}).join();
 		}
 		return held;
+	}
+
+	/**
+	 * Before another PC's lines come in: what they say isn't there any more, and was used here, stays noted ({@link StillHeld#usedHere}). Its
+	 * closing yields to that note ({@link #openHeld}), or the sale would have no purchase. Ledger thread.
+	 *
+	 * @return whether the player still has old stock here
+	 */
+	private boolean usedHere(String hash, AccountRuntime a, List<StoredRecord> pulled) throws IOException
+	{
+		List<LedgerRecord> now = runtime.engine().stillHeld(hash);
+		if (now.isEmpty() || pulled.isEmpty())
+		{
+			return false;
+		}
+		long at = runtime.options().now();
+		List<StoredRecord> lines = new ArrayList<>();
+		for (DecisionRecord d : StillHeld.usedHere(now, StillHeld.records(pulled), a.store, runtime.ledgerStore().dead(hash), at))
+		{
+			lines.add(StoredRecord.of(at, new int[]{d.getItemId()}, d));
+		}
+		if (!lines.isEmpty())
+		{
+			log.info("sync v2: {}: {} pieces of old stock were used here while another PC closed them", hash, lines.size());
+			runtime.engine().appendImported(hash, lines).join();
+		}
+		return !StillHeld.notes(now).isEmpty();
 	}
 
 	/**
@@ -4947,7 +5002,7 @@ public final class LedgerSync implements SyncLedger
 		Map<String, List<long[]>> held = StillHeld.units(notes);
 		List<TransactionRecord> closings = new ArrayList<>(sv.remoteLive.values());
 		sv.ownLegacy.values().forEach(e -> closings.add((TransactionRecord) e.getRecord()));
-		closings.removeIf(x -> x.getMethod() != Method.LEGACY || !closed(x) || !overlaps(x, held));
+		closings.removeIf(x -> x.getMethod() != Method.LEGACY || !closed(x) || !overlaps(x, held) || sv.remoteVoided.contains(x.getId()));
 		Set<String> ids = new HashSet<>(sv.remoteTxIds);
 		sv.ownLegacy.values().forEach(e -> ids.add(((TransactionRecord) e.getRecord()).getId()));
 		int[] items = notes.stream().mapToInt(DecisionRecord::getItemId).distinct().toArray();

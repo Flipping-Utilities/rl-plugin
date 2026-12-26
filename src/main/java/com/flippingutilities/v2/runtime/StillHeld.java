@@ -64,11 +64,7 @@ final class StillHeld
 		last.values().removeIf(DecisionRecord::isActive);
 		units(last.values()).forEach((ref, of) ->
 		{
-			List<long[]> left = of;
-			for (long[] u : held.getOrDefault(ref, Collections.emptyList()))
-			{
-				left = without(left, u[0], u[1]);
-			}
+			List<long[]> left = without(of, held.getOrDefault(ref, Collections.emptyList()));
 			if (!left.isEmpty())
 			{
 				out.put(ref, left);
@@ -156,15 +152,8 @@ final class StillHeld
 		{
 			return Collections.singletonList(ticked == null || ticked.pool == d.getPool() ? d : d.toBuilder().pool(ticked.pool).modifiedAt(at).build());
 		}
-		List<long[]> free = Collections.singletonList(new long[]{d.getFrom(), d.getTo()}), left = free;
-		for (long[] u : used.getOrDefault(d.getRefs().get(0), Collections.emptyList()))
-		{
-			free = without(free, u[0], u[1]);
-		}
-		for (long[] u : free)
-		{
-			left = without(left, u[0], u[1]);
-		}
+		List<long[]> all = Collections.singletonList(new long[]{d.getFrom(), d.getTo()});
+		List<long[]> free = without(all, used.getOrDefault(d.getRefs().get(0), Collections.emptyList())), left = without(all, free);
 		if (free.isEmpty())
 		{
 			return Collections.singletonList(d);
@@ -182,8 +171,68 @@ final class StillHeld
 		return out;
 	}
 
+	/**
+	 * Another PC's player said that units aren't there any more, and that PC didn't know yet that something had used them here: a sale, a
+	 * recipe flip, a loss, a move to another account. What was used was there: it stays noted, as if the player had said it here ({@link
+	 * #answered}).
+	 *
+	 * @param now    the notes as they are here
+	 * @param pulled the other PC's lines
+	 * @return the notes to add
+	 */
+	static List<DecisionRecord> usedHere(Collection<? extends LedgerRecord> now, Collection<? extends LedgerRecord> pulled, AccountStore store,
+		Set<Long> dead, long at) throws IOException
+	{
+		List<LedgerRecord> both = new ArrayList<>(now);
+		pulled.stream().filter(Edits::isStillHeld).forEach(both::add);
+		if (both.size() == now.size())
+		{
+			return Collections.emptyList();
+		}
+		Map<String, DecisionRecord> last = last(both);
+		Map<String, List<long[]>> after = units(notes(both));
+		List<DecisionRecord> lost = new ArrayList<>();
+		for (DecisionRecord d : notes(now))
+		{
+			String ref = d.getRefs().get(0);
+			for (long[] u : without(Collections.singletonList(new long[]{d.getFrom(), d.getTo()}), after.getOrDefault(ref, Collections.emptyList())))
+			{
+				lost.add(d.toBuilder().from(u[0]).to(u[1]).build());
+			}
+		}
+		Map<String, List<long[]>> used = new HashMap<>();
+		if (!lost.isEmpty())
+		{
+			Set<Integer> items = new HashSet<>();
+			lost.forEach(d -> items.add(d.getItemId()));
+			used = used(sink -> store.loadItems(items, sink), dead, lost);
+		}
+		List<DecisionRecord> out = new ArrayList<>();
+		for (DecisionRecord d : lost)
+		{
+			List<long[]> all = Collections.singletonList(new long[]{d.getFrom(), d.getTo()});
+			for (long[] u : without(all, without(all, used.getOrDefault(d.getRefs().get(0), Collections.emptyList()))))
+			{
+				String id = MigrationBuild.heldId(d.getAccount(), Refs.id(d.getRefs().get(0)), u[0]);
+				DecisionRecord was = last.get(id);
+				out.add(d.toBuilder().id(id).from(u[0]).to(u[1]).revertedAt(null).modifiedAt(Math.max(at, was == null ? 0 : Edits.changedAt(was) + 1)).build());
+			}
+		}
+		return out;
+	}
+
 	/** The units of purchases with notes that a result of 1.x's or 2.0's uses, but for those that closed old stock. By ref. */
 	static Map<String, List<long[]>> used(AccountStore store, Set<Long> dead, Collection<DecisionRecord> notes) throws IOException
+	{
+		return used(store::loadAll, dead, notes);
+	}
+
+	private interface Lines
+	{
+		void read(AccountStore.Sink sink) throws IOException;
+	}
+
+	private static Map<String, List<long[]>> used(Lines lines, Set<Long> dead, Collection<DecisionRecord> notes) throws IOException
 	{
 		Map<String, List<long[]>> out = new HashMap<>();
 		Set<String> refs = units(notes).keySet();
@@ -193,7 +242,7 @@ final class StillHeld
 		}
 		Map<String, TransactionRecord> live = new HashMap<>();
 		Set<String> voided = new HashSet<>();
-		store.loadAll(e ->
+		lines.read(e ->
 		{
 			if (dead.contains(e.getPosition()))
 			{
@@ -258,6 +307,15 @@ final class StillHeld
 		List<LedgerRecord> out = new ArrayList<>();
 		lines.forEach(s -> out.add(s.getRecord()));
 		return out;
+	}
+
+	private static List<long[]> without(List<long[]> free, List<long[]> taken)
+	{
+		for (long[] u : taken)
+		{
+			free = without(free, u[0], u[1]);
+		}
+		return free;
 	}
 
 	/** What is left of ranges of units. */

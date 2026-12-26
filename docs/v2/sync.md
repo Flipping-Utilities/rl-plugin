@@ -861,12 +861,16 @@ changes nothing.
 - A tick taken back on a PC whose upgrade was later than the site's: its closings don't count, except for units that were opened that way,
   or ticked before the first sync and so never closed on the site. Those it closes, at the site's cutover (`closedAgain`), also where the
   past starts at zero.
+- **What was used was there.** One PC, offline, uses some of these units (a sale, a recipe flip, a loss, a move to another account), and the
+  player says on the other PC that none are there. When the first one pulls that, it notes the used units again (`StillHeld.usedHere`), so
+  the closing yields to them as above, and the rest is closed. Units used after the untick count too.
+- The closing of the rest goes up only once the site has the void (`saysTheRest`). Else the site finds its units taken and refuses it.
 - A push can be cut between the void and the closing of the rest. The site then has more units open until the next round.
 - One order that both PCs recorded: the note goes to the same units of the first record. It wins over a closing there too, and yields to
   the units a recipe flip has (`MovedChoices.lastWord`). When both PCs were asked and the later upgrade closed units the earlier answer
   names, the later answer is about the whole order and the earlier one ends (`heldAsSaidLater`): the same six aren't there twice.
 - Tests: `whatOnePcStillHadStaysOpen`, `tickedAfterTheFirstSync`, `aRecipeOf1xAndTheOtherPcsOldStock`, `whatIsStillThereIsAnsweredByItem`,
-  `notThereAnyMoreIsSaidOnEitherPc`.
+  `notThereAnyMoreIsSaidOnEitherPc`, `whatWasUsedWhileTheOtherPcClosedIt`.
 
 The other order: an account that came from the site first, then its 1.x file appears on this PC. The upgrade converts
 the file in a throwaway folder, appends the lines the journal lacks (by sync identity, derived lines left out) as this

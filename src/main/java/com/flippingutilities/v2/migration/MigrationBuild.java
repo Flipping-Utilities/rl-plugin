@@ -383,12 +383,19 @@ public final class MigrationBuild implements V1Converter.Extra
 		public static String next(String id, Set<String> taken)
 		{
 			int dot = id.lastIndexOf('.');
-			String base = dot < 0 ? id : id.substring(0, dot), next = base;
-			for (int n = 1; taken.contains(next); n++)
+			String next = dot < 0 ? id : id.substring(0, dot);
+			while (taken.contains(next))
 			{
-				next = base + "." + n;
+				next = after(next);
 			}
 			return next;
+		}
+
+		/** The one that comes after this id. */
+		public static String after(String id)
+		{
+			int dot = id.lastIndexOf('.');
+			return dot < 0 ? id + ".1" : id.substring(0, dot + 1) + (Integer.parseInt(id.substring(dot + 1)) + 1);
 		}
 	}
 
