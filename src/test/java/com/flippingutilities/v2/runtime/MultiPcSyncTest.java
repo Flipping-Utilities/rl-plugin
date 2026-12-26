@@ -9763,7 +9763,7 @@ public class MultiPcSyncTest
 			StringBuilder story = new StringBuilder("seed " + seed);
 			try
 			{
-				ordersApart(seed, story, false);
+				ordersApart(seed, story, false, false);
 			}
 			catch (Exception | AssertionError e)
 			{
@@ -9802,7 +9802,7 @@ public class MultiPcSyncTest
 			StringBuilder story = new StringBuilder("seed " + seed);
 			try
 			{
-				ordersApart(seed, story, true);
+				ordersApart(seed, story, true, false);
 			}
 			catch (Exception | AssertionError e)
 			{
@@ -9814,16 +9814,136 @@ public class MultiPcSyncTest
 		assertEquals(String.join(NL, failed), 0, failed.size());
 	}
 
+	/**
+	 * The same, with orders that were running when the PCs upgraded, and that several of their 1.x files have, each as it saw them last: every
+	 * other seed with orders just alike. {@code -Dv2.running.from=1 -Dv2.running.count=100} plays a range and lists what failed.
+	 */
+	@Test
+	@Category(SlowTests.class)
+	public void randomOrdersRunningAtTheUpgrade() throws Exception
+	{
+		if (!(site instanceof Fake))
+		{
+			return;
+		}
+		long from = Long.getLong("v2.running.from", 1);
+		List<String> failed = new ArrayList<>();
+		for (long seed = from; seed < from + Integer.getInteger("v2.running.count", 6); seed++)
+		{
+			StringBuilder story = new StringBuilder("seed " + seed);
+			try
+			{
+				ordersApart(seed, story, seed % 2 == 0, true);
+			}
+			catch (Exception | AssertionError e)
+			{
+				failed.add(story + ": " + e);
+				System.out.println("RUNNING FAILED " + story + ": " + e);
+			}
+			startOver();
+		}
+		System.out.println("RUNNING from " + from + ", " + apart + ", failed " + failed.size());
+		assertEquals(String.join(NL, failed), 0, failed.size());
+	}
+
+	/**
+	 * Before the upgrade 1.x ran on every PC, and each file has the orders in the slots as it saw them last: some are behind, some lack one.
+	 * An order can have ended since the last sight of it, and another one, just like it or not, is in its slot on the PCs that didn't see it.
+	 * (One file that has its end, while it runs in another one: those stay two, sync.md.)
+	 */
+	private void upgradedWhileTheyRan(GameSim game, Random rnd, StringBuilder story, boolean alike, int price, Map<Pc, Map<GameSim.Order, Integer>> known,
+		Map<GameSim.Order, Map<Integer, Long>> cost) throws Exception
+	{
+		Map<Pc, Map<Integer, List<String>>> files = new java.util.LinkedHashMap<>();
+		pcs.forEach(p -> files.put(p, new TreeMap<>()));
+		story.append("\n1.x:");
+		for (int slot = 0; slot < (alike ? 2 : 3); slot++)
+		{
+			Set<Pc> not = new HashSet<>(); // (their files have the one before)
+			for (int n = rnd.nextInt(3) == 0 ? 2 : 1; n > 0; n--)
+			{
+				// (sizes that no later order has: until it goes on, that is all there is to tell it by)
+				GameSim.Order o = alike ? game.place(slot, 560, true, 100, 100)
+					: game.place(slot, new int[]{LOGS, 560, 561}[rnd.nextInt(3)], rnd.nextInt(5) < 3, 600 + 100 * slot + n * 40 + rnd.nextInt(40), price - 6 + 2 * slot + n);
+				Map<Pc, String> last = new java.util.LinkedHashMap<>();
+				for (int looks = 1 + rnd.nextInt(3); looks > 0; looks--)
+				{
+					site.advanceQuietly(60_000 + rnd.nextInt(3_600_000));
+					game.fill(slot, 1 + rnd.nextInt((o.total - o.filled) / 2), alike ? 100 : o.price - (o.buy ? 1 : -1) * rnd.nextInt(4));
+					cost.computeIfAbsent(o, k -> new TreeMap<>()).put(o.filled, o.spent);
+					for (Pc p : pcs)
+					{
+						if (!not.contains(p) && rnd.nextInt(3) > 0)
+						{
+							site.advanceQuietly(5_000);
+							last.put(p, offerOf(UUID.randomUUID().toString(), o.item, o.buy, o.filled, o.total, o.spent / o.filled, site.now(), slot));
+							known.get(p).put(o, o.filled);
+						}
+					}
+				}
+				last.forEach((p, line) ->
+				{
+					files.get(p).computeIfAbsent(o.item, k -> new ArrayList<>()).add(line);
+					story.append(' ').append(p).append(' ').append(known.get(p).get(o)).append(" of ").append(o).append(';');
+				});
+				not.addAll(last.keySet());
+				if (n > 1)
+				{
+					game.fill(slot, rnd.nextInt(2) == 0 ? o.total : 1);
+					site.advanceQuietly(60_000 + rnd.nextInt(3) * 7L * 24 * 3_600_000L);
+					game.collect(slot);
+				}
+			}
+		}
+		site.advanceQuietly(3_600_000);
+		for (Pc p : pcs)
+		{
+			MigrationMode mode = rnd.nextBoolean() ? MigrationMode.HYBRID : MigrationMode.RECALC;
+			List<Object> offers = new ArrayList<>();
+			files.get(p).forEach((item, lines) ->
+			{
+				offers.add(item);
+				offers.add(String.join(",", lines));
+			});
+			file(p, "Mover", game.account, "", offers.toArray());
+			p.waitsForOthers = true;
+			p.net.offline = true;
+			p.start();
+			p.awaitUpgraded("Mover");
+			if (p.rt.statusOf(game.account).getMode() != mode)
+			{
+				assertTrue(p.rt.rebuild(game.account, mode, null, null).join());
+			}
+			story.append(' ').append(p).append(' ').append(mode);
+			if (rnd.nextInt(3) > 0)
+			{
+				p.net.offline = false;
+				settle();
+				story.append(" synced");
+			}
+		}
+	}
+
 	/** What the random play came to, over all seeds. */
 	private final Map<String, Integer> apart = new TreeMap<>();
 	private int apartRun = 6200;
 
-	/** @param alike every order is for the same */
-	private void ordersApart(long seed, StringBuilder story, boolean alike) throws Exception
+	/**
+	 * @param alike every order is for the same
+	 * @param running some were there before the upgrade
+	 */
+	private void ordersApart(long seed, StringBuilder story, boolean alike, boolean running) throws Exception
 	{
 		Random rnd = new Random(seed), online = new Random(~seed);
-		String x = twoWith(String.valueOf(apartRun++));
-		if (seed % 3 == 0)
+		String x = running ? h(String.valueOf(apartRun++)) : twoWith(String.valueOf(apartRun++));
+		if (running)
+		{
+			for (int i = 0; i < (seed % 3 == 0 ? 3 : 2); i++)
+			{
+				pc(String.valueOf((char) ('A' + i)));
+			}
+		}
+		else if (seed % 3 == 0)
 		{
 			Pc c = pc("C");
 			c.waitsForOthers = true;
@@ -9833,18 +9953,24 @@ public class MultiPcSyncTest
 			settle();
 		}
 		GameSim game = new GameSim(x, ((Fake) site).clock);
-		Map<Pc, GeRecorder> recorders = new java.util.HashMap<>();
-		int[] plugins = {0};
-		for (Pc p : pcs)
-		{
-			recorders.put(p, game.plugIn(RecordingFixture.over(() -> p.rt), p.name + ++plugins[0] + "-"));
-		}
 		// what each PC was shown of the orders it knew, and what each order had cost when
 		Map<Pc, Map<GameSim.Order, Integer>> known = new java.util.HashMap<>();
 		pcs.forEach(p -> known.put(p, new java.util.IdentityHashMap<>()));
 		Map<GameSim.Order, Map<Integer, Long>> cost = new java.util.IdentityHashMap<>();
 		int[] items = alike ? new int[]{560} : new int[]{LOGS, 560, 561};
 		int price = 100;
+		if (running)
+		{
+			upgradedWhileTheyRan(game, rnd, story, alike, price, known, cost);
+		}
+		Set<GameSim.Order> of1x = Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+		of1x.addAll(game.orders);
+		Map<Pc, GeRecorder> recorders = new java.util.HashMap<>();
+		int[] plugins = {0};
+		for (Pc p : pcs)
+		{
+			recorders.put(p, game.plugIn(RecordingFixture.over(() -> p.rt), p.name + ++plugins[0] + "-"));
+		}
 		int sessions = 6 + rnd.nextInt(6);
 		for (int session = 0; session <= sessions + 1; session++)
 		{
@@ -9982,7 +10108,7 @@ public class MultiPcSyncTest
 				answers(pcs.get(online.nextInt(pcs.size())), s, true);
 				apart.merge("questions", 1, Integer::sum);
 			}
-			assertEveryOrderOnce(x, game, known, cost);
+			assertEveryOrderOnce(x, game, known, cost, of1x);
 		}
 		synchronized (refusals)
 		{
@@ -10002,13 +10128,19 @@ public class MultiPcSyncTest
 		{
 			everyUnit(x, known, false);
 			check("rebuilt");
+			if (running)
+			{
+				brandNew();
+				check("a new PC");
+				everyUnit(x, known, false);
+			}
 			return;
 		}
-		assertEveryOrderOnce(x, game, known, cost);
+		assertEveryOrderOnce(x, game, known, cost, of1x);
 		check("rebuilt");
 		Pc c = brandNew();
 		check("a new PC");
-		assertEveryOrderOnce(x, game, known, cost);
+		assertEveryOrderOnce(x, game, known, cost, of1x);
 		assertTrue(c.name, pcs.contains(c));
 	}
 
@@ -10037,7 +10169,14 @@ public class MultiPcSyncTest
 		}
 	}
 
-	private void assertEveryOrderOnce(String x, GameSim game, Map<Pc, Map<GameSim.Order, Integer>> known, Map<GameSim.Order, Map<Integer, Long>> cost)
+	/** Each has a price of its own; one of a 1.x file has none until it goes on, but a size that no other has. */
+	private static boolean isOf(TradeRecord t, GameSim.Order o)
+	{
+		return t.getOfferPrice() != null ? t.getOfferPrice() == o.price : t.getItemId() == o.item && t.isBuy() == o.buy && t.getTotalQty() == o.total;
+	}
+
+	private void assertEveryOrderOnce(String x, GameSim game, Map<Pc, Map<GameSim.Order, Integer>> known, Map<GameSim.Order, Map<Integer, Long>> cost,
+		Set<GameSim.Order> of1x)
 	{
 		for (Pc p : pcs)
 		{
@@ -10070,7 +10209,7 @@ public class MultiPcSyncTest
 			for (GameSim.Order o : game.orders)
 			{
 				List<TradeRecord> of = new ArrayList<>();
-				trades.values().stream().filter(t -> t.getOfferPrice() == o.price && !t.isDeleted() && !answered.contains(t.getId())).forEach(of::add);
+				trades.values().stream().filter(t -> isOf(t, o) && !t.isDeleted() && !answered.contains(t.getId())).forEach(of::add);
 				int least = known.values().stream().mapToInt(k -> k.getOrDefault(o, 0)).max().getAsInt();
 				String what = p + ": " + o + ", known " + least + ", recorded " + of;
 				long qty = 0, spent = 0;
@@ -10093,7 +10232,9 @@ public class MultiPcSyncTest
 					fail(what + NL + b + p.dumpItem(x, o.item));
 				}
 				assertTrue(what + " with " + qty + (qty >= least && qty <= o.filled ? "" : p.dumpItem(x, o.item)), qty >= least && qty <= o.filled);
-				assertEquals(what + " with " + qty, qty == 0 ? Long.valueOf(0) : cost.get(o).get((int) qty), Long.valueOf(spent));
+				long exact = qty == 0 ? 0 : cost.get(o).get((int) qty);
+				// (1.x keeps an average, rounded down)
+				assertTrue(what + " with " + qty + " for " + spent + ", not " + exact, spent == exact || of1x.contains(o) && spent < exact && spent > exact - qty);
 				if (qty > 0)
 				{
 					assertEquals(what, qty, of.get(0).getFilledQty());
@@ -10103,7 +10244,7 @@ public class MultiPcSyncTest
 				if (p == pcs.get(0))
 				{
 					apart.merge("orders", 1, Integer::sum);
-					apart.merge("copies", (int) trades.values().stream().filter(t -> t.getOfferPrice() == o.price && t.copyOf() != null).count(), Integer::sum);
+					apart.merge("copies", (int) trades.values().stream().filter(t -> isOf(t, o) && t.copyOf() != null).count(), Integer::sum);
 				}
 			}
 		}
