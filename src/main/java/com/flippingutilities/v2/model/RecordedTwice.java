@@ -45,13 +45,16 @@ public final class RecordedTwice
 		final long at;
 		final long units;
 		final long gp;
+		/** As much as that can have been: 1.x keeps an average that is rounded down. */
+		final long gpMax;
 		/** A login found it like this. */
 		final boolean found;
 		/** The units before the fill that ends here; -1: it isn't the end of one. */
 		final long first;
 
-		Sight(long at, long units, long gp, boolean found, long first)
+		Sight(long at, long units, long gp, long gpMax, boolean found, long first)
 		{
+			this.gpMax = gpMax;
 			this.first = first;
 			this.at = at;
 			this.units = units;
@@ -88,13 +91,13 @@ public final class RecordedTwice
 		{
 			trade = t;
 			this.fills = fills;
-			long q = 0, sp = 0;
+			long q = 0, sp = 0, spMax = 0;
 			for (FillRecord f : fills)
 			{
 				boolean live = f.getQuality() == Quality.LIVE, own = !not.contains(f.getAtMax());
 				if (own && (live || f.getAtMin() < f.getAtMax()))
 				{
-					sights.add(new Sight(f.getAtMin(), q, sp, false, -1)); // (when it was last seen without these units)
+					sights.add(new Sight(f.getAtMin(), q, sp, spMax, false, -1)); // (when it was last seen without these units)
 				}
 				if (own && live)
 				{
@@ -102,9 +105,10 @@ public final class RecordedTwice
 				}
 				q += f.getQty();
 				sp += f.getSpent();
+				spMax = f.getQuality() == Quality.LEGACY ? sp + q - 1 : sp; // (what filled since is counted from what the GE said)
 				if (own)
 				{
-					sights.add(new Sight(f.getAtMax(), q, sp, !live, q - f.getQty()));
+					sights.add(new Sight(f.getAtMax(), q, sp, spMax, !live, q - f.getQty()));
 				}
 			}
 			units = Math.max(q, t.getFilledQty()); // (not all of its fills are written yet)
@@ -154,7 +158,7 @@ public final class RecordedTwice
 				}
 			}
 			return end != null && o.units > units || sights.stream().anyMatch(s -> o.sights.stream().anyMatch(v -> v.units == s.units
-				&& v.gp != s.gp || v.units > s.units && v.gp < s.gp));
+				&& (v.gpMax < s.gp || s.gpMax < v.gp) || v.units > s.units && v.gpMax < s.gp));
 		}
 
 		/** How long after this PC saw it further along, or its end, the other one saw it before that: 0 when it didn't. */
@@ -228,7 +232,8 @@ public final class RecordedTwice
 		boolean inOrder = back <= CLOCKS_MS && !(x.over && yBack > 0) && !(y.over && xBack > 0);
 		if (x.foundAsLeft(y) || y.foundAsLeft(x))
 		{
-			return inOrder ? Verdict.ONE : Verdict.UNSURE;
+			// (a 1.x file can be weeks old, and without the listed price more orders look like this one)
+			return inOrder && SameOrder.hasPrice(x.trade) && SameOrder.hasPrice(y.trade) ? Verdict.ONE : Verdict.UNSURE;
 		}
 		return inOrder ? Verdict.UNSURE : Verdict.TWO;
 	}
@@ -527,21 +532,35 @@ public final class RecordedTwice
 
 	/**
 	 * The orders that look alike, two or more of each: same slot, item, side, size and listed price, by when they were created. One without
-	 * a slot or a price looks like none.
+	 * a slot looks like none. One that was running in a 1.x file, without a price, is with all that it can be ({@link SameOrder#alike}).
 	 */
 	public static List<List<Order>> alike(Collection<Order> orders)
 	{
 		Map<List<Object>, List<Order>> out = new LinkedHashMap<>();
+		List<Order> noPrice = new ArrayList<>();
 		for (Order o : orders)
 		{
 			TradeRecord t = o.trade;
 			if (SameOrder.alike(t, t))
 			{
-				out.computeIfAbsent(Arrays.asList(t.getSlot(), t.getItemId(), t.isBuy(), t.getTotalQty(), t.getOfferPrice()), k -> new ArrayList<>())
-					.add(o);
+				boolean known = SameOrder.hasPrice(t);
+				out.computeIfAbsent(Arrays.asList(t.getSlot(), t.getItemId(), t.isBuy(), t.getTotalQty(), known ? t.getOfferPrice() : null),
+					k -> new ArrayList<>()).add(o);
+				if (!known)
+				{
+					noPrice.add(o);
+				}
 			}
 		}
 		List<List<Order>> lists = new ArrayList<>(out.values());
+		for (List<Order> l : lists)
+		{
+			TradeRecord t = l.get(0).trade;
+			if (SameOrder.hasPrice(t))
+			{
+				noPrice.stream().filter(o -> SameOrder.alike(o.trade, t)).forEach(l::add);
+			}
+		}
 		lists.removeIf(l -> l.size() < 2);
 		lists.forEach(l -> l.sort(Comparator.comparingLong((Order o) -> o.trade.getCreatedAt()).thenComparing(o -> o.trade.getId())));
 		return lists;

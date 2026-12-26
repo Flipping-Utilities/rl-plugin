@@ -51,7 +51,8 @@ final class SameOrders
 		final long updated;
 		final long over;
 		final long total;
-		final long price;
+		final long lowest;
+		final long highest;
 		final boolean buy;
 		final boolean deleted;
 		final boolean copy;
@@ -65,21 +66,23 @@ final class SameOrders
 			updated = t.getUpdatedAt();
 			over = SameOrder.overAt(t);
 			total = t.getTotalQty();
-			price = t.getOfferPrice() == null ? 0 : t.getOfferPrice();
+			lowest = SameOrder.lowestPrice(t);
+			highest = SameOrder.highestPrice(t);
 			buy = t.isBuy();
 			copy = t.copyOf() != null;
 			deleted = t.isDeleted();
 		}
 
-		private boolean alike(int item, boolean buying, long size, long listed)
+		/** ({@link SameOrder#alike}, in one slot) */
+		private boolean alike(int item, boolean buying, long size, long from, long to)
 		{
-			return itemId == item && buy == buying && total == size && price > 0 && price == listed;
+			return itemId == item && buy == buying && total == size && Math.max(lowest, from) <= Math.min(highest, to);
 		}
 
 		/** (What {@link RecordedTwice} asks of the trades.) */
 		private boolean canBe(Sight next)
 		{
-			return !deleted && !next.deleted && alike(next.itemId, next.buy, next.total, next.price);
+			return !deleted && !next.deleted && alike(next.itemId, next.buy, next.total, next.lowest, next.highest);
 		}
 	}
 
@@ -358,7 +361,7 @@ final class SameOrders
 		Map<Integer, List<Sight>> slots = bySlot(sights);
 		RecordedTwice.Others others = (t, from, to) -> slots.getOrDefault(t.getSlot(), Collections.emptyList()).stream().anyMatch(s ->
 			(s.created > from && s.created < to || s.updated > from && s.updated < to)
-				&& !s.alike(t.getItemId(), t.isBuy(), t.getTotalQty(), t.getOfferPrice()));
+				&& !s.alike(t.getItemId(), t.isBuy(), t.getTotalQty(), SameOrder.lowestPrice(t), SameOrder.highestPrice(t)));
 		RecordedTwice.alike(known.values()).forEach(alike -> join(alike, RecordedTwice.near(alike), others));
 	}
 
@@ -464,7 +467,7 @@ final class SameOrders
 		TradeRecord end = SameOrder.ended(a) ? a : SameOrder.ended(b) || b.getUpdatedAt() > a.getUpdatedAt()
 			|| b.getUpdatedAt() == a.getUpdatedAt() && SameOrder.guessed(a) ? b : a;
 		TradeRecord t = a.toBuilder().filledQty(Math.max(a.getFilledQty(), b.getFilledQty())).spent(Math.max(paid, a.getSpent()))
-			.state(end.getState()).updatedAt(Math.max(a.getUpdatedAt(), b.getUpdatedAt()))
+			.offerPrice(SameOrder.hasPrice(a) ? a.getOfferPrice() : b.getOfferPrice()).state(end.getState()).updatedAt(Math.max(a.getUpdatedAt(), b.getUpdatedAt()))
 			.extra(end == b ? withGuess(a.getExtra(), SameOrder.guessed(b)) : a.getExtra()).build();
 		if (SameOrder.ended(t) && SameOrder.collectedAt(t) == null && SameOrder.collectedAt(b) != null)
 		{

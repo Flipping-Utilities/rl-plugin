@@ -305,7 +305,8 @@ public final class Detectors
 					}
 					TradeRecord extra = a.getFilledQty() < b.getFilledQty() ? a : b, kept = extra == a ? b : a;
 					flagged.add(extra.getId());
-					add(out, brokenSuggestion(account, f, extra, kept, "The same item, slot, size and price, probably seen on two PCs: one saw "
+					add(out, brokenSuggestion(account, f, extra, kept, "The same item, slot" + (SameOrder.hasPrice(a) && SameOrder.hasPrice(b)
+						? ", size and price" : " and size") + ", probably seen on two PCs: one saw "
 						+ UiFormat.qty(extra.getFilledQty()) + " of " + UiFormat.qty(extra.getTotalQty()) + ", the other "
 						+ UiFormat.qty(kept.getFilledQty()) + ". It's one order, unless you placed it again in between."));
 				}
