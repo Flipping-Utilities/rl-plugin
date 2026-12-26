@@ -1991,10 +1991,13 @@ public class MultiPcSyncTest
 		a.login(x, name);
 		awaitTrue("opened", () -> a.rt.upgraded(x) && a.rt.upgraded(y));
 		a.logout(x);
-		a.rt.keepHere(x, true).join();
 		a.net.offline = false;
-		settle();
+		rounds(6, 60_000);
 		assertTrue(a.rt.leftOut().contains(y));
+		assertEquals("that is no answer", "{Main=ASK_OFF Alt}", shares(a, x, y));
+		assertEquals(0, siteState().fills.size());
+		a.rt.keepHere(x, true).join();
+		settle();
 		assertEquals(0, siteState().fills.size());
 		a.rt.keepHere(y, false).join();
 		rounds(6, 60_000);
