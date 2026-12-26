@@ -830,6 +830,22 @@ public class SyncPaceTest
 		{
 		}
 
+		@Override
+		public void sentBehind(List<Outgoing> sent)
+		{
+		}
+
+		@Override
+		public boolean waitsForOthers()
+		{
+			return false;
+		}
+
+		@Override
+		public void behind(boolean others)
+		{
+		}
+
 		Ledger(String... accounts)
 		{
 			canApply = new TreeSet<>(Arrays.asList(accounts));

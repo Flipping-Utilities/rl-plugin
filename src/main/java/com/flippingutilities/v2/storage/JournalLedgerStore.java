@@ -227,10 +227,17 @@ public final class JournalLedgerStore implements LedgerStore
 	/**
 	 * Sync v2: lines of the account's journal the server refused as automatic work of a device that no longer held the
 	 * account's lease (records.md: they never reached the site, and the lease holder's results replace them). They stay
-	 * in the file, but no read returns them. Kept in {@code account.json} (section {@code sync}, {@code dead}).
+	 * in the file, but no read returns them. Kept in {@code account.json} (section {@code sync}, {@code dead}), many of them in a file.
 	 */
 	public static final String SYNC_SECTION = "sync";
 	public static final String DEAD = "dead";
+	/**
+	 * The number of the file with the account's earlier dead lines ({@link #deadFile}), missing when there is none. A rebuild with sync on
+	 * can leave a line for every result of the history, and {@code account.json} is written after almost every trade.
+	 */
+	public static final String DEAD_FILE = "deadFile";
+	/** Dead lines {@code account.json} holds itself; with more of them, all go to a new file. */
+	static final int DEAD_IN_STATE = 1_000;
 	/** In {@link #LOTS_FILE}: how far each month was when the state was saved ({@link #sameLines}). */
 	private static final String ENDS = "ends";
 	/**
@@ -238,6 +245,8 @@ public final class JournalLedgerStore implements LedgerStore
 	 * with the folder's lines, so whoever puts other lines in a folder, or sets one aside, removes it ({@link #forgetPull}).
 	 */
 	public static final String PULL = "pull";
+	/** Whether sync compared this PC's own history with the site's since the folder was made ({@code LedgerSync.reconcile}). */
+	public static final String RECONCILED = "reconciled";
 
 	/**
 	 * Per account: dead positions, read from the account state once per opened store (a Redo or Restore opens a new
@@ -254,19 +263,43 @@ public final class JournalLedgerStore implements LedgerStore
 		}
 	}
 
-	/** {@link #DEAD} as an account's state has it. */
-	public static java.util.Set<Long> deadIn(AccountState state)
+	/** {@link #DEAD} as an account's state has it, with those in its file. */
+	public static java.util.Set<Long> deadIn(AccountStore store)
 	{
 		java.util.Set<Long> out = new java.util.HashSet<>();
-		if (state.json().has(SYNC_SECTION) && state.json().get(SYNC_SECTION).isJsonObject())
+		JsonObject state = store.state().json();
+		if (state.has(SYNC_SECTION) && state.get(SYNC_SECTION).isJsonObject())
 		{
-			JsonElement d = state.json().getAsJsonObject(SYNC_SECTION).get(DEAD);
-			if (d != null && d.isJsonArray())
+			JsonObject sync = state.getAsJsonObject(SYNC_SECTION);
+			if (sync.has(DEAD) && sync.get(DEAD).isJsonArray())
 			{
-				d.getAsJsonArray().forEach(e -> out.add(e.getAsLong()));
+				sync.getAsJsonArray(DEAD).forEach(e -> out.add(e.getAsLong()));
+			}
+			if (sync.has(DEAD_FILE))
+			{
+				String name = deadFile(sync.get(DEAD_FILE).getAsInt());
+				try
+				{
+					parse(java.util.Objects.requireNonNull(store.readFile(name), "missing")).getAsJsonArray(DEAD).forEach(e -> out.add(e.getAsLong()));
+				}
+				catch (IOException | RuntimeException e)
+				{
+					log.warn("{} of account {} can't be read: its history is compared with the site's again", name, store.accountHash(), e);
+					if (store.holdsLease())
+					{
+						sync.remove(DEAD_FILE);
+						sync.addProperty(RECONCILED, false);
+						forgetPull(store.state());
+					}
+				}
 			}
 		}
 		return out;
+	}
+
+	private static String deadFile(int number)
+	{
+		return "dead-" + number + ".json.gz";
 	}
 
 	/** Positions of the account's journal no read returns any more (see {@link #DEAD}). */
@@ -280,7 +313,7 @@ public final class JournalLedgerStore implements LedgerStore
 			return (java.util.Set<Long>) d[1];
 		}
 		java.util.Set<Long> loaded = java.util.concurrent.ConcurrentHashMap.newKeySet();
-		loaded.addAll(deadIn(store.state()));
+		loaded.addAll(deadIn(store));
 		dead.put(account, new Object[]{store, loaded});
 		return loaded;
 	}
@@ -295,14 +328,37 @@ public final class JournalLedgerStore implements LedgerStore
 	/** {@link #markDead} for a caller that saves the account state itself, right after. */
 	public void noteDead(String account, java.util.Collection<Long> positions) throws IOException
 	{
+		AccountStore store = profile.account(account);
 		java.util.Set<Long> d = dead(account);
 		d.addAll(positions);
-		JsonArray a = new JsonArray();
-		for (long p : new java.util.TreeSet<>(d))
+		JsonObject sync = store.state().section(SYNC_SECTION);
+		java.util.Set<Long> few = new java.util.TreeSet<>(positions);
+		if (sync.has(DEAD))
 		{
-			a.add(p);
+			sync.getAsJsonArray(DEAD).forEach(e -> few.add(e.getAsLong()));
 		}
-		profile.account(account).state().section(SYNC_SECTION).add(DEAD, a);
+		if (few.size() <= DEAD_IN_STATE)
+		{
+			sync.add(DEAD, array(few));
+			return;
+		}
+		// a new file each time: until the state that names it is saved, and after a fall back to the state before that, the earlier
+		// one counts
+		int number = sync.has(DEAD_FILE) ? sync.get(DEAD_FILE).getAsInt() + 1 : 1;
+		JsonObject o = new JsonObject();
+		o.addProperty("v", DERIVED_VERSION);
+		o.add(DEAD, array(new java.util.TreeSet<>(d)));
+		store.writeFile(deadFile(number), encode(o));
+		sync.addProperty(DEAD_FILE, number);
+		sync.remove(DEAD);
+		store.deleteFile(deadFile(number - 3));
+	}
+
+	private static JsonArray array(java.util.Collection<Long> positions)
+	{
+		JsonArray a = new JsonArray();
+		positions.forEach(a::add);
+		return a;
 	}
 
 	private AccountStore.Sink live(String account, RecordSink sink) throws IOException
@@ -394,7 +450,7 @@ public final class JournalLedgerStore implements LedgerStore
 	 */
 	private boolean sameLines(String account, AccountStore store, long position, JsonObject o) throws IOException
 	{
-		if (!o.has(ENDS) || !o.has(DEAD) || o.get(DEAD).getAsInt() != deadIn(store.state()).size())
+		if (!o.has(ENDS) || !o.has(DEAD) || o.get(DEAD).getAsInt() != deadIn(store).size())
 		{
 			return false;
 		}

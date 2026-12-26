@@ -20,6 +20,8 @@ every file access, Gson tree API only (no `new Gson()`).
       journal-2026-11.col          closed ("sealed") month: the same lines as columns, see "Closed months"
       index.json.gz                per closed month: size, items with their totals, what it can settle (changes on seal)
       lots.json.gz, totals.json.gz   W2 derived state (open lots + engine state; per-month totals), same position or rebuilt
+      dead-<n>.json.gz             positions of journal lines sync replaced, when there are over 1,000 (below)
+      order-ids.json.gz            the 1.x file's ids of orders from before March 2022 that another PC sent under other ones (sync.md)
       slots.json                   fill coalescing buffer (active trades, unflushed fills); not fsync'd
       session.json                 player-owned: last logout/seen, the GE tracker's slots, limit windows, session (below)
     <hash>.building-<ms>/          a conversion or restore being built (swapped in atomically)
@@ -43,6 +45,11 @@ give the order they were made in (`Asides`), and after a crash the last one is p
 Nothing v2 is written at the game root except `*.special.json` files (`selfcheck.special.json`, the recipe catalog):
 1.x lists every other `*.json` there as an account, so a rollback must not find new ones (`V1FilesTest` lists every
 game-root name and checks it against 1.x's rule). Folder names containing `.` are never accounts.
+
+**Dead lines** (`JournalLedgerStore.DEAD`: results the site has under another id, or refused) stay in the journal, and no read returns
+them. `account.json` lists up to 1,000 of them, because it is written after almost every trade. With more, all go to a new
+`dead-<n>.json.gz` and `account.json` names it (`deadFile`). The file is there before the state that names it, and the two before it stay
+for `account.json.bak`. If it can't be read, sync pulls the account's history again and compares it (`LedgerSync.reconcile`).
 
 ## Guarantees
 
