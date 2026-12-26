@@ -17,9 +17,35 @@ public final class V1LastOffers
 {
 	/** {@code {"<slot>": {item, buy, total, filled, spent, t}}} in the {@code v1} section. */
 	public static final String KEY = "lastOffers";
+	/** The 1.x file they are of, when that is one under another name of the account. */
+	public static final String OF = "lastOffersOf";
 
 	private V1LastOffers()
 	{
+	}
+
+	/**
+	 * An account can have files under several names. 1.x saves one also when the player only looks at it, so what counts is the one whose
+	 * slots 1.x looked at last, whichever was saved last.
+	 *
+	 * @param of the file's name, "" for the linked one
+	 * @param looked when 1.x saw its slots last
+	 * @param lastLook the same of all files imported before
+	 */
+	static boolean isNewest(JsonObject v1, String of, long looked, long lastLook)
+	{
+		return of.equals(v1.has(OF) ? v1.get(OF).getAsString() : "") || looked >= Math.max(lastLook, newest(v1));
+	}
+
+	/** {@link #keep}, of this file. */
+	static void keep(JsonObject v1, String of, Map<Integer, V1Offer> last, Predicate<String> recorded)
+	{
+		keep(v1, last, recorded);
+		v1.remove(OF);
+		if (!of.isEmpty())
+		{
+			v1.addProperty(OF, of);
+		}
 	}
 
 	/**

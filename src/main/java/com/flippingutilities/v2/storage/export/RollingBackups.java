@@ -169,11 +169,19 @@ public final class RollingBackups
 	public static InputStream open(Filepath file) throws IOException
 	{
 		InputStream in = new BufferedInputStream(file.openInputStream(), 1 << 16);
-		in.mark(2);
-		int b1 = in.read();
-		int b2 = in.read();
-		in.reset();
-		return b1 == 0x1f && b2 == 0x8b ? new GZIPInputStream(in, 1 << 16) : in;
+		try
+		{
+			in.mark(2);
+			int b1 = in.read();
+			int b2 = in.read();
+			in.reset();
+			return b1 == 0x1f && b2 == 0x8b ? new GZIPInputStream(in, 1 << 16) : in;
+		}
+		catch (IOException | RuntimeException e)
+		{
+			in.close(); // on Windows nobody could replace the file while it is open: 1.x couldn't save its own
+			throw e;
+		}
 	}
 
 	/**

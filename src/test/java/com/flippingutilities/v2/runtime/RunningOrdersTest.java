@@ -356,6 +356,14 @@ public class RunningOrdersTest extends RecordingFixture
 		LedgerPosition p = c.rt.snapshot().position(A, ITEM);
 		assertEquals(what, 0, p == null ? 0 : p.getHeldQty());
 		assertEquals(what, 1, trades(c, ITEM).size());
+		// it can be brought back from the item's page, with all it got
+		TradeEdits edits = new TradeEdits(() -> c.rt, () -> java.time.ZoneOffset.UTC);
+		String id = trades(c, ITEM).get(0).getId();
+		assertEquals(what, Collections.singletonList(TradeEdits.DELETED + A + ":" + id), edits.read(A, ITEM).rows().stream().map(r -> r.key)
+			.collect(java.util.stream.Collectors.toList()));
+		assertTrue(what, edits.bringBack(ITEM, TradeEdits.DELETED + A + ":" + id).isOk());
+		settle();
+		assertEquals(what, 1000, c.rt.snapshot().position(A, ITEM).getHeldQty());
 	}
 
 	/** An order that started in 1.x and went on here is deleted in 1.x, and the player says yes to that here. */
