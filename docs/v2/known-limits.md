@@ -29,8 +29,9 @@ comes along. With a copied file the PCs can show different profits for good, or 
   saw it (on mobile), it was finished but not collected at the next login, one of the files is older than that offer or has its end already,
   or three PCs had it (only two are asked about). Delete the extra order.
   Rarely, when one of the 1.x files is old and the same offer was placed again since, "one order" takes away units of the older one too.
-- **An offer placed on one PC, nothing filled yet, and that PC crashed or was closed while offline**: when it finishes and you collect it on
-  the other PC, it isn't recorded. Add it from the History tab.
+- **An offer placed on one PC, nothing filled yet, and collected on another PC once it finished**: normally 2.0 records it. It doesn't when
+  the first PC crashed or was closed while offline, or when the Grand Exchange loaded slowly at a login there while the offer was still
+  empty. Add it from the History tab.
 - **Both PCs played, and the second one logs in before the first one's trades are on osrs.cloud**, or before it has them all (it waits 15
   seconds; a new PC with a large history can need longer): the order can count twice, or some of its units go to the order before it or are
   missing. Let the first PC sync before you log in on the other, and on a new PC, wait until your history is in before you
