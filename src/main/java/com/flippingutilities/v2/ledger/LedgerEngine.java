@@ -83,8 +83,8 @@ import lombok.extern.slf4j.Slf4j;
 public final class LedgerEngine implements AutoCloseable
 {
 	/** Bump when derived state written by an older engine must be rebuilt. 2: repairs write the lots recipes make. 4: the months count each sale once.
-	 * 5: results depend on the last version of every record. */
-	public static final int ENGINE_VERSION = 6;
+	 * 5: results depend on the last version of every record. 7: the stock of an account whose file was copied to another one. */
+	public static final int ENGINE_VERSION = 7;
 
 	static final String STUB_RECALC = "recalculation on a book seeded";
 
@@ -250,6 +250,20 @@ public final class LedgerEngine implements AutoCloseable
 			if (d != null && d.getOp() == DecisionOp.DELETE_TRADE && d.getKey() != null && d.getItemId() != null && account.equals(d.getAccount()))
 			{
 				out.add(d.getItemId());
+			}
+		}
+		return out;
+	}
+
+	/** What the player said to have still of an account's old stock ({@link Edits#isStillHeld}), each note as it was changed last. Ledger thread. */
+	public List<LedgerRecord> stillHeld(String account)
+	{
+		List<LedgerRecord> out = new ArrayList<>();
+		for (EngineState.Held h : state.latestChoices.values())
+		{
+			if (account.equals(h.account) && Edits.isStillHeld(h.line.getRecord()))
+			{
+				out.add(h.line.getRecord());
 			}
 		}
 		return out;
@@ -463,6 +477,21 @@ public final class LedgerEngine implements AutoCloseable
 			}
 			return null;
 		});
+	}
+
+	/**
+	 * Whether results of the account that end are written by this PC. If not, these items wait for the leases that miss: its own, or that of
+	 * an account it shares units with. Ledger thread.
+	 */
+	public boolean writesResults(String account, int[] items)
+	{
+		assert state.onLedgerThread() : EngineState.LEDGER_THREAD_ONLY;
+		boolean writes = sync.writesResults(account);
+		if (!writes)
+		{
+			sync.resultsWait(account, items, true);
+		}
+		return writes;
 	}
 
 	/** Recalculates and repairs what waited for a writer in the account's cluster, of the accounts whose results this PC writes. */

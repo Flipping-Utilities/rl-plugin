@@ -11,7 +11,9 @@ import com.flippingutilities.v2.storage.AccountLock;
 import com.flippingutilities.v2.storage.AccountState;
 import com.flippingutilities.v2.storage.AccountStore;
 import com.flippingutilities.v2.storage.Dirs;
+import com.flippingutilities.v2.storage.JournalEntry;
 import com.flippingutilities.v2.storage.JournalLedgerStore;
+import com.flippingutilities.v2.storage.JournalLines;
 import com.flippingutilities.v2.storage.NotInPlaceException;
 import com.flippingutilities.v2.storage.Repartition;
 import com.flippingutilities.v2.storage.ProfileStore;
@@ -20,6 +22,7 @@ import com.flippingutilities.v2.storage.v1.V1Converter;
 import com.flippingutilities.v2.storage.v1.V1Source;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import java.io.IOException;
 import java.time.YearMonth;
@@ -107,12 +110,22 @@ public final class Migrator
 		Map<String, MigrationBuild.Then> exact;
 		/** The all-time profit of the file the account took over alone, when it has one of its own too; else null. */
 		Long claimedAllTime;
+		/** What was closed of the account's old stock before. */
+		@lombok.With
+		MigrationBuild.Closings closings;
 	}
 
 	/** {@code migration} key: ids of orders from before the upgrade that 1.x only saved after it ({@link MigrationBuild.Then#NOT_YET}). */
 	public static final String CAME_LATER = "cameLater";
 	/** {@code migration} key: ids of orders the upgrade read that the clock had dated after it ({@link MigrationBuild.Then#AHEAD}). */
 	public static final String AHEAD = "ahead";
+	/**
+	 * {@code migration} key: where the lines read from the 1.x file end in each month of the journal. What comes after them is from elsewhere,
+	 * whatever its time: another PC's orders by sync, an import, or what a rebuild carried over.
+	 */
+	public static final String OF_FILE = "ofFile";
+	/** {@code migration} key: ids of orders an upgrade read that weren't in the file any more at a rebuild ({@link MigrationBuild.Then}). */
+	public static final String DROPPED = "dropped";
 	/** {@code migration} key: true = to be calculated once more in {@link #MODE}, the site's, which this PC's upgrade wasn't in. */
 	public static final String SITE_WAY = "siteWay";
 	/** {@code migration} key: {@link MigrationStatus.Both}, {@code [1.x, 2.0]}. */
@@ -158,7 +171,8 @@ public final class Migrator
 		long upTo = cutover == V1Baseline.ALL ? cutover : Math.min(cutover, V1Baseline.last(data) + 1);
 		return new Baseline(all, sha, now, V1Baseline.periodTotal(data, now - 90 * DAY_MS),
 			V1Baseline.periodTotal(data, now - 30 * DAY_MS), LiveSeed.of(data), V1Baseline.since(data), V1Baseline.until(data),
-			upTo != V1Baseline.ALL && (upTo == cutover || !then.isEmpty()) ? V1Baseline.compute(data, upTo, then) : all, upTo, then, exact, V1Baseline.claimedAllTime(data));
+			upTo != V1Baseline.ALL && (upTo == cutover || !then.isEmpty()) ? V1Baseline.compute(data, upTo, then) : all, upTo, then, exact, V1Baseline.claimedAllTime(data),
+			new MigrationBuild.Closings());
 	}
 
 	/**
@@ -233,6 +247,7 @@ public final class Migrator
 			cutover, carryIn);
 		build.setThen(baseline.getThen());
 		build.setExact(baseline.getExact());
+		build.setClosings(baseline.getClosings());
 		build.setProgress(progress);
 		ConversionReport report = V1Converter.convert(profile, source, hash, displayName, game, build);
 		try
@@ -338,9 +353,37 @@ public final class Migrator
 				st.saveState();
 			}
 		}
+		noteEnds(profile.account(hash));
 		long ms = System.currentTimeMillis() - started;
 		log.info("migrated {} ({}) as {} in {} ms", v1File, hash, mode.wire(), ms);
 		return new Outcome(report, s, b, ms);
+	}
+
+	private static void noteEnds(AccountStore store) throws IOException
+	{
+		JsonObject ends = new JsonObject();
+		for (YearMonth m : store.months())
+		{
+			ends.addProperty(m.toString(), store.monthEnd(m));
+		}
+		store.state().section("migration").add(OF_FILE, ends);
+		store.saveState();
+	}
+
+	/** Whether a line of the account's journal was read from its 1.x file ({@link #OF_FILE}). */
+	public static boolean isOfFile(AccountStore store, JournalEntry e)
+	{
+		if (e.isRemote())
+		{
+			return false;
+		}
+		JsonElement ends = store.state().section("migration").get(OF_FILE);
+		if (ends == null || !ends.isJsonObject())
+		{
+			return true; // an upgrade of an earlier build, or a file merged into an account that came from the site
+		}
+		JsonElement end = ends.getAsJsonObject().get(JournalLines.monthOf(e.getPosition()).toString());
+		return end != null && JournalLines.offsetOf(e.getPosition()) < end.getAsLong();
 	}
 
 	/**

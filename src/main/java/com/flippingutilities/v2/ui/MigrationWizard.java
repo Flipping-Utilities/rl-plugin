@@ -87,6 +87,8 @@ public final class MigrationWizard extends JPanel
 	private String file;
 	private MigrationMode mode;
 	private final Map<Integer, Pool> ticked = new LinkedHashMap<>();
+	/** What was ticked before: without a change there is nothing to apply. */
+	private Map<Integer, Pool> before = new LinkedHashMap<>();
 	/** "Why?" under a "Used up" that isn't offered (folded: one quiet line until asked). */
 	private Disclosure usedUpWhy;
 	/** The answer for items bought over a year ago never sold (recalculate; {@link OldStock}): decide later by default. */
@@ -311,6 +313,9 @@ public final class MigrationWizard extends JPanel
 		if (mode == null)
 		{
 			mode = now != null ? now : MigrationPolicy.defaultMode(p.getOrders(), p);
+			before = new LinkedHashMap<>(p.getHeld());
+			ticked.clear();
+			ticked.putAll(before);
 		}
 		if (oldStock == OldStock.Answer.USED && p.getOldStock() != null && p.getOldStock().usedUpOutOfScale(p.getV2AllTime()))
 		{
@@ -345,11 +350,12 @@ public final class MigrationWizard extends JPanel
 		{
 			nextTo(p);
 		}
-		if (!fixed && mode != MigrationMode.RECALC && !p.getUnsold().isEmpty())
+		boolean asks = mode != MigrationMode.RECALC && !p.getUnsold().isEmpty();
+		if (asks)
 		{
 			stillOwned(p.getUnsold());
 		}
-		if (fixed && (now != MigrationMode.RECALC || p.getOldStock() == null))
+		if (fixed && !asks && (now != MigrationMode.RECALC || p.getOldStock() == null))
 		{
 			footer(FlatButton.primary("Close", () ->
 			{
@@ -358,7 +364,7 @@ public final class MigrationWizard extends JPanel
 			}), null);
 			return;
 		}
-		boolean same = mode == now && ticked.isEmpty() && oldStock == OldStock.Answer.LATER;
+		boolean same = mode == now && ticked.equals(before) && oldStock == OldStock.Answer.LATER;
 		footer(FlatButton.ghost("Leave it as it is", () ->
 		{
 			model.keep(file);
@@ -454,10 +460,13 @@ public final class MigrationWizard extends JPanel
 	}
 
 	/** What 1.x thinks was never sold: a past that isn't counted again doesn't know what is left of it. */
-	private void stillOwned(List<MigrationPreview.Unsold> unsold)
+	private void stillOwned(List<MigrationPreview.Unsold> all)
 	{
+		// what was ticked before comes first: it can be far down a long list, and is what may have to change
+		List<MigrationPreview.Unsold> unsold = new ArrayList<>(all);
+		unsold.sort(java.util.Comparator.comparing(u -> !before.containsKey(u.getItemId())));
 		body.add(new SectionHeader("Which of these do you still have?"));
-		body.add(WrapText.small("Tick them to keep them in stock. The others wait in Profit, To review.", Theme.MUTED));
+		body.add(WrapText.small("Tick them to keep them in stock. The others wait in Profit, To review. You can change this here at any time.", Theme.MUTED));
 		for (MigrationPreview.Unsold u : unsold.subList(0, Math.min(shown, unsold.size())))
 		{
 			boolean on = ticked.containsKey(u.getItemId());
@@ -491,7 +500,11 @@ public final class MigrationWizard extends JPanel
 			ChipBar<Pool> pools = new ChipBar<Pool>().add(Pool.FLIP, MoveTarget.FLIP.label).add(Pool.MERCH, MoveTarget.INVEST.label)
 				.add(Pool.PERSONAL, MoveTarget.KEPT.label);
 			pools.setSelected(ticked.get(u.getItemId()));
-			pools.onSelect(v -> ticked.put(u.getItemId(), v));
+			pools.onSelect(v ->
+			{
+				ticked.put(u.getItemId(), v);
+				refresh(true); // (Apply)
+			});
 			body.add(Ui.row(Txt.small("Put in", Theme.MUTED), pools, null, 4));
 		}
 		if (unsold.size() > shown)
@@ -619,9 +632,9 @@ public final class MigrationWizard extends JPanel
 			for (MigrationPreview.Unsold u : s.getPreview().getUnsold())
 			{
 				Pool pool = ticked.get(u.getItemId());
-				if (pool != null)
+				if (pool != before.get(u.getItemId())) // (only what was changed here: the rest can have been said on another PC since)
 				{
-					carry.put(u.getItemId(), new MigrationBuild.CarryIn(u.getQty(), pool));
+					carry.put(u.getItemId(), pool == null ? MigrationBuild.CarryIn.NONE : new MigrationBuild.CarryIn(u.getQty(), pool));
 				}
 			}
 		}
