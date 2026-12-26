@@ -14300,6 +14300,137 @@ public class MultiPcSyncTest
 		}
 	}
 
+	/**
+	 * The order both PCs know ends on B, the same is placed again, and A takes that for the first. A's pull brings the end, and breaks off
+	 * while the second one goes on. Its player logs out before the rest of it comes: what filled is the second order's all the same.
+	 */
+	@Test
+	public void theNextOrderGoesOnWhereThePullBreaksOff() throws Exception
+	{
+		int n = 7860;
+		for (int ended : new int[]{6, 9})
+		{
+			for (String then : new String[]{"stays", "killed", "logs out", "logs out and closes", "logs out, and in again later"})
+			{
+				for (int page = 1; page <= 4; page++)
+				{
+					if ((then.equals("stays") || then.endsWith("later")) && page != 2)
+					{
+						continue;
+					}
+					String when = "the first ended with " + ended + ", page " + page + ", " + then, x = h(String.valueOf(n++));
+					Pc a = pc("A"), b = pc("B");
+					for (Pc p : pcs)
+					{
+						p.seedEmpty("Torn", x);
+						p.start();
+						p.awaitUpgraded("Torn");
+						p.rt.otherPcsMs = 1;
+					}
+					settle();
+					a.login(x, "Torn");
+					settle();
+					long at = site.now();
+					TradeRecord order = TradeRecord.builder().id(UUID.randomUUID().toString()).account(x).itemId(4151).buy(true).slot(5).offerPrice(900L)
+						.totalQty(9).filledQty(1).spent(900).state(TradeState.ACTIVE).createdAt(at - 1_000).updatedAt(at).source("plugin").build();
+					a.rt.observe(x, order, at, at, Quality.LIVE).join();
+					a.logout(x);
+					settle();
+					site.advance(LEASE_OVER_MS);
+					settle();
+
+					a.net.offline = true;
+					b.login(x, "Torn");
+					settle();
+					for (int units : new int[]{2, 3, 4, 5, ended})
+					{
+						site.advanceQuietly(3_600_000);
+						b.rt.observe(x, upTo(order, units, units < 6 ? TradeState.ACTIVE : units == 9 ? TradeState.COMPLETE
+							: TradeState.CANCELLED), site.now(), site.now(), Quality.LIVE).join();
+						settle(b);
+					}
+					b.logout(x);
+					settle(b);
+					site.advance(LEASE_OVER_MS);
+					settle(b);
+
+					a.login(x, "Torn");
+					site.advanceQuietly(3_600_000);
+					a.rt.observe(x, upTo(order, 3, TradeState.ACTIVE), at + 1, site.now(), Quality.OFFLINE).join();
+					site.advanceQuietly(3_600_000);
+					a.rt.observe(x, upTo(order, 4, TradeState.ACTIVE), site.now(), site.now(), Quality.LIVE).join();
+					settle(a);
+					site.advanceQuietly(3_600_000);
+					int[] pages = {0};
+					int stop = page;
+					a.net.pageLimit = 1;
+					a.net.afterPull = () ->
+					{
+						if (++pages[0] == stop)
+						{
+							a.rt.observe(x, upTo(order, 7, TradeState.ACTIVE), site.now(), site.now(), Quality.LIVE);
+							a.rt.read(() -> null).join();
+							a.net.offline = true;
+						}
+					};
+					a.net.offline = false;
+					site.advance(600_000);
+					settle(a);
+					assertTrue(when + ": " + pages[0], pages[0] >= stop);
+					a.net.afterPull = null;
+					if (then.equals("killed"))
+					{
+						a.crash();
+						a.restart();
+						a.login(x, "Torn");
+					}
+					else if (then.startsWith("logs out"))
+					{
+						a.logout(x);
+						settle(a);
+						if (then.endsWith("closes"))
+						{
+							a.stop();
+							a.restart();
+						}
+					}
+					a.net.offline = false;
+					a.net.pageLimit = Integer.MAX_VALUE;
+					for (int i = 0; i < 4; i++)
+					{
+						site.advance(LEASE_OVER_MS);
+						settle();
+						if (i == 1)
+						{
+							if (then.endsWith("later"))
+							{
+								a.login(x, "Torn");
+								a.rt.observe(x, upTo(order, 7, TradeState.ACTIVE), site.now(), site.now(), Quality.OFFLINE).join();
+								settle();
+							}
+							a.logout(x);
+						}
+					}
+					refusals.clear();
+					check(when);
+					for (Pc p : pcs)
+					{
+						Map<String, Long> units = new TreeMap<>(p.localState(Collections.singleton(x)).fills);
+						assertEquals(when + ", the first on " + p + ": " + units, Long.valueOf(ended), units.remove(order.getId()));
+						assertEquals(when + ", the second on " + p, Collections.singletonList(7L), new ArrayList<>(units.values()));
+						assertEquals(when + ", on " + p, calculatedFresh(p, x), calculated(p, x));
+					}
+					startOver();
+				}
+			}
+		}
+	}
+
+	private TradeRecord upTo(TradeRecord order, int units, TradeState state)
+	{
+		return order.toBuilder().filledQty(units).spent(order.getOfferPrice() * units).state(state).updatedAt(site.now()).build();
+	}
+
 	private static Path journalOf(Pc p, String account) throws IOException
 	{
 		try (java.util.stream.Stream<Path> s = Files.list(p.root.resolve("accounts").resolve(account)))
