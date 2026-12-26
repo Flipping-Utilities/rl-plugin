@@ -482,7 +482,9 @@ groups are decoded. Closing a month costs about 27 µs a line, most of it checki
   also when that login comes while the file is being read (`readAlready`), and comes in at the next look (`broughtIn`). Orders such a login shows as over, which nobody saw run, are judged again then
   (`Player.overAgain`): 1.x can have had them open. They are kept in `session.json` until the file is in (`overAtLogin`, the newest 32), so a
   restart, a crash or a rebuild meanwhile loses none, and the next order in such a slot is known to be another one, also when it is the same
-  again, placed on mobile (`HeldFileTest`). A damaged file is read again when it changes. Known limits:
+  again, placed on mobile (`HeldFileTest`). A damaged file is read again when it changes. The good one can be put back with the same size
+  and time (a copy tool, a sync client), so its SHA-256 is compared once a minute while it is damaged; the account's own file too
+  (`V1Sync.lookAgain`, `V2Runtime.isAttached`). Known limits:
   - 2.0 is restarted while another program still holds the file: its trades can wait until the next login.
   - The computer's clock jumps by minutes while 1.x and 2.0 both have the order: when it was ahead at 1.x's save, the next order there can
     count twice, and when it was ahead in 2.0, some units can be missing after the next start.

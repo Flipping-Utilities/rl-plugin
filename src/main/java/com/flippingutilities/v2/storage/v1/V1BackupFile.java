@@ -106,6 +106,9 @@ public final class V1BackupFile
 		return v1File.substring(0, v1File.length() - ".json".length()) + ".backup.json";
 	}
 
+	/** How often a damaged file whose size and time stay the same is looked at. */
+	public static final long LOOKS_MS = 60_000;
+
 	/** Every byte can be read, but it isn't a 1.x file (any more). Throws when it can't be read now: another program can hold it. */
 	public static boolean isDamaged(Filepath file) throws IOException
 	{

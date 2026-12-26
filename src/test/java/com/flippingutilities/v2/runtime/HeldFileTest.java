@@ -8,6 +8,7 @@ import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.FileTime;
 import java.util.Arrays;
 import net.runelite.api.GrandExchangeOfferState;
 import org.junit.Test;
@@ -211,6 +212,47 @@ public class HeldFileTest extends RecordingFixture
 			when(unread, 0, 6, "in out m in fill1");
 			when(unread, 4, 6, "in kill in fill4");
 			when(unread, 4, 6, "in restart in fill2 rebuild");
+		}
+	}
+
+	/** The account's own file is damaged, and the good one put back with the same size and time. */
+	@Test
+	public void theOwnFileIsPutBackAsItWas() throws Exception
+	{
+		for (boolean restarted : new boolean[]{false, true})
+		{
+			begin(76);
+			login();
+			logout();
+			V1ClientSim x = new V1ClientSim("1.x", V1ClientSim.Flavour.RELEASED, root, GSON);
+			x.login(name);
+			x.place(ITEM, true, 7, 100, 7, now.addAndGet(60_000));
+			x.changed(0, null, now.addAndGet(600), false);
+			x.logout();
+			Path f = root.resolve(name + ".json");
+			byte[] saved = Files.readAllBytes(f);
+			FileTime then = FileTime.fromMillis(Files.getLastModifiedTime(f).toMillis());
+			Files.write(f, new byte[saved.length]);
+			Files.setLastModifiedTime(f, then);
+			v1MayChange(f);
+			looks();
+			if (restarted)
+			{
+				close(c);
+				startsAgain();
+			}
+			login();
+			logout();
+			looks();
+			assertUnits("damaged", 0, ITEM);
+			Files.write(f, saved);
+			Files.setLastModifiedTime(f, then);
+			v1MayChange(f);
+			looks();
+			assertUnits("whole again" + (restarted ? ", after a restart" : ""), 7, ITEM);
+			tearDownClients();
+			clients.clear();
+			setUpClients();
 		}
 	}
 }
