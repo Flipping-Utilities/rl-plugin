@@ -299,6 +299,12 @@ public final class LedgerSync implements SyncLedger
 	private volatile long settledVoids;
 	private volatile long orphanVoids;
 
+	private LedgerSync(V2Runtime runtime, SharedTrades shared)
+	{
+		this.runtime = runtime;
+		this.shared = shared;
+	}
+
 	public LedgerSync(V2Runtime runtime)
 	{
 		this.runtime = runtime;
@@ -4624,12 +4630,13 @@ public final class LedgerSync implements SyncLedger
 
 	/**
 	 * An account's sync state in a folder made anew from its 1.x file and what 2.0 recorded: without what names a place in the old
-	 * journal. What was sent, refused or replaced there is found out again: the lines are others, at other places.
+	 * journal. What was sent, refused or replaced there is found out again: the lines are others, at other places. The orders of which the
+	 * site's fills are still coming ({@link #OVERTAKEN}) go along: only there is how many units this PC saw of them.
 	 */
 	static JsonObject forNewFolder(JsonObject section)
 	{
 		JsonObject out = section.deepCopy();
-		for (String key : new String[]{PULL, OVERTAKEN, PUSHED, PUSHED_DERIVED, ACKED, RETRY, REFUSED, KEEP, KEEP_SET, KEEP_NOT, PLAYED_SCAN,
+		for (String key : new String[]{PULL, PUSHED, PUSHED_DERIVED, ACKED, RETRY, REFUSED, KEEP, KEEP_SET, KEEP_NOT, PLAYED_SCAN,
 			REPAIRS, LATER, LINKED, SCHEMA, EDITS, LOOK, SAME, VERIFIED,
 			JournalLedgerStore.DEAD, JournalLedgerStore.DEAD_FILE})
 		{
@@ -4763,12 +4770,28 @@ public final class LedgerSync implements SyncLedger
 	 */
 	private boolean reconcile(String hash)
 	{
+		return reconcile(hash, null);
+	}
+
+	/**
+	 * {@link #reconcile} for an account made anew, with what its old folder had of the site's: its figures are right before the next pull,
+	 * which finds out the same once more with everything the site has. Ledger thread.
+	 *
+	 * @param theirSales the live results 2.0 made elsewhere, which aren't in the new folder
+	 */
+	static void reconcileKnown(V2Runtime runtime, String hash, java.util.Collection<TransactionRecord> theirSales)
+	{
+		new LedgerSync(runtime, null).reconcile(hash, theirSales);
+	}
+
+	private boolean reconcile(String hash, java.util.Collection<TransactionRecord> known)
+	{
 		Survey sv = new Survey();
 		boolean[] ok = {true};
 		sliced(() ->
 		{
 			AccountRuntime a = writable(hash);
-			if (a == null || !whole(a.store.state().section(SECTION)))
+			if (a == null || known == null && !whole(a.store.state().section(SECTION)))
 			{
 				ok[0] = false;
 				return false;
@@ -4790,6 +4813,10 @@ public final class LedgerSync implements SyncLedger
 			{
 				drop.add(own);
 			}
+		}
+		if (known != null)
+		{
+			known.forEach(x -> claim(x, sv.claimed));
 		}
 		Set<String> liveThere = new HashSet<>(sv.remoteLive.keySet());
 		sv.remoteLive.clear();
@@ -4918,7 +4945,7 @@ public final class LedgerSync implements SyncLedger
 		int[] counts = runtime.read(() ->
 		{
 			AccountRuntime a = writable(hash);
-			if (a == null || !whole(a.store.state().section(SECTION)))
+			if (a == null || known == null && !whole(a.store.state().section(SECTION)))
 			{
 				return null; // its folder was replaced meanwhile: what was read isn't its own
 			}
@@ -4955,6 +4982,11 @@ public final class LedgerSync implements SyncLedger
 				s.refused.addAll(ended.keySet());
 				s.dirty = true;
 			}
+			if (known != null)
+			{
+				a.store.saveState();
+				return new int[]{drop.size()};
+			}
 			a.store.state().section(SECTION).addProperty(RECONCILED, true);
 			if (!held.isEmpty())
 			{
@@ -4982,10 +5014,15 @@ public final class LedgerSync implements SyncLedger
 		if (counts[0] > 0)
 		{
 			dropped += counts[0];
-			log.info("sync v2: {} was on osrs.cloud already: {} lines of this PC's upgrade replaced ({} 1.x results moved onto"
+			log.info("sync v2: {} is on osrs.cloud: {} lines of this PC's upgrade replaced ({} 1.x results moved onto"
 				+ " free units, {} of them on no lot)", hash, counts[0], moved.size(), noLots);
 			reload(hash, Collections.emptySet());
 			runtime.engine().settleRemote().join();
+		}
+		if (known != null)
+		{
+			runtime.engine().settleRemote().join(); // (what was added)
+			return true;
 		}
 		if (isWriter(hash))
 		{

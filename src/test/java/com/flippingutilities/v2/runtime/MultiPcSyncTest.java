@@ -10778,15 +10778,7 @@ public class MultiPcSyncTest
 					break;
 				}
 				case "rebuild":
-					try
-					{
-						assertTrue(p.rt.rebuild(hash, MigrationMode.RECALC, null, null).join());
-					}
-					catch (java.util.concurrent.CompletionException e)
-					{
-						// (made again already, and no round since: madeAgainBeforeItIsBack)
-						assertEquals(V2Runtime.STILL_COMING, e.getCause().getMessage());
-					}
+					assertTrue(p.rt.rebuild(hash, MigrationMode.RECALC, null, null).join());
 					break;
 				case "piece2":
 				case "piece3":
@@ -12563,6 +12555,94 @@ public class MultiPcSyncTest
 				}
 			}
 			startOver();
+		}
+		folderSuffix = suffix;
+		assertEquals("", bad.toString());
+	}
+
+	/**
+	 * The same while the site can't be reached, for days or for good: 1.x's results of the other PC's orders are only there, and in the folder
+	 * that goes. The new one has the same figures at once, and nothing goes up again later.
+	 */
+	@Test
+	@Category(SlowTests.class)
+	public void aRebuildWithoutTheSiteKeepsItsResults() throws Exception
+	{
+		String suffix = folderSuffix;
+		long day = 86_400_000L;
+		StringBuilder bad = new StringBuilder();
+		for (String file : new String[]{"empty", "others", "one of them", "the same stock", "the same"})
+		{
+			for (String how : file.equals("others") ? new String[]{"offline", "signed out", "offline, at zero"} : new String[]{"offline"})
+			{
+				folderSuffix = String.valueOf(folderRun++);
+				String x = h(NEW_FOLDER), name = "Away" + folderSuffix, when = file + ", " + how;
+				MigrationMode mode = how.endsWith("zero") ? MigrationMode.FRESH : MigrationMode.HYBRID;
+				long t = site.now() - 90 * day;
+				Pc a = pc("A"), b = pc("B");
+				String shared = offerOf("b0", 4151, true, 3, 3, 900, t - day, 3);
+				String first = offerOf("b1", 4151, true, 10, 10, 1_000, t + day, 2) + "," + offerOf("s1", 4151, false, 4, 4, 2_000, t + 2 * day, 1) + "," + shared + ","
+					+ offerOf("s2", 4151, false, 3, 3, 2_100, t + 3 * day, 1);
+				file(a, name, x, "", 4151, first);
+				if (file.equals("empty"))
+				{
+					b.seedEmpty(name, x);
+				}
+				else
+				{
+					// ("the same stock": both files sold the units of the order they share)
+					file(b, name, x, "", 4151, file.equals("the same") ? first : (file.equals("others") ? "" : shared + ",") + (file.endsWith("stock") ? ""
+						: offerOf("b2", 4151, true, 6, 6, 1_500, t + day / 2, 4) + ",") + offerOf("s3", 4151, false, 3, 3, 2_300, t + 4 * day, 4));
+				}
+				upgradedAs(a, x, name, mode);
+				// a sale 2.0 matched before the other PC's upgrade
+				a.login(x, name);
+				a.flip(x, 4151, 2, 1_100, 1_300);
+				a.logout(x);
+				rounds();
+				upgradedAs(b, x, name, mode);
+				rounds();
+				rounds();
+				check(when);
+				Map<String, String> was = siteState().liveJson;
+				String figures = calculated(a, x);
+				for (Pc p : new Pc[]{b, a})
+				{
+					p.net.offline = true;
+					if (how.equals("signed out"))
+					{
+						p.stop();
+						p.signedIn = false;
+						p.restart();
+					}
+					for (int i = 0; i < 2; i++)
+					{
+						assertTrue(p.rt.rebuild(x, mode, null, null).join());
+						p.rt.read(() -> null).join();
+						if (!figures.equals(calculated(p, x)))
+						{
+							bad.append(when).append(", again on ").append(p).append(": ").append(figures).append(" and now ").append(calculated(p, x)).append(NL);
+						}
+					}
+					p.stop();
+					p.signedIn = true;
+					p.restart();
+					if (!figures.equals(calculated(p, x)))
+					{
+						bad.append(when).append(", again on ").append(p).append(" and started: ").append(figures).append(" and now ").append(calculated(p, x)).append(NL);
+					}
+					p.net.offline = false;
+					rounds();
+					rounds();
+					check(when + ", again on " + p);
+					if (!was.equals(siteState().liveJson) || !figures.equals(calculated(a, x)) || !figures.equals(calculated(b, x)))
+					{
+						bad.append(when).append(", again on ").append(p).append(" and synced: ").append(figures).append(" and now ").append(calculated(p, x)).append(mapDiff(was,
+							siteState().liveJson)).append(NL);
+					}
+				}
+				startOver();
+			}
 		}
 		folderSuffix = suffix;
 		assertEquals("", bad.toString());
@@ -16252,6 +16332,125 @@ public class MultiPcSyncTest
 	}
 
 	/**
+	 * A pull breaks off between the fills of an order that this PC saw more of, and the account is calculated again before the rest comes: by
+	 * the player, or by 2.0 itself. The site can be out of reach for days then, so nothing is refused, and the units wait on in the new folder.
+	 */
+	@Test
+	@Category(SlowTests.class)
+	public void calculatedAgainWhileThePullIsCutOff() throws Exception
+	{
+		int n = 7990;
+		StringBuilder bad = new StringBuilder();
+		// (not the next order after one that was open at the upgrade: 1.x's part of that has no times to tell the two apart by, so its units go
+		// without a rebuild too, sync.md)
+		for (String what : new String[]{"one order", "the next order", "one order, from 1.x"})
+		{
+			for (String then : new String[]{"once", "by itself", "twice and killed", "plays on"})
+			{
+				String when = what + ", " + then + ": ", x = h(String.valueOf(n++)), id = UUID.randomUUID().toString();
+				boolean one = what.startsWith("one");
+				Pc a = pc("A"), b = pc("B");
+				long at = site.now();
+				for (Pc p : pcs)
+				{
+					if (what.endsWith("1.x"))
+					{
+						file(p, "Torn", x, "", 4151, offerOf(id, 4151, true, 1, 9, 900, at - 1_000, 5));
+					}
+					else
+					{
+						p.seedEmpty("Torn", x);
+					}
+					p.start();
+					p.awaitUpgraded("Torn");
+					p.rt.otherPcsMs = 1;
+				}
+				settle();
+				a.login(x, "Torn");
+				TradeRecord order = TradeRecord.builder().id(id).account(x).itemId(4151).buy(true).slot(5).offerPrice(900L).totalQty(9).filledQty(1).spent(900)
+					.state(TradeState.ACTIVE).createdAt(at - 1_000).updatedAt(at).source("plugin").build();
+				a.rt.observe(x, order, at, at, Quality.LIVE).join();
+				a.logout(x);
+				settle();
+				site.advance(LEASE_OVER_MS);
+				settle();
+
+				a.net.offline = true;
+				b.login(x, "Torn");
+				for (int units : one ? new int[]{2, 3, 4, 5} : new int[]{2, 3, 4, 5, 6})
+				{
+					site.advanceQuietly(3_600_000);
+					b.rt.observe(x, upTo(order, units, units < 6 ? TradeState.ACTIVE : TradeState.CANCELLED), site.now(), site.now(), Quality.LIVE).join();
+					settle(b);
+				}
+				b.logout(x);
+				settle(b);
+				site.advance(LEASE_OVER_MS);
+				settle(b);
+
+				a.login(x, "Torn");
+				int saw = one ? 8 : 4;
+				for (int units : new int[]{saw - 1, saw})
+				{
+					site.advanceQuietly(3_600_000);
+					a.rt.observe(x, upTo(order, units, TradeState.ACTIVE), units == saw ? site.now() : at + 1, site.now(), units == saw ? Quality.LIVE
+						: Quality.OFFLINE).join();
+				}
+				a.logout(x);
+				settle(a);
+				int[] pages = {0};
+				a.net.pageLimit = 1;
+				a.net.afterPull = () -> a.net.offline = ++pages[0] == 2;
+				a.net.offline = false;
+				site.advance(600_000);
+				settle(a);
+				a.net.afterPull = null;
+				assertTrue(when, a.rt.read(() -> LedgerSync.fillsComing(a.rt.accountRuntime(x).store.state(), id)).join());
+
+				for (int i = then.startsWith("twice") ? 2 : 1; i > 0; i--)
+				{
+					site.advanceQuietly(3_600_000);
+					assertTrue(when, (then.equals("by itself") ? a.rt.renameOrders(x, Collections.emptyMap()) : a.rt.rebuild(x, MigrationMode.RECALC, null, null)).join());
+				}
+				if (then.endsWith("killed"))
+				{
+					a.crash();
+					a.restart();
+				}
+				else if (then.endsWith("plays on"))
+				{
+					a.login(x, "Torn");
+					site.advanceQuietly(3_600_000);
+					a.rt.observe(x, upTo(order, ++saw, TradeState.ACTIVE), at + 1, site.now(), Quality.OFFLINE).join();
+					a.logout(x);
+				}
+				settle(a);
+				a.net.offline = false;
+				a.net.pageLimit = Integer.MAX_VALUE;
+				for (int i = 0; i < 4; i++)
+				{
+					site.advance(LEASE_OVER_MS);
+					settle();
+				}
+				check(when);
+				for (Pc p : pcs)
+				{
+					Map<String, Long> has = new TreeMap<>(p.localState(Collections.singleton(x)).fills);
+					Long first = has.remove(id);
+					List<Long> others = new ArrayList<>(has.values());
+					if (first == null || first != (one ? saw : 6) || !others.equals(one ? Collections.emptyList() : Collections.singletonList((long) saw)))
+					{
+						bad.append(when).append(p).append(" has ").append(first).append(" and ").append(others).append(", saw ").append(saw).append(NL);
+					}
+					assertEquals(when + p, calculatedFresh(p, x), calculated(p, x));
+				}
+				startOver();
+			}
+		}
+		assertEquals("", bad.toString());
+	}
+
+	/**
 	 * {@link #theNextOrderGoesOnWhereThePullBreaksOff} with two clients on the PC: one syncs and finds the two orders under one id, the other
 	 * one plays the second of them. What that one records meanwhile comes through the inbox, under the first order's id and with numbers the
 	 * site has other fills under ({@link LateUnits}).
@@ -19566,7 +19765,7 @@ public class MultiPcSyncTest
 		check("a new PC");
 	}
 
-	/** The history is made again, and once more before it was back from the site: refused, and it says what to wait for. */
+	/** The history is made again, and once more before the site was asked for it: nothing is missing in between. */
 	@Test
 	public void madeAgainBeforeItIsBack() throws Exception
 	{
@@ -19575,17 +19774,12 @@ public class MultiPcSyncTest
 		String hash = h(NEW_FOLDER);
 		settle();
 		// (the other PC's own 1.x file has nothing: all of it came from the site)
-		String before = numbers(other, hash);
+		String before = numbers(other, hash), figures = calculated(other, hash);
 		other.net.offline = true;
-		assertTrue(other.rt.rebuild(hash, MigrationMode.RECALC, null, null).join());
-		try
+		for (int i = 0; i < 3; i++)
 		{
-			other.rt.rebuild(hash, MigrationMode.RECALC, null, null).join();
-			fail("the history isn't here");
-		}
-		catch (java.util.concurrent.CompletionException e)
-		{
-			assertEquals(V2Runtime.STILL_COMING, e.getCause().getMessage());
+			assertTrue(other.rt.rebuild(hash, MigrationMode.RECALC, null, null).join());
+			assertEquals(figures, calculated(other, hash));
 		}
 		other.net.offline = false;
 		settle();

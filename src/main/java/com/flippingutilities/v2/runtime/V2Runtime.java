@@ -6467,6 +6467,14 @@ public final class V2Runtime implements AutoCloseable
 		com.google.gson.JsonElement lastOffersOf;
 		final List<StoredRecord> facts = new ArrayList<>();
 		final List<StoredRecord> choices = new ArrayList<>();
+		/** How the past counted here so far. */
+		MigrationMode way;
+		/** The site's account record and what it has of 1.x's results and closings, with their ends: no file here says them. */
+		final List<StoredRecord> theirs = new ArrayList<>();
+		/** What 2.0 made elsewhere and still counts: 1.x's results here were moved off those units. */
+		final Map<String, com.flippingutilities.v2.model.TransactionRecord> theirSales = new LinkedHashMap<>();
+		/** 1.x's results this PC made of orders the file doesn't have any more, by id. */
+		final Map<String, StoredRecord> ofLost = new LinkedHashMap<>();
 		/** The file the account takes over ({@link #claim}), or null. */
 		String claims;
 		/** What the account has of that, or of a claim before ({@link Claims#claim}). Null: none. */
@@ -6673,12 +6681,8 @@ public final class V2Runtime implements AutoCloseable
 		if (claims == null && r.claimed == null && !m.has("merged") && !(r.sync != null && r.sync.has(LedgerSync.RECONCILED) && r.sync.get(LedgerSync.RECONCILED).getAsBoolean()))
 		{
 			int missing = a.v1.missingFrom(file, r.cutover);
-			if (missing > 0 && r.sync != null && r.sync.has(LedgerSync.RECONCILED))
-			{
-				// made again already, and what came from the site before isn't back yet
-				throw new IllegalStateException(STILL_COMING);
-			}
-			if (missing > 0)
+			// (made again already, and not synced since: all that came from the site before went along)
+			if (missing > 0 && !(r.sync != null && r.sync.has(LedgerSync.RECONCILED) && LedgerSync.siteHas(a.store.state())))
 			{
 				throw new IllegalStateException(lacking(a, r.file, missing));
 			}
@@ -6721,6 +6725,11 @@ public final class V2Runtime implements AutoCloseable
 			{
 				r.facts.clear();
 				r.choices.clear();
+				r.theirs.clear();
+				r.theirSales.clear();
+				r.ofLost.clear();
+				r.way = modeOf(a);
+				Set<String> of1x = new HashSet<>();
 				r.heldMoves.clear();
 				r.closings = new MigrationBuild.Closings();
 				r.firstParts.clear();
@@ -6745,6 +6754,7 @@ public final class V2Runtime implements AutoCloseable
 						return;
 					}
 					r.closings.add(rec);
+					noteResults(r, e, of1x, id -> file.has(id) || ids.containsKey(id));
 					if ((rec instanceof DecisionRecord && CarriedChoices.isPlayers((DecisionRecord) rec))
 						|| rec instanceof PolicyRecord
 						|| (rec instanceof GroupRecord && com.flippingutilities.v2.sync.LatentFeatures.GROUPS_READY))
@@ -7095,6 +7105,54 @@ public final class V2Runtime implements AutoCloseable
 		});
 		r.orderIds = ids;
 		log.info("account {}: {} orders were open in {} and went on in 2.0", r.hash, same.size(), r.claims);
+	}
+
+	/** {@link Rebuild#theirs}, {@link Rebuild#theirSales} and {@link Rebuild#ofLost}. */
+	private static void noteResults(Rebuild r, com.flippingutilities.v2.storage.JournalEntry e, Set<String> of1x, java.util.function.Predicate<String> file)
+	{
+		LedgerRecord rec = e.getRecord();
+		if (rec instanceof com.flippingutilities.v2.model.VoidRecord)
+		{
+			r.ofLost.remove(((com.flippingutilities.v2.model.VoidRecord) rec).getTransactionId());
+		}
+		if (!e.isRemote())
+		{
+			if (rec instanceof com.flippingutilities.v2.model.TransactionRecord && ((com.flippingutilities.v2.model.TransactionRecord) rec).getMethod()
+				== com.flippingutilities.v2.model.Method.LEGACY)
+			{
+				com.flippingutilities.v2.model.TransactionRecord x = (com.flippingutilities.v2.model.TransactionRecord) rec;
+				if (java.util.stream.Stream.concat(x.getInputs().stream(), x.getOutputs().stream()).map(l -> l.getRef())
+					.anyMatch(ref -> com.flippingutilities.v2.model.Refs.isFill(ref) && !file.test(com.flippingutilities.v2.model.Refs.id(ref))))
+				{
+					r.ofLost.put(x.getId(), StoredRecord.of(e.getArrivedAt(), e.getItems(), x));
+				}
+			}
+			return;
+		}
+		if (rec instanceof com.flippingutilities.v2.model.TransactionRecord)
+		{
+			com.flippingutilities.v2.model.TransactionRecord x = (com.flippingutilities.v2.model.TransactionRecord) rec;
+			if (x.getMethod() != com.flippingutilities.v2.model.Method.LEGACY)
+			{
+				r.theirSales.put(x.getId(), x);
+				return;
+			}
+			of1x.add(x.getId());
+		}
+		else if (rec instanceof com.flippingutilities.v2.model.VoidRecord)
+		{
+			String of = ((com.flippingutilities.v2.model.VoidRecord) rec).getTransactionId();
+			r.theirSales.remove(of);
+			if (!of1x.contains(of))
+			{
+				return;
+			}
+		}
+		else if (!(rec instanceof com.flippingutilities.v2.model.AccountRecord))
+		{
+			return;
+		}
+		r.theirs.add(StoredRecord.of(e.getArrivedAt(), e.getItems(), rec));
 	}
 
 	private static void note(JsonObject migration, String key, Rebuild r, MigrationBuild.Then as)
@@ -7563,6 +7621,7 @@ public final class V2Runtime implements AutoCloseable
 		r.choices.addAll(StillHeld.takenBack(a.store, r.heldMoves, options.now()));
 		Set<String> lost = CarriedChoices.apply(engine, a.store, r.hash, r.choices);
 		recipesOf1x(a, base.getResult());
+		carryResults(a, r, mode);
 		if (!lost.isEmpty())
 		{
 			String are = Long.toHexString(LedgerSync.fnv(String.join(" ", lost)));
@@ -8385,6 +8444,35 @@ public final class V2Runtime implements AutoCloseable
 	}
 
 	/**
+	 * What counts of 1.x here and isn't in the file, for an account the site has. The next pull brings it too, but the site can be out of
+	 * reach for days. Not when the past counts in another way now: then the next pull decides.
+	 */
+	private void carryResults(AccountRuntime a, Rebuild r, MigrationMode mode) throws IOException
+	{
+		if (mode != r.way || mode == MigrationMode.RECALC || !LedgerSync.siteHas(a.store.state()))
+		{
+			return;
+		}
+		if (!r.ofLost.isEmpty())
+		{
+			a.store.loadAll(e ->
+			{
+				if (e.getRecord() instanceof com.flippingutilities.v2.model.TransactionRecord)
+				{
+					r.ofLost.remove(((com.flippingutilities.v2.model.TransactionRecord) e.getRecord()).getId()); // (made again)
+				}
+			});
+			engine.appendImported(r.hash, new ArrayList<>(r.ofLost.values())).join();
+			engine.settleRemote().join();
+		}
+		if (!r.theirs.isEmpty())
+		{
+			engine.appendRemote(r.hash, r.theirs).join();
+			LedgerSync.reconcileKnown(this, r.hash, r.theirSales.values());
+		}
+	}
+
+	/**
 	 * What 2.0 recorded since the cutover, appended to the rebuilt journal. A trade the rebuilt journal lacks comes with
 	 * its fills as recorded; a trade it has (1.x saved it into the file too) gets its last record and one fill for the
 	 * quantity the file lacks; movements it doesn't have by identity are added. Returns the lines appended.
@@ -8415,7 +8503,7 @@ public final class V2Runtime implements AutoCloseable
 				have.add(LedgerSync.hash(r));
 			}
 		});
-		Map<String, StoredRecord> lastCarried = new LinkedHashMap<>();
+		Map<String, StoredRecord> lastCarried = new LinkedHashMap<>(), most = new HashMap<>();
 		Map<String, List<StoredRecord>> parts = new HashMap<>();
 		List<StoredRecord> out = new ArrayList<>();
 		for (StoredRecord s : facts)
@@ -8431,6 +8519,10 @@ public final class V2Runtime implements AutoCloseable
 				else
 				{
 					lastCarried.put(t.getId(), s);
+					if (LedgerSync.fillsComing(a.store.state(), t.getId()))
+					{
+						most.merge(t.getId(), s, (x, y) -> ((TradeRecord) x.getRecord()).getFilledQty() > t.getFilledQty() ? x : y);
+					}
 				}
 			}
 			else if (r instanceof com.flippingutilities.v2.model.FillRecord)
@@ -8455,6 +8547,11 @@ public final class V2Runtime implements AutoCloseable
 		{
 			TradeRecord c = (TradeRecord) line.getRecord();
 			TradeRecord b = trades.get(c.getId());
+			StoredRecord more = most.get(c.getId());
+			if (more != null && ((TradeRecord) more.getRecord()).getFilledQty() > c.getFilledQty())
+			{
+				out.add(more); // (the last line is the site's, from before this PC saw the rest, and the site takes no more units than a line says)
+			}
 			if (c.getFilledQty() < b.getFilledQty() || c.equals(b))
 			{
 				continue; // the file knows as much (1.x saved it there too)
@@ -9269,7 +9366,6 @@ public final class V2Runtime implements AutoCloseable
 	/** 1.x files whose account was deleted but which the user kept: never upgraded again while unchanged. */
 	static final String V1_SKIP_FILE = "v1-skip.json";
 	/** Its last offers wait for the other PCs' lines: they look untracked until they are recorded. */
-	static final String STILL_COMING = "This account's history isn't back from osrs.cloud yet; nothing changed. Try again after the next sync";
 	static final String STILL_SYNCING = "Still syncing, try again in a moment";
 	/** Source of trades written from the GE history tab. */
 	public static final String SOURCE_IMPORT = "import";

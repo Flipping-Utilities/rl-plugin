@@ -528,8 +528,10 @@ Saved with the offsets:
 - `pull`, `overtaken` and `firstParts` (above); `leftOut` and `linked` ("Every account of this computer").
 
 In a folder made anew (a rebuild) the lines are others, at other places: the offsets, `acked`, `retry`, `refused`, the kept and
-replaced positions, `overtaken` and `pull` stay behind, everything else goes along (`LedgerSync.forNewFolder`). The lines the pull
-shows to be on the site already aren't sent again (`Acct.onSite`).
+replaced positions and `pull` stay behind, everything else goes along (`LedgerSync.forNewFolder`). The lines the pull
+shows to be on the site already aren't sent again (`Acct.onSite`). `overtaken` goes along too: the site can be out of reach for days, and
+only there is how many units this PC saw of an order whose other fills are still coming. The pull that follows brings all of them, and
+the order is settled then (`calculatedAgainWhileThePullIsCutOff`).
 
 **A pull acknowledges.** A pulled line equal to one of this PC's own unacknowledged derived lines (same content: the
 push went through, its answer was lost) acknowledges it, and that is saved (`acked`). A pulled transaction or void with
@@ -749,6 +751,12 @@ the engine match a sale after the cutover themselves.
   the site's. account.json has how far the lines read from the file go in each month (`migration.ofFile`), and which of those a rebuild
   didn't find in the file any more (`migration.dropped`). Before that, a rebuild made 1.x results of the other PC's orders too, paired in
   another order now and then: the site had one result too many (`aRebuildMakesNo1xResultsOfAnotherPcsOrders`).
+  What the site has of 1.x (results, closings, their ends and its account record) goes along into the new folder as lines of the site, and the
+  same reconcile runs on them there and then (`LedgerSync.reconcileKnown`); so do 1.x's results of orders the file has lost since. The next
+  pull knows those lines and does it once more with everything. Without that, a PC that was offline or signed out showed the other PC's
+  sales from before the upgrade without a result until it synced (`aRebuildWithoutTheSiteKeepsItsResults`). It is the reason a second rebuild
+  isn't refused any more before the first one was synced. Not when the rebuild counts the past in another way than before: the next pull
+  settles that.
 - A released 1.x saves an average price without its fraction, for every order of the file: also those 2.0 wrote into it, and those 1.x found
   finished in their GE slots at a login. Where the journal has the exact price of an order and the file as many units for the estimate, a
   rebuild takes the order from the journal, with its parts (`V2Runtime.noteExact`). The site refuses a fill that has other gp than the one it
