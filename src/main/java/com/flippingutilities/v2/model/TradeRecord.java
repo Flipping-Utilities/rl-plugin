@@ -72,6 +72,12 @@ public class TradeRecord implements LedgerRecord
 		return toBuilder().deleted(false).sameAs(null).modifiedAt(at).extra(noted(extra, TAKEN, at)).build();
 	}
 
+	/** What the file it came with says of it, before it was given back. */
+	public TradeRecord asBefore()
+	{
+		return notGivenBack().toBuilder().deleted(false).modifiedAt(null).build();
+	}
+
 	/** Its last change is that the account took it again, with its 1.x file. */
 	public boolean isTaken()
 	{

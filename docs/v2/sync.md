@@ -903,7 +903,11 @@ trade id under one account, so it has to hear of that before another account can
 - **The site's older lines of them** can still come with the pull after that, as long as the site hasn't heard of it. They aren't journaled
   (`LatestEdits.gaveBack`), like 1.x's results on those trades. Everything that takes a trade's last line would have it back otherwise: an
   offer that was open in the file came to life in the wrong account's slot, ended there with its next login, and that end was refused for good
-  (`openOffersOfAFileThatIsGivenBack`).
+  (`openOffersOfAFileThatIsGivenBack`). Those that came before the undo stay in the journal, and a rebuild carries them over as the site's:
+  as this account's own they went up once more, and were refused once another account had the trades.
+- **Claimed again by the account that gave it back.** The upgrade reads the file's trades as they were before. The journal has them as given
+  back, without units for an upgrade: their results had numbers only, and what the player ticked as still there was closed again
+  (`V2Runtime.noteThen`, `noteExact`; `whatIsStillThereWhenAFileIsGivenBack`).
 - **Given back on one PC, claimed later for the same account on another.** The last word counts. A trade that was given back once is the
   file's on every PC (`TradeRecord.wasGivenBack`), not one the account had before, so the new claim can be undone as well
   (`aFileIsGivenBackHereAndClaimedThere`).

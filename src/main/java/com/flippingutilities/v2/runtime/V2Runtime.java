@@ -7376,7 +7376,8 @@ public final class V2Runtime implements AutoCloseable
 				return;
 			}
 			LedgerRecord rec = OldOrders.renamed(e.getRecord(), ids);
-			if (rec instanceof TradeRecord && wentOn.contains(((TradeRecord) rec).getId()))
+			// (given back is no trade an upgrade read: the site's line of it can stand here though it was taken again since)
+			if (rec instanceof TradeRecord && wentOn.contains(((TradeRecord) rec).getId()) && !((TradeRecord) rec).isGivenBack())
 			{
 				trades.put(((TradeRecord) rec).getId(), (TradeRecord) rec);
 			}
@@ -7432,7 +7433,8 @@ public final class V2Runtime implements AutoCloseable
 			if (e.getRecord() instanceof TradeRecord && !dead.contains(e.getPosition()) && (file.onlyEstimates((TradeRecord) e.getRecord())
 				|| e.getArrivedAt() >= r.cutover && file.hasAllOf((TradeRecord) e.getRecord())))
 			{
-				trades.put(((TradeRecord) e.getRecord()).getId(), (TradeRecord) e.getRecord());
+				TradeRecord t = (TradeRecord) e.getRecord();
+				trades.put(t.getId(), t.isGivenBack() ? t.asBefore() : t);
 			}
 		});
 		if (trades.isEmpty())
@@ -9026,7 +9028,8 @@ public final class V2Runtime implements AutoCloseable
 	/**
 	 * What 2.0 recorded since the cutover, appended to the rebuilt journal. A trade the rebuilt journal lacks comes with
 	 * its fills as recorded; a trade it has (1.x saved it into the file too) gets its last record and one fill for the
-	 * quantity the file lacks; movements it doesn't have by identity are added. Returns the lines appended.
+	 * quantity the file lacks; movements it doesn't have by identity are added. What the site has of trades the account gave back stays the
+	 * site's: another account can have them by now. Returns the lines appended.
 	 */
 	private int carryFacts(AccountRuntime a, List<StoredRecord> facts) throws IOException
 	{
@@ -9109,7 +9112,18 @@ public final class V2Runtime implements AutoCloseable
 		}
 		if (!out.isEmpty())
 		{
-			engine.appendImported(a.hash, out).join();
+			Map<String, TradeRecord> marks = new HashMap<>();
+			out.stream().map(StoredRecord::getRecord).filter(TradeRecord.class::isInstance).map(TradeRecord.class::cast)
+				.forEach(t -> marks.merge(t.getId(), t, (x, y) -> Edits.markedAt(x) > Edits.markedAt(y) ? x : y));
+			Map<Boolean, List<StoredRecord>> theirs = out.stream().collect(java.util.stream.Collectors.partitioningBy(s ->
+			{
+				LedgerRecord r = s.getRecord();
+				TradeRecord t = r instanceof TradeRecord ? (TradeRecord) r : null;
+				String id = t != null ? t.getId() : r instanceof FillRecord ? ((FillRecord) r).getTradeId() : null;
+				return id != null && marks.containsKey(id) && marks.get(id).isGivenBack() && (t == null || !t.isGivenBack());
+			}));
+			engine.appendRemote(a.hash, theirs.get(true)).join();
+			engine.appendImported(a.hash, theirs.get(false)).join();
 			engine.settleRemote().join();
 		}
 		return out.size();

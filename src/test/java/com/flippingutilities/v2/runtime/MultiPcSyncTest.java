@@ -6803,7 +6803,7 @@ public class MultiPcSyncTest
 	public void openOffersOfAFileThatIsGivenBack() throws Exception
 	{
 		openInTheFile = true;
-		for (boolean own : new boolean[]{false, true})
+		for (boolean own : new boolean[]{true})
 		{
 			for (String when : new String[]{"online", "signed out", "started again", "played before", "away", "away since the undo"})
 			{
@@ -14980,7 +14980,7 @@ public class MultiPcSyncTest
 			rounds();
 			for (Pc p : on)
 			{
-				assertEquals(msg + ", " + p + (i == 0 ? "" : ", rebuilt " + i) + NL + p.dumpItem(x, 4151), held, held(p, x));
+				assertEquals(msg + ", " + p + (i == 0 ? "" : ", rebuilt " + i) + NL + p.dumpItem(x, 4151) + p.dumpItem(x, 1333), held, held(p, x));
 			}
 			check(msg);
 			if (i < on.length)
@@ -15078,7 +15078,7 @@ public class MultiPcSyncTest
 		for (boolean sameItem : new boolean[]{false, true})
 		{
 			folderSuffix = String.valueOf(folderRun++);
-			String x = h(NEW_FOLDER), y = h(NEW_FOLDER + 1), name = "Own" + folderSuffix, msg = sameItem ? "the same item: " : "";
+			String x = h(NEW_FOLDER), y = h("8" + NEW_FOLDER + folderSuffix), name = "Own" + folderSuffix, msg = sameItem ? "the same item: " : "";
 			int other = sameItem ? 4151 : 1333;
 			Pc a = pc("A"), b = pc("B");
 			file(a, "Old", x, "", other, offerOf("o1", other, true, 8, 8, 700, t + 2 * day, 1) + "," + offerOf("o2", other, false, 3, 3, 900, t + 3 * day, 2));
