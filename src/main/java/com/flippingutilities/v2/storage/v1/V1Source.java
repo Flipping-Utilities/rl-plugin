@@ -26,7 +26,7 @@ public class V1Source
 	Filepath file;
 	/** 1.x's ids of orders that 2.0 has under another one ({@link V1Sync#orderIds}): read as that. */
 	Map<String, String> orderIds;
-	/** Orders of the file that aren't this account's ({@link LeftOutTrades}), by the id the file has: read as if they weren't there. */
+	/** Orders of the file that aren't this account's ({@link LeftOutTrades}), by the id the file has or 2.0's: read as if they weren't there. */
 	Set<String> leftOut;
 	/** When 2.0 heard of an order (its id there), where that was later than the order itself ({@link #withArrivals}). */
 	Map<String, Long> arrivals;
@@ -91,7 +91,7 @@ public class V1Source
 			{
 				if (!offers.isEmpty())
 				{
-					rename(offers.get(0));
+					rename(offers.get(0), itemId);
 					all.add(new java.util.AbstractMap.SimpleEntry<>(V1Mapping.tradeId(offers.get(0), itemId), itemId));
 				}
 			});
@@ -118,7 +118,7 @@ public class V1Source
 		{
 			V1Reader.read(in, (itemId, name, by, offers) -> offers.forEach(o ->
 			{
-				rename(o);
+				rename(o, itemId);
 				out.add(V1Mapping.tradeId(o, itemId));
 			}));
 		}
@@ -138,15 +138,19 @@ public class V1Source
 		if (!leftOut.isEmpty())
 		{
 			out = new ArrayList<>(offers);
-			out.removeIf(o -> leftOut.contains(V1Mapping.tradeId(o, o.itemId != 0 ? o.itemId : itemId)));
+			out.removeIf(o ->
+			{
+				String id = V1Mapping.tradeId(o, o.itemId != 0 ? o.itemId : itemId);
+				return leftOut.contains(id) || leftOut.contains(orderIds.getOrDefault(id, id));
+			});
 		}
-		out.forEach(this::rename);
+		out.forEach(o -> rename(o, itemId));
 		return out;
 	}
 
-	private void rename(V1Offer o)
+	void rename(V1Offer o, int itemId)
 	{
-		String id = o.uuid == null ? null : orderIds.get(o.uuid);
+		String id = orderIds.isEmpty() ? null : orderIds.get(V1Mapping.tradeId(o, itemId));
 		if (id != null)
 		{
 			o.uuid = id;

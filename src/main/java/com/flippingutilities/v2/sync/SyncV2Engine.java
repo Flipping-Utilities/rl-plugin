@@ -857,6 +857,7 @@ public class SyncV2Engine
 			if (h.isSeen() && h.getCursor() != null)
 			{
 				learned(h.getCursor());
+				ledger.behind(latest > known);
 			}
 			if (h.getMaxPushRecords() > 0)
 			{
@@ -1004,6 +1005,7 @@ public class SyncV2Engine
 		{
 			int before = counts.pulled;
 			boolean elsewhere = latest == null || latest > known;
+			ledger.behind(elsewhere);
 			ledger.pulling(true);
 			try
 			{
@@ -1036,6 +1038,10 @@ public class SyncV2Engine
 		pullNewFoldersAgain(); // those the pull created, for another PC's lines
 		int behind = held.size();
 		boolean caughtUp = catchUpHeld(counts);
+		if (complete)
+		{
+			ledger.behind(false);
+		}
 		ledger.pullDone();
 		if (complete && caughtUp)
 		{
@@ -1056,6 +1062,10 @@ public class SyncV2Engine
 			}
 		}
 
+		if (ledger.waitsForOthers())
+		{
+			nextCheckAt = Math.min(nextCheckAt, now + SYNC_INTERVAL_MS);
+		}
 		unreconciled = ledger.unreconciled();
 		if (complete)
 		{
@@ -1577,6 +1587,10 @@ public class SyncV2Engine
 					counts.pushed++;
 					pullAnyway |= SyncResult.MERGED.equals(r.getStatus());
 				}
+			}
+			if (behind)
+			{
+				ledger.sentBehind(batch);
 			}
 			Set<String> back = new TreeSet<>(ledger.foreignAccounts());
 			ledger.acknowledged(batch, results);

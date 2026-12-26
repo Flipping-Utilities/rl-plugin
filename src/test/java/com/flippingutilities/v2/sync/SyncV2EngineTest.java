@@ -196,6 +196,22 @@ public class SyncV2EngineTest
 		}
 
 		@Override
+		public void sentBehind(List<Outgoing> sent)
+		{
+		}
+
+		@Override
+		public boolean waitsForOthers()
+		{
+			return false;
+		}
+
+		@Override
+		public void behind(boolean others)
+		{
+		}
+
+		@Override
 		public Set<String> sending()
 		{
 			rounds++;
@@ -284,6 +300,11 @@ public class SyncV2EngineTest
 				}
 			}
 			return held;
+		}
+
+		@Override
+		public void pulling(boolean on)
+		{
 		}
 
 		@Override

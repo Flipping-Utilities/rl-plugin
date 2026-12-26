@@ -271,4 +271,84 @@ public class RecordedTwiceTest
 		assertEquals(Verdict.ONE, verdict(seen("a", 0).filled(300, 60).filled(700, HOUR + 60), b));
 		assertEquals("only the player said so", Verdict.UNSURE, verdict(seen("a", 0).filled(200, 60).found(300, HOUR).filled(700, HOUR + 60), b));
 	}
+
+	/** What isn't compared is two orders: the same as when each is compared with every other one. */
+	@Test
+	public void onlyNeighboursAreCompared()
+	{
+		int[] pairs = new int[3];
+		for (long seed = 0; seed < 4_000; seed++)
+		{
+			java.util.Random r = new java.util.Random(seed);
+			long at = 0, step = r.nextBoolean() ? 2 * HOUR : 20 * MIN;
+			List<RecordedTwice.Order> all = new ArrayList<>();
+			for (int i = 0; i < 9; i++)
+			{
+				at += r.nextInt(5) == 0 ? 1 : (long) (step * r.nextDouble() * 2);
+				Seen o = seen("o" + (9 - i), at);
+				long t = at;
+				int[] units = {300, 400, 1000};
+				int how = r.nextInt(8);
+				for (int k = how == 0 ? 2 : r.nextInt(3); k < 3; k++)
+				{
+					// (one PC can see it long after the other one did)
+					t += r.nextInt(4) == 0 ? (long) (step * 2 * r.nextDouble()) : r.nextInt(3 * MIN);
+					boolean live = how != 0 && r.nextBoolean();
+					o.to(units[k], units[k] * 100 + (r.nextInt(12) == 0 ? 1 : 0), t, live ? Quality.LIVE : Quality.OFFLINE);
+					if (r.nextInt(4) == 0)
+					{
+						break;
+					}
+				}
+				if (o.units < 1000 && r.nextInt(6) > 0)
+				{
+					t += r.nextInt(20 * MIN);
+					o = r.nextInt(3) == 0 ? o.gone(t) : o.cancelled(t);
+				}
+				if (o.state != TradeState.ACTIVE && r.nextInt(4) == 0)
+				{
+					o.collected(t + r.nextInt(HOUR));
+				}
+				all.add(o.order());
+			}
+			if (r.nextInt(3) == 0)
+			{
+				int first = r.nextInt(8);
+				all.get(first).isAlso(all.remove(first + 1));
+			}
+			all = RecordedTwice.alike(all).get(0);
+			List<int[]> near = RecordedTwice.near(all);
+			for (int i = 0; i < all.size(); i++)
+			{
+				for (int k = i + 1; k < all.size(); k++)
+				{
+					int[] later = near.get(i);
+					boolean compared = Arrays.binarySearch(later, k) >= 0;
+					Verdict v = RecordedTwice.verdict(all.get(i), all.get(k), all, (t, from, to) -> false);
+					pairs[compared ? v == Verdict.TWO ? 1 : 0 : 2]++;
+					assertTrue("seed " + seed + ": " + i + ", " + k + " are " + v, compared || v == Verdict.TWO);
+				}
+			}
+		}
+		assertTrue(Arrays.toString(pairs), pairs[0] > 1_000 && pairs[2] > 20_000);
+	}
+
+	/** Who buys the same all year: also with an order that nobody saw end, and one that a login found whole each time. */
+	@Test
+	public void manyAlikeAreNotEachComparedWithAll()
+	{
+		int n = 20_000;
+		for (int how = 0; how < 4; how++)
+		{
+			List<RecordedTwice.Order> all = new ArrayList<>();
+			for (int i = 0; i < n; i++)
+			{
+				long at = i * 40L * MIN;
+				Seen o = seen("o" + i, at);
+				all.add((how == 1 && i % 100 == 50 ? o.filled(300, at + MIN) : how == 2 && i % 3 == 0 || how == 3 && i % 20 < 5 ? o.found(1000, at + MIN) : o.filled(1000, at + MIN)).order());
+			}
+			long pairs = RecordedTwice.near(all).stream().mapToLong(l -> l.length).sum();
+			assertTrue(how + ": " + pairs, pairs < 6L * n);
+		}
+	}
 }

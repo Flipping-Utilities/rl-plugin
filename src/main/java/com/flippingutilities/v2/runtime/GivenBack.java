@@ -145,7 +145,7 @@ final class GivenBack
 				Set<String> voided = new HashSet<>();
 				// (its state only gets the record at a login: before one, it doesn't say from when 2.0 counts)
 				AccountRecord[] acct = {null};
-				Set<Long> dead = JournalLedgerStore.deadIn(s.state());
+				Set<Long> dead = JournalLedgerStore.deadIn(s);
 				s.loadAll(e ->
 				{
 					if (e.getRecord() instanceof AccountRecord && !dead.contains(e.getPosition()))

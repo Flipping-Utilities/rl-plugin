@@ -74,6 +74,9 @@ final class MovedChoices
 	/** The lots of transfers and recipes that are several now, and where their units are. */
 	private final Map<String, List<Units>> lots = new HashMap<>();
 
+	/** The units that recipes of 1.x took of a copy, by where they are ({@link #notClosed}). */
+	private final Map<String, List<Units>> made = new HashMap<>();
+
 	/** Those that changed, the last change last. */
 	private final Set<Choice> changed = new LinkedHashSet<>();
 
@@ -160,6 +163,39 @@ final class MovedChoices
 		}
 	}
 
+	/**
+	 * The player said that two records are one order, and the one that this deleted is the one that counts after all ({@link SameOrders}). A
+	 * "delete" from before that, made where nobody had heard of it, was about the few units that record had: it mustn't take the whole order
+	 * with it. It can come later than the answer.
+	 */
+	void withoutOlderDeletes()
+	{
+		for (Choice answer : new ArrayList<>(choices.values()))
+		{
+			String trade = answer.d.getTradeId();
+			List<String> two = answer.d.isActive() || answer.d.getOp() != DecisionOp.DELETE_TRADE ? Collections.emptyList() : twoOrders(answer.d.getKey());
+			if (two.size() != 2 || !two.contains(trade) || !trade.equals(countsAs(two.get(two.get(0).equals(trade) ? 1 : 0))))
+			{
+				continue;
+			}
+			for (Choice c : new ArrayList<>(choices.values()))
+			{
+				if (c.d.isActive() && c.d.getOp() == DecisionOp.DELETE_TRADE && trade.equals(c.d.getTradeId())
+					&& Edits.changedAt(c.d) <= Edits.changedAt(answer.d))
+				{
+					long at = Edits.changedAt(c.d) + 1;
+					choose(c, c.d.toBuilder().revertedAt(at).modifiedAt(at).build(), c.line);
+				}
+			}
+		}
+	}
+
+	private String countsAs(String trade)
+	{
+		SameOrders.Order o = orders.get(trade);
+		return o == null ? null : o.countsAs;
+	}
+
 	boolean deleted(TradeRecord t)
 	{
 		DecisionRecord last = lastToggle(t.getId());
@@ -183,6 +219,19 @@ final class MovedChoices
 			|| Edits.standsForOne(c.d) && c.d.getOp() == DecisionOp.WRITEOFF)
 			.flatMap(c -> now(Leg.of(c.d.getRef(), c.d.getFrom(), c.d.getTo())).stream())
 			.forEach(l -> units.computeIfAbsent(l.getRef(), k -> new ArrayList<>()).add(new long[]{l.getFrom(), l.getTo()}));
+	}
+
+	/** Whether a choice stands for a closing of 1.x that had some of these units, or stood for one until it was taken back. */
+	boolean closedAgain(Leg l)
+	{
+		return choices.values().stream().anyMatch(c -> Edits.standsForOne(c.d) && c.d.getOp() == DecisionOp.WRITEOFF && l.getRef().equals(c.d.getRef())
+			&& c.d.getFrom() < l.getTo() && l.getFrom() < c.d.getTo());
+	}
+
+	/** These units were made into something: no closing of 1.x's, or of an upgrade, has them any more. */
+	void notClosed(Map<String, List<long[]>> units)
+	{
+		units.forEach((ref, l) -> l.forEach(u -> made.computeIfAbsent(ref, k -> new ArrayList<>()).add(new Units(ref, u[0], u[1]))));
 	}
 
 	private static boolean isOn(DecisionRecord d, DecisionOp op, Leg l)
@@ -474,7 +523,7 @@ final class MovedChoices
 
 	/**
 	 * Units were written off, or went to another account, on both copies: of each unit, the edit that came last counts. An older one is
-	 * only about what the later ones leave of its units, or taken back.
+	 * only about what the later ones leave of its units, or taken back. The upgrade's word about old stock yields to 1.x's recipes too.
 	 */
 	private void lastWord(List<Place> places)
 	{
@@ -514,7 +563,11 @@ final class MovedChoices
 			had.forEach((at, u) ->
 			{
 				long from = u.from;
-				List<Units> gone = taken.computeIfAbsent(u.ref, k -> new ArrayList<>());
+				List<Units> gone = new ArrayList<>(taken.computeIfAbsent(u.ref, k -> new ArrayList<>()));
+				if (c.d.getOp() == DecisionOp.WRITEOFF && (c.d.getOrigin() == Origin.MIGRATION || Edits.standsForOne(c.d)))
+				{
+					gone.addAll(made.getOrDefault(u.ref, Collections.emptyList()));
+				}
 				gone.sort(java.util.Comparator.comparingLong(g -> g.from));
 				for (Units g : gone)
 				{
