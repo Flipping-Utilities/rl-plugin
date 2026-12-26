@@ -256,6 +256,18 @@ final class AccountRuntime
 		}
 	}
 
+	/** Sync is between the pages of a pull, or has yet to bring the other fills of this order. */
+	java.util.function.Predicate<String> siteHasMore = trade -> false;
+	/** Something asked that and was told so: it is looked at again when it is over. */
+	volatile boolean fillsWait;
+
+	private boolean fillsComing(String trade)
+	{
+		boolean more = siteHasMore.test(trade);
+		fillsWait |= more;
+		return more;
+	}
+
 	/**
 	 * Before a 1.x save is imported: fills still buffered go to the inbox, those of the player here, or of one that crashed.
 	 * 1.x can have gone on with the same orders; without their first part in the journal they would count as new ones.
@@ -280,7 +292,9 @@ final class AccountRuntime
 				inbox.repairEnd();
 				if (buffered)
 				{
-					new FillCoalescer(log).recover();
+					FillCoalescer left = new FillCoalescer(log);
+					left.setFillsComing(this::fillsComing);
+					left.recover();
 				}
 			}
 			finally
@@ -551,6 +565,7 @@ final class AccountRuntime
 			inbox.forgetWriteSegment();
 			coalescer = new FillCoalescer(new InboxFactLog(store, inbox, afterAppend, direct));
 			coalescer.setPartsOf(partsOf);
+			coalescer.setFillsComing(AccountRuntime.this::fillsComing);
 			coalescer.setListener(new FillCoalescer.FillListener()
 			{
 				@Override
@@ -806,6 +821,7 @@ final class AccountRuntime
 			{
 				log.info("account {}: slot {}: trade {} is an earlier sight of {}", hash, slot, was, since.getId());
 				remember(seenAs, since.getId());
+				coalescer.seenAgain(since, offer);
 				return null;
 			}
 			boolean past = !ended && FillCoalescer.isPast(offer, elsewhere, waited);
@@ -814,6 +830,10 @@ final class AccountRuntime
 				offer = offer.firstSeen();
 			}
 			TradeRecord finished = coalescer.finishedAlready(offer, elsewhere, waited);
+			if (finished != null)
+			{
+				coalescer.seenAgain(finished, offer);
+			}
 			if (finished != null || offer.getStart() == OfferSeen.Start.OVER)
 			{
 				if (finished == null && fileWaits.getAsBoolean())

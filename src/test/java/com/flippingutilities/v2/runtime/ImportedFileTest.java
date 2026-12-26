@@ -1,6 +1,7 @@
 package com.flippingutilities.v2.runtime;
 
 import com.flippingutilities.v2.migration.MigrationMode;
+import com.flippingutilities.v2.migration.MigrationStatus;
 import com.flippingutilities.v2.model.FillRecord;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -448,6 +449,91 @@ public class ImportedFileTest extends ClaimFixture
 		Files.write(f, saved);
 		v1MayChange(f);
 		assertIts("saved again", w);
+	}
+
+	/** The login that says whose the damaged file is comes while the client starts and still reads it, or after that. */
+	@Test
+	public void theLoginComesWhileTheDamagedFileIsRead() throws Exception
+	{
+		for (boolean during : new boolean[]{true, false})
+		{
+			for (boolean known : new boolean[]{true, false})
+			{
+				String when = "a login " + (during ? "while it is read" : "after that") + (known ? "" : ", of an account 2.0 has nothing of");
+				old = seed(9043, 12, A);
+				Client w = client();
+				awaitUpgraded(w, old);
+				all = filled(w.rt, A);
+				close(w);
+				String id = trade(true, 4);
+				Path f = root.resolve(FILE);
+				byte[] saved = Files.readAllBytes(f);
+				Files.write(f, Arrays.copyOf(saved, saved.length / 2));
+				v1MayChange(f);
+				java.util.concurrent.CompletableFuture<Void> loggedIn = new java.util.concurrent.CompletableFuture<>();
+				V2Runtime[] rt = {null};
+				Runnable login = () ->
+				{
+					rt[0].onLogin(known ? A : B, NEW, now.addAndGet(60_000));
+					rt[0].read(() -> null).join();
+					loggedIn.complete(null);
+				};
+				whileItIsRead = during ? login : null;
+				w = clientWith(r -> rt[0] = r);
+				await("read", () -> rt[0].statuses().get(FILE) != null && rt[0].statuses().get(FILE).getState() == MigrationStatus.State.FAILED);
+				if (!during)
+				{
+					login.run();
+				}
+				loggedIn.get(60, java.util.concurrent.TimeUnit.SECONDS);
+				if (!known)
+				{
+					await(when + ": it records", () -> rt[0].read(() -> rt[0].accountRuntime(B) != null).join());
+					again();
+					continue;
+				}
+				settle();
+				w.rt.onLogout(A);
+				settle();
+				Files.write(f, saved);
+				v1MayChange(f);
+				all.put(id, 4L);
+				assertIts(when + ": saved again", w);
+				again();
+			}
+		}
+	}
+
+	/**
+	 * An account logs in while its file is read. Later somebody else has the name, who has nothing here yet: that one is recorded too, and
+	 * the file stays the first one's.
+	 */
+	@Test
+	public void somebodyElseHasTheNameAfterALoginWhileItIsRead() throws Exception
+	{
+		old = seed(9041, 12, B);
+		trade(true, 4);
+		Files.delete(root.resolve(old + ".json")); // (only the file under the new name is here)
+		java.util.concurrent.CompletableFuture<Void> loggedIn = new java.util.concurrent.CompletableFuture<>();
+		V2Runtime[] rt = {null};
+		whileItIsRead = () ->
+		{
+			rt[0].onLogin(A, NEW, now.addAndGet(60_000));
+			rt[0].read(() -> null).join();
+			loggedIn.complete(null);
+		};
+		clientWith(r -> rt[0] = r);
+		loggedIn.get(60, java.util.concurrent.TimeUnit.SECONDS);
+		await("its file is in", () -> rt[0].upgraded(A));
+		assertEquals(1, filled(rt[0], A).size());
+		settle();
+		rt[0].onLogout(A);
+		settle();
+		rt[0].onLogin(B, NEW, now.addAndGet(60_000));
+		await("it records", () -> rt[0].upgraded(B));
+		settle();
+		assertEquals("whose the file is", A, rt[0].statuses().get(FILE).getAccountHash());
+		rt[0].onLogout(B);
 	}
 
 	/** The file 2.0 took in before is damaged now: it is read again when it changes, not every minute and at every login. */

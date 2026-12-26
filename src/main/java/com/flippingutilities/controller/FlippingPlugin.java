@@ -262,7 +262,7 @@ public class FlippingPlugin extends Plugin {
         eventBus.register(slotStateDrawer);
         slotStateDrawer.setOffers(liveLoop::slotRow);
         v2 = new V2Integration(this);
-        cloudAccount = new CloudAccount(osrsCloud, new CloudSettings(), id -> sidebarV2.accountName(id),
+        cloudAccount = new CloudAccount(osrsCloud, new CloudSettings(), new CloudAccounts(), id -> sidebarV2.accountName(id),
             LinkBrowser::browse, System::currentTimeMillis);
         sidebarV2 = new SidebarV2(this, configManager, cloudAccount);
         navButton = buildNavButton();
@@ -801,6 +801,30 @@ public class FlippingPlugin extends Plugin {
         };
         clientThread.invokeLater(() ->
             eventBus.post(new OverlayMenuClicked(new OverlayMenuEntry(MenuAction.RUNELITE_OVERLAY_CONFIG, "", ""), ours)));
+    }
+
+    /** Whether the player keeps the account on this computer: nothing of it goes to osrs.cloud. Any thread. */
+    public boolean keptHere(String accountId) {
+        com.flippingutilities.v2.runtime.V2Runtime r = v2 == null ? null : v2.runtime();
+        //not known yet: the slots wait
+        return r == null || r.leftOut().contains(accountId);
+    }
+
+    /** The osrs.cloud page's accounts: those of the loaded history. */
+    private class CloudAccounts implements CloudAccount.Accounts {
+        @Override
+        public List<com.flippingutilities.v2.runtime.V2Runtime.Synced> all() {
+            com.flippingutilities.v2.runtime.V2Runtime r = v2 == null ? null : v2.runtime();
+            return r == null ? Collections.emptyList() : r.synced();
+        }
+
+        @Override
+        public void keepHere(String accountId, boolean here) {
+            com.flippingutilities.v2.runtime.V2Runtime r = v2 == null ? null : v2.runtime();
+            if (r != null) {
+                r.keepHere(accountId, here);
+            }
+        }
     }
 
     /** The osrs.cloud page's switches, in the settings. */

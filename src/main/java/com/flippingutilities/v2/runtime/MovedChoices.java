@@ -141,22 +141,21 @@ final class MovedChoices
 	}
 
 	/** The trades that the question about an order counted twice is about ({@code SuggestionRecord.key}). */
-	private static List<String> twoOrders(String key)
+	static List<String> twoOrders(String key)
 	{
 		return key == null || !key.startsWith(Det.BROKEN + ":") ? Collections.emptyList()
 			: java.util.Arrays.asList(key.substring(key.indexOf(':', key.indexOf(':') + 1) + 1).split("\\+"));
 	}
 
-	/** The answer that deleted this trade doesn't fit any more: more is known of it. */
+	/** The answers that deleted this trade don't fit any more: more is known of it. Two PCs can each have given one. */
 	void takeBack(String trade)
 	{
 		for (Choice c : new ArrayList<>(choices.values()))
 		{
-			if (c.d == lastToggle(trade))
+			if (c.d.isActive() && c.d.getOp() == DecisionOp.DELETE_TRADE && trade.equals(c.d.getTradeId()) && twoOrders(c.d.getKey()).contains(trade))
 			{
 				long at = Edits.changedAt(c.d) + 1;
 				choose(c, c.d.toBuilder().revertedAt(at).modifiedAt(at).build(), c.line);
-				return;
 			}
 		}
 	}
@@ -174,10 +173,16 @@ final class MovedChoices
 			&& (isOn(c.d, op, l) || now(l).stream().anyMatch(n -> isOn(c.d, op, n))));
 	}
 
-	/** Whether a choice says already what 1.x's result said of some of these units. */
-	boolean standsForOne(DecisionOp op, Leg l)
+	/**
+	 * Adds the units that a choice of the player's writes off or moves, and those of which one says already that they are 1.x's old stock, or
+	 * said so until it was taken back.
+	 */
+	void addTaken(Map<String, List<long[]>> units)
 	{
-		return choices.values().stream().anyMatch(c -> Edits.standsForOne(c.d) && isOn(c.d, op, l));
+		choices.values().stream().filter(c -> c.d.getOrigin() != Origin.MIGRATION && takesUnits(c.d)
+			|| Edits.standsForOne(c.d) && c.d.getOp() == DecisionOp.WRITEOFF)
+			.flatMap(c -> now(Leg.of(c.d.getRef(), c.d.getFrom(), c.d.getTo())).stream())
+			.forEach(l -> units.computeIfAbsent(l.getRef(), k -> new ArrayList<>()).add(new long[]{l.getFrom(), l.getTo()}));
 	}
 
 	private static boolean isOn(DecisionRecord d, DecisionOp op, Leg l)
@@ -212,9 +217,19 @@ final class MovedChoices
 	/** Where these units are now. */
 	List<Leg> now(Leg l)
 	{
-		List<Units> units = now(l.getRef(), l.getFrom(), l.getTo(), false);
-		return units == null ? Collections.singletonList(l)
-			: units.stream().map(u -> Leg.of(u.ref, u.from, u.to)).collect(java.util.stream.Collectors.toList());
+		return legs(l, now(l.getRef(), l.getFrom(), l.getTo(), false));
+	}
+
+	/** The same for units of a copy. @param copy, first the fills of each, by number */
+	static List<Leg> now(Leg l, List<FillRecord> copy, List<FillRecord> first)
+	{
+		return legs(l, now(Refs.seq(l.getRef()), l.getFrom(), l.getTo(), copy, first));
+	}
+
+	private static List<Leg> legs(Leg l, List<Units> now)
+	{
+		return now == null ? Collections.singletonList(l)
+			: now.stream().map(u -> Leg.of(u.ref, u.from, u.to)).collect(java.util.stream.Collectors.toList());
 	}
 
 	boolean anyChanged()
@@ -306,13 +321,15 @@ final class MovedChoices
 		{
 			return null;
 		}
-		long at = 0;
-		for (StoredRecord s : copy.fills.headMap(Refs.seq(ref)).values())
-		{
-			at += ((FillRecord) s.getRecord()).getQty();
-		}
+		return now(Refs.seq(ref), from, to, copy.fills(), first.fills());
+	}
+
+	/** Units of a copy's fill by their place in the order: where the first one has them. */
+	private static List<Units> now(int seq, long from, long to, List<FillRecord> copy, List<FillRecord> first)
+	{
+		long at = copy.stream().filter(f -> f.getSeq() < seq).mapToLong(FillRecord::getQty).sum();
 		List<Units> all = new ArrayList<>();
-		first.fills().forEach(f -> all.add(new Units(f.ref(), 0, f.getQty())));
+		first.forEach(f -> all.add(new Units(f.ref(), 0, f.getQty())));
 		return cut(all, at + from, at + to);
 	}
 

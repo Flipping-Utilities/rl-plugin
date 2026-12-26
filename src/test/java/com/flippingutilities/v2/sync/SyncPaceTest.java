@@ -791,6 +791,61 @@ public class SyncPaceTest
 		Runnable midRound = () -> { };
 		int resends;
 
+		@Override
+		public void round(Set<String> leftOut)
+		{
+		}
+
+		@Override
+		public void leaveOut(Set<String> leftOut)
+		{
+		}
+
+		@Override
+		public Set<String> sending()
+		{
+			return Collections.emptySet();
+		}
+
+		@Override
+		public java.util.Map<String, String> shares()
+		{
+			return Collections.emptyMap();
+		}
+
+		@Override
+		public int linkedWaiting()
+		{
+			return 0;
+		}
+
+		@Override
+		public boolean laneFull()
+		{
+			return false;
+		}
+
+		@Override
+		public void leased(String account)
+		{
+		}
+
+		@Override
+		public void sentBehind(List<Outgoing> sent)
+		{
+		}
+
+		@Override
+		public boolean waitsForOthers()
+		{
+			return false;
+		}
+
+		@Override
+		public void behind(boolean others)
+		{
+		}
+
 		Ledger(String... accounts)
 		{
 			canApply = new TreeSet<>(Arrays.asList(accounts));

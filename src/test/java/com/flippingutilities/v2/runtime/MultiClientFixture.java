@@ -251,6 +251,9 @@ abstract class MultiClientFixture
 		return client(com.flippingutilities.v2.model.Schema.VERSION, beforeStart);
 	}
 
+	/** Runs once, while the upgrade reads a 1.x file. */
+	volatile Runnable whileItIsRead;
+
 	/** Runs once, when an import of a 1.x file has failed and before 2.0 has noted that. */
 	volatile Runnable onFailedImport;
 
@@ -264,6 +267,12 @@ abstract class MultiClientFixture
 			@Override
 			public Gson gson()
 			{
+				Runnable then = whileItIsRead;
+				if (then != null && java.util.Arrays.stream(new Throwable().getStackTrace()).anyMatch(e -> e.getMethodName().equals("load")))
+				{
+					whileItIsRead = null;
+					then.run();
+				}
 				return GSON;
 			}
 

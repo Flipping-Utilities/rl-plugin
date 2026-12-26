@@ -2,10 +2,14 @@ package com.flippingutilities.controller;
 
 import com.flippingutilities.osrscloud.OsrsCloudSession;
 import com.flippingutilities.osrscloud.SiteAuth;
+import com.flippingutilities.v2.runtime.V2Runtime;
 import com.flippingutilities.v2.sync.SyncV2Status;
 import com.flippingutilities.v2.ui.model.CloudSnapshot;
 import com.flippingutilities.v2.ui.model.CloudSource;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
@@ -32,8 +36,17 @@ final class CloudAccount implements CloudSource
 		boolean tradesTurnedOff();
 	}
 
+	/** The accounts of this computer. Nothing here waits. */
+	interface Accounts
+	{
+		List<V2Runtime.Synced> all();
+
+		void keepHere(String accountId, boolean here);
+	}
+
 	private final OsrsCloudSession session;
 	private final Settings settings;
+	private final Accounts accounts;
 	private final Function<String, String> accountNames;
 	private final Consumer<String> browser;
 	private final LongSupplier clock;
@@ -42,11 +55,12 @@ final class CloudAccount implements CloudSource
 	private CloudSnapshot counted;
 	private long version;
 
-	CloudAccount(OsrsCloudSession session, Settings settings, Function<String, String> accountNames,
+	CloudAccount(OsrsCloudSession session, Settings settings, Accounts accounts, Function<String, String> accountNames,
 		Consumer<String> browser, LongSupplier clock)
 	{
 		this.session = session;
 		this.settings = settings;
+		this.accounts = accounts;
 		this.accountNames = accountNames;
 		this.browser = browser;
 		this.clock = clock;
@@ -60,11 +74,23 @@ final class CloudAccount implements CloudSource
 		CloudSnapshot.CloudSnapshotBuilder b = CloudSnapshot.builder().syncTrades(settings.get(Option.SYNC_TRADES))
 			.shareOffers(settings.get(Option.SHARE_OFFERS)).cloudPrices(settings.get(Option.CLOUD_PRICES))
 			.healthReport(settings.get(Option.HEALTH_REPORT)).tradesTurnedOff(settings.tradesTurnedOff());
+		List<V2Runtime.Synced> all = accounts.all();
+		b.accounts(all.stream().filter(a -> a.getHash() != null)
+			.map(a -> new CloudSnapshot.Account(a.getHash(), a.getName(), !a.isLeftOut(), null)).collect(Collectors.toList()))
+			.unknownFiles(all.stream().filter(a -> a.getHash() == null).map(V2Runtime.Synced::getName).collect(Collectors.toList()));
 		OsrsCloudSession.SignIn s = session.signIn();
 		if (session.isLoggedIn())
 		{
 			b.signIn(CloudSnapshot.SignIn.SIGNED_IN).userName(session.userName());
-			sync(b, session.syncStatus());
+			SyncV2Status status = session.syncStatus();
+			sync(b, status);
+			if (settings.get(Option.SYNC_TRADES) && status != null)
+			{
+				b.accounts(withGone(b.build().getAccounts(), status));
+				Map<String, String> shares = new TreeMap<>();
+				status.getShares().forEach((hash, other) -> shares.put(hash, accountNames.apply(other)));
+				b.sharedWith(shares);
+			}
 		}
 		else if (s.isPending())
 		{
@@ -76,6 +102,37 @@ final class CloudAccount implements CloudSource
 			b.problem(problem(s.getProblem(), session.signedOut()));
 		}
 		return b.build();
+	}
+
+	/** With what the site doesn't have any more. An account of another computer is among them too, or it would have no way back. */
+	private List<CloudSnapshot.Account> withGone(List<CloudSnapshot.Account> here, SyncV2Status s)
+	{
+		if (asked(s))
+		{
+			return here; // being sent again, maybe
+		}
+		Map<String, CloudSnapshot.Gone> gone = new TreeMap<>();
+		s.getAccounts().forEach((hash, state) ->
+		{
+			if (state == SyncV2Status.AccountState.REMOVED || state == SyncV2Status.AccountState.VANISHED)
+			{
+				gone.put(hash, state == SyncV2Status.AccountState.REMOVED ? CloudSnapshot.Gone.REMOVED : CloudSnapshot.Gone.VANISHED);
+			}
+		});
+		List<CloudSnapshot.Account> out = new ArrayList<>();
+		for (CloudSnapshot.Account a : here)
+		{
+			CloudSnapshot.Gone why = gone.remove(a.getId());
+			out.add(new CloudSnapshot.Account(a.getId(), a.getName(), a.isSynced(), a.isSynced() ? why : null));
+		}
+		gone.forEach((hash, why) -> out.add(new CloudSnapshot.Account(hash, accountNames.apply(hash), true, why)));
+		return out;
+	}
+
+	/** The player asked for a sync that didn't answer yet. */
+	private boolean asked(SyncV2Status s)
+	{
+		return s.getSyncedAt() < syncAskedAt && clock.getAsLong() - syncAskedAt < SYNC_ASKED_MS;
 	}
 
 	private static CloudSnapshot.Problem problem(OsrsCloudSession.SignIn.Problem signIn, SiteAuth.SignedOut out)
@@ -98,8 +155,8 @@ final class CloudAccount implements CloudSource
 		b.sync(syncState(s));
 		if (s != null)
 		{
-			b.syncedAt(s.getSyncedAt()).nextAt(s.getNextAttemptAt()).othersAccounts(accounts(s, SyncV2Status.AccountState.OTHER_USER))
-				.removedAccounts(accounts(s, SyncV2Status.AccountState.REMOVED)).vanishedAccounts(accounts(s, SyncV2Status.AccountState.VANISHED));
+			b.linkedWaiting(s.getLinkedWaiting()).syncedAt(s.getSyncedAt()).nextAt(s.getNextAttemptAt())
+				.othersAccounts(accounts(s, SyncV2Status.AccountState.OTHER_USER));
 		}
 	}
 
@@ -119,10 +176,9 @@ final class CloudAccount implements CloudSource
 		{
 			boolean ok = s.getState() == SyncV2Status.State.WRITER || s.getState() == SyncV2Status.State.FOLLOWER
 				|| s.getState() == SyncV2Status.State.SYNCED;
-			boolean asked = s.getSyncedAt() < syncAskedAt && clock.getAsLong() - syncAskedAt < SYNC_ASKED_MS;
 			boolean pulling = s.getAccounts().values().stream().anyMatch(a -> a == SyncV2Status.AccountState.MERGING
 				|| a == SyncV2Status.AccountState.CATCHING_UP);
-			return ok && !asked && !pulling ? CloudSnapshot.Sync.SYNCED : CloudSnapshot.Sync.STARTING;
+			return ok && !asked(s) && !pulling && s.getSending().isEmpty() ? CloudSnapshot.Sync.SYNCED : CloudSnapshot.Sync.STARTING;
 		}
 		switch (s.getReason())
 		{
@@ -198,6 +254,23 @@ final class CloudAccount implements CloudSource
 	{
 		syncAskedAt = clock.getAsLong();
 		session.syncNow();
+	}
+
+	@Override
+	public void sync(String accountId, boolean on)
+	{
+		accounts.keepHere(accountId, !on);
+		if (settings.get(Option.SYNC_TRADES))
+		{
+			session.syncNow();
+		}
+	}
+
+	@Override
+	public void sendAgain(String accountId)
+	{
+		syncAskedAt = clock.getAsLong();
+		session.sendAgain(accountId);
 	}
 
 	@Override

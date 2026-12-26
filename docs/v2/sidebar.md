@@ -389,5 +389,6 @@ The v1 adapter already maps `LiveSnapshot` onto `TradeSnapshot`:
 - **In-game options.** Settings opens RuneLite's own page of the plugin (`FlippingPlugin.openPluginSettings`); what it holds isn't
   copied into the sidebar, so every option has one place (`w9-settings.md`).
 - **osrs.cloud, Backup and data.** The osrs.cloud page starts with a `StatusCard`: how it does, what to do about it; then a switch for each
+  account of this computer (`CloudAccounts`; also above "Sign in", so the names are read before anything is sent) and for each
   thing sent. Backup and data has a `SettingRow` for each thing to do, which does it or unfolds what it needs, one at a time; the pressed row
   says what is running. A row whose title ends with "…" opens a window and has no arrow.

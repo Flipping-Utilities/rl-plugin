@@ -810,6 +810,9 @@ public class V1ArchiveTest extends MultiClientFixture
 		assertEquals(ofA, filled(w.rt, A));
 		assertFalse(OtherVersionsTest.held(w.rt));
 
+		// (the clean-up after the rebuild can still run: put back at the real time, the file is older than 90 days by the test's clock)
+		w.rt.cleanUpNow().join();
+
 		// A's file can be put back all the same; it takes A's new name when A logs in
 		byte[] ofBNow = Files.readAllBytes(fileA);
 		w.rt.putV1Back(A).join();

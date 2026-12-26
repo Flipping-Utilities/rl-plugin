@@ -125,6 +125,9 @@ public class SyncV2EngineTest
 		int resends;
 		final List<List<SyncResult>> acks = new ArrayList<>();
 		int unsent;
+		/** Accounts with something due after a round, and how often that was asked: once a round. */
+		Set<String> due = Collections.emptySet();
+		int rounds;
 		/** Follow mode: off when sync was off at the start. */
 		boolean following = true;
 		/** Accounts whose folder is new, and those pulled again since ({@code true}: by the profile's own pull). */
@@ -157,6 +160,62 @@ public class SyncV2EngineTest
 		{
 			pulling.keySet().removeAll(accounts);
 			calls.add("whole " + accounts);
+		}
+
+		@Override
+		public void round(Set<String> leftOut)
+		{
+		}
+
+		@Override
+		public void leaveOut(Set<String> leftOut)
+		{
+		}
+
+		@Override
+		public java.util.Map<String, String> shares()
+		{
+			return Collections.emptyMap();
+		}
+
+		@Override
+		public int linkedWaiting()
+		{
+			return 0;
+		}
+
+		@Override
+		public boolean laneFull()
+		{
+			return false;
+		}
+
+		@Override
+		public void leased(String account)
+		{
+		}
+
+		@Override
+		public void sentBehind(List<Outgoing> sent)
+		{
+		}
+
+		@Override
+		public boolean waitsForOthers()
+		{
+			return false;
+		}
+
+		@Override
+		public void behind(boolean others)
+		{
+		}
+
+		@Override
+		public Set<String> sending()
+		{
+			rounds++;
+			return due;
 		}
 
 		@Override
@@ -545,6 +604,26 @@ public class SyncV2EngineTest
 	private static TransactionRecord result(String id, Method method)
 	{
 		return TransactionRecord.builder().id(id).account("1").type(TxKind.FLIP).method(method).build();
+	}
+
+	@Test
+	public void whatARoundLeftGoesWithTheNextOne()
+	{
+		Ledger ledger = new Ledger();
+		SyncV2Engine engine = new SyncV2Engine(new Stub(), ledger, new Host(), clock::get, new Random(1));
+		ledger.due = Collections.singleton("1");
+		assertEquals(ledger.due, engine.tick().getSending());
+		assertEquals(1, ledger.rounds);
+		assertEquals(ledger.due, engine.tick().getSending());
+		assertEquals("a second round at once", 2, ledger.rounds);
+		engine.tick();
+		assertEquals("the same is left: no more before the usual time", 2, ledger.rounds);
+		ledger.due = Collections.emptySet();
+		clock.addAndGet(SyncV2Engine.SYNC_INTERVAL_MS + 1);
+		assertEquals(Collections.emptySet(), engine.tick().getSending());
+		assertEquals(3, ledger.rounds);
+		engine.tick();
+		assertEquals(3, ledger.rounds);
 	}
 
 	@Test

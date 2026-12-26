@@ -58,6 +58,30 @@ public class CloudSnapshot
 		}
 	}
 
+	/** Accounts (ids) with the same 1.x trades as another one, by the name of that: nothing tells whose they are, so neither sends them. */
+	@Builder.Default
+	java.util.Map<String, String> sharedWith = java.util.Collections.emptyMap();
+
+	/** An account of this computer. */
+	@Value
+	public static class Account
+	{
+		String id;
+		String name;
+		/** Synced once the player signs in; else it stays on this computer. */
+		boolean synced;
+		/** Why osrs.cloud doesn't have it any more, so nothing of it is synced until it is sent again; null: it does, or it never had it. */
+		Gone gone;
+	}
+
+	public enum Gone
+	{
+		/** The player removed it there, and has to allow it there first. */
+		REMOVED,
+		/** It was there and isn't any more, for whatever reason. */
+		VANISHED,
+	}
+
 	@Builder.Default
 	SignIn signIn = SignIn.SIGNED_OUT;
 	/** Null: none. */
@@ -73,15 +97,17 @@ public class CloudSnapshot
 	long syncedAt;
 	/** LATER: when it starts. OFFLINE, SITE_ERROR: the next try. */
 	long nextAt;
+	/** What is sent, by name, also before the player signs in. */
+	@Builder.Default
+	List<Account> accounts = Collections.emptyList();
+	/** Names of old files whose account isn't known: they aren't sent. */
+	@Builder.Default
+	List<String> unknownFiles = Collections.emptyList();
+	/** Results that aren't sent because they use items bought on an account that stays here. */
+	int linkedWaiting;
 	/** Accounts the site has under another osrs.cloud user: they aren't synced. */
 	@Builder.Default
 	List<String> othersAccounts = Collections.emptyList();
-	/** Accounts the player removed on the site: they aren't synced until they are allowed there again. */
-	@Builder.Default
-	List<String> removedAccounts = Collections.emptyList();
-	/** Accounts that were on the site and aren't any more, for whatever reason: they aren't synced until they are sent again. */
-	@Builder.Default
-	List<String> vanishedAccounts = Collections.emptyList();
 	boolean syncTrades;
 	/** The player switched it off: signing in leaves it off. */
 	boolean tradesTurnedOff;

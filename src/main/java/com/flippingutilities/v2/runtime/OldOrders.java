@@ -9,11 +9,13 @@ import com.flippingutilities.v2.storage.AccountStore;
 import com.flippingutilities.v2.storage.JournalEntry;
 import com.flippingutilities.v2.storage.JournalLines;
 import com.flippingutilities.v2.storage.LongIntMap;
+import com.flippingutilities.v2.storage.Months;
 import java.io.IOException;
 import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -24,10 +26,12 @@ import java.util.stream.Collectors;
 /**
  * Orders of a 1.x file from before 1.x gave them ids, that another PC sent under other ones. 1.x gave such an order a random id at a
  * later start: another one on each PC that had a copy of the file. They are the same order when item, side, slot, time, units and gp
- * are, and the site has as many of them as this PC: a slot holds one order at a time. Later orders are never compared: their id is
- * their own.
+ * are: a slot holds one order at a time, so equal ones are one that a file has twice. As many of them as both sides have are the same;
+ * those one side has more go up. Later orders are never compared: their id is their own.
  * <p>
- * Read in two rounds over the months of that time: which ids are on one side only, and only then what those orders say.
+ * Read in two rounds over the months of that time: which ids are on one side only, and only then what those orders say. An order can have
+ * come later than that, to the site or to this PC (imported late, taken over with an old file): when one side has some that the other
+ * doesn't, all months are read.
  */
 final class OldOrders
 {
@@ -43,22 +47,41 @@ final class OldOrders
 	private final Map<String, List<String>> ours = new TreeMap<>();
 	private final Map<String, List<String>> theirs = new HashMap<>();
 	private final List<Long> idsThere = new ArrayList<>();
+	/** Those of this PC that never go up as this account's. */
+	private final Set<String> others = new HashSet<>();
 	/** The site has orders this PC doesn't: otherwise there is nothing to compare, only to count. */
 	private boolean compared;
+	private boolean allMonths;
 	private int unmatched;
 	private boolean second;
 	private int month;
 	private long resume = -1;
+
+	/** @param allMonths the site has old orders that came after that time ({@link #isLate}) */
+	OldOrders(boolean allMonths)
+	{
+		this.allMonths = allMonths;
+	}
+
+	static boolean isLate(long arrivedAt)
+	{
+		return Months.of(arrivedAt).isAfter(LAST);
+	}
 
 	static boolean isOld(TradeRecord t)
 	{
 		return t.getUpdatedAt() < NAMED_SINCE;
 	}
 
-	/** One slice; true when there is more. {@code sent}: the site has this line of the PC. Ledger thread. */
-	boolean read(AccountStore store, Set<Long> dead, Predicate<JournalEntry> sent, long deadline) throws IOException
+	/**
+	 * One slice; true when there is more. Ledger thread.
+	 *
+	 * @param sent  the site has this line of the PC
+	 * @param never it doesn't go up as this account's: another one of this computer has the order too ({@link SharedTrades})
+	 */
+	boolean read(AccountStore store, Set<Long> dead, Predicate<JournalEntry> sent, Predicate<TradeRecord> never, long deadline) throws IOException
 	{
-		List<YearMonth> months = store.months().stream().filter(m -> !m.isAfter(LAST)).collect(Collectors.toList());
+		List<YearMonth> months = store.months().stream().filter(m -> allMonths || !m.isAfter(LAST)).collect(Collectors.toList());
 		for (; month < months.size(); month++, resume = -1)
 		{
 			long[] stoppedAt = {-1};
@@ -71,7 +94,7 @@ final class OldOrders
 				}
 				if (en.getRecord() instanceof TradeRecord && isOld((TradeRecord) en.getRecord()) && !dead.contains(en.getPosition()))
 				{
-					note((TradeRecord) en.getRecord(), en, sent);
+					note((TradeRecord) en.getRecord(), en, sent, never);
 				}
 			});
 			if (stoppedAt[0] >= 0)
@@ -83,7 +106,7 @@ final class OldOrders
 		return false;
 	}
 
-	private void note(TradeRecord t, JournalEntry en, Predicate<JournalEntry> sent)
+	private void note(TradeRecord t, JournalEntry en, Predicate<JournalEntry> sent, Predicate<TradeRecord> never)
 	{
 		long id = LongIntMap.hash(t.getId());
 		if (!second)
@@ -101,10 +124,16 @@ final class OldOrders
 		}
 		if (en.isRemote() ? here.get(id, 0) == 0 : here.get(id, 0) == KNOWN && there.get(id, 0) == 0)
 		{
+			// (compared all the same: the site can have it as this account's under another id, and then it isn't the other account's)
+			boolean goes = en.isRemote() || !never.test(t);
 			if (!compared)
 			{
-				unmatched++;
+				unmatched += goes ? 1 : 0;
 				return;
+			}
+			if (!goes)
+			{
+				others.add(t.getId());
 			}
 			String says = t.getItemId() + "|" + t.isBuy() + "|" + t.getSlot() + "|" + t.getUpdatedAt() + "|" + t.getFilledQty() + "|" + t.getSpent();
 			List<String> ids = (en.isRemote() ? theirs : ours).computeIfAbsent(says, k -> new ArrayList<>(1));
@@ -122,10 +151,15 @@ final class OldOrders
 		{
 			return false;
 		}
-		second = true;
-		compared = idsThere.stream().anyMatch(id -> here.get(id, 0) == 0);
 		month = 0;
 		resume = -1;
+		compared = idsThere.stream().anyMatch(id -> here.get(id, 0) == 0);
+		if (compared && !allMonths)
+		{
+			allMonths = true; // the first round once more, with the later months
+			return true;
+		}
+		second = true;
 		return true;
 	}
 
@@ -136,13 +170,10 @@ final class OldOrders
 		ours.forEach((says, ids) ->
 		{
 			List<String> to = theirs.getOrDefault(says, Collections.emptyList());
-			if (to.isEmpty() || ids.size() != to.size() && !isAll(ids) && !isAll(to))
-			{
-				return;
-			}
 			Collections.sort(ids);
 			Collections.sort(to);
-			for (int i = 0; i < ids.size(); i++)
+			int same = to.isEmpty() ? 0 : isAll(ids) || isAll(to) ? ids.size() : Math.min(ids.size(), to.size());
+			for (int i = 0; i < same; i++)
 			{
 				out.put(ids.get(i), to.get(Math.min(i, to.size() - 1)));
 			}
@@ -156,10 +187,19 @@ final class OldOrders
 		return ids.size() == 1 && ids.get(0).startsWith("v1-");
 	}
 
-	/** Whether this PC has orders the site doesn't have (yet), under any id. */
+	/** Whether this PC has orders that go up and that the site doesn't have (yet), under any id. */
 	boolean unmatched()
 	{
-		return unmatched > 0 || ours.keySet().stream().anyMatch(says -> !theirs.containsKey(says));
+		Map<String, String> same = ids();
+		return unmatched > 0 || ours.values().stream().flatMap(List::stream).anyMatch(id -> !same.containsKey(id) && !others.contains(id));
+	}
+
+	/** The ids an account's orders took, with those they take now: an order that goes back to an id it had before keeps that one. */
+	static void take(Map<String, String> taken, Map<String, String> ids)
+	{
+		taken.replaceAll((id, to) -> ids.getOrDefault(to, to));
+		taken.putAll(ids);
+		taken.keySet().removeAll(ids.values());
 	}
 
 	/** The record with those ids for the orders it is, or is about. */
@@ -183,9 +223,18 @@ final class OldOrders
 		{
 			DecisionRecord d = (DecisionRecord) r;
 			return d.toBuilder().tradeId(d.getTradeId() == null ? null : ids.getOrDefault(d.getTradeId(), d.getTradeId())).ref(ref(d.getRef(), ids))
+				.key(key(d.getKey(), ids))
 				.clearRefs().refs(d.getRefs().stream().map(x -> ref(x, ids)).collect(Collectors.toList())).build();
 		}
 		return r;
+	}
+
+	/** {@code SuggestionRecord.key}: detector, item, then what the question is about, sorted. An answered question isn't asked again by it. */
+	private static String key(String key, Map<String, String> ids)
+	{
+		int at = key == null ? -1 : key.indexOf(':', key.indexOf(':') + 1);
+		return at < 0 ? key : key.substring(0, at + 1) + java.util.Arrays.stream(key.substring(at + 1).split("\\+"))
+			.map(name -> Refs.isFill(name) ? ref(name, ids) : ids.getOrDefault(name, name)).sorted().collect(Collectors.joining("+"));
 	}
 
 	private static String ref(String ref, Map<String, String> ids)

@@ -425,6 +425,135 @@ public class FillCoalescerTest
 		}
 	}
 
+	/** Appends to the journal; the {@code dies}-th append gets only its first {@code lines} there, and the client is gone. */
+	private static FactLog killedAt(AccountStore s, int dies, int lines)
+	{
+		FactLog real = FactLog.of(s);
+		AtomicInteger appends = new AtomicInteger();
+		return (FactLog) Proxy.newProxyInstance(FactLog.class.getClassLoader(), new Class<?>[]{FactLog.class}, (p, m, a) ->
+		{
+			if (m.getName().equals("append") && appends.incrementAndGet() == dies)
+			{
+				List<?> all = (List<?>) a[0];
+				assertEquals("a trade's line and a fill's", 2, all.size());
+				for (Object r : all.subList(0, lines))
+				{
+					real.append(Collections.singletonList((LedgerRecord) r));
+				}
+				appends.set(Integer.MAX_VALUE / 2);
+			}
+			if (appends.get() > dies)
+			{
+				throw new Error("killed"); // (and nothing more comes of what is still called)
+			}
+			try
+			{
+				return m.invoke(real, a);
+			}
+			catch (java.lang.reflect.InvocationTargetException e)
+			{
+				throw e.getCause();
+			}
+		});
+	}
+
+	/**
+	 * A trade's line and its fill's are written one after the other when the fill needs a recalculation. Killed at each point of that, for
+	 * an order's first fill, a later one and its end: each unit is there once at the next start, from slots.json, or by the offers that
+	 * waited in a file, or by what the login shows.
+	 */
+	@Test
+	public void killedBetweenATradesLineAndItsFill() throws Exception
+	{
+		TradeRecord first = snap("a", 1, 2, 200, TradeState.ACTIVE, T0 + MIN), more = snap("a", 1, 6, 590, TradeState.ACTIVE, T0 + 2 * MIN),
+			end = snap("a", 1, 10, 990, TradeState.COMPLETE, T0 + 3 * MIN);
+		for (int dies = 1; dies <= 3; dies++)
+		{
+			for (int lines = 0; lines <= 2; lines++)
+			{
+				for (String next : new String[]{"slots.json", "slots.json is older", "the offers waited", "the last offer waited", "the login shows it"})
+				{
+					String when = "append " + dies + " after " + lines + " lines, " + next;
+					Filepath root = tempRoot("fc");
+					TradeRecord[] offers = {first, more, end};
+					byte[] before = null;
+					try (AccountStore s = open(root))
+					{
+						FillCoalescer c = new FillCoalescer(killedAt(s, dies, lines));
+						for (int i = 0; i < dies; i++)
+						{
+							before = s.readFile(FillCoalescer.FILE);
+							TradeRecord t = offers[i];
+							try
+							{
+								c.observe(t, t.getUpdatedAt(), t.getUpdatedAt(), Quality.LIVE);
+								c.flushDue(t.getUpdatedAt() + 30 * MIN);
+								assertTrue(when, i < dies - 1);
+							}
+							catch (IOException | Error e)
+							{
+								assertTrue(when, i == dies - 1 && (e.getMessage().equals("killed") || e.getCause().getMessage().equals("killed")));
+							}
+						}
+						if (next.endsWith("older") && before != null)
+						{
+							s.writeFile(FillCoalescer.FILE, before);
+						}
+						else if (!next.startsWith("slots"))
+						{
+							s.writeFile(FillCoalescer.FILE, "{\"v\":1,\"trades\":[]}".getBytes(StandardCharsets.UTF_8));
+						}
+					}
+					TradeRecord last = offers[dies - 1];
+					try (AccountStore s = open(root))
+					{
+						FillCoalescer c = new FillCoalescer(s);
+						c.recover();
+						for (int i = next.contains("offers") ? 0 : dies - 1; i < dies && !next.equals("slots.json"); i++)
+						{
+							boolean login = next.endsWith("shows it");
+							long at = login ? T0 + 60 * MIN : offers[i].getUpdatedAt();
+							c.observe(login ? offers[i].toBuilder().updatedAt(at).build() : offers[i], login ? offers[i].getUpdatedAt() : at, at,
+								login ? Quality.OFFLINE : Quality.LIVE, !login);
+						}
+						c.flushAll();
+						assertTiles(s);
+						assertEquals(when, Collections.singleton("a"), trades(s).keySet());
+						assertEquals(when, last.getFilledQty(), fills(s).stream().mapToLong(FillRecord::getQty).sum());
+						assertEquals(when, last.getState(), trades(s).get("a").getState());
+						if (lines > 0)
+						{
+							FillRecord f = fills(s).get(fills(s).size() - 1);
+							// (an order that is still open goes on from the login)
+							assertTrue(when + ": when it was seen, " + f, f.getAtMin() <= last.getUpdatedAt() && (f.getAtMax() == last.getUpdatedAt()
+								|| next.endsWith("shows it") && dies < 3));
+							assertTrue(when + ": after the fill before it", dies == 1 || f.getAtMin() >= offers[dies - 2].getUpdatedAt());
+						}
+						int had = fills(s).size();
+						c.observe(last, last.getUpdatedAt(), last.getUpdatedAt(), Quality.LIVE, true);
+						c.flushAll();
+						assertEquals(when + ": and once", had, fills(s).size());
+					}
+				}
+			}
+		}
+	}
+
+	/** Another PC's line of the order says more than the fills that came: those come from the site. */
+	@Test
+	public void theOtherPcsFillsAreOnTheirWay() throws Exception
+	{
+		try (AccountStore s = open(tempRoot("fc")))
+		{
+			TradeRecord t = snap("a", 1, 10, 990, TradeState.COMPLETE, T0 + MIN);
+			s.appendBatch(Collections.singletonList(new AccountStore.Append(t, T0 + MIN, null, true)));
+			FillCoalescer c = new FillCoalescer(s);
+			c.recover();
+			c.observe(t, T0 + MIN, T0 + MIN, Quality.LIVE, true);
+			assertTrue(fills(s).isEmpty());
+		}
+	}
+
 	/** slots.json always had v 1; a newer one isn't trusted (the journal is), and is kept aside before it's replaced. */
 	@Test
 	public void aNewerSlotsJsonIsKeptAsideAndTheJournalRecovers() throws Exception

@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.Function;
 
 /**
  * The results of 1.x that name a copy ({@link SameOrders}): an order that ran on while the PC was upgraded, and that another PC had recorded
@@ -86,18 +87,32 @@ final class Copied1x
 		for (StoredRecord s : results.values())
 		{
 			TransactionRecord x = (TransactionRecord) s.getRecord();
-			Set<String> trades = isStuffOf1x(x) ? TradeEdits.tradesOf(x) : Collections.emptySet();
-			if (trades.stream().allMatch(id -> choices.of(id).equals(id)) || !trades.stream().allMatch(this::counts))
+			if (!isStuffOf1x(x) || !namesACopy(x) || !TradeEdits.tradesOf(x).stream().allMatch(this::counts))
 			{
 				continue;
 			}
 			// (every PC that does this writes the same)
 			long at = x.getCreatedAt() == null ? x.getClosedAt() : x.getCreatedAt();
-			for (DecisionRecord d : x.getType() == TxKind.RECIPE ? recipe(x, at) : closed(x, at))
+			TransactionRecord now = placed(x, choices::now);
+			for (DecisionRecord d : x.getType() == TxKind.RECIPE ? recipe(now, at) : closed(now, at))
 			{
 				choices.add(d, s);
 			}
 		}
+	}
+
+	private boolean namesACopy(TransactionRecord x)
+	{
+		return TradeEdits.tradesOf(x).stream().anyMatch(id -> !choices.of(id).equals(id));
+	}
+
+	/** The result with its units where they are now. */
+	static TransactionRecord placed(TransactionRecord x, Function<Leg, List<Leg>> now)
+	{
+		TransactionRecord.TransactionRecordBuilder b = x.toBuilder().clearInputs().clearOutputs();
+		x.getInputs().forEach(l -> now.apply(l).forEach(b::input));
+		x.getOutputs().forEach(l -> now.apply(l).forEach(b::output));
+		return b.build();
 	}
 
 	private boolean counts(String trade)
@@ -112,27 +127,28 @@ final class Copied1x
 			: Collections.singletonList(l), at);
 	}
 
-	/** What is left of the stock: the other PC can have sold units of the first record. */
+	/**
+	 * What is left of the stock: the other PC can have sold units of the first record. Two PCs that were each upgraded can both have closed
+	 * it; the second one finds the choice made of the first.
+	 */
 	private List<DecisionRecord> closed(TransactionRecord x, long at)
 	{
 		Map<String, List<long[]>> used = new HashMap<>();
 		for (StoredRecord s : results.values())
 		{
 			TransactionRecord o = (TransactionRecord) s.getRecord();
-			if (o != x)
+			if (!isStuffOf1x(o) || !namesACopy(o))
 			{
 				o.getInputs().forEach(l -> choices.now(l).forEach(n -> used.computeIfAbsent(n.getRef(), k -> new ArrayList<>())
 					.add(new long[]{n.getFrom(), n.getTo()})));
 			}
 		}
-		TransactionRecord.TransactionRecordBuilder b = x.toBuilder().clearInputs();
-		x.getInputs().forEach(l -> choices.now(l).forEach(b::input));
-		TransactionRecord left = LedgerSync.withoutTaken(b.build(), used, "");
+		choices.addTaken(used);
+		TransactionRecord left = LedgerSync.withoutTaken(x, used, "");
 		List<DecisionRecord> out = new ArrayList<>();
 		for (Leg l : left == null ? Collections.<Leg>emptyList() : left.getInputs())
 		{
-			// (what the player wrote off or moved of it since stays that: MovedChoices.lastWord)
-			if (Refs.isFill(l.getRef()) && !choices.standsForOne(DecisionOp.WRITEOFF, l))
+			if (Refs.isFill(l.getRef()))
 			{
 				out.add(DecisionRecord.builder().id(Recipes1x.id(TradeEdits.ownId(x), l)).account(x.getAccount()).type(DecisionType.EDIT)
 					.op(DecisionOp.WRITEOFF).ref(l.getRef()).from(l.getFrom()).to(l.getTo()).writeoffMode(x.getWriteoffMode()).reason(x.getReason())

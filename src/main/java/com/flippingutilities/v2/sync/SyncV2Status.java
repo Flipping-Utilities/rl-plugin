@@ -55,6 +55,8 @@ public class SyncV2Status
 	long nextAttemptAt;
 	/** Lines the site refused for good: they never reach it (validator codes in the log). */
 	int refusedForGood;
+	/** Results that stay here because they use items bought on an account the player keeps on this computer. */
+	int linkedWaiting;
 	/** Pulled voids of transactions this PC doesn't have (ignored here). */
 	long orphanVoids;
 	/**
@@ -62,6 +64,12 @@ public class SyncV2Status
 	 * the site or other devices): their writer, or the site, writes their results.
 	 */
 	int notPlayedHere;
+	/** Accounts (hashes) that aren't synced yet: something of them is due and goes with one of the next rounds. */
+	@Builder.Default
+	java.util.Set<String> sending = java.util.Collections.emptySet();
+	/** Accounts (hashes) with trades that another one of this computer has too, which neither sends, as nothing tells whose they are. */
+	@Builder.Default
+	java.util.Map<String, String> shares = java.util.Collections.emptyMap();
 	/** Per account (hash): how it syncs here, see {@link AccountState}. */
 	@Builder.Default
 	java.util.Map<String, AccountState> accounts = java.util.Collections.emptyMap();
@@ -75,6 +83,8 @@ public class SyncV2Status
 		FOLLOWER,
 		/** The site has it under another osrs.cloud user: nothing of it is synced here. */
 		OTHER_USER,
+		/** The player keeps it on this computer: nothing of it is sent or taken. */
+		LEFT_OUT,
 		/** The player removed it on the site: nothing of it is synced here until it is allowed there again. */
 		REMOVED,
 		/** The site had it and doesn't know it any more: nothing of it is synced here until it is sent again ({@link SyncV2Engine#sendAgain}). */

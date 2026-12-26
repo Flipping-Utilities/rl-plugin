@@ -147,6 +147,15 @@ public final class FakeSyncServer
 		users.remove(user);
 	}
 
+	/** Accounts of the user no plugin ever asked the lease of: the site matches those itself. */
+	public synchronized Set<String> neverLeased(String user)
+	{
+		UserData d = data(user);
+		Set<String> out = new java.util.TreeSet<>(d.accounts);
+		out.removeAll(d.leases.keySet());
+		return out;
+	}
+
 	/** The account was deleted from its database: no word of it is left, and the user's rev goes on. */
 	public synchronized void delete(String user, String account)
 	{

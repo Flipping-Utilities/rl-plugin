@@ -36,7 +36,7 @@ cover each 2.0 area in depth.
 | `v2/ingame`, `v2/live` | Live loop: slot overlay, offer setup strip, chips, completion feedback; live snapshots | `docs/v2/w11-strip-spike.md` |
 
 2.0 records every account. At the first start every v1 `<rsn>.json` upgrades without asking (the logged-in account
-first; a file without an account id at that account's login), and the file is **frozen**: 2.0 never writes it except
+first; a file without an account id once RuneLite's character list or a login says whose it is), and the file is **frozen**: 2.0 never writes it except
 through the escape hatch (`V2Runtime.writeV1Copy`, on request), and what another 1.x client saves into it is still
 imported. Offers of an account that isn't open yet wait in `accounts/.pending/`. No 1.x account is ever
 loaded to run the plugin.

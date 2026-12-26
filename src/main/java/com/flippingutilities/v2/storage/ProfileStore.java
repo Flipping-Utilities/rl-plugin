@@ -16,6 +16,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeSet;
+import java.util.function.UnaryOperator;
 import java.util.stream.Stream;
 import lombok.extern.slf4j.Slf4j;
 import net.runelite.client.util.Filepath;
@@ -40,6 +41,7 @@ public final class ProfileStore implements AutoCloseable
 	private final Map<String, AccountStore> open = new LinkedHashMap<>();
 	private final StorageHealth profileHealth = new StorageHealth();
 	private AccountLock profileLock;
+	private volatile UnaryOperator<String> characterIds = name -> null;
 
 	public ProfileStore(Filepath gameRoot, StoreOptions options) throws IOException
 	{
@@ -71,6 +73,18 @@ public final class ProfileStore implements AutoCloseable
 	public StoreOptions options()
 	{
 		return options;
+	}
+
+	/** @param ids the account hash of the one character RuneLite knows by a name, null when it knows none or several */
+	public void setCharacterIds(UnaryOperator<String> ids)
+	{
+		characterIds = ids;
+	}
+
+	/** Whose a 1.x file that doesn't say so is, by its name; null when nobody can tell. Any thread. */
+	public String characterId(String displayName)
+	{
+		return characterIds.apply(displayName);
 	}
 
 	/** Account hashes with a folder holding account.json or a journal, sorted. */

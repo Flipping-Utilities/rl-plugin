@@ -18,6 +18,15 @@ public interface SyncV2Host
 	 */
 	Set<String> accounts();
 
+	/**
+	 * Accounts the player keeps on this computer (unsigned account hashes): nothing of them is sent or taken, and no lease is
+	 * held. Throws when that isn't known: nothing may be sent then.
+	 */
+	default Set<String> leftOut()
+	{
+		return Collections.emptySet();
+	}
+
 	/** Stable id of this install (never "site"). The lease is held per device. */
 	String deviceId();
 
