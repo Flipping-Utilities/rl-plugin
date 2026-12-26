@@ -14,7 +14,7 @@ import net.runelite.client.util.Filepath;
  * #IDS}), or the account gave them back, and a 1.x client had saved the file on since ({@link AccountState#GAVE_BACK}). An import, a
  * rebuild and a review read the file without them.
  */
-public final class LeftOut
+public final class LeftOutTrades
 {
 	/** In a claim: the ids. */
 	public static final String IDS = "leftOut";
@@ -27,7 +27,7 @@ public final class LeftOut
 	/** The name it has since it was given back. */
 	public static final String AS = "as";
 
-	private LeftOut()
+	private LeftOutTrades()
 	{
 	}
 

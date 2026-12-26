@@ -96,7 +96,7 @@ public final class LedgerDataSource implements DataSource
 			: there ? DataSnapshot.V1.PACKED_AND_STARTED_AGAIN : DataSnapshot.V1.PACKED;
 		return DataSnapshot.Account.builder().ref(ref).recorded(recorded).backups(recorded ? backups(r, ref.getId()) : Collections.emptyList())
 			.v1(v1).v1File(v1File == null ? ref.getDisplayName() + ".json" : v1File).canReview(recorded && v1File != null && (there || packed))
-			.deleteBlocked(deleteBlocked(r, ref, s)).v1Deletable(recorded && there && !packed)
+			.deleteBlocked(deleteBlocked(r, ref, s)).v1Deletable(recorded && there && !packed).unsent(recorded ? unsent(r, ref.getId()) : null)
 			.oldName(recorded && s != null ? s.getTakenFrom() : null)
 			.oldNames(recorded && !packed && (s == null || s.getTakenFrom() == null) ? oldNames(r, ref) : Collections.emptyList()).build();
 	}
@@ -150,6 +150,16 @@ public final class LedgerDataSource implements DataSource
 			log.warn("couldn't list the deleted accounts", e);
 			return Collections.emptyList();
 		}
+	}
+
+	private static Integer unsent(V2Runtime r, String hash)
+	{
+		int n = r.read(() ->
+		{
+			AccountRuntime a = r.accountRuntime(hash);
+			return a == null ? -1 : LedgerSync.unsentTrades(a);
+		}).join();
+		return n < 0 ? null : n;
 	}
 
 	private static String deleteBlocked(V2Runtime r, AccountRef a, MigrationStatus s)

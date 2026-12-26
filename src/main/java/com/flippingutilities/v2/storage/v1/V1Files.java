@@ -50,8 +50,13 @@ public final class V1Files
 		String displayName;
 		long size;
 		long modifiedAt;
-		/** Account hash recorded in the file (written by plugin versions that knew it), or null. */
+		/**
+		 * Account hash recorded in the file (written by plugin versions that knew it), else that of the one character RuneLite
+		 * knows by the file's name ({@link #byName}), or null.
+		 */
 		String accountId;
+		/** The file doesn't say whose it is, its name does. */
+		boolean byName;
 		/** Account that has this file: its account.json links it, or it took it in and has all that is in it. Null: none. */
 		String linkedTo;
 		/** Account that took in a file of this name which was saved again since, and doesn't say that it is another's. Or null. */
@@ -70,7 +75,7 @@ public final class V1Files
 		Map<String, Map<String, JsonObject>> tookIn = new HashMap<>(); // (a name can have had several holders)
 		for (String hash : profile.accounts())
 		{
-			LeftOut.heldNames(profile.account(hash).state()).forEach(name -> links.put(name, hash));
+			LeftOutTrades.heldNames(profile.account(hash).state()).forEach(name -> links.put(name, hash));
 			profile.account(hash).state().tookIn().forEach((file, was) -> tookIn.computeIfAbsent(file, x -> new HashMap<>()).put(hash, was));
 			JsonObject v1 = profile.account(hash).state().v1();
 			if (v1 != null && v1.has("file"))
@@ -90,6 +95,7 @@ public final class V1Files
 				{
 					continue;
 				}
+				String displayName = name.substring(0, name.length() - ".json".length());
 				String link = links.get(name);
 				String accountId = accountIdOf(f);
 				String taker = null;
@@ -108,8 +114,9 @@ public final class V1Files
 					}
 					taker = link != null ? null : taker;
 				}
-				out.add(new Candidate(name, name.substring(0, name.length() - ".json".length()), f.size(),
-					f.getLastModifiedTime().toMillis(), accountId, link, taker));
+				String id = accountId != null || link != null ? accountId : profile.characterId(displayName);
+				out.add(new Candidate(name, displayName, f.size(), f.getLastModifiedTime().toMillis(), id,
+					accountId == null && id != null, link, taker));
 			}
 		}
 		out.sort((a, b) -> a.getFile().compareToIgnoreCase(b.getFile()));
@@ -208,11 +215,12 @@ public final class V1Files
 			{
 				continue; // (whose the second is, is found out when the files are looked at: V2Runtime.savedAgain)
 			}
-			if (accountHash.equals(c.getAccountId()))
+			if (accountHash.equals(c.getAccountId()) && !c.isByName())
 			{
 				return c;
 			}
-			if (c.getAccountId() == null && c.getDisplayName().equalsIgnoreCase(displayName))
+			// (a login under this name says more than RuneLite's list)
+			if ((c.getAccountId() == null || c.isByName()) && c.getDisplayName().equalsIgnoreCase(displayName))
 			{
 				byName = c;
 			}
@@ -221,7 +229,7 @@ public final class V1Files
 	}
 
 	/** {@code accountId} from the tail of a v1 file, or null. */
-	static String accountIdOf(Filepath f)
+	public static String accountIdOf(Filepath f)
 	{
 		try (FileChannel ch = f.openFileChannel(StandardOpenOption.READ))
 		{
@@ -270,7 +278,7 @@ public final class V1Files
 		{
 			throw new IOException(file + " is already linked to another account");
 		}
-		if (c.getAccountId() != null && !c.getAccountId().equals(accountHash))
+		if (c.getAccountId() != null && !c.isByName() && !c.getAccountId().equals(accountHash))
 		{
 			throw new IOException(file + " belongs to another account");
 		}

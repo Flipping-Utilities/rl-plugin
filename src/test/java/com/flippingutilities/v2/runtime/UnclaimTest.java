@@ -5,7 +5,7 @@ import com.flippingutilities.v2.migration.MigrationMode;
 import com.flippingutilities.v2.model.Quality;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TradeState;
-import com.flippingutilities.v2.storage.v1.LeftOut;
+import com.flippingutilities.v2.storage.v1.LeftOutTrades;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -343,7 +343,7 @@ public class UnclaimTest extends ClaimFixture
 		assertEquals(own, filled(w.rt, A));
 		assertEquals(figures, figures(w, A));
 		// what both files have stays its own
-		Set<String> leftOut = LeftOut.of(w.rt.accountRuntime(A).store.state(), w.rt.profile().gameRoot());
+		Set<String> leftOut = LeftOutTrades.of(w.rt.accountRuntime(A).store.state(), w.rt.profile().gameRoot());
 		assertTrue(leftOut.size() > 20);
 		assertTrue(Collections.disjoint(leftOut, own.keySet()));
 		w.rt.claim("Third.json", A, NEW).join();

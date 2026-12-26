@@ -412,6 +412,7 @@ public final class BackupService
 				AccountState now = profile.accountsDir().joinSegment(hash).exists() ? profile.account(hash).state() : null;
 				state.keepClaim(now);
 				state.keepImports(now);
+				state.keepByName(now);
 				relinkV1(state, currentLink(profile, hash));
 				com.flippingutilities.v2.storage.JournalLedgerStore.forgetPull(state); // these are older lines
 				besides.add(state, b.getValue());

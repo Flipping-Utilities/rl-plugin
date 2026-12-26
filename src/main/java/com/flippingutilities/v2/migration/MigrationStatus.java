@@ -91,6 +91,9 @@ public class MigrationStatus
 	/** The account syncs and osrs.cloud has its history: the past stays counted as it was at the upgrade. */
 	@With
 	boolean onSite;
+	/** The account syncs and isn't on osrs.cloud yet: it goes there by itself, and is {@link #onSite} then. */
+	@With
+	boolean goesUp;
 	/** The 1.x file is damaged, and 1.x's own backup of it is read instead: when that was saved, epoch ms. 0: the file itself. */
 	@With
 	long backupAt;
@@ -101,67 +104,67 @@ public class MigrationStatus
 	public static MigrationStatus queued(String hash, String name, String file)
 	{
 		return new MigrationStatus(hash, name, file, State.QUEUED, 0, 0, 0, null, 0, 0, false, false, 0, null, null, null,
-			false, null, false, null, false, 0, null);
+			false, null, false, null, false, false, 0, null);
 	}
 
 	public MigrationStatus running(double progress, long done, long total)
 	{
 		return new MigrationStatus(accountHash, displayName, v1File, State.RUNNING, progress, done, total, mode, v1AllTime,
-			v2AllTime, large, auto, cutover, preview, null, null, open, found, elsewhere, takenFrom, onSite, backupAt, both);
+			v2AllTime, large, auto, cutover, preview, null, null, open, found, elsewhere, takenFrom, onSite, goesUp, backupAt, both);
 	}
 
 	public MigrationStatus wizard(MigrationPreview p)
 	{
 		return new MigrationStatus(accountHash, displayName, v1File, State.WIZARD, 1, 0, 0, null, p.getV1AllTime(),
-			p.getV2AllTime(), true, false, 0, p, null, null, false, found, elsewhere, takenFrom, onSite, backupAt, both);
+			p.getV2AllTime(), true, false, 0, p, null, null, false, found, elsewhere, takenFrom, onSite, goesUp, backupAt, both);
 	}
 
 	/** An upgraded account's review: the wizard's numbers ({@code p}); the account stays open meanwhile. */
 	public MigrationStatus review(MigrationPreview p)
 	{
 		return new MigrationStatus(accountHash, displayName, v1File, State.REVIEW, 1, 0, 0, mode, p.getV1AllTime(),
-			p.getV2AllTime(), true, auto, cutover, p, null, null, true, found, elsewhere, takenFrom, onSite, backupAt, both);
+			p.getV2AllTime(), true, auto, cutover, p, null, null, true, found, elsewhere, takenFrom, onSite, goesUp, backupAt, both);
 	}
 
 	/** The file waits for its account's login. */
 	public MigrationStatus waiting()
 	{
 		return new MigrationStatus(accountHash, displayName, v1File, State.WAITING, 0, 0, 0, mode, v1AllTime, v2AllTime,
-			large, auto, cutover, preview, null, null, false, found, elsewhere, takenFrom, onSite, backupAt, both);
+			large, auto, cutover, preview, null, null, false, found, elsewhere, takenFrom, onSite, goesUp, backupAt, both);
 	}
 
 	/** Same status with the account learned at login (null arguments keep what is known). */
 	public MigrationStatus withIds(String hash, String name)
 	{
 		return new MigrationStatus(hash != null ? hash : accountHash, name != null ? name : displayName, v1File, state,
-			progress, done, total, mode, v1AllTime, v2AllTime, large, auto, cutover, preview, error, details, open, found, elsewhere, takenFrom, onSite, backupAt, both);
+			progress, done, total, mode, v1AllTime, v2AllTime, large, auto, cutover, preview, error, details, open, found, elsewhere, takenFrom, onSite, goesUp, backupAt, both);
 	}
 
 	/** The wizard's choice, kept while it is applied. */
 	public MigrationStatus chose(MigrationMode m)
 	{
 		return new MigrationStatus(accountHash, displayName, v1File, state, progress, done, total, m, v1AllTime, v2AllTime,
-			large, auto, cutover, preview, error, details, open, found, elsewhere, takenFrom, onSite, backupAt, both);
+			large, auto, cutover, preview, error, details, open, found, elsewhere, takenFrom, onSite, goesUp, backupAt, both);
 	}
 
 	public MigrationStatus failed(String error, String details)
 	{
 		return new MigrationStatus(accountHash, displayName, v1File, State.FAILED, 0, 0, 0, mode, v1AllTime, v2AllTime,
-			large, auto, cutover, preview, error, details, open, found, elsewhere, takenFrom, onSite, backupAt, both);
+			large, auto, cutover, preview, error, details, open, found, elsewhere, takenFrom, onSite, goesUp, backupAt, both);
 	}
 
 	/** Same status, with the account's journal open in 2.0 or not. */
 	public MigrationStatus opened(boolean isOpen)
 	{
 		return new MigrationStatus(accountHash, displayName, v1File, state, progress, done, total, mode, v1AllTime,
-			v2AllTime, large, auto, cutover, preview, error, details, isOpen, found, elsewhere, takenFrom, onSite, backupAt, both);
+			v2AllTime, large, auto, cutover, preview, error, details, isOpen, found, elsewhere, takenFrom, onSite, goesUp, backupAt, both);
 	}
 
 	public static MigrationStatus migrated(String hash, String name, String file, boolean confirmed, MigrationMode mode,
 		long v1, long v2, boolean large, boolean auto, long cutover)
 	{
 		return new MigrationStatus(hash, name, file, confirmed ? State.CONFIRMED : State.MIGRATED, 1, 0, 0, mode, v1, v2,
-			large, auto, cutover, null, null, null, true, null, false, null, false, 0, null);
+			large, auto, cutover, null, null, null, true, null, false, null, false, false, 0, null);
 	}
 
 	/** True when the account's stats come from 2.0's ledger. */

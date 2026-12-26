@@ -40,6 +40,9 @@ public class DataSnapshot
 		boolean canReview;
 		/** Why it can't be deleted now, or null. */
 		String deleteBlocked;
+		/** Trades of it that osrs.cloud doesn't have: none of them comes back from there. Null: osrs.cloud has nothing of the account. */
+		@Builder.Default
+		Integer unsent = 0;
 		/** Deleting can take the 1.x file along (else it stays for a 1.x client). */
 		boolean v1Deletable;
 		/** Its history from 1.x was saved under this earlier name of it; null: no. */

@@ -204,6 +204,44 @@ public final class AccountState
 	}
 
 	/**
+	 * {@code migration} key of an account whose 1.x file is its own by RuneLite's list of characters only: a few of the file's trades,
+	 * {@code {"<id>": item}}.
+	 */
+	public static final String BY_NAME = "byName";
+	/** {@code migration} key: the 1.x file it was made of said that it is this account's. */
+	public static final String NAMED = "named";
+	/** {@code migration} key beside {@link #BY_NAME}: true, no other account has these trades. Or {@link #OTHERS_TOO}, {@link #KEPT_ON}. */
+	public static final String OWN = "own";
+	/** Another account has them, so this one was switched off. */
+	public static final String OTHERS_TOO = "othersToo";
+	/** Another account has them, and the player switched this one on: what is only its own goes to osrs.cloud. */
+	public static final String KEPT_ON = "keptOn";
+
+	/** Of {@link #OWN}: null, "true" or one of the others. */
+	public String own()
+	{
+		JsonObject m = section("migration");
+		return m.has(OWN) ? m.get(OWN).getAsString() : null;
+	}
+
+	/** Restored, the account has its file by name only as before, and whether that is right is asked again. */
+	public void keepByName(AccountState now)
+	{
+		JsonObject m = section("migration");
+		JsonObject was = now == null ? new JsonObject() : now.section("migration");
+		if (was.has(BY_NAME))
+		{
+			m.add(BY_NAME, was.get(BY_NAME).deepCopy());
+		}
+		m.remove(NAMED);
+		if (was.has(NAMED))
+		{
+			m.add(NAMED, was.get(NAMED).deepCopy());
+		}
+		m.remove(OWN);
+	}
+
+	/**
 	 * Whatever this state is of, the account has taken over what it has now, and given back what it has: a restore changes the history,
 	 * not whose file it is.
 	 */

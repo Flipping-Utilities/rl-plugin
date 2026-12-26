@@ -76,10 +76,13 @@ public final class SampleData implements DataSource
 					new DataSnapshot.Backup(file("b"), "before-upgrade", now - 41 * DAY)))
 				.v1(recorded ? v1 : DataSnapshot.V1.ONLY).v1File(one.getDisplayName() + ".json").canReview(recorded)
 				.deleteBlocked(one.isLoggedIn() ? "Log out of " + one.getDisplayName() + " first" : null)
-				.v1Deletable(v1 == DataSnapshot.V1.KEPT)
+				.v1Deletable(v1 == DataSnapshot.V1.KEPT).unsent(unsent)
 				.oldName(oldName).oldNames(oldName == null ? oldNames : new ArrayList<>()).build())
 			.deleted(new ArrayList<>(deleted)).build();
 	}
+
+	/** Trades osrs.cloud doesn't have; null: all of them. */
+	public Integer unsent = 0;
 
 	@Override
 	public ActionResult backup(AccountScope scope, Filepath file)

@@ -26,7 +26,7 @@ public class V1Source
 	Filepath file;
 	/** 1.x's ids of orders that 2.0 has under another one ({@link V1Sync#orderIds}): read as that. */
 	Map<String, String> orderIds;
-	/** Orders of the file that aren't this account's ({@link LeftOut}), by the id the file has: read as if they weren't there. */
+	/** Orders of the file that aren't this account's ({@link LeftOutTrades}), by the id the file has: read as if they weren't there. */
 	Set<String> leftOut;
 	/** When 2.0 heard of an order (its id there), where that was later than the order itself ({@link #withArrivals}). */
 	Map<String, Long> arrivals;
@@ -78,7 +78,54 @@ public class V1Source
 		return own == null ? Collections.singletonList(this) : Arrays.asList(own, this);
 	}
 
-	/** @param ids see {@link LeftOut} */
+	/**
+	 * A few of the file's trades of different items: 2.0's id of each to its item. From all over it, first the items at the end: 1.x puts a
+	 * new item at the front, so another copy of the file can have others there.
+	 */
+	public Map<String, Integer> someTrades(int most) throws IOException
+	{
+		List<Map.Entry<String, Integer>> all = new ArrayList<>();
+		try (InputStream in = open())
+		{
+			V1Reader.read(in, (itemId, name, by, offers) ->
+			{
+				if (!offers.isEmpty())
+				{
+					rename(offers.get(0));
+					all.add(new java.util.AbstractMap.SimpleEntry<>(V1Mapping.tradeId(offers.get(0), itemId), itemId));
+				}
+			});
+		}
+		Map<String, Integer> out = new java.util.LinkedHashMap<>();
+		int ofTheEnd = Math.min(most / 2, all.size()), rest = all.size() - ofTheEnd, spread = Math.min(most - ofTheEnd, rest);
+		for (int i = 1; i <= ofTheEnd; i++)
+		{
+			out.put(all.get(all.size() - i).getKey(), all.get(all.size() - i).getValue());
+		}
+		for (int i = 0; i < spread; i++)
+		{
+			Map.Entry<String, Integer> t = all.get((int) ((long) i * rest / spread));
+			out.put(t.getKey(), t.getValue());
+		}
+		return out;
+	}
+
+	/** 2.0's id of every trade of the file. */
+	public java.util.Set<String> allTrades() throws IOException
+	{
+		java.util.Set<String> out = new java.util.HashSet<>();
+		try (InputStream in = open())
+		{
+			V1Reader.read(in, (itemId, name, by, offers) -> offers.forEach(o ->
+			{
+				rename(o);
+				out.add(V1Mapping.tradeId(o, itemId));
+			}));
+		}
+		return out;
+	}
+
+	/** @param ids see {@link LeftOutTrades} */
 	public V1Source without(Set<String> ids)
 	{
 		return ids.isEmpty() ? this : new V1Source(name, file, orderIds, ids, arrivals, own);
@@ -93,15 +140,17 @@ public class V1Source
 			out = new ArrayList<>(offers);
 			out.removeIf(o -> leftOut.contains(V1Mapping.tradeId(o, o.itemId != 0 ? o.itemId : itemId)));
 		}
-		for (V1Offer o : out)
-		{
-			String id = o.uuid == null ? null : orderIds.get(o.uuid);
-			if (id != null)
-			{
-				o.uuid = id;
-			}
-		}
+		out.forEach(this::rename);
 		return out;
+	}
+
+	private void rename(V1Offer o)
+	{
+		String id = o.uuid == null ? null : orderIds.get(o.uuid);
+		if (id != null)
+		{
+			o.uuid = id;
+		}
 	}
 
 	/** Its orders under the ids the file has, and how many units of each it knows. */

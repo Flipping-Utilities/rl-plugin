@@ -84,8 +84,9 @@ stale and refused their choices.
 - **First start.** Every v1 file no account claims upgrades in the background without asking
   (`V2Runtime.scanFiles` → upgrade queue), the logged-in account's first (`nextUpgrade`). The mode is
   `MigrationPolicy.defaultMode`: recalculate when the history is small (under 2,000 orders) or the dry run's all-time
-  gap is under 10%, keep the past (hybrid) otherwise. A file without an account id waits for that account's login
-  (its numbers are computed already). The hardcore folder is its own runtime, started at the first hardcore login.
+  gap is under 10%, keep the past (hybrid) otherwise. A file without an account id goes to the one character
+  RuneLite knows by its name, or waits for that account's login (its numbers are computed already; sync.md, "Every account of
+  this computer"). The hardcore folder is its own runtime, started at the first hardcore login.
 - **Frozen v1 file.** The upgrade freezes the file (`V1Sync.freeze`: `migration.state = confirmed`, `frozenAt`): 2.0
   never writes it on its own, and earlier 2.0 betas, which gate their dual-write on `state != confirmed`, stop
   writing it too. Accounts an earlier beta upgraded are frozen at the first start of this build. What a 1.x client
@@ -184,7 +185,7 @@ All v1 files in the background, one at a time, with progress (offers converted /
 
 | history | path |
 |---|---|
-| file without an account id | waits for that account's login (journals are keyed by account hash). When the account is open here already (it was renamed), the file is imported in front of what that login shows (`AccountRuntime.fileAtLogin`), or an open order in both counts twice |
+| file without an account id | the account RuneLite knows by that name, when there is exactly one; else it waits for that account's login (journals are keyed by account hash). When the account is open here already (it was renamed), the file is imported in front of what that login shows (`AccountRuntime.fileAtLogin`), or an open order in both counts twice |
 | under 2,000 orders | recalculated silently → the card "Your 1.x history is here", with 1.x's total next to 2.0's when they differ |
 | 2,000+ orders | dry run on a throwaway copy (`accounts/.preview`); gap under 10% → recalculated silently, like a small one; otherwise kept (hybrid) silently. "Compare with 1.x" opens the window later |
 | broken file | "X's 1.x file didn't load. The file is still there, unchanged." · Try again · Get help (copies the details); the account records from an empty history meanwhile |
@@ -196,7 +197,7 @@ difference); the biggest differences; and, when the past isn't recalculated, "Wh
 ticked (untouched items go to To review, From before 2.0). "Leave it as it is" and closing the window change nothing
 (`V2Runtime.cancelReview`, also while the numbers are still being computed); Apply rebuilds the account (see "Review and
 rebuild" above). For an account osrs.cloud has, the window shows only the way that counts now and that osrs.cloud keeps it
-(`MigrationStatus.onSite`, set when the window's figures are published and sync runs); only the old stock can be answered. Offers that arrive during a conversion or rebuild wait in `.pending`.
+(`MigrationStatus.onSite`, set when the window's figures are published and sync runs, and when the account gets there while the window is open); only the old stock can be answered. Offers that arrive during a conversion or rebuild wait in `.pending`.
 
 **Old stock at upgrade time** (W4, `OldStock`): with "The 2.0 way" chosen, the window has one optional row
 when at least 10 items were bought over a year ago and never sold (by the recalculation). The row is "Bought over a year
@@ -326,6 +327,7 @@ read). Files that belong to another account, `accountwide.json`, backups and "(e
 - **`claim(file, hash[, name])`** gives the file to an account. It needn't be logged in, nor known on this computer. The file
   becomes its original and the normal rebuild runs. Everything the account has stays: 2.0's trades, those of a file 1.x started
   under the new name, those the site sent. An account that took one over refuses a second one.
+  So does one whose trades another account has already (a second PC pulled them for that one; the file itself says nothing).
 - **The figures** in `MigrationStatus` (`v1AllTime`, `v2AllTime`) stay those of the file it took over, alone; `both` has the two files'
   together (`migration.both`).
 - **The way the past counts** stays when osrs.cloud has the account, and when the user picked it (`migration.auto` is false).
@@ -384,7 +386,7 @@ read). Files that belong to another account, `accountwide.json`, backups and "(e
   here, and osrs.cloud keeps a trade under one account. `leftOutOfClaim(hash)` says how many. When it is every order of the file,
   nobody can claim it, and the message says who has them.
 - **On the screen.** The player adds a history, or takes it out again, in one place: Backup and data > "1.x history of an old name"
-  (`Nav.openOldName(accountId)`). Taking it out says first how many trades go and stay, and how many of the player's answers go
+  (`Nav.openOldName(accountId)`; the osrs.cloud page has "Renamed?" beside the files it can't send). Taking it out says first how many trades go and stay, and how many of the player's answers go
   (`unclaimPreview`). One that was taken out is last in the account's list, and says so (`Claimable.getNotOf()`). 2.0 never claims by itself. The first-start card of an account names the old name, also when the
   player had pressed "Got it" before the claim: that was about another history. `takenOver(hash)` gives the file and the old name.
   A file whose name another account here has now goes to that one at its login. The others can still add it, because one of them may

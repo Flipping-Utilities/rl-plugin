@@ -20,7 +20,7 @@ import com.flippingutilities.v2.storage.JournalBuilder;
 import com.flippingutilities.v2.storage.JournalEntry;
 import com.flippingutilities.v2.storage.JournalLedgerStore;
 import com.flippingutilities.v2.storage.ProfileStore;
-import com.flippingutilities.v2.storage.v1.LeftOut;
+import com.flippingutilities.v2.storage.v1.LeftOutTrades;
 import com.flippingutilities.v2.storage.v1.V1Archive;
 import com.flippingutilities.v2.storage.v1.V1BackupFile;
 import com.flippingutilities.v2.storage.v1.V1Files;
@@ -406,7 +406,7 @@ final class GivenBack
 	}
 
 	/**
-	 * What the account keeps of it, saved with its new history: which trades of the file aren't its own ({@link LeftOut}), and what
+	 * What the account keeps of it, saved with its new history: which trades of the file aren't its own ({@link LeftOutTrades}), and what
 	 * {@link #settle} has to do.
 	 *
 	 * @param all what it gave back before
@@ -426,7 +426,7 @@ final class GivenBack
 				kept.add(id);
 			}
 		}
-		g.add(LeftOut.KEPT, LeftOut.json(kept));
+		g.add(LeftOutTrades.KEPT, LeftOutTrades.json(kept));
 		if (claim.has(COPY))
 		{
 			g.add(COPY, claim.get(COPY));
@@ -437,9 +437,9 @@ final class GivenBack
 		}
 		if (named != null)
 		{
-			g.addProperty(LeftOut.NAMED, named);
+			g.addProperty(LeftOutTrades.NAMED, named);
 		}
-		g.addProperty(LeftOut.OPEN, true);
+		g.addProperty(LeftOutTrades.OPEN, true);
 		JsonArray out = new JsonArray();
 		all.forEach(e ->
 		{
@@ -459,7 +459,7 @@ final class GivenBack
 	{
 		for (JsonElement e : state.gaveBack())
 		{
-			if (e.getAsJsonObject().has(LeftOut.OPEN))
+			if (e.getAsJsonObject().has(LeftOutTrades.OPEN))
 			{
 				return true;
 			}
@@ -483,7 +483,7 @@ final class GivenBack
 	/** The name a file given back has now. */
 	static String nameOf(JsonObject gaveBack)
 	{
-		return gaveBack.get(gaveBack.has(LeftOut.AS) ? LeftOut.AS : "file").getAsString();
+		return gaveBack.get(gaveBack.has(LeftOutTrades.AS) ? LeftOutTrades.AS : "file").getAsString();
 	}
 
 	/** The history in a folder was made when a file was given back, and the one from before is this folder. */
@@ -510,7 +510,7 @@ final class GivenBack
 		for (JsonElement e : account.state().gaveBack())
 		{
 			JsonObject g = e.getAsJsonObject();
-			if (!g.has(LeftOut.OPEN))
+			if (!g.has(LeftOutTrades.OPEN))
 			{
 				continue;
 			}
@@ -524,9 +524,9 @@ final class GivenBack
 				keepOwn(profile, g);
 			}
 			String file = g.get("file").getAsString();
-			String named = g.has(LeftOut.NAMED) ? g.get(LeftOut.NAMED).getAsString() : null;
+			String named = g.has(LeftOutTrades.NAMED) ? g.get(LeftOutTrades.NAMED).getAsString() : null;
 			boolean move = named != null && !named.equals(file) && V1Archive.isOriginal(root, original, root.joinSegment(named));
-			String as = g.has(LeftOut.AS) ? g.get(LeftOut.AS).getAsString() : file;
+			String as = g.has(LeftOutTrades.AS) ? g.get(LeftOutTrades.AS).getAsString() : file;
 			boolean there = holds(root, as, file, original);
 			if (there && move && new V1Source(as, root.joinSegment(as)).orders().keySet()
 				.containsAll(V1Archive.originalSource(root, file, original).orders().keySet()))
@@ -540,7 +540,7 @@ final class GivenBack
 					// somebody else has the name by now
 					as = V1Files.earlierName(profile, account.accountHash(), file);
 				}
-				g.addProperty(LeftOut.AS, as); // known before it is there: done again, it isn't written twice
+				g.addProperty(LeftOutTrades.AS, as); // known before it is there: done again, it isn't written twice
 				account.saveState();
 				if (move)
 				{
@@ -551,10 +551,10 @@ final class GivenBack
 					V1Archive.unpackOriginal(root, original, root.joinSegment(as), profile.options());
 				}
 			}
-			g.addProperty(LeftOut.AS, as);
-			g.remove(LeftOut.OPEN);
+			g.addProperty(LeftOutTrades.AS, as);
+			g.remove(LeftOutTrades.OPEN);
 			g.remove(COPY);
-			g.remove(LeftOut.NAMED);
+			g.remove(LeftOutTrades.NAMED);
 			g.remove(Claims.OWN);
 			account.saveState();
 		}

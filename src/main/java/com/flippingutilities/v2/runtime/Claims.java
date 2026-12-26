@@ -2,7 +2,7 @@ package com.flippingutilities.v2.runtime;
 
 import com.flippingutilities.v2.migration.MigrationStatus;
 import com.flippingutilities.v2.storage.AccountState;
-import com.flippingutilities.v2.storage.v1.LeftOut;
+import com.flippingutilities.v2.storage.v1.LeftOutTrades;
 import com.flippingutilities.v2.storage.v1.V1Archive;
 import com.flippingutilities.v2.storage.v1.V1BackupFile;
 import com.flippingutilities.v2.storage.v1.V1Files;
@@ -93,7 +93,7 @@ public final class Claims
 	 * already when it took that one over. 1.x's results from before the upgrade are those of both.
 	 *
 	 * @param claim   what the account has of that ({@link #claim}), or null
-	 * @param leftOut orders of either that aren't the account's ({@link LeftOut#of})
+	 * @param leftOut orders of either that aren't the account's ({@link LeftOutTrades#of})
 	 */
 	static V1Source history(Filepath gameRoot, String hash, String file, Map<String, String> orderIds, JsonObject claim, Set<String> leftOut)
 		throws IOException
@@ -165,7 +165,7 @@ public final class Claims
 	 * @param before   the folder, or null: the account had nothing here
 	 * @param copy     the file stays under its name, and a compressed copy of it is the account's ({@code V1Archive.standFor})
 	 * @param own      the account had a 1.x file of its own: a compressed copy of that ({@code V1Archive.own}), or null
-	 * @param leftOut  its orders that another account has ({@link LeftOut})
+	 * @param leftOut  its orders that another account has ({@link LeftOutTrades})
 	 */
 	static JsonObject claim(Filepath file, long now, String original, Filepath before, boolean copy, String own, Set<String> leftOut)
 		throws IOException
@@ -188,7 +188,7 @@ public final class Claims
 		}
 		if (!leftOut.isEmpty())
 		{
-			c.add(LeftOut.IDS, LeftOut.json(leftOut));
+			c.add(LeftOutTrades.IDS, LeftOutTrades.json(leftOut));
 		}
 		read(c, file);
 		return c;

@@ -9,12 +9,17 @@ import com.flippingutilities.v2.selfcheck.SelfCheckMetrics;
 import com.flippingutilities.v2.storage.StoreOptions;
 import com.google.gson.Gson;
 import java.io.IOException;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import lombok.extern.slf4j.Slf4j;
 import net.runelite.api.GameState;
 import net.runelite.api.events.GrandExchangeOfferChanged;
+import net.runelite.client.config.RuneScapeProfile;
 import net.runelite.client.util.Filepath;
 
 /**
@@ -457,6 +462,23 @@ final class V2Integration
 		public SelfCheckMetrics metrics()
 		{
 			return plugin.getSelfCheckMetrics();
+		}
+
+		/** One character has a profile per game mode, all with its account hash. */
+		@Override
+		public Map<String, Set<String>> characters()
+		{
+			Map<String, Set<String>> out = new HashMap<>();
+			for (RuneScapeProfile p : plugin.getConfigManager().getRSProfiles())
+			{
+				String id = FlippingPlugin.accountIdOf(p.getAccountHash());
+				if (p.getDisplayName() != null && id != null)
+				{
+					out.computeIfAbsent(V2Runtime.nameKey(p.getDisplayName()), k -> new HashSet<>())
+						.add(id);
+				}
+			}
+			return out;
 		}
 	}
 }
