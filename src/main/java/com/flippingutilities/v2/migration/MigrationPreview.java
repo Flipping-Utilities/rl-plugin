@@ -70,11 +70,14 @@ public class MigrationPreview
 	/** Trades that came days late, on an account that isn't only here: a recalculation leaves the sales around them as they are. */
 	@With
 	int lateTrades;
+	/** The items the player said to have still, and where they were put. */
+	@With
+	java.util.Map<Integer, com.flippingutilities.v2.model.Pool> held;
 
 	public MigrationPreview(long computedAt, int orders, long v1AllTime, long v2AllTime, List<Row> periods, List<ItemChange> biggest,
 		int moreItems, long missingBuyQty, int missingBuyItems, List<Unsold> unsold, String v1Sha, OldStock.Summary oldStock)
 	{
-		this(computedAt, orders, v1AllTime, v2AllTime, periods, biggest, moreItems, missingBuyQty, missingBuyItems, unsold, v1Sha, oldStock, 0);
+		this(computedAt, orders, v1AllTime, v2AllTime, periods, biggest, moreItems, missingBuyQty, missingBuyItems, unsold, v1Sha, oldStock, 0, java.util.Collections.emptyMap());
 	}
 
 	/**
