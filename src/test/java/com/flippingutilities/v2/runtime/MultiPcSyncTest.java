@@ -1829,17 +1829,17 @@ public class MultiPcSyncTest
 	@Test
 	public void theOriginalWaitsForItsLogin() throws Exception
 	{
-		for (int n = 0; n < 6; n++)
+		for (int n = 0; n < 8; n++)
 		{
 			boolean known = (n & 1) != 0;
 			int more = n / 2;
-			String what = (known ? "RuneLite knows Main" : "RuneLite doesn't know Main") + (more == 0 ? ", the same file" : more == 1 ? ", Main went on" : ", both went on");
+			String what = (known ? "RuneLite knows Main" : "RuneLite doesn't know Main") + (more == 0 ? ", the same file" : more == 1 ? ", Main went on" : more == 2 ? ", both went on" : ", Alt went on");
 			String m = h("7191"), z = h("7192");
 			Pc a = pc("A");
 			String name = a.seedFuzz(7_190, 40, m);
 			copiedFile(a, name, "Aaa Alt", z, 1_000);
 			forgetId(a, name);
-			if (more > 0)
+			if (more == 1 || more == 2)
 			{
 				goesOn(a, name, 2);
 			}
@@ -1854,6 +1854,28 @@ public class MultiPcSyncTest
 				a.characters.put(V2Runtime.nameKey(name), ids(m));
 			}
 			rounds(6, 60_000);
+			if (more == 3 && !known)
+			{
+				// as after a rename, when the player copied the file to the new name: nothing may be held back
+				assertEquals(what, "{}", shares(a, m, z));
+				int its = a.rt.read(() -> liveFills(a, z)).join();
+				assertEquals(what, its, fillsOf(z, m));
+				loginAndTrade(a, m, name);
+				rounds(6, 60_000);
+				assertEquals(what, "{Main=SYNCED Alt}", shares(a, m, z));
+				assertEquals(what, 2, fillsOf(m, z));
+				a.login(m, name);
+				a.flip(m, LOGS, 2, 900, 950);
+				a.logout(m);
+				rounds(6, 60_000);
+				assertEquals(what, "{Main=SYNCED Alt}", shares(a, m, z));
+				assertEquals(what, 4, fillsOf(m, z));
+				assertEquals(what, its, fillsOf(z, m));
+				assertEquals(what, new ArrayList<>(), new ArrayList<>(refusals));
+				assertEquals(what, Collections.emptySet(), a.engine.status().getSending());
+				anotherUser();
+				continue;
+			}
 			assertEquals(what, "{Alt=FILE " + name + ".json}", shares(a, m, z));
 			assertEquals(what, more > 1 ? 8 : 2, siteState().fills.size());
 			assertEquals(what, Collections.emptySet(), a.engine.status().getSending());
