@@ -3310,7 +3310,10 @@ public final class V2Runtime implements AutoCloseable
 					// RuneLite got to know the character since
 					waiting.values().remove(file);
 					byName.add(file);
-					upgradeFor(file, id, c.getDisplayName());
+					upgradeFor(file, id, c.getDisplayName(), () ->
+					{
+						// (no login: one that comes does what is left)
+					});
 					any = true;
 				}
 				continue;
@@ -3974,9 +3977,11 @@ public final class V2Runtime implements AutoCloseable
 		{
 			file = takeBack(hash, displayName);
 		}
-		if (file != null)
+		// (upgraded: its account logged in while it was read, and the read then put it on the list once more)
+		if (file != null && (statuses.get(file) == null || !statuses.get(file).isUpgraded()))
 		{
-			upgradeFor(file, hash, displayName);
+			String f = file;
+			upgradeFor(f, hash, displayName, () -> readAlready(f, hash, displayName, at, login));
 			return;
 		}
 		AccountRuntime open = accounts.get(hash);
@@ -4010,8 +4015,8 @@ public final class V2Runtime implements AutoCloseable
 		openNew(hash, displayName);
 	}
 
-	/** A file that waited for its account is upgraded: the account is known now. Ledger thread. */
-	private void upgradeFor(String file, String hash, String displayName)
+	/** A file that waited for its account is upgraded: the account is known now. {@code already}: there was nothing to upgrade. Ledger thread. */
+	private void upgradeFor(String file, String hash, String displayName, Runnable already)
 	{
 		MigrationStatus st = statuses.get(file);
 		if (st != null)
@@ -4023,7 +4028,10 @@ public final class V2Runtime implements AutoCloseable
 			Object[] choice = pendingChoices.remove(file);
 			if (choice == null)
 			{
-				upgrade(file, new String[]{hash, displayName});
+				if (!upgrade(file, new String[]{hash, displayName}))
+				{
+					already.run();
+				}
 				return;
 			}
 			try
@@ -4144,6 +4152,30 @@ public final class V2Runtime implements AutoCloseable
 			return to.apply(s);
 		});
 		changed();
+	}
+
+	/**
+	 * A login came for a file that waited for one, or was being read, and there is nothing left to upgrade: that failed, without knowing
+	 * whose the file is, or the file is an account's by now. Migration thread.
+	 */
+	private void readAlready(String file, String hash, String name, long at, Login login)
+	{
+		if (closed || !primary)
+		{
+			return; // the client that writes the profile now sees the login too
+		}
+		MigrationStatus s = statuses.get(file);
+		if (s != null && s.getState() == MigrationStatus.State.FAILED && !s.isOpen())
+		{
+			publish(file, s.withIds(hash, name));
+			failedFor(file, hash, name);
+			return;
+		}
+		engine.submit(() ->
+		{
+			loginSeen(hash, name, at, login);
+			return null;
+		}).whenComplete((v, x) -> logged("the login of " + hash, x));
 	}
 
 	/**
@@ -5175,14 +5207,16 @@ public final class V2Runtime implements AutoCloseable
 	 * Upgrades one v1 file (migration thread) in the recommended mode, without asking
 	 * ({@link MigrationPolicy#defaultMode}: a large history's dry run decides). {@code login}: the account hash and name
 	 * learned at login, for files that don't record their account id; without it such a file waits for that login.
+	 *
+	 * @return false: there is nothing to upgrade, or not here
 	 */
-	private void upgrade(String file, String[] login)
+	private boolean upgrade(String file, String[] login)
 	{
 		MigrationStatus s = statuses.get(file);
 		if (s == null || closed || !primary
 			|| (s.getState() != MigrationStatus.State.QUEUED && s.getState() != MigrationStatus.State.WAITING))
 		{
-			return; // done meanwhile (a login started it first), or another client writes the profile now
+			return false; // done meanwhile (a login started it first), or another client writes the profile now
 		}
 		String hash = login != null ? login[0] : s.getAccountHash();
 		String name = login != null ? login[1] : s.getDisplayName();
@@ -5201,7 +5235,7 @@ public final class V2Runtime implements AutoCloseable
 				}
 				publish(file, MigrationStatus.queued(null, name, file));
 				queueUpgrade(file);
-				return;
+				return true; // its turn comes again, as nobody's: then it waits for a login
 			}
 			int orders = base.getResult().getOrders();
 			long backupAt = backupAt(file);
@@ -5218,7 +5252,7 @@ public final class V2Runtime implements AutoCloseable
 				publish(file, statuses.get(file).chose(mode));
 				pendingChoices.put(file, new Object[]{mode, Collections.emptyMap(), old});
 				waitForLogin(file, name);
-				return;
+				return true;
 			}
 			convert(file, hash, name, mode, Collections.emptyMap(), old, base, true);
 		}
@@ -5230,6 +5264,7 @@ public final class V2Runtime implements AutoCloseable
 		{
 			upgrading = null;
 		}
+		return true;
 	}
 
 	/**
@@ -6007,6 +6042,12 @@ public final class V2Runtime implements AutoCloseable
 		}
 		publish(file, s.failed(msg, w.toString()).withIds(hash, name));
 		host.metrics().invariant(M_UPGRADED, false);
+		failedFor(file, hash, name);
+	}
+
+	/** The upgrade of this account's file failed. {@code hash} null: nobody knows whose it is, until a login says so. */
+	private void failedFor(String file, String hash, String name)
+	{
 		AccountRuntime a = hash == null ? null : accounts.get(hash);
 		if (a != null && a.v1.fileName() != null && !file.equals(a.v1.fileName()) && !byName.contains(file)) // (its name alone joins it to none)
 		{
