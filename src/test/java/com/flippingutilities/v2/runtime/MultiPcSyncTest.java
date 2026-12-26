@@ -142,6 +142,8 @@ public class MultiPcSyncTest
 	private final Set<String> resultsSent = java.util.concurrent.ConcurrentHashMap.newKeySet();
 	private final List<String> leaseRefusals = Collections.synchronizedList(new ArrayList<>());
 	private final Random random = new Random(42);
+	/** The random 1.x files are always the same ones on the fake site. With another number here they are others, in every test. */
+	private long histories = Long.getLong("v2.histories", 0);
 	/** Account ids are global on the site: each run uses its own. */
 	private String run = String.valueOf(100_000_000 + new Random().nextInt(800_000_000));
 
@@ -9487,79 +9489,98 @@ public class MultiPcSyncTest
 				{
 					continue;
 				}
-				String x = h(String.valueOf(n)), when = mode + ", again on " + how + ": ";
-				Pc a = pc("A"), b = pc("B");
-				a.waitsForOthers = true;
-				b.waitsForOthers = true;
-				String name = a.seedFuzz(n++, 60, x);
-				b.seedEmpty(name, x);
-				upgradedAs(a, x, name, mode);
-				b.start();
-				b.awaitUpgraded(name);
-				settle();
-				a.net.offline = true;
-				b.net.offline = true;
-				a.login(x, name);
-				sees(a, x, x + "-a", false, 99, false);
-				sees(a, x, x + "-a", false, 300, false);
-				trades(a, x, THREE, false, 120, 140, site.now());
-				a.logout(x);
-				a.tick();
-				site.advance(60_000);
-				b.rt.otherPcsMs = 1;
-				b.login(x, name);
-				b.tick();
-				sees(b, x, x + "-b", false, 300, true);
-				trades(b, x, THREE, false, 330, 150, site.now());
-				sees(b, x, x + "-b", false, ORDER, false);
-				b.logout(x);
-				b.tick();
-				a.net.offline = false;
-				b.net.offline = false;
+				againOnBoth(mode, how, n, n++);
+			}
+		}
+	}
+
+	/** The same with other 1.x files: results of 1.x's own on the other PC's orders came out of some of them. */
+	@Test
+	@Category(SlowTests.class)
+	public void anOrderTwoPcsRecordedThenCalculatedAgainWithOtherFiles() throws Exception
+	{
+		org.junit.Assume.assumeTrue("those are others every time there", "fake".equals(kind));
+		int n = 6710;
+		for (long other : new long[]{452_660_662, 621_433_235, 385_509_771, 111_222_333})
+		{
+			histories = other;
+			againOnBoth(MigrationMode.HYBRID, "A, then B", n++, 6700);
+		}
+	}
+
+	private void againOnBoth(MigrationMode mode, String how, int n, int seed) throws Exception
+	{
+		String x = h(String.valueOf(n)), when = mode + ", again on " + how + ": ";
+		Pc a = pc("A"), b = pc("B");
+		a.waitsForOthers = true;
+		b.waitsForOthers = true;
+		String name = a.seedFuzz(seed, 60, x);
+		b.seedEmpty(name, x);
+		upgradedAs(a, x, name, mode);
+		b.start();
+		b.awaitUpgraded(name);
+		settle();
+		a.net.offline = true;
+		b.net.offline = true;
+		a.login(x, name);
+		sees(a, x, x + "-a", false, 99, false);
+		sees(a, x, x + "-a", false, 300, false);
+		trades(a, x, THREE, false, 120, 140, site.now());
+		a.logout(x);
+		a.tick();
+		site.advance(60_000);
+		b.rt.otherPcsMs = 1;
+		b.login(x, name);
+		b.tick();
+		sees(b, x, x + "-b", false, 300, true);
+		trades(b, x, THREE, false, 330, 150, site.now());
+		sees(b, x, x + "-b", false, ORDER, false);
+		b.logout(x);
+		b.tick();
+		a.net.offline = false;
+		b.net.offline = false;
+		rounds();
+		site.advance(LEASE_OVER_MS);
+		settle();
+		check(when + "synced");
+		for (String pc : how.split(", then "))
+		{
+			Pc p = pc.equals("A") ? a : b;
+			for (MigrationMode asked : new MigrationMode[]{mode, mode == MigrationMode.HYBRID ? MigrationMode.RECALC : MigrationMode.HYBRID})
+			{
+				String step = when + pc + " " + asked;
+				Map<String, String> was = siteState().liveJson;
+				String figures = calculated(a, x);
+				assertEquals(step + ", before", figures, calculated(b, x));
+				assertTrue(step, p.rt.rebuild(x, asked, null, null).join());
 				rounds();
 				site.advance(LEASE_OVER_MS);
 				settle();
-				check(when + "synced");
-				for (String pc : how.split(", then "))
+				check(step);
+				assertEquals(step, "", mapDiff(was, siteState().liveJson));
+				for (Pc q : new Pc[]{a, b})
 				{
-					Pc p = pc.equals("A") ? a : b;
-					for (MigrationMode asked : new MigrationMode[]{mode, mode == MigrationMode.HYBRID ? MigrationMode.RECALC : MigrationMode.HYBRID})
-					{
-						String step = when + pc + " " + asked;
-						Map<String, String> was = siteState().liveJson;
-						String figures = calculated(a, x);
-						assertEquals(step + ", before", figures, calculated(b, x));
-						assertTrue(step, p.rt.rebuild(x, asked, null, null).join());
-						rounds();
-						site.advance(LEASE_OVER_MS);
-						settle();
-						check(step);
-						assertEquals(step, "", mapDiff(was, siteState().liveJson));
-						for (Pc q : new Pc[]{a, b})
-						{
-							assertEquals(step + ", " + q, figures, calculated(q, x));
-							assertEquals(step + ", " + q, Long.valueOf(ORDER), counted(q, x, THREE).get(x + "-a"));
-							assertFalse(step + ", " + q, counted(q, x, THREE).containsKey(x + "-b"));
-							assertEquals(step + ", " + q, mode, q.rt.statusOf(x).getMode());
-						}
-					}
+					assertEquals(step + ", " + q, figures, calculated(q, x));
+					assertEquals(step + ", " + q, Long.valueOf(ORDER), counted(q, x, THREE).get(x + "-a"));
+					assertFalse(step + ", " + q, counted(q, x, THREE).containsKey(x + "-b"));
+					assertEquals(step + ", " + q, mode, q.rt.statusOf(x).getMode());
 				}
-				for (Pc p : new Pc[]{b, a})
-				{
-					p.login(x, name);
-					settle();
-					trades(p, x, THREE, false, 100, 160, site.now());
-					p.logout(x);
-					settle();
-					site.advance(LEASE_OVER_MS);
-					check(when + "played on " + p);
-				}
-				Pc c = brandNew();
-				check(when + "a new PC");
-				assertEquals(when + "a new PC", calculated(a, x), calculated(c, x));
-				startOver();
 			}
 		}
+		for (Pc p : new Pc[]{b, a})
+		{
+			p.login(x, name);
+			settle();
+			trades(p, x, THREE, false, 100, 160, site.now());
+			p.logout(x);
+			settle();
+			site.advance(LEASE_OVER_MS);
+			check(when + "played on " + p);
+		}
+		Pc c = brandNew();
+		check(when + "a new PC");
+		assertEquals(when + "a new PC", calculated(a, x), calculated(c, x));
+		startOver();
 	}
 
 	/**
@@ -14016,6 +14037,62 @@ public class MultiPcSyncTest
 	}
 
 	/**
+	 * An order this PC only has from osrs.cloud, from before its own upgrade, isn't one its 1.x file lost: a rebuild makes no 1.x result of it.
+	 * It did, paired in another order than the 1.x that had shown it (a sale listed before the purchase has no result there), and the site had
+	 * one result too many. The other PC's file is empty here, has other orders of the item, or one of the same.
+	 */
+	@Test
+	@Category(SlowTests.class)
+	public void aRebuildMakesNo1xResultsOfAnotherPcsOrders() throws Exception
+	{
+		String suffix = folderSuffix;
+		long day = 86_400_000L;
+		StringBuilder bad = new StringBuilder();
+		for (String file : new String[]{"empty", "others", "one of them"})
+		{
+			folderSuffix = String.valueOf(folderRun++);
+			String x = h(NEW_FOLDER), name = "Theirs" + folderSuffix;
+			long t = site.now() - 90 * day;
+			Pc a = pc("A"), b = pc("B");
+			String shared = offerOf("b0", 4151, true, 3, 3, 900, t - day, 3);
+			file(a, name, x, "", 4151, offerOf("s1", 4151, false, 4, 4, 2_000, t + 2 * day, 1) + "," + offerOf("b1", 4151, true, 10, 10, 1_000, t + day, 2)
+				+ (file.startsWith("one") ? "," + shared : "") + "," + offerOf("s2", 4151, false, 3, 3, 2_100, t + 3 * day, 1));
+			if (file.equals("empty"))
+			{
+				b.seedEmpty(name, x);
+			}
+			else
+			{
+				file(b, name, x, "", 4151, (file.startsWith("one") ? shared + "," : "") + offerOf("b2", 4151, true, 6, 6, 1_500, t + day / 2, 4) + ","
+					+ offerOf("s3", 4151, false, 5, 5, 2_300, t + 4 * day, 4));
+			}
+			upgradedAs(a, x, name, MigrationMode.HYBRID);
+			rounds();
+			upgradedAs(b, x, name, MigrationMode.HYBRID);
+			rounds();
+			rounds();
+			check(file);
+			Map<String, String> was = siteState().liveJson;
+			String figures = calculated(a, x);
+			for (Pc p : new Pc[]{b, b, a, b})
+			{
+				assertTrue(p.rt.rebuild(x, MigrationMode.HYBRID, null, null).join());
+				rounds();
+				rounds();
+				check(file + ", again on " + p);
+				if (!was.equals(siteState().liveJson) || !figures.equals(calculated(a, x)) || !figures.equals(calculated(b, x)))
+				{
+					bad.append(file).append(", again on ").append(p).append(": ").append(figures).append(" and now ").append(calculated(p, x)).append(mapDiff(was,
+						siteState().liveJson)).append(NL);
+				}
+			}
+			startOver();
+		}
+		folderSuffix = suffix;
+		assertEquals("", bad.toString());
+	}
+
+	/**
 	 * A trade deleted in 1.x after the upgrade takes 1.x's result of it along, on this PC like on the site. The PC kept the result once: it
 	 * showed a sale's profit for good that was on no other PC. When its purchase goes, the sale is asked about in "To review" like any sale
 	 * without one, or it would be missing without a word; the answer counts on every PC. What 1.x never had a purchase for isn't asked about.
@@ -16455,6 +16532,113 @@ public class MultiPcSyncTest
 		}
 	}
 
+	/**
+	 * Main and Alt have equal files, so both have the purchase six of are still there, under one id. Each shows them, and Alt keeps them when
+	 * Main is deleted, as the page advises, and when Main is back. Also in a folder where an earlier version saved Alt's figures without them.
+	 */
+	@Test
+	public void oneOfTwoWithTheSameFileIsDeleted() throws Exception
+	{
+		String suffix = folderSuffix;
+		for (boolean synced : new boolean[]{false, true})
+		{
+			for (String saved : new String[]{"right", "wrong", "wrong, made again"})
+			{
+				folderSuffix = String.valueOf(folderRun++);
+				String msg = (synced ? "with sync, " : "without sync, ") + saved + ": ";
+				String m = h(NEW_FOLDER), z = h("8" + NEW_FOLDER + folderSuffix), name = "Twice" + folderSuffix, alt = "Zzz" + folderSuffix;
+				Pc b = pc("B");
+				b.signedIn = synced;
+				long day = 86_400_000L;
+				file(b, name, m, "", 4151, offerOf("b1", 4151, true, 10, 10, 1_000, site.now() - day * 3, 1) + ","
+					+ offerOf("s1", 4151, false, 4, 4, 2_000, site.now() - day * 2, 1));
+				copiedFile(b, name, alt, z, 1_000);
+				b.start();
+				for (String x : new String[]{m, z})
+				{
+					b.login(x, x.equals(m) ? name : alt);
+					awaitTrue("opened", () -> b.rt.upgraded(x));
+					b.logout(x);
+				}
+				assertEquals(msg + "Main's, both there", 6, held(b, m));
+				assertEquals(msg + "Alt's, both there", 6, held(b, z));
+				b.login(z, alt);
+				b.flip(z, LOGS, 2, 900, 950);
+				b.logout(z);
+				assertEquals(msg + "Alt played", 6, held(b, z));
+				long main = totalOf(b, m), all = totalOf(b, z);
+				b.stop();
+				if (!saved.equals("right"))
+				{
+					withoutStock(b, z, saved.equals("wrong") ? 6 : com.flippingutilities.v2.ledger.LedgerEngine.ENGINE_VERSION);
+				}
+				b.restart();
+				if (saved.endsWith("again"))
+				{
+					assertEquals(msg + "as saved", 0, held(b, z));
+					assertTrue(b.rt.rebuild(z, MigrationMode.RECALC, null, null).join());
+				}
+				assertEquals(msg + "Main's after a restart", 6, held(b, m));
+				assertEquals(msg + "Alt's after a restart", 6, held(b, z));
+				String key = b.rt.deleteAccount(m, false).join();
+				assertEquals(msg + "Main deleted", 6, held(b, z));
+				b.stop();
+				b.restart();
+				assertEquals(msg + "Main deleted, after a restart", 6, held(b, z));
+				b.rt.bringBack(key).join();
+				assertEquals(msg + "Main's, back", 6, held(b, m));
+				assertEquals(msg + "Main back", 6, held(b, z));
+				for (String x : new String[]{m, z})
+				{
+					assertTrue(b.rt.rebuild(x, MigrationMode.RECALC, null, null).join());
+					assertEquals(msg + "Main's, made again", 6, held(b, m));
+					assertEquals(msg + "made again", 6, held(b, z));
+				}
+				assertEquals(msg, main, totalOf(b, m));
+				assertEquals(msg, all, totalOf(b, z));
+				b.login(z, alt);
+				b.offer(z, 4151, false, 6, 3_000);
+				b.logout(z);
+				assertEquals(msg + "sold", 0, held(b, z));
+				assertEquals(msg + "Main's are still there", 6, held(b, m));
+				b.rt.deleteAccount(m, false).join();
+				if (synced)
+				{
+					rounds();
+					check(msg + "synced");
+					assertEquals(msg, Collections.singleton(z), siteState().accounts);
+					assertEquals(msg, totalOf(b, z), siteState().profit);
+					sameOnANewPc(msg, b, z);
+				}
+				assertEquals(msg + "nothing is missing", "", asked(b, z, null));
+				startOver();
+			}
+		}
+		folderSuffix = suffix;
+	}
+
+	/** The saved figures of an account as the engine of this version left them for the second one of two with the same trades. */
+	private static void withoutStock(Pc p, String x, int engine) throws IOException
+	{
+		Path f;
+		try (java.util.stream.Stream<Path> all = Files.walk(p.root))
+		{
+			f = all.filter(q -> q.getFileName().toString().equals("lots.json.gz") && q.getParent().getFileName().toString().equals(x)).findFirst().get();
+		}
+		JsonObject o;
+		try (java.io.Reader r = new java.io.InputStreamReader(new java.util.zip.GZIPInputStream(Files.newInputStream(f)), StandardCharsets.UTF_8))
+		{
+			o = new JsonParser().parse(r).getAsJsonObject();
+		}
+		assertTrue("saved with its stock", o.getAsJsonArray("lots").size() > 0);
+		o.add("lots", new com.google.gson.JsonArray());
+		o.addProperty("engine", engine);
+		try (java.io.Writer w = new java.io.OutputStreamWriter(new java.util.zip.GZIPOutputStream(Files.newOutputStream(f)), StandardCharsets.UTF_8))
+		{
+			w.write(o.toString());
+		}
+	}
+
 	/** The client dies while it makes the account again with the site's ids: the next start does. */
 	@Test
 	public void playedWhileOldOrdersGetTheSitesIds() throws Exception
@@ -18003,7 +18187,8 @@ public class MultiPcSyncTest
 		String seedFuzz(long seed, int trades, String hash) throws IOException
 		{
 			// trade ids are global on the site: each real run has its own
-			V1FuzzGenerator.Result r = V1FuzzGenerator.generate("real".equals(kind) ? seed * 1_000_003L + Long.parseLong(run) : seed, trades);
+			long of = "real".equals(kind) ? Long.parseLong(run) : histories;
+			V1FuzzGenerator.Result r = V1FuzzGenerator.generate(of == 0 ? seed : seed * 1_000_003L + of, trades);
 			JsonObject file = new JsonParser().parse(r.json).getAsJsonObject();
 			file.addProperty("accountId", hash);
 			file.addProperty("lastModifiedAt", 1_700_000_000_000L + seed);
