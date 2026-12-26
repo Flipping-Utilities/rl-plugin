@@ -3960,6 +3960,7 @@ public final class V2Runtime implements AutoCloseable
 		{
 			namesSeen.put(nameKey(displayName), hash);
 			keepWrongName(hash, displayName);
+			isItsName(hash, displayName);
 			try
 			{
 				settleName(hash, displayName);
@@ -4061,7 +4062,7 @@ public final class V2Runtime implements AutoCloseable
 		AccountRuntime a = accounts.get(hash);
 		if (a == null || !LedgerSync.isRegistered(a.store.state()))
 		{
-			keepHere(hash, true);
+			keep(hash, true);
 		}
 	}
 
@@ -4140,8 +4141,50 @@ public final class V2Runtime implements AutoCloseable
 			{
 				log.info("{} was upgraded as account {}'s by RuneLite's list, but {} has that name: not synced unless the player wants it",
 					o.v1.fileName(), o.hash, hash);
-				keepHere(o.hash, true);
+				keep(o.hash, true);
 			}
+		}
+	}
+
+	/**
+	 * RuneLite's list gave the file of this name to the account, and it logs in under that name: the file is its own, as after a login that
+	 * came before the upgrade. If it went off by itself, as another account has the same trades ({@link #isItsOwn}), it goes on again:
+	 * those trades are looked at one by one ({@link SharedTrades}). Ledger thread.
+	 */
+	private void isItsName(String hash, String name)
+	{
+		statuses.forEach((file, s) ->
+		{
+			if (hash.equals(s.getAccountHash()) && file.equalsIgnoreCase(name + ".json"))
+			{
+				byName.remove(file); // (its upgrade can still be running)
+			}
+		});
+		AccountRuntime a = accounts.get(hash);
+		if (a == null || converting.contains(hash) || suspended.containsKey(hash) || !a.store.holdsLease() || !(name + ".json").equalsIgnoreCase(a.v1.fileName()))
+		{
+			return;
+		}
+		JsonObject m = a.store.state().section("migration");
+		String own = a.store.state().own();
+		if (!m.has(AccountState.BY_NAME) || AccountState.KEPT_ON.equals(own))
+		{
+			return;
+		}
+		m.remove(AccountState.BY_NAME);
+		m.remove(AccountState.OWN);
+		if (AccountState.OTHERS_TOO.equals(own) && leftOut.contains(hash))
+		{
+			log.info("account {} went off by itself and logged in under the name of its 1.x file: it is synced again", hash);
+			keep(hash, false);
+		}
+		try
+		{
+			a.store.saveState();
+		}
+		catch (IOException | RuntimeException e)
+		{
+			log.warn("account {}: couldn't save that its 1.x file is its own", hash, e);
 		}
 	}
 
@@ -5313,9 +5356,11 @@ public final class V2Runtime implements AutoCloseable
 		for (AccountRuntime a : accounts.values())
 		{
 			boolean[] found = {false};
+			Map<String, String> ids = a.v1 == null || a.hash.equals(but) ? Collections.emptyMap() : a.v1.takenIds();
 			for (Map.Entry<String, Integer> t : a.hash.equals(but) ? Collections.<Map.Entry<String, Integer>>emptySet() : trades.entrySet())
 			{
-				a.store.loadItem(t.getValue(), en -> found[0] |= en.getRecord() instanceof TradeRecord && t.getKey().equals(((TradeRecord) en.getRecord()).getId()));
+				a.store.loadItem(t.getValue(), en -> found[0] |= en.getRecord() instanceof TradeRecord
+					&& ids.getOrDefault(t.getKey(), t.getKey()).equals(((TradeRecord) en.getRecord()).getId()));
 				if (found[0])
 				{
 					return a.hash;
@@ -5360,7 +5405,7 @@ public final class V2Runtime implements AutoCloseable
 		}
 		log.info("account {}: account {} has the trades of its 1.x file, so it isn't synced", a.hash, has);
 		switchedOn.remove(a.hash);
-		keepHere(a.hash, true);
+		keep(a.hash, true);
 		leftOut.save(); // before the note, which says that the player saw it off
 		m.addProperty(AccountState.OWN, AccountState.OTHERS_TOO);
 		a.store.saveState();
@@ -6137,7 +6182,7 @@ public final class V2Runtime implements AutoCloseable
 		baselines.remove(file);
 		if (s.isOpen() && s.getAccountHash() != null)
 		{
-			rebuild(s.getAccountHash(), null, null, null, false).whenComplete((v, e) ->
+			rebuild(s.getAccountHash(), null, null, null, false, Collections.emptyMap()).whenComplete((v, e) ->
 			{
 				if (e != null)
 				{
@@ -6398,6 +6443,8 @@ public final class V2Runtime implements AutoCloseable
 		 * and a purchase that late funds no earlier sale. With its own time here, this PC would match the same trades otherwise.
 		 */
 		final Map<String, Long> late = new HashMap<>();
+		/** Those of them another PC's orders gave ({@link V1Sync#takenIds}). */
+		Map<String, String> takenIds = Collections.emptyMap();
 		/** What the user chose to keep though the 1.x file lacks it ({@link V1Sync#KEPT}). */
 		com.google.gson.JsonElement kept;
 		/** Those of them, and others, to write into the file when the user asks ({@link V1Sync#REMIRROR}). */
@@ -6468,14 +6515,30 @@ public final class V2Runtime implements AutoCloseable
 	public CompletableFuture<Boolean> rebuild(String hash, MigrationMode mode, Map<Integer, MigrationBuild.CarryIn> carry,
 		OldStock.Answer oldStock)
 	{
-		return rebuild(hash, mode, carry, oldStock, true);
+		return rebuild(hash, mode, carry, oldStock, true, Collections.emptyMap());
+	}
+
+	/**
+	 * The account once more as it is, with other ids for some of its orders: the site has them under those ({@link OldOrders}). What the
+	 * player chose about them goes along. False when there is no 1.x file to read them from.
+	 *
+	 * @param ids the ids the orders have here -> the site's
+	 */
+	CompletableFuture<Boolean> renameOrders(String hash, Map<String, String> ids)
+	{
+		return engine.submit(() ->
+		{
+			AccountRuntime a = accounts.get(hash);
+			JsonObject m = a == null ? new JsonObject() : a.store.state().section("migration");
+			return m.has(Migrator.MODE) ? MigrationMode.fromWire(m.get(Migrator.MODE).getAsString()) : MigrationMode.RECALC;
+		}).thenCompose(mode -> rebuild(hash, mode, null, null, false, ids));
 	}
 
 	private CompletableFuture<Boolean> rebuild(String hash, MigrationMode mode, Map<Integer, MigrationBuild.CarryIn> carry,
-		OldStock.Answer oldStock, boolean reviewed)
+		OldStock.Answer oldStock, boolean reviewed, Map<String, String> ids)
 	{
 		CompletableFuture<Boolean> done = new CompletableFuture<>();
-		engine.submit(() -> rebuildStart(hash, null, mode)).whenComplete((r, e) ->
+		engine.submit(() -> rebuildStart(hash, null, mode, ids)).whenComplete((r, e) ->
 		{
 			if (e != null)
 			{
@@ -6495,7 +6558,7 @@ public final class V2Runtime implements AutoCloseable
 	}
 
 	/** Ledger thread: the account stops, what it holds is collected, its folder is moved aside. */
-	private Rebuild rebuildStart(String hash, String claims, MigrationMode mode) throws IOException
+	private Rebuild rebuildStart(String hash, String claims, MigrationMode mode, Map<String, String> ids) throws IOException
 	{
 		AccountRuntime a = accounts.get(hash);
 		if (a == null || a.v1.fileName() == null && claims == null)
@@ -6654,7 +6717,9 @@ public final class V2Runtime implements AutoCloseable
 				r.exact.clear();
 				JsonObject v1 = a.store.state().v1() == null ? new JsonObject() : a.store.state().v1();
 				r.orderIds = v1.get(V1Sync.ALIASES);
-				r.orderIdsByFile = a.v1.orderIds();
+				r.takenIds = a.v1.takenIds();
+				OldOrders.take(r.takenIds, ids);
+				r.orderIdsByFile = V1Sync.targets(r.orderIds, r.takenIds);
 				r.kept = v1.get(V1Sync.KEPT);
 				r.remirror = v1.get(V1Sync.REMIRROR);
 				r.lastOffers = v1.get(V1LastOffers.KEY);
@@ -6670,7 +6735,7 @@ public final class V2Runtime implements AutoCloseable
 						|| rec instanceof PolicyRecord
 						|| (rec instanceof GroupRecord && com.flippingutilities.v2.sync.LatentFeatures.GROUPS_READY))
 					{
-						r.choices.add(StoredRecord.of(e.getArrivedAt(), e.getItems(), rec));
+						r.choices.add(StoredRecord.of(e.getArrivedAt(), e.getItems(), OldOrders.renamed(rec, ids)));
 					}
 					// the first login's offers can come in the millisecond of the upgrade; and 1.x drops an order it had open once the
 					// next one of the item comes: all of it is 2.0's then, what the upgrade read of it too
@@ -6680,7 +6745,7 @@ public final class V2Runtime implements AutoCloseable
 						|| !file.has(((com.flippingutilities.v2.model.FillRecord) rec).getTradeId()))
 						|| rec instanceof com.flippingutilities.v2.model.MovementRecord && (claims != null || e.getArrivedAt() > r.cutover))
 					{
-						r.facts.add(StoredRecord.of(e.getArrivedAt(), e.getItems(), rec));
+						r.facts.add(StoredRecord.of(e.getArrivedAt(), e.getItems(), OldOrders.renamed(rec, ids)));
 					}
 				});
 				if (claims != null)
@@ -6689,7 +6754,15 @@ public final class V2Runtime implements AutoCloseable
 				}
 				if (claims == null || r.ownFile != null)
 				{
-					noteThen(a, r, file::has, dead); // (else no upgrade read any of its orders here)
+					Set<String> inFile = new HashSet<>();
+					ids.forEach((id, to) ->
+					{
+						if (file.has(id))
+						{
+							inFile.add(to);
+						}
+					});
+					noteThen(a, r, id -> file.has(id) || inFile.contains(id), ids, dead); // (else no upgrade read any of its orders here)
 				}
 				noteExact(a, r, file, dead);
 				if (claims != null && r.ownFile != null && modeOf(a) != MigrationMode.RECALC)
@@ -6698,6 +6771,14 @@ public final class V2Runtime implements AutoCloseable
 				}
 				noteFirstParts(a, r, dead);
 				noteLate(a, r.sync, dead, r.late);
+				ids.forEach((id, to) ->
+				{
+					Long arrived = r.late.remove(id);
+					if (arrived != null)
+					{
+						r.late.put(to, arrived);
+					}
+				});
 				if (!backedUp.equals(journalEnds(a)))
 				{
 					// another client flushed its fills meanwhile: the folder goes once a backup holds all of it
@@ -7025,8 +7106,12 @@ public final class V2Runtime implements AutoCloseable
 	/**
 	 * The lines the upgrade made of the orders that went on since ({@link Rebuild#then}), for those the file has; and the orders from before
 	 * the upgrade that 1.x only saved after it. A rebuild can give those their own time in the journal, so their ids are kept.
+	 *
+	 * @param has by the id the rebuild gives it
+	 * @param ids those that change with this rebuild ({@link OldOrders#ids})
 	 */
-	private static void noteThen(AccountRuntime a, Rebuild r, java.util.function.Predicate<String> has, Set<Long> dead) throws IOException
+	private static void noteThen(AccountRuntime a, Rebuild r, java.util.function.Predicate<String> has, Map<String, String> ids, Set<Long> dead)
+		throws IOException
 	{
 		noted(a, Migrator.CAME_LATER).forEach(id -> r.then.put(id, MigrationBuild.Then.NOT_YET));
 		Set<String> wentOn = new HashSet<>();
@@ -7064,13 +7149,14 @@ public final class V2Runtime implements AutoCloseable
 			{
 				return;
 			}
-			if (e.getRecord() instanceof TradeRecord && wentOn.contains(((TradeRecord) e.getRecord()).getId()))
+			LedgerRecord rec = OldOrders.renamed(e.getRecord(), ids);
+			if (rec instanceof TradeRecord && wentOn.contains(((TradeRecord) rec).getId()))
 			{
-				trades.put(((TradeRecord) e.getRecord()).getId(), (TradeRecord) e.getRecord());
+				trades.put(((TradeRecord) rec).getId(), (TradeRecord) rec);
 			}
-			else if (e.getRecord() instanceof FillRecord && ((FillRecord) e.getRecord()).getSeq() == 0 && wentOn.contains(((FillRecord) e.getRecord()).getTradeId()))
+			else if (rec instanceof FillRecord && ((FillRecord) rec).getSeq() == 0 && wentOn.contains(((FillRecord) rec).getTradeId()))
 			{
-				fills.put(((FillRecord) e.getRecord()).getTradeId(), (FillRecord) e.getRecord());
+				fills.put(((FillRecord) rec).getTradeId(), (FillRecord) rec);
 			}
 		});
 		trades.forEach((id, t) ->
@@ -7435,10 +7521,14 @@ public final class V2Runtime implements AutoCloseable
 		{
 			a.store.state().v1().add(V1LastOffers.OF, r.lastOffersOf);
 		}
-		if (r.orderIds != null)
+		if (r.orderIds != null || !r.takenIds.isEmpty())
 		{
 			// the file has them under its ids still: its next import
-			a.store.state().v1().add(V1Sync.ALIASES, r.orderIds);
+			if (r.orderIds != null)
+			{
+				a.store.state().v1().add(V1Sync.ALIASES, r.orderIds);
+			}
+			a.v1.setTakenIds(r.takenIds);
 			a.store.saveState();
 		}
 		a.v1.fileHoldsWhatIsHere();
@@ -8114,7 +8204,7 @@ public final class V2Runtime implements AutoCloseable
 				+ " first");
 		}
 		taken(s);
-		return rebuildStart(hash, file, null);
+		return rebuildStart(hash, file, null, Collections.emptyMap());
 	}
 
 	private static String withoutJson(String file)
@@ -8658,7 +8748,7 @@ public final class V2Runtime implements AutoCloseable
 					&& !a.store.isReadOnly() && siteWayAsked.add(a.hash))
 				{
 					log.info("account {}: osrs.cloud counts it as 1.x did, so its 1.x file is read once more that way", a.hash);
-					rebuild(a.hash, null, null, null, false).whenComplete((v, e) ->
+					rebuild(a.hash, null, null, null, false, Collections.emptyMap()).whenComplete((v, e) ->
 					{
 						if (e != null)
 						{
@@ -9039,14 +9129,29 @@ public final class V2Runtime implements AutoCloseable
 	{
 		if (!here)
 		{
-			switchedOn.add(hash); // (nothing but the player does)
+			switchedOn.add(hash);
 		}
+		return keep(hash, here, true);
+	}
+
+	private void keep(String hash, boolean here)
+	{
+		keep(hash, here, false);
+	}
+
+	private CompletableFuture<Void> keep(String hash, boolean here, boolean player)
+	{
 		leftOut.set(hash, here);
 		changed();
 		return engine.submit(() ->
 		{
 			leftOut.save();
 			AccountRuntime a = accounts.get(hash);
+			if (player && here && a != null && AccountState.OTHERS_TOO.equals(a.store.state().own()) && a.store.holdsLease())
+			{
+				a.store.state().section("migration").remove(AccountState.OWN); // it isn't off by itself any more: a login leaves it off
+				a.store.saveState();
+			}
 			if (a != null)
 			{
 				showInReview(a);

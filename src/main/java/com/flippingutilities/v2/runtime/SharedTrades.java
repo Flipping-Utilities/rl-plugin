@@ -12,14 +12,17 @@ import com.flippingutilities.v2.sync.SyncV2Status;
 import com.google.gson.JsonObject;
 import java.io.IOException;
 import java.time.YearMonth;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 /**
  * Trades that two accounts of this computer both have, as one's 1.x file was made by copying the other's. A 1.x order has the same id in
@@ -28,7 +31,7 @@ import java.util.function.Function;
  * else the one that has trades from 1.x of its own besides, when the other one has none: that one is the copy. When both have some, or
  * neither, or the names 1.x wrote into the files say the opposite ({@link AccountState#RECORDED_AS}), neither sends it until the player
  * deletes one of them or switches it off. A file that waits for a login, or couldn't be upgraded, can't send anything: while it isn't
- * clearly the copy, the player is asked too. Ledger thread.
+ * clearly the copy, the player is asked too. An order that took the id the site has it under counts under its old one. Ledger thread.
  */
 final class SharedTrades
 {
@@ -92,6 +95,8 @@ final class SharedTrades
 		final LongIntMap old = new LongIntMap(256);
 		/** Changes with the trades it has. */
 		int changes;
+		/** The ids that orders had in its file, by the one osrs.cloud has them under ({@link OldOrders}): another account's copy has those. */
+		final Map<String, List<String>> before = new HashMap<>();
 		/** Its file named the account. */
 		boolean named;
 		/** The file, when it isn't upgraded yet. */
@@ -132,14 +137,17 @@ final class SharedTrades
 	}
 
 	private final V2Runtime runtime;
+	/** Whether an account's orders are getting the ids osrs.cloud has them under. */
+	private final Predicate<String> renaming;
 	private final Map<String, Has> accounts = new HashMap<>();
 	private final Map<String, Has> files = new HashMap<>();
 	/** Files that wait for a login and couldn't be read. */
 	private Set<String> unread = Collections.emptySet();
 
-	SharedTrades(V2Runtime runtime)
+	SharedTrades(V2Runtime runtime, Predicate<String> renaming)
 	{
 		this.runtime = runtime;
+		this.renaming = renaming;
 	}
 
 	/**
@@ -219,6 +227,10 @@ final class SharedTrades
 			{
 				h = new Has(hash, a.store);
 				h.whole = false;
+				for (Map.Entry<String, String> e : a.v1 == null ? Collections.<Map.Entry<String, String>>emptySet() : a.v1.takenIds().entrySet())
+				{
+					h.before.computeIfAbsent(e.getValue(), k -> new ArrayList<>(1)).add(e.getKey());
+				}
 				accounts.put(hash, h);
 			}
 			JsonObject m = a.store.state().section("migration");
@@ -281,7 +293,7 @@ final class SharedTrades
 						long of = LongIntMap.hash(((FillRecord) en.getRecord()).getTradeId());
 						has.old.put(of, 1);
 						int is = has.ids.get(of, NONE);
-						if (is != NONE && (is & OLD) == 0)
+						if (is != NONE && (is & OLD) == 0 && !has.before.containsKey(((FillRecord) en.getRecord()).getTradeId()))
 						{
 							has.ids.put(of, is | OLD);
 							has.changes++;
@@ -294,8 +306,13 @@ final class SharedTrades
 					}
 					TradeRecord t = (TradeRecord) en.getRecord();
 					long id = LongIntMap.hash(t.getId());
+					List<String> before = has.before.getOrDefault(t.getId(), Collections.emptyList());
 					has.changes += has.ids.get(id, NONE) == NONE ? 1 : 0;
-					boolean old = has.old.get(id, 0) != 0;
+					for (String b : before)
+					{
+						put(has, LongIntMap.hash(b), REMOTE | OLD); // (that is where the other id is from)
+					}
+					boolean old = has.old.get(id, 0) != 0 && before.isEmpty(); // (else it counts under the one of the file)
 					put(has, id, (en.isRemote() || lines.isSent(p) ? REMOTE : 0) | (lines.isRefused(p) ? REFUSED : 0) | (old ? OLD : 0));
 				});
 				h.upTo.put(month, stopped[0] >= 0 ? stopped[0] : end);
@@ -471,11 +488,21 @@ final class SharedTrades
 		{
 			return Whose.ITS;
 		}
+		if (b.store != null && isMadeAgain(b))
+		{
+			return Whose.WAITS; // whether the site has it as that one's, under another id, is known then
+		}
 		if (a.named == b.named && b.is(V2Runtime.Coming.Is.QUEUED))
 		{
 			return Whose.WAITS;
 		}
 		return compare(a, b) > 0 ? Whose.ITS : Whose.OTHERS;
+	}
+
+	private boolean isMadeAgain(Has b)
+	{
+		AccountRuntime r = runtime.accountRuntime(b.account);
+		return renaming.test(b.account) || r != null && r.store != b.store;
 	}
 
 	/** Of a trade that isn't sent: only the player knows whose it is. (What the site has isn't in doubt.) */
@@ -587,8 +614,7 @@ final class SharedTrades
 		{
 			return h != null && !h.is(V2Runtime.Coming.Is.QUEUED);
 		}
-		AccountRuntime r = runtime.accountRuntime(h.account);
-		return h.whole && r != null && r.store == h.store;
+		return h.whole && runtime.accountRuntime(h.account) != null && !isMadeAgain(h);
 	}
 
 	/** Why trades that another one has too don't go as the account's, for the player. Null: they do, or it goes on by itself. */

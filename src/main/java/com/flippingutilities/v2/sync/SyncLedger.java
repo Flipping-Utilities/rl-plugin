@@ -81,9 +81,7 @@ public interface SyncLedger
 	 * A pull goes over its pages ({@code true}), or that is over: it has them all, stopped for now or was cut off. What was read in between
 	 * can lack what the next page brings.
 	 */
-	default void pulling(boolean on)
-	{
-	}
+	void pulling(boolean on);
 
 	/** End of a pull: recalculates what the pulled records touched (repairs where this client writes). */
 	void pullDone();
@@ -196,6 +194,15 @@ public interface SyncLedger
 	 * stored (a choice or a fact no writer handled). The sync client asks for their lease.
 	 */
 	Set<String> needsWriter();
+
+	/** The site took these, and another PC had written there since this one last pulled. Called before {@link #acknowledged}. */
+	void sentBehind(List<Outgoing> sent);
+
+	/** Whether an account sends nothing yet, as another PC can still be sending its orders: the site is asked again soon. */
+	boolean waitsForOthers();
+
+	/** Whether another PC wrote to the site since this one last pulled, as far as is known when a round starts or has pulled. */
+	void behind(boolean others);
 
 	/** The site answered a lease of the account, held or not: it knows now that a plugin writes its results. */
 	void leased(String account);

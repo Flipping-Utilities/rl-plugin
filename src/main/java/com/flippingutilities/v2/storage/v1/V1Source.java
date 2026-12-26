@@ -87,7 +87,7 @@ public class V1Source
 			{
 				if (!offers.isEmpty())
 				{
-					rename(offers.get(0));
+					rename(offers.get(0), itemId);
 					all.add(new java.util.AbstractMap.SimpleEntry<>(V1Mapping.tradeId(offers.get(0), itemId), itemId));
 				}
 			});
@@ -121,7 +121,7 @@ public class V1Source
 				add(names, by);
 				offers.forEach(o ->
 				{
-					rename(o);
+					rename(o, itemId);
 					out.add(V1Mapping.tradeId(o, itemId));
 				});
 			});
@@ -147,9 +147,9 @@ public class V1Source
 		}
 	}
 
-	void rename(V1Offer o)
+	void rename(V1Offer o, int itemId)
 	{
-		String id = o.uuid == null ? null : orderIds.get(o.uuid);
+		String id = orderIds.isEmpty() ? null : orderIds.get(V1Mapping.tradeId(o, itemId));
 		if (id != null)
 		{
 			o.uuid = id;
