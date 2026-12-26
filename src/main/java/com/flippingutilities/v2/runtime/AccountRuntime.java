@@ -107,10 +107,11 @@ final class AccountRuntime
 	/** A 1.x file of this account couldn't be read yet, though a login brought it in. */
 	java.util.function.BooleanSupplier fileWaits = () -> false;
 	/**
-	 * By slot: orders that were over when a login showed them first, seen while {@link #fileWaits}. Nobody knows of them; the file can,
-	 * when 1.x had them open ({@link Player#overAgain}). In memory: a restart loses them.
+	 * {@code session.json} key: orders that were over when a login showed them first, seen while {@link #fileWaits}. Nobody knows of them;
+	 * the file can, when 1.x had them open ({@link Player#overAgain}). The newest {@link #MAX_OVER}.
 	 */
-	private final Map<Integer, OfferSeen> overAtLogin = new java.util.TreeMap<>();
+	private static final String OVER = "overAtLogin";
+	private static final int MAX_OVER = 32;
 	/** What the account bought lately (its GE limits), or null before its first login here. */
 	RecentBuys recentBuys;
 	/**
@@ -648,7 +649,8 @@ final class AccountRuntime
 		void overAgain(Runnable afterAppend) throws IOException
 		{
 			boolean mine = leased;
-			if (overAtLogin.isEmpty() || !mine && !store.tryAcquirePlayer())
+			List<OfferSeen> over = overAtLogin();
+			if (over.isEmpty() || !mine && !store.tryAcquirePlayer())
 			{
 				return;
 			}
@@ -662,13 +664,12 @@ final class AccountRuntime
 				{
 					coalescer.recover();
 				}
-				List<OfferSeen> over = new ArrayList<>(overAtLogin.values());
-				overAtLogin.clear();
 				for (OfferSeen o : over)
 				{
 					observeLeased(o, true);
 				}
 				coalescer.flushAll();
+				writeSession(s -> s.remove(OVER), false); // (judged once more, they change nothing)
 			}
 			finally
 			{
@@ -861,8 +862,7 @@ final class AccountRuntime
 			{
 				if (finished == null && fileWaits.getAsBoolean())
 				{
-					// (the first login that shows it says it was over by then: at the next one it was so long before)
-					overAtLogin.merge(slot, watchedSince(offer).withId(seenAs), (first, now) -> now.getTrade().getId().equals(first.getTrade().getId()) ? first : now);
+					isOverAtLogin(watchedSince(offer).withId(seenAs));
 				}
 				coalescer.endOthers(slot, null, elsewhere, offer.getAtMax(), waited);
 				return null;
@@ -915,6 +915,33 @@ final class AccountRuntime
 
 		/** The slots are what the GE shows: they were read since the login. */
 		boolean geRead;
+
+		/** Kept until the file is in, over a restart too. The next order in its slot isn't the one 1.x had open there. */
+		private void isOverAtLogin(OfferSeen offer) throws IOException
+		{
+			List<OfferSeen> over = overAtLogin();
+			// (the first login that shows it says it was over by then: at the next one it was so long before)
+			if (over.stream().noneMatch(o -> o.getTrade().getId().equals(offer.getTrade().getId())))
+			{
+				over.add(offer);
+				writeSession(s -> s.add(OVER, OfferSeen.toJson(over.subList(Math.max(0, over.size() - MAX_OVER), over.size()))), false);
+			}
+			notePlaced(offer.getTrade().getSlot(), offer.getAtMax());
+		}
+
+		private List<OfferSeen> overAtLogin()
+		{
+			JsonElement saved = session().get(OVER);
+			try
+			{
+				return saved == null ? new ArrayList<>() : OfferSeen.fromJson(saved.getAsJsonArray());
+			}
+			catch (RuntimeException e)
+			{
+				log.debug("account {}: {} of session.json is unreadable", hash, OVER, e);
+				return new ArrayList<>();
+			}
+		}
 
 		private Map<String, String> aliases;
 
