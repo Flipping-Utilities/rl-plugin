@@ -9480,13 +9480,14 @@ public class MultiPcSyncTest
 		String suffix = folderSuffix;
 		long hour = 3_600_000L;
 		StringBuilder bad = new StringBuilder();
-		for (String named : new String[]{"the first record", "the copy"})
+		for (String named : new String[]{"the first record", "the copy", "the copy, and its sale was deleted before that",
+			"the copy, as both PCs were told apart"})
 		{
 			folderSuffix = String.valueOf(folderRun++);
 			String msg = named + ": ";
 			try
 			{
-				boolean first = named.endsWith("first record");
+				boolean first = named.endsWith("first record"), apart = named.endsWith("apart"), sale = named.contains("its sale");
 				String x = h(NEW_FOLDER), name = "Twice" + folderSuffix;
 				Pc a = pc("A"), b = pc("B");
 				a.net.offline = b.net.offline = true;
@@ -9497,7 +9498,10 @@ public class MultiPcSyncTest
 				{
 					b.login(x, name);
 					shows(b, x, x + "-b", 100, false);
-					shows(b, x, x + "-b", 300, false);
+					if (!apart) // (else a login finds more units than B had seen: the player is asked)
+					{
+						shows(b, x, x + "-b", 300, false);
+					}
 					b.logout(x);
 					site.advance(hour);
 				}
@@ -9509,6 +9513,10 @@ public class MultiPcSyncTest
 				a.net.offline = true;
 				long all = totalOf(a, x);
 				assertEquals(msg, 2 * (9_000 - 180) - 2 * 100, all);
+				if (sale)
+				{
+					marked(a, x, x + "-m", true);
+				}
 				a.login(x, name);
 				shows(a, x, x + "-a", 300, true);
 				shows(a, x, x + "-a", first ? 500 : 1_000, false);
@@ -9525,9 +9533,21 @@ public class MultiPcSyncTest
 				rounds();
 				rounds();
 				List<com.flippingutilities.v2.unresolved.Suggestion> asked = askedEverywhere(msg);
-				if (!asked.isEmpty())
+				assertEquals(msg, apart ? 1 : 0, asked.size());
+				if (apart)
 				{
+					a.net.offline = b.net.offline = true;
+					answers(a, asked.get(0), true);
 					answers(b, asked.get(0), true);
+					a.net.offline = b.net.offline = false;
+					rounds();
+					rounds();
+				}
+				if (sale)
+				{
+					assertEquals(msg, 0, totalOf(a, x));
+					back(a, x, x + "-m");
+					rounds();
 					rounds();
 				}
 				for (MigrationMode mode : new MigrationMode[]{null, MigrationMode.HYBRID, MigrationMode.RECALC, MigrationMode.HYBRID})
