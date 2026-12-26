@@ -3361,8 +3361,9 @@ public final class LedgerSync implements SyncLedger
 				List<StoredRecord> lines = new ArrayList<>();
 				Set<String> open = runtime.openOrders(a);
 				boolean givesBack = flag(a.store.state().section(SECTION), GIVES_BACK);
-				for (SyncWire.Remote r : e.getValue())
+				for (SyncWire.Remote pulled : e.getValue())
 				{
+					SyncWire.Remote r = givesBack ? pulled : takenSince(pulled, known.edits);
 					if (givesBack && r.getRecord() instanceof TransactionRecord && ((TransactionRecord) r.getRecord()).getMethod() == Method.LEGACY
 						&& uses((TransactionRecord) r.getRecord(), t -> known.givenBack.contains(idHash(t))))
 					{
@@ -3487,6 +3488,18 @@ public final class LedgerSync implements SyncLedger
 			}).join();
 		}
 		return held;
+	}
+
+	/**
+	 * A trade the account gave back, as the site has it: its own again. The site knew that it was given back, and it has one line a trade:
+	 * another account had it since, gave it back too, and this one took it again where nobody could know of the first time. Marked later
+	 * than that here, or the older mark would count.
+	 */
+	private static SyncWire.Remote takenSince(SyncWire.Remote r, LatestEdits edits)
+	{
+		TradeRecord t = r.getRecord() instanceof TradeRecord ? (TradeRecord) r.getRecord() : null;
+		return t == null || t.isDeleted() || !edits.gaveBack(t) ? r
+			: new SyncWire.Remote(t.taken(edits.markedAt(t.getId()) + 1), r.getArrivedAt(), r.getItems());
 	}
 
 	/**
@@ -4129,8 +4142,8 @@ public final class LedgerSync implements SyncLedger
 
 	/**
 	 * An account gave a 1.x file back on another PC and another one took it, before this PC heard of either: the site has each trade once,
-	 * so it says only whose they are now. The account they left gives them back here too. Not one whose trades never got to the site: it
-	 * was given the file here, and keeps trying. Sync thread.
+	 * so it says only whose they are now, or who gave them back last. The account they left gives them back here too. Not one whose trades
+	 * never got to the site: it was given the file here, and keeps trying. Sync thread.
 	 */
 	private void leaveMoved()
 	{
@@ -4184,10 +4197,12 @@ public final class LedgerSync implements SyncLedger
 			e.getValue().forEach((trade, c) ->
 			{
 				Copy other = copies.getOrDefault(to.get(trade), Collections.emptyMap()).get(trade);
-				if (c != other && other != null && !other.latest.isDeleted() && !c.latest.isDeleted() && c.onSite)
+				if (c != other && other != null && (!other.latest.isDeleted() || other.latest.isGivenBack()) && !c.latest.isDeleted() && c.onSite)
 				{
-					// (as if it had been pulled: it isn't the account's to say any more)
-					lines.add(StoredRecord.of(c.arrivedAt + 1, c.items, c.latest.givenBack(Math.max(now, Edits.markedAt(c.latest) + 1))));
+					// (as if it had been pulled: it isn't the account's to say any more. No later than the other one gave it back: this one can
+					// have been given the file again here since)
+					long at = other.latest.isGivenBack() ? Edits.markedAt(other.latest) : now;
+					lines.add(StoredRecord.of(c.arrivedAt + 1, c.items, c.latest.givenBack(Math.max(at, Edits.markedAt(c.latest) + 1))));
 				}
 			});
 			if (!lines.isEmpty())

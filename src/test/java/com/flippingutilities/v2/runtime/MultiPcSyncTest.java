@@ -8264,11 +8264,13 @@ public class MultiPcSyncTest
 			{
 				// (it had them from the first one's claim before its own: they stay until that one is undone)
 				assertEquals(what, 0, b.rt.unclaimPreview(wrong).join().getTrades());
+				assertEquals(what, taken.size(), b.rt.unclaimPreview(wrong).join().getSentBefore());
 				b.rt.unclaim(wrong).join();
 				renamed(b);
 				hasTheFile(what + ", given back there", wrong);
 			}
 			assertEquals(what, taken.size(), a.rt.unclaimPreview(wrong).join().getTrades());
+			assertEquals(what, 0, a.rt.unclaimPreview(wrong).join().getSentBefore());
 			a.rt.unclaim(wrong).join();
 			renamed(a, b);
 			hasTheFile(what + ", given back", null);
@@ -12048,6 +12050,104 @@ public class MultiPcSyncTest
 			check(how);
 			anotherUser();
 		}
+	}
+
+	/**
+	 * The site has one line a trade. The wrong account gives the file back, the right one gets it and gives it back too, and then the
+	 * wrong one gets it on a PC that never heard of the first undo, as nothing on the site says it any more. The PC of that undo takes
+	 * the trades back all the same, and keeps them when it is started again, pulls from the start or calculates the account.
+	 */
+	@Test
+	public void theFirstOneTakesTheFileAgainAfterAnother() throws Exception
+	{
+		for (String how : new String[]{"a new PC", "a new PC, own file", "always there", "away", "away since the first claim",
+			"away since the first claim, own file", "claimed while away", "claimed while away since the first claim",
+			"away, without the right one", "calculated before it hears, own file"})
+		{
+			ownFileToo = how.endsWith("own file");
+			Pc a = withAnOldName(381, true);
+			Pc b = how.startsWith("a new PC") ? null : anotherWithTheFile(a);
+			later();
+			boolean since = how.contains("since the first claim");
+			if (how.endsWith("without the right one"))
+			{
+				b.rt.keepHere(right, true).join();
+			}
+			if (how.contains("away") && !since)
+			{
+				b.net.offline = true;
+			}
+			claimsWrongly(a);
+			later();
+			if (since)
+			{
+				hasTheFile(how + ", claimed", wrong);
+				b.net.offline = true;
+			}
+			a.rt.unclaim(wrong).join();
+			later();
+			a.rt.claim(oldFile, right, "Right").join();
+			later();
+			hasTheFile(how + ", the right one", right);
+			a.rt.unclaim(right).join();
+			later();
+			hasTheFile(how + ", nobody", null);
+			b = b == null ? anotherWithTheFile(a) : b;
+			if (!how.startsWith("claimed while away"))
+			{
+				b.net.offline = false;
+				later();
+				later();
+				hasTheFile(how + ", nobody, both there", null);
+			}
+			a.net.offline = how.startsWith("calculated");
+			b.rt.claim(oldFile, wrong, "Wrong").join();
+			b.net.offline = false;
+			later();
+			if (a.net.offline)
+			{
+				assertTrue(a.rt.rebuild(wrong, MigrationMode.RECALC, null, null).join());
+				later();
+				a.net.offline = false;
+			}
+			later();
+			hasTheFile(how + ", taken there", wrong);
+			a.rt.keepHere(wrong, true).join();
+			later();
+			a.rt.keepHere(wrong, false).join();
+			later();
+			later();
+			a.stop();
+			a.restart();
+			later();
+			hasTheFile(how + ", from the start", wrong);
+			assertEquals("only with a file of its own", ownFileToo, a.rt.rebuild(wrong, MigrationMode.RECALC, null, null).join());
+			later();
+			hasTheFile(how + ", calculated again", wrong);
+			b.rt.keepHere(right, false).join();
+			later();
+			b.rt.unclaim(wrong).join();
+			later();
+			hasTheFile(how + ", given back there", null);
+			a.rt.claim(oldFile, right, "Right").join();
+			later();
+			later();
+			brandNew();
+			hasTheFile(how + ", the right one again", right);
+			check(how);
+			anotherUser();
+		}
+	}
+
+	private Pc anotherWithTheFile(Pc a) throws Exception
+	{
+		Pc b = pc("B");
+		b.waitsForOthers = true;
+		Files.copy(a.root.resolve(oldFile), b.root.resolve(oldFile));
+		b.start();
+		settle();
+		readsTheFile(b);
+		return b;
 	}
 
 	private void days(int n) throws Exception

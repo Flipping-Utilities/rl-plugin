@@ -8839,7 +8839,7 @@ public final class V2Runtime implements AutoCloseable
 			Rebuild r = onLedger(() -> rebuildStart(hash, null, null, Collections.emptyMap(), back));
 			if (r == null)
 			{
-				throw new IllegalStateException(NOT_OPEN);
+				throw notOpen(hash);
 			}
 			CompletableFuture<Boolean> rebuilt = new CompletableFuture<>();
 			rebuildRun(r, back.mode(), null, null, false, rebuilt);
@@ -8878,7 +8878,7 @@ public final class V2Runtime implements AutoCloseable
 			int go = (int) live.stream().filter(back::goes).count();
 			return new Claims.Back(withoutJson(back.claim.get("file").getAsString()), go, live.size() - go,
 				(int) choices.values().stream().filter(c -> ((DecisionRecord) c).isActive() && !((DecisionRecord) c).isTaken()
-					&& back.isAbout(c)).count());
+					&& back.isAbout(c)).count(), (int) live.stream().filter(back::wasSentBefore).count());
 		});
 	}
 
@@ -8901,6 +8901,13 @@ public final class V2Runtime implements AutoCloseable
 	}
 
 	private static final String NOT_OPEN = "This account isn't open in 2.0 on this computer.";
+	private static final String BEING_MADE = "This account is being calculated again right now. Try again once that is done.";
+
+	/** Why an account can't give its file back: it isn't open. Any thread. */
+	private IllegalStateException notOpen(String hash)
+	{
+		return new IllegalStateException(hash != null && (converting.contains(hash) || suspended.containsKey(hash)) ? BEING_MADE : NOT_OPEN);
+	}
 
 	/** Migration thread. */
 	private GivenBack readGivenBack(String hash) throws Exception
@@ -8917,7 +8924,7 @@ public final class V2Runtime implements AutoCloseable
 			}
 			if (a == null)
 			{
-				throw new IllegalStateException(NOT_OPEN);
+				throw notOpen(hash);
 			}
 			if (a.store.state().claim() == null)
 			{
