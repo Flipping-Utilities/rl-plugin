@@ -1945,6 +1945,65 @@ public class MultiPcSyncTest
 		}
 	}
 
+	private static void startWithBoth(Pc p, String m, String name, String z) throws Exception
+	{
+		p.net.offline = true;
+		p.start();
+		loginAndTrade(p, m, name);
+		loginAndTrade(p, z, "Aaa Alt");
+		p.net.offline = false;
+	}
+
+	/** Two PCs have both files, and nothing tells whose the trades are. What the player says on one of them counts on the other too. */
+	@Test
+	public void theAnswerCountsOnTheOtherPc() throws Exception
+	{
+		for (String how : new String[]{"both ask", "and it restarts", "it comes later", "it comes later and restarts"})
+		{
+			boolean later = how.contains("later"), restart = how.endsWith("restarts");
+			String m = h("7311"), z = h("7312");
+			Pc a = pc("A"), b = pc("B");
+			String name = a.seedFuzz(7_310, 40, m);
+			copiedFile(a, name, "Aaa Alt", z, 1_000);
+			forgetId(a, name);
+			for (String f : new String[]{name, "Aaa Alt"})
+			{
+				Files.write(b.root.resolve(f + ".json"), Files.readAllBytes(a.root.resolve(f + ".json")));
+			}
+			for (Pc p : later ? new Pc[]{a} : new Pc[]{a, b})
+			{
+				startWithBoth(p, m, name, z);
+			}
+			rounds(6, LEASE_OVER_MS);
+			assertEquals(how, "{Alt=ASK Main, Main=ASK Alt}", shares(a, m, z));
+			assertTrue(how, later || shares(b, m, z).equals("{Alt=ASK Main, Main=ASK Alt}"));
+			a.rt.keepHere(z, true).join();
+			rounds(6, LEASE_OVER_MS);
+			if (later)
+			{
+				startWithBoth(b, m, name, z);
+				rounds(6, LEASE_OVER_MS);
+			}
+			if (restart)
+			{
+				b.stop();
+				b.restart();
+				awaitTrue("opened", () -> b.rt.upgraded(m) && b.rt.upgraded(z));
+				rounds(6, LEASE_OVER_MS);
+			}
+			assertEquals(how, "{Alt=SYNCED Main}", shares(b, m, z));
+			a.rt.keepHere(z, false).join();
+			rounds(6, LEASE_OVER_MS);
+			assertEquals(how, "{Alt=SYNCED Main}", shares(a, m, z));
+			assertEquals(how, "{Alt=SYNCED Main}", shares(b, m, z));
+			assertEquals(how, new ArrayList<>(), new ArrayList<>(refusals));
+			assertEquals(how, a.rt.read(() -> liveFills(a, m)).join().intValue(), fillsOf(m, z));
+			assertEquals(4, fillsOf(z, m));
+			assertEquals(a.rt.read(() -> liveFills(a, m)).join(), b.rt.read(() -> liveFills(b, m)).join());
+			anotherUser();
+		}
+	}
+
 	/** Three files, and one names its account: that one sends the trades, and the copies' rows don't ask for anything. */
 	@Test
 	public void twoCopies() throws Exception

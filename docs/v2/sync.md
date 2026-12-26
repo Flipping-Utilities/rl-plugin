@@ -93,6 +93,8 @@ results and its name go up by themselves.
   - Both have trades of their own, or neither has: neither sends the shared ones (`doubt`), everything else of both goes up, and the page
     says so under both names. The player deletes one of the two or switches it off, and they go as the other one's by themselves. That
     stays so when it is switched on again. An account that went off by itself (above) is no answer.
+  - The answer counts on every PC with both files: one that asks too, and gets the trades from the site as one account's, takes that for
+    the answer (`told`, until its own lines went) and stops asking.
   - 1.x writes the account's name to an item when it first sees it, and never again (`migration.recordedAs`). So a copy of `Main.json`
     still says Main. That alone doesn't settle it, as a name can move to another account, but it can't be against the answer: the one
     with trades of its own isn't taken for the original when its items say the other one's name. The player is asked then too.

@@ -2378,9 +2378,9 @@ public final class LedgerSync implements SyncLedger
 			}
 
 			@Override
-			public boolean isSent(long p)
+			public boolean isSent(long p, TradeRecord t)
 			{
-				return s.answered.contains(p) || there && JournalLines.offsetOf(p) < cursorOf(cursors, JournalLines.monthOf(p))
+				return s.answered.contains(p) || s.onSite != null && s.onSite.contains(hash(t)) || there && JournalLines.offsetOf(p) < cursorOf(cursors, JournalLines.monthOf(p))
 					&& !s.retry.containsKey(p) && !s.refused.contains(p) && !s.later.contains(p);
 			}
 
@@ -2524,6 +2524,10 @@ public final class LedgerSync implements SyncLedger
 				{
 					int clear = shared.clear(hash, b);
 					now = clear > 0 ? SharedTrades.MINE : clear < 0 ? SharedTrades.THEIRS : is;
+				}
+				else if (is.equals(SharedTrades.TOLD))
+				{
+					now = SharedTrades.MINE;
 				}
 				else if (other != null)
 				{
@@ -3318,6 +3322,17 @@ public final class LedgerSync implements SyncLedger
 			return false;
 		}
 		skipped++;
+		JsonObject section = a.store.state().section(SECTION);
+		if (r instanceof TradeRecord)
+		{
+			if (section.has(SharedTrades.WITH) && shared.told(a.hash, ((TradeRecord) r).getId(), section.getAsJsonObject(SharedTrades.WITH)))
+			{
+				log.info("sync v2: the site has the trades of {} that another account here has too: the player said on another PC that they are its",
+					a.hash);
+				s.dirty = true; // (on disk before the pull's cursor)
+			}
+			shared.sent(a.hash, ((TradeRecord) r).getId());
+		}
 		// (a fill the site has otherwise, one it made up for a 1.x trade: ours goes up and replaces it)
 		if (s.onSite != null)
 		{

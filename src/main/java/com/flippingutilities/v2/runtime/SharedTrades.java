@@ -37,7 +37,7 @@ final class SharedTrades
 {
 	/**
 	 * Sync section key: the accounts that have trades of this one, which it doesn't send, by hash: {@link #THEIRS}, {@link #THERE},
-	 * {@link #DOUBT}, or {@link #MINE} once that one is gone or off and the trades went.
+	 * {@link #DOUBT}, {@link #TOLD}, or {@link #MINE} once that one is gone or off and the trades went.
 	 */
 	static final String WITH = "sharedWith";
 	/** The other account is on the site: the trades stay its own when it is deleted on this computer. */
@@ -46,6 +46,8 @@ final class SharedTrades
 	static final String MINE = "false";
 	/** Nothing tells whose they are: neither sends them. */
 	static final String DOUBT = "doubt";
+	/** Nothing told, until the site had one of them as this account's: the player said so on another PC. They still have to go from here. */
+	static final String TOLD = "told";
 
 	/** What became of an account's lines, by position. */
 	interface Lines
@@ -53,8 +55,8 @@ final class SharedTrades
 		/** It never goes. */
 		boolean isRefused(long position);
 
-		/** The site took it. */
-		boolean isSent(long position);
+		/** The site took it, or had it. */
+		boolean isSent(long position, TradeRecord t);
 
 		/** The site took it, a result. */
 		boolean isResultSent(long position);
@@ -313,7 +315,7 @@ final class SharedTrades
 						put(has, LongIntMap.hash(b), REMOTE | OLD); // (that is where the other id is from)
 					}
 					boolean old = has.old.get(id, 0) != 0 && before.isEmpty(); // (else it counts under the one of the file)
-					put(has, id, (en.isRemote() || lines.isSent(p) ? REMOTE : 0) | (lines.isRefused(p) ? REFUSED : 0) | (old ? OLD : 0));
+					put(has, id, (en.isRemote() || lines.isSent(p, t) ? REMOTE : 0) | (lines.isRefused(p) ? REFUSED : 0) | (old ? OLD : 0));
 				});
 				h.upTo.put(month, stopped[0] >= 0 ? stopped[0] : end);
 				if (stopped[0] >= 0)
@@ -345,7 +347,7 @@ final class SharedTrades
 		mark(account, trade, REFUSED);
 	}
 
-	/** The site took the trade as this account's. */
+	/** The site took the trade as this account's, or had it. */
 	void sent(String account, String trade)
 	{
 		mark(account, trade, REMOTE);
@@ -480,11 +482,11 @@ final class SharedTrades
 			return (mine & REMOTE) != 0 ? Whose.ITS : Whose.OTHERS;
 		}
 		// (what isn't sent while the player is asked wasn't refused)
-		if ((mine & REFUSED) != 0 && !DOUBT.equals(noted(a, b)))
+		if ((mine & REFUSED) != 0 && !wasAsked(a, b))
 		{
 			return Whose.OTHERS;
 		}
-		if ((mine & REMOTE) != 0 || (its & REFUSED) != 0 && !DOUBT.equals(noted(b, a)))
+		if ((mine & REMOTE) != 0 || (its & REFUSED) != 0 && !wasAsked(b, a))
 		{
 			return Whose.ITS;
 		}
@@ -567,7 +569,7 @@ final class SharedTrades
 			return is;
 		}
 		// the player's switch does, and that stays so
-		boolean mine = MINE.equals(noted(a, b)), its = MINE.equals(noted(b, a));
+		boolean mine = isSaid(a, b), its = isSaid(b, a);
 		return mine != its ? Boolean.compare(mine, its) : Boolean.compare(isOff(b), isOff(a));
 	}
 
@@ -576,6 +578,47 @@ final class SharedTrades
 	{
 		return h.file != null && h.file.isOff()
 			|| runtime.leftOut().contains(h.account) && !(h.store != null && AccountState.OTHERS_TOO.equals(h.store.state().own()));
+	}
+
+	private boolean wasAsked(Has a, Has b)
+	{
+		String is = noted(a, b);
+		return DOUBT.equals(is) || TOLD.equals(is);
+	}
+
+	private boolean isSaid(Has a, Has b)
+	{
+		String is = noted(a, b);
+		return MINE.equals(is) || TOLD.equals(is);
+	}
+
+	/**
+	 * The site has a trade as this account's. When it wasn't sent from here, as nothing told whose it is, another PC knows.
+	 *
+	 * @param with {@link #WITH} of the account, which gets {@link #TOLD}
+	 * @return whether it is new
+	 */
+	boolean told(String account, String trade, JsonObject with)
+	{
+		long id = LongIntMap.hash(trade);
+		Has a = accounts.get(account);
+		if (a == null || (Math.max(0, a.ids.get(id, NONE)) & REMOTE) != 0)
+		{
+			return false;
+		}
+		boolean some = false;
+		for (Map<String, Has> all : java.util.Arrays.asList(accounts, files))
+		{
+			for (Has b : all.values())
+			{
+				if (b != a && b.ids.get(id, NONE) != NONE && with.has(b.account) && with.get(b.account).getAsString().equals(DOUBT))
+				{
+					with.addProperty(b.account, TOLD);
+					some = true;
+				}
+			}
+		}
+		return some;
 	}
 
 	/** What {@link #WITH} of the first one says of the other. */
