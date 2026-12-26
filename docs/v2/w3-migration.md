@@ -489,6 +489,7 @@ same (`V1BackupFile.insteadOf`): when the file can be read byte by byte but isn'
   file later is imported. Both files stay where they are.
 - The review says "Its backup from <date> was loaded instead" (`migration.fromBackup`): what 1.x recorded after that date was only in the
   damaged file.
+- Put back whole later, the file is imported within a minute, also with the size and time it had (storage.md, "A file that was imported").
 - No backup, or a damaged one: the upgrade fails and says so, as before. A file another program holds open isn't damaged: it is tried again.
 - A damaged file under an old name can't be claimed as it is. The message says which file to rename.
 

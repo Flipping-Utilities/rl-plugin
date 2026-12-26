@@ -86,16 +86,37 @@ results and its name go up by themselves.
   again. What the player switched off stays off.
 - **A trade that two accounts of this computer have goes up as one's only** (`SharedTrades`), as the site keeps it as the account's that
   sends it first, for good. It doesn't matter whether that other one is on the site, waits to go up, is still being upgraded or is switched
-  off. Whose it is: the one the site has it of; else the one whose id its file named (`migration.named`); else the one with more trades
-  from 1.x, as a copy is older. The other one's lines of these trades, and the results made of them, are put with the refused ones without
-  being sent, and its sync section says of whom they are (`sharedWith`). They still count here, and so does a sale of units that only the
-  copy has, whose result the site can't take.
-  - Equal in all of that: neither sends them (`doubt`), and the page says so under both names. The player deletes one of the two or
-    switches it off, and they go as the other one's by themselves. That stays so when it is switched on again.
+  off. Whose it is: the one the site has it of; else the one whose id its file named (`migration.named`); else the one that has trades from
+  1.x of its own besides, when the other one has none: that one is the copy. The other one's lines of these trades, and the results made
+  of them, are put with the refused ones without being sent, and its sync section says of whom they are (`sharedWith`). They still count
+  here, and so does a sale of units that only the copy has, whose result the site can't take.
+  - Both have trades of their own, or neither has: neither sends the shared ones (`doubt`), everything else of both goes up, and the page
+    says so under both names. The player deletes one of the two or switches it off, and they go as the other one's by themselves. That
+    stays so when it is switched on again. An account that went off by itself (above) is no answer.
+  - The answer counts on every PC with both files: one that asks too, and gets the trades from the site as one account's, takes that for
+    the answer (`told`, until its own lines went) and stops asking. So does one where the player said something else without a connection:
+    what it sent as the other one's is refused, and its results of those trades go as the site has it.
+  - The site can have a part as one's and a part as the other's (two PCs sent parts of the file). Each part stays as it is there. So when
+    it was known whose the trades are, one that comes in as the other one's tells nothing of the rest: only the account's lines are looked
+    at again (`sharedAgain`). If nothing tells whose the rest is, the player is asked.
+  - A result of 1.x that names no trades can be one of a file that isn't upgraded yet: it waits until that file is, or is gone
+    (`Whose.LATER`), and nothing else waits for it.
+  - 1.x writes the account's name to an item when it first sees it, and never again (`migration.recordedAs`). So a copy of `Main.json`
+    still says Main. That alone doesn't settle it, as a name can move to another account, but it can't be against the answer: the one
+    with trades of its own isn't taken for the original when its items say the other one's name. The player is asked then too.
+  - The released 1.x writes no account id, so at a first upgrade no file names its account.
   - Deleted on this computer and never on the site: the shared trades go as the one's that is left. If the site has the deleted one
     (`there`), they stay its own; switching the account that is left off and on tries once more.
-  - A file that waits for its character's login is nobody's: it doesn't hold back an account with the same trades. So a player who copied
-    the file to a new name after a rename has everything go up.
+  - A file that waits for its character's login: an account with the same trades sends them when it has trades of its own and the file has
+    none, as after a rename, when the player copied the file to the new name and went on; or when the file has
+    the account's own name. When RuneLite knows the name as another character's, the items' names count here too. Otherwise the account's
+    row asks: "Renamed?" adds the file to it, or a login to the other character makes that an account, and the two are compared as above.
+    A file that is missing in two rounds in a row counts as gone, and the account with the copy sends the trades.
+  - A file whose upgrade failed: the same, and the account's row says so. When the file names its account, the trades are that one's and
+    wait for its upgrade. Of a damaged file, what can be read before the damage is compared.
+  - An account that can't be opened now (`heldAside`, or its folder can't be read): what is known to be shared with it waits, and the row
+    says so. Known limit: when it couldn't be opened from the start, nothing tells that it has the same trades.
+  - The row of an account whose shared trades the site has as another one's says that they are synced as that one's.
   - An order from before 1.x had ids can have taken the id the site has it under (`OldOrders`, below). The copy in the other
     account still has the old one, so it counts under both. While an account gets those ids, the other one's copies wait. Limit: is the
     account they belong to switched off here, nobody looks for it on the site, and the copies can go as the other one's.
@@ -800,18 +821,24 @@ orders.)
   once (`V2Runtime.renameOrders`, a rebuild in the mode it has). The player's choices about those orders go along, and offers made
   meanwhile wait and are recorded after it, as in any rebuild. A client that dies meanwhile finds the old folder at the next start and
   does it again. After three failures the orders keep their ids.
+- 1.x can have removed one of these orders from the file since the upgrade. A rebuild is refused then otherwise, as it would lose the order;
+  here it comes from the journal, as the upgrade read it. The question about it stays (`V1Sync.PENDING_DELETIONS`), and so does the
+  answer, both under the new id.
+- An account switched off here isn't compared, also when that happened only now because its file is a copy: it is once it is on again.
 - An order can have come to the site, or to this PC, later than that: 1.x's file got it after the upgrade, or an old file was taken over.
   When one side has old orders that the other doesn't, all months are read, not only those up to March 2022 (`OLD_LATE`).
 - An order can go back to an id it had: the site lost the account, and another PC with the same file sent it anew. The last id counts
-  (`OldOrders.take`). A restored backup can bring the earlier id back, and then this PC takes the site's once more, three times at most
-  until the client is restarted.
+  (`OldOrders.take`). A restored backup can bring the earlier id back, and then this PC takes the site's once more, after every restore.
+  Without one, an order takes the same id three times at most until the client is restarted.
 - The key of a question names the orders it is about, so it changes too: what the player dismissed isn't asked again.
 - Two PCs at once: the answer to the account record says if somebody wrote since the last pull (`sentBehind`). That can be about another
   account of the user, so this PC pulls first. It waits with its old orders only when that brought lines of this account, and only until
   a round brings no more of them, 30 s after the other's last old order at least (`stillSending`, `STILL_SENDING_MS`). It asks the site
   every 30 s meanwhile (`waitsForOthers`), so that is about a minute after that order. What the other plays meanwhile doesn't make it
   longer: only old orders do, and those end. What this PC sent
-  itself comes back after a rebuild, a claim or a restore: nobody is waited for then. A PC that went away halfway through its first upload
+  itself comes back after a rebuild, a claim or a restore: nobody is waited for then. The account record alone starts the wait as well, if
+  this PC didn't know the account was there: another PC can have registered it this moment. (With the same file on both, the record is the
+  same, so it isn't new to this PC.) When no orders follow, that wait ends after two rounds. A PC that went away halfway through its first upload
   compares again before it sends the rest (`OLD_UNSENT`, `behind`).
 
 A choice in another account's journal about units of such an order doesn't go along.
