@@ -255,6 +255,20 @@ public final class LedgerEngine implements AutoCloseable
 		return out;
 	}
 
+	/** What the player said to have still of an account's old stock ({@link Edits#isStillHeld}), each note as it was changed last. Ledger thread. */
+	public List<LedgerRecord> stillHeld(String account)
+	{
+		List<LedgerRecord> out = new ArrayList<>();
+		for (EngineState.Held h : state.latestChoices.values())
+		{
+			if (account.equals(h.account) && Edits.isStillHeld(h.line.getRecord()))
+			{
+				out.add(h.line.getRecord());
+			}
+		}
+		return out;
+	}
+
 	/** From when on trades and transactions are in memory (the start of last month, at the last open). Ledger thread. */
 	public long hotStart()
 	{
@@ -463,6 +477,21 @@ public final class LedgerEngine implements AutoCloseable
 			}
 			return null;
 		});
+	}
+
+	/**
+	 * Whether results of the account that end are written by this PC. If not, these items wait for the leases that miss: its own, or that of
+	 * an account it shares units with. Ledger thread.
+	 */
+	public boolean writesResults(String account, int[] items)
+	{
+		assert state.onLedgerThread() : EngineState.LEDGER_THREAD_ONLY;
+		boolean writes = sync.writesResults(account);
+		if (!writes)
+		{
+			sync.resultsWait(account, items, true);
+		}
+		return writes;
 	}
 
 	/** Recalculates and repairs what waited for a writer in the account's cluster, of the accounts whose results this PC writes. */

@@ -332,8 +332,8 @@ public final class V1Baseline
 	}
 
 	/**
-	 * What the header showed at {@code until}: without the offers and recipe flips from then on, and without what the file only got later
-	 * ({@link MigrationBuild.Then#NOT_YET}). 1.x keeps only an order's last snapshot, so one that went on since counts as {@code then} has
+	 * What the header showed at {@code until}: without the offers and recipe flips from then on, without what the file only got later ({@link
+	 * MigrationBuild.Then#NOT_YET}), and without the recipe flips of an order that was removed from the file and deleted here. 1.x keeps only an order's last snapshot, so one that went on since counts as {@code then} has
 	 * it, or not at all.
 	 */
 	static Result compute(AccountData data, long until, Map<String, MigrationBuild.Then> then)
@@ -354,7 +354,8 @@ public final class V1Baseline
 			for (RecipeFlip f : g.getRecipeFlips())
 			{
 				if ((f.getTimeOfCreation() == null || f.getTimeOfCreation().toEpochMilli() < until)
-					&& (notYet.isEmpty() || f.getPartialOffers().stream().noneMatch(p -> notYet.contains(p.getOfferUuid()))))
+					&& f.getPartialOffers().stream().noneMatch(p -> notYet.contains(p.getOfferUuid())
+					|| p.getOffer() == null && then.containsKey(p.getOfferUuid()) && then.get(p.getOfferUuid()).isGone()))
 				{
 					RecipeFlip was = asItWas(f, until, then);
 					inFile.put(was, f);

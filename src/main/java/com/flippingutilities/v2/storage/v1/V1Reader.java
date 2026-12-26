@@ -51,8 +51,6 @@ public final class V1Reader
 		public long newestRecipe;
 		/** The units of each sale (1.x's id) that are in recipe flips. */
 		public final Map<String, Long> soldInRecipes = new HashMap<>();
-		/** The purchases (1.x's id) recipe flips are made of. */
-		public final java.util.Set<String> boughtForRecipes = new java.util.HashSet<>();
 		public int encodings;
 		public Long lastStoredAt;
 		/**
@@ -451,13 +449,13 @@ public final class V1Reader
 				Long at = instant(r, null);
 				s.newestRecipe = Math.max(s.newestRecipe, at == null ? 0 : at);
 			}
-			else if ((field.equals("outputs") || field.equals("inputs")) && r.peek() == JsonToken.BEGIN_OBJECT)
+			else if (field.equals("outputs") && r.peek() == JsonToken.BEGIN_OBJECT)
 			{
 				r.beginObject();
 				while (r.hasNext())
 				{
 					r.nextName(); // (the item)
-					readParts(r, field.equals("outputs") ? (id, n) -> s.soldInRecipes.merge(id, n, Long::sum) : (id, n) -> s.boughtForRecipes.add(id));
+					readSales(r, s);
 				}
 				r.endObject();
 			}
@@ -469,8 +467,8 @@ public final class V1Reader
 		r.endObject();
 	}
 
-	/** The orders of an item in a recipe flip, by their id. */
-	private static void readParts(JsonReader r, java.util.function.BiConsumer<String, Long> parts) throws IOException
+	/** The sales of an item in a recipe flip, by their id. */
+	private static void readSales(JsonReader r, Summary s) throws IOException
 	{
 		if (r.peek() != JsonToken.BEGIN_OBJECT)
 		{
@@ -500,7 +498,7 @@ public final class V1Reader
 				}
 			}
 			r.endObject();
-			parts.accept(id, units);
+			s.soldInRecipes.merge(id, units, Long::sum);
 		}
 		r.endObject();
 	}

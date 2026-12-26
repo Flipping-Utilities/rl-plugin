@@ -111,6 +111,9 @@ public final class Migrator
 		V1Baseline.Result recalculated;
 		/** The recipe flips of the journal that the file doesn't have any more. */
 		List<KeptRecipe> kept;
+		/** What was closed of the account's old stock before. */
+		@lombok.With
+		MigrationBuild.Closings closings;
 	}
 
 	/** {@code migration} key: {@link Baseline#kept}, for the next rebuild. */
@@ -176,7 +179,7 @@ public final class Migrator
 		long upTo = cutover == V1Baseline.ALL ? cutover : Math.min(cutover, V1Baseline.last(data) + 1);
 		return new Baseline(all, sha, now, last90, last30, LiveSeed.of(data), V1Baseline.since(data), V1Baseline.until(data),
 			upTo != V1Baseline.ALL && (upTo == cutover || !then.isEmpty() || !gone.isEmpty()) ? V1Baseline.compute(data, upTo, then) : all, upTo, then, exact,
-			V1Baseline.claimedAllTime(data), recalculated, gone);
+			V1Baseline.claimedAllTime(data), recalculated, gone, new MigrationBuild.Closings());
 	}
 
 	/**
@@ -251,6 +254,7 @@ public final class Migrator
 			cutover, carryIn);
 		build.setThen(baseline.getThen());
 		build.setExact(baseline.getExact());
+		build.setClosings(baseline.getClosings());
 		build.setProgress(progress);
 		ConversionReport report = V1Converter.convert(profile, source, hash, displayName, game, build);
 		try

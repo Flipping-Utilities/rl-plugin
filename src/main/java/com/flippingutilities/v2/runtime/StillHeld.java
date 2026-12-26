@@ -1,30 +1,33 @@
 package com.flippingutilities.v2.runtime;
 
+import com.flippingutilities.v2.ledger.Edits;
+import com.flippingutilities.v2.ledger.StoredRecord;
 import com.flippingutilities.v2.migration.MigrationBuild;
 import com.flippingutilities.v2.model.DecisionOp;
 import com.flippingutilities.v2.model.DecisionRecord;
-import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
-import com.flippingutilities.v2.model.Leg;
 import com.flippingutilities.v2.model.Method;
 import com.flippingutilities.v2.model.Origin;
-import com.flippingutilities.v2.model.Pool;
 import com.flippingutilities.v2.model.Refs;
-import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TransactionRecord;
+import com.flippingutilities.v2.model.TxKind;
+import com.flippingutilities.v2.model.VoidRecord;
 import com.flippingutilities.v2.storage.AccountStore;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
 /**
- * What an account had left at its upgrade, where the past isn't recalculated: the items the player ticked in the upgrade's window. No
- * record says so. All else that was bought before the upgrade is in a result 1.x showed, or closed as older than 2.0. (The units of a
- * result that names only its sale are in no record either, but 1.x had sold those: the build doesn't take them for unsold.)
+ * What an account had left at its upgrade, where the past isn't recalculated: the items the player ticked in the upgrade's window. The
+ * upgrade notes them ({@link Edits#isStillHeld}): that they are open would only show in what isn't closed. Whoever closes the old
+ * stock leaves these units open: a rebuild, a second PC whose player ticked nothing, and "Bring it back".
  */
 final class StillHeld
 {
@@ -32,81 +35,228 @@ final class StillHeld
 	{
 	}
 
-	/**
-	 * By item, with the purchases the units are of.
-	 *
-	 * @param then what came of orders that ran at the upgrade; one that 1.x only saved later never was asked about
-	 * @param dead lines that osrs.cloud refused
-	 */
-	static Map<Integer, MigrationBuild.CarryIn> of(AccountStore store, long cutover, Map<String, MigrationBuild.Then> then, Set<Long> dead)
-		throws IOException
+	/** The notes among these that count: each as it was changed last, and not taken back. */
+	static Collection<DecisionRecord> notes(Collection<? extends LedgerRecord> choices)
 	{
-		Map<String, FillRecord> bought = new HashMap<>();
-		Map<String, TradeRecord> trades = new HashMap<>();
-		Map<String, TransactionRecord> results = new HashMap<>();
-		Map<String, Pool> pools = new HashMap<>();
+		Map<String, DecisionRecord> last = last(choices);
+		last.values().removeIf(d -> !d.isActive());
+		return last.values();
+	}
+
+	private static Map<String, DecisionRecord> last(Collection<? extends LedgerRecord> choices)
+	{
+		Map<String, DecisionRecord> out = new LinkedHashMap<>();
+		for (LedgerRecord r : choices)
+		{
+			if (Edits.isStillHeld(r))
+			{
+				out.merge(((DecisionRecord) r).getId(), (DecisionRecord) r, (a, b) -> Edits.changedAt(b) >= Edits.changedAt(a) ? b : a);
+			}
+		}
+		return out;
+	}
+
+	/** The units the player said to have still and doesn't have any more, by what was said last. By ref. */
+	static Map<String, List<long[]>> takenBack(Collection<? extends LedgerRecord> choices)
+	{
+		Map<String, DecisionRecord> last = last(choices);
+		Map<String, List<long[]>> held = units(notes(choices)), out = new HashMap<>();
+		last.values().removeIf(DecisionRecord::isActive);
+		units(last.values()).forEach((ref, of) ->
+		{
+			List<long[]> left = of;
+			for (long[] u : held.getOrDefault(ref, Collections.emptyList()))
+			{
+				left = without(left, u[0], u[1]);
+			}
+			if (!left.isEmpty())
+			{
+				out.put(ref, left);
+			}
+		});
+		return out;
+	}
+
+	/** The units, by the ref of the purchase they are of. */
+	static Map<String, List<long[]>> units(Collection<DecisionRecord> notes)
+	{
+		Map<String, List<long[]>> out = new HashMap<>();
+		notes.forEach(d -> out.computeIfAbsent(d.getRefs().get(0), k -> new ArrayList<>()).add(new long[]{d.getFrom(), d.getTo()}));
+		return out;
+	}
+
+	/** By item, for an upgrade that is made again. */
+	static Map<Integer, MigrationBuild.CarryIn> of(Collection<DecisionRecord> notes)
+	{
+		Map<Integer, MigrationBuild.CarryIn> out = new HashMap<>();
+		byItem(notes).forEach((item, of) ->
+		{
+			Map<String, List<long[]>> units = noted(of);
+			out.put(item, new MigrationBuild.CarryIn(units.values().stream().flatMap(List::stream).mapToLong(u -> u[1] - u[0]).sum(),
+				of.get(0).getPool(), units, units, 0));
+		});
+		return out;
+	}
+
+	private static Map<Integer, List<DecisionRecord>> byItem(Collection<DecisionRecord> notes)
+	{
+		Map<Integer, List<DecisionRecord>> out = new HashMap<>();
+		notes.forEach(d -> out.computeIfAbsent(d.getItemId(), k -> new ArrayList<>()).add(d));
+		return out;
+	}
+
+	private static Map<String, List<long[]>> noted(Collection<DecisionRecord> notes)
+	{
+		Map<String, List<long[]>> out = new HashMap<>();
+		notes.forEach(d -> out.computeIfAbsent(Refs.id(d.getRefs().get(0)), k -> new ArrayList<>())
+			.add(new long[]{d.getFrom(), d.getTo(), d.getMadeAt(), d.getModifiedAt() == null ? 0 : d.getModifiedAt()}));
+		return out;
+	}
+
+	/**
+	 * The player answers again. An item without an answer stays as it was noted: another PC can have said so, whose 1.x file has items this
+	 * one's lacks, or since the window was drawn here. What isn't ticked any more ({@link MigrationBuild.CarryIn#NONE}) is closed again, but
+	 * for the units that something used since: those stay noted. What is ticked now is there from now on.
+	 *
+	 * @param choices the account's choices; the notes among them become what they are after this answer
+	 * @param ticked  what the player changed, by item
+	 * @param used    the noted units that results use ({@link #used})
+	 * @return what the upgrade that is made again carries in
+	 */
+	static Map<Integer, MigrationBuild.CarryIn> answered(List<StoredRecord> choices, Map<Integer, MigrationBuild.CarryIn> ticked,
+		Map<String, List<long[]>> used, long now)
+	{
+		Map<String, StoredRecord> lines = new LinkedHashMap<>();
+		Map<String, DecisionRecord> last = last(records(choices));
+		choices.stream().filter(s -> Edits.isStillHeld(s.getRecord())).forEach(s -> lines.put(((DecisionRecord) s.getRecord()).getId(), s));
+		choices.removeIf(s -> Edits.isStillHeld(s.getRecord()));
+		List<DecisionRecord> notes = new ArrayList<>();
+		last.forEach((id, d) ->
+		{
+			List<DecisionRecord> after = d.isActive() ? answered(d, ticked.get(d.getItemId()), used, Math.max(now, Edits.changedAt(d) + 1))
+				: Collections.singletonList(d);
+			after.forEach(r -> choices.add(StoredRecord.of(lines.get(id).getArrivedAt(), lines.get(id).getItems(), r)));
+			after.stream().filter(DecisionRecord::isActive).forEach(notes::add);
+		});
+		Map<Integer, List<DecisionRecord>> noted = byItem(notes);
+		Map<Integer, MigrationBuild.CarryIn> out = of(notes);
+		ticked.forEach((item, in) ->
+		{
+			if (in.qty > 0)
+			{
+				out.put(item, new MigrationBuild.CarryIn(in.qty, in.pool, null, noted(noted.getOrDefault(item, Collections.emptyList())), now));
+			}
+		});
+		return out;
+	}
+
+	private static List<DecisionRecord> answered(DecisionRecord d, MigrationBuild.CarryIn ticked, Map<String, List<long[]>> used, long at)
+	{
+		if (ticked == null || ticked.qty > 0)
+		{
+			return Collections.singletonList(ticked == null || ticked.pool == d.getPool() ? d : d.toBuilder().pool(ticked.pool).modifiedAt(at).build());
+		}
+		List<long[]> free = Collections.singletonList(new long[]{d.getFrom(), d.getTo()}), left = free;
+		for (long[] u : used.getOrDefault(d.getRefs().get(0), Collections.emptyList()))
+		{
+			free = without(free, u[0], u[1]);
+		}
+		for (long[] u : free)
+		{
+			left = without(left, u[0], u[1]);
+		}
+		if (free.isEmpty())
+		{
+			return Collections.singletonList(d);
+		}
+		List<DecisionRecord> out = new ArrayList<>();
+		if (left.isEmpty() || left.get(0)[0] != d.getFrom())
+		{
+			out.add(d.toBuilder().revertedAt(at).modifiedAt(at).build());
+		}
+		for (long[] u : left)
+		{
+			out.add(d.toBuilder().id(u[0] == d.getFrom() ? d.getId() : MigrationBuild.heldId(d.getAccount(), Refs.id(d.getRefs().get(0)), u[0]))
+				.from(u[0]).to(u[1]).modifiedAt(at).build());
+		}
+		return out;
+	}
+
+	/** The units of purchases with notes that a result of 1.x's or 2.0's uses, but for those that closed old stock. By ref. */
+	static Map<String, List<long[]>> used(AccountStore store, Set<Long> dead, Collection<DecisionRecord> notes) throws IOException
+	{
+		Map<String, List<long[]>> out = new HashMap<>();
+		Set<String> refs = units(notes).keySet();
+		if (refs.isEmpty())
+		{
+			return out;
+		}
+		Map<String, TransactionRecord> live = new HashMap<>();
+		Set<String> voided = new HashSet<>();
 		store.loadAll(e ->
 		{
-			LedgerRecord r = e.getRecord();
 			if (dead.contains(e.getPosition()))
 			{
 				return;
 			}
-			if (r instanceof TradeRecord)
+			if (e.getRecord() instanceof VoidRecord)
 			{
-				trades.put(((TradeRecord) r).getId(), (TradeRecord) r);
+				voided.add(((VoidRecord) e.getRecord()).getTransactionId());
 			}
-			else if (r instanceof FillRecord)
+			else if (e.getRecord() instanceof TransactionRecord)
 			{
-				FillRecord f = (FillRecord) r;
-				if (f.getSeq() == 0 && f.isBuy() && f.getAtMax() < cutover)
+				TransactionRecord x = (TransactionRecord) e.getRecord();
+				if (!(x.getMethod() == Method.LEGACY && x.getType() == TxKind.WRITEOFF) && x.getInputs().stream().anyMatch(l -> refs.contains(l.getRef())))
 				{
-					bought.put(f.getTradeId(), f);
-				}
-			}
-			else if (r instanceof TransactionRecord && ((TransactionRecord) r).getMethod() == Method.LEGACY)
-			{
-				results.put(((TransactionRecord) r).getId(), (TransactionRecord) r);
-			}
-			else if (r instanceof DecisionRecord)
-			{
-				DecisionRecord d = (DecisionRecord) r;
-				if (d.getOrigin() == Origin.MIGRATION && d.getOp() == DecisionOp.MOVE && d.getRef() != null)
-				{
-					pools.put(d.getRef(), d.getPool());
+					live.put(x.getId(), x);
 				}
 			}
 		});
-		Map<String, List<long[]>> open = new HashMap<>();
-		bought.forEach((id, f) ->
+		live.keySet().removeAll(voided);
+		live.values().forEach(x -> x.getInputs().stream().filter(l -> refs.contains(l.getRef()))
+			.forEach(l -> out.computeIfAbsent(l.getRef(), k -> new ArrayList<>()).add(new long[]{l.getFrom(), l.getTo()})));
+		return out;
+	}
+
+	/** Whether the upgrade put units the player still has in this pool. */
+	static boolean isMove(LedgerRecord r)
+	{
+		return r instanceof DecisionRecord && ((DecisionRecord) r).getOp() == DecisionOp.MOVE && ((DecisionRecord) r).getOrigin() == Origin.MIGRATION
+			&& ((DecisionRecord) r).isActive() && ((DecisionRecord) r).getId().startsWith("ci-");
+	}
+
+	/** The moves of the earlier answer that the new one didn't make again, taken back: another PC and osrs.cloud have them. */
+	static List<StoredRecord> takenBack(AccountStore store, List<StoredRecord> moves, long now) throws IOException
+	{
+		if (moves.isEmpty())
 		{
-			TradeRecord t = trades.get(id);
-			if (t != null && !t.isDeleted() && !t.isExcluded() && then.get(id) != MigrationBuild.Then.NOT_YET)
+			return moves;
+		}
+		Set<String> made = new HashSet<>();
+		store.loadAll(e ->
+		{
+			if (isMove(e.getRecord()))
 			{
-				open.put(Refs.fill(id, 0), Collections.singletonList(new long[]{0, f.getQty()}));
+				made.add(((DecisionRecord) e.getRecord()).getId());
 			}
 		});
-		for (TransactionRecord x : results.values())
+		List<StoredRecord> out = new ArrayList<>();
+		for (StoredRecord s : moves)
 		{
-			for (Leg l : x.getInputs())
+			DecisionRecord d = (DecisionRecord) s.getRecord();
+			long at = Math.max(now, Edits.changedAt(d) + 1);
+			if (!made.contains(d.getId()))
 			{
-				open.computeIfPresent(l.getRef(), (ref, free) -> without(free, l.getFrom(), l.getTo()));
+				out.add(StoredRecord.of(s.getArrivedAt(), s.getItems(), d.toBuilder().revertedAt(at).modifiedAt(at).build()));
 			}
 		}
-		Map<Integer, Map<String, List<long[]>>> byItem = new HashMap<>();
-		Map<Integer, Pool> pool = new HashMap<>();
-		open.forEach((ref, free) ->
-		{
-			if (!free.isEmpty())
-			{
-				int item = bought.get(Refs.id(ref)).getItemId();
-				byItem.computeIfAbsent(item, k -> new HashMap<>()).put(Refs.id(ref), free);
-				pool.putIfAbsent(item, pools.get(ref));
-			}
-		});
-		Map<Integer, MigrationBuild.CarryIn> out = new HashMap<>();
-		byItem.forEach((item, of) -> out.put(item,
-			new MigrationBuild.CarryIn(of.values().stream().flatMap(List::stream).mapToLong(u -> u[1] - u[0]).sum(), pool.get(item), of)));
+		return out;
+	}
+
+	static List<LedgerRecord> records(Collection<StoredRecord> lines)
+	{
+		List<LedgerRecord> out = new ArrayList<>();
+		lines.forEach(s -> out.add(s.getRecord()));
 		return out;
 	}
 
