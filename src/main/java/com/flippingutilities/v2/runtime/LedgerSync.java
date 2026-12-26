@@ -141,6 +141,11 @@ public final class LedgerSync implements SyncLedger
 	static final String FIRST_PARTS = "firstParts";
 	/** The account gave a 1.x file back ({@link V2Runtime#unclaim}), and the site doesn't know all of that yet. */
 	static final String GIVES_BACK = "givesBack";
+	/**
+	 * With {@link #GIVES_BACK}: the site had the account when the file went, so how its past counts there can come from the claim, and this
+	 * PC says how it counts without. A PC that never heard from the site takes the site's way, as at any first sync.
+	 */
+	private static final String OWN_PAST = "ownPast";
 	/** Lines that wait for a site that reads their format ({@link #needsProducts}). */
 	static final String LATER = "later";
 	/** The site's format when this folder's lines were last looked over for it ({@link #siteSchema}). */
@@ -685,6 +690,7 @@ public final class LedgerSync implements SyncLedger
 				if (flag(section, GIVES_BACK) && s.retry.values().stream().allMatch(r -> r[2] != 0))
 				{
 					section.remove(GIVES_BACK); // the site knows
+					section.remove(OWN_PAST);
 					s.dirty = true;
 				}
 			}
@@ -1141,7 +1147,7 @@ public final class LedgerSync implements SyncLedger
 		return registered(state.section(SECTION));
 	}
 
-	private static boolean registered(JsonObject section)
+	static boolean registered(JsonObject section)
 	{
 		return section.has(REGISTERED) && section.get(REGISTERED).getAsBoolean();
 	}
@@ -3925,6 +3931,16 @@ public final class LedgerSync implements SyncLedger
 		return true;
 	}
 
+	/** The account gave a file back, and the site hears of it. {@code onSite}: it had the account then. */
+	static void givesBack(JsonObject section, boolean onSite)
+	{
+		section.addProperty(GIVES_BACK, true);
+		if (onSite)
+		{
+			section.addProperty(OWN_PAST, true);
+		}
+	}
+
 	/**
 	 * An account's sync state in a folder made anew from its 1.x file and what 2.0 recorded: without what names a place in the old
 	 * journal. What was sent, refused or replaced there is found out again: the lines are others, at other places.
@@ -3996,7 +4012,7 @@ public final class LedgerSync implements SyncLedger
 		boolean remoteAcct;
 		Long siteFz;
 		/** It gives a 1.x file back: its own record, the newest of all, says from when 2.0 counts again. */
-		boolean givesBack;
+		boolean ownPast;
 		AccountRecord own;
 		/** Units of the site's live results, per source ref (then of this PC's results that stay too). */
 		final Map<String, List<long[]>> claimed = new HashMap<>();
@@ -4061,7 +4077,7 @@ public final class LedgerSync implements SyncLedger
 				ok[0] = false;
 				return false;
 			}
-			sv.givesBack = flag(a.store.state().section(SECTION), GIVES_BACK);
+			sv.ownPast = flag(a.store.state().section(SECTION), GIVES_BACK) && flag(a.store.state().section(SECTION), OWN_PAST);
 			sv.claims = a.store.state().claim() != null;
 			return survey(hash, a, sv, deadline(), null);
 		});
@@ -4081,7 +4097,7 @@ public final class LedgerSync implements SyncLedger
 		List<Long> drop = new ArrayList<>();
 		Set<Long> closedLater = new HashSet<>();
 		int onNoLot = 0;
-		if (sv.givesBack && sv.own != null)
+		if (sv.ownPast && sv.own != null)
 		{
 			sv.ownAcct.clear();
 			sv.siteFz = sv.own.getFrozenBefore() == null || sv.own.getFrozenBefore() == 0 ? null : sv.own.getFrozenBefore();

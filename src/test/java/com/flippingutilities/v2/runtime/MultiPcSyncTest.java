@@ -7725,6 +7725,60 @@ public class MultiPcSyncTest
 		folderSuffix = suffix;
 	}
 
+	/** A second PC gave a file back before its first sync, and that one has the account calculated once more: the file stays out. */
+	@Test
+	public void calculatedOnceMoreWithoutTheFileGivenBack() throws Exception
+	{
+		String suffix = folderSuffix;
+		long day = 86_400_000L;
+		folderSuffix = String.valueOf(folderRun++);
+		String x = h(NEW_FOLDER), name = "Second" + folderSuffix;
+		Pc a = pc("A"), b = pc("B");
+		b.waitsForOthers = true;
+		long t = site.now() - 5 * day;
+		String both = offerOf("b1", 4151, true, 10, 10, 1_000, t, 1) + "," + offerOf("s1", 4151, false, 4, 4, 2_000, t + day, 1);
+		file(a, name, x, "", 4151, both);
+		file(b, name, x, "", 4151, both + "," + offerOf("s2", 4151, false, 3, 3, 2_500, t + 2 * day, 2));
+		laterRecipe(b, t + 3 * day);
+		upgradedAs(a, x, name, MigrationMode.HYBRID);
+		rounds();
+		site.advance(day);
+		b.net.offline = true;
+		b.start();
+		b.awaitUpgraded(name);
+		if (b.rt.statusOf(x).getMode() != MigrationMode.RECALC)
+		{
+			assertTrue(b.rt.rebuild(x, MigrationMode.RECALC, null, null).join());
+		}
+		readsTheFile(b);
+		Map<String, Long> had = counted(b.rt, x);
+		b.rt.claim(oldFile, x, name).join();
+		settle();
+		assertEquals(had.size() + 2, counted(b.rt, x).size());
+		b.rt.unclaim(x).join();
+		settle();
+		java.util.concurrent.atomic.AtomicInteger rebuilds = new java.util.concurrent.atomic.AtomicInteger();
+		b.rt.beforeRebuildDoneForTest = hash -> rebuilds.incrementAndGet();
+		b.net.offline = false;
+		settle();
+		awaitTrue("calculated once more", () -> rebuilds.get() == 1);
+		rounds();
+		inTheSitesWay(b, x);
+		rounds();
+		rounds();
+		long all = 4 * (2_000 - 40 - 1_000) + 3 * (2_500 - 50 - 1_000);
+		for (Pc p : Arrays.asList(a, b))
+		{
+			assertEquals("" + p, all, totalOf(p, x));
+			assertEquals("" + p, had, counted(p.rt, x));
+			assertEquals("" + p, MigrationMode.HYBRID, p.rt.statusOf(x).getMode());
+		}
+		check("without the file");
+		assertEquals(1, rebuilds.get());
+		sameOnANewPc("a new PC", a, x);
+		folderSuffix = suffix;
+	}
+
 	/** A backup from before the claim is restored before the site has heard that the file was given back: it hears it all the same. */
 	@Test
 	public void aFileIsGivenBackAndABackupRestored() throws Exception

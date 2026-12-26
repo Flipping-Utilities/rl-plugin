@@ -3007,6 +3007,7 @@ public final class V2Runtime implements AutoCloseable
 			stopPlaying(a, options.now());
 			Set<String> linked = engine.journalsOf(hash);
 			List<StoredRecord> owed = GivenBack.owed(a.store);
+			boolean onSite = LedgerSync.siteHas(a.store.state());
 			Filepath[] before = {null};
 			com.flippingutilities.v2.storage.export.BackupService.Summary[] s = {null};
 			try
@@ -3043,7 +3044,7 @@ public final class V2Runtime implements AutoCloseable
 						}
 						if (!owed.isEmpty())
 						{
-							state.section(LedgerSync.SECTION).addProperty(LedgerSync.GIVES_BACK, true);
+							LedgerSync.givesBack(state.section(LedgerSync.SECTION), onSite);
 						}
 					});
 					String aside = s[0].keptAside.get(hash);
@@ -7072,7 +7073,7 @@ public final class V2Runtime implements AutoCloseable
 			s.addProperty(LedgerSync.RECONCILED, false);
 			if (r.back != null)
 			{
-				s.addProperty(LedgerSync.GIVES_BACK, true);
+				LedgerSync.givesBack(s, LedgerSync.registered(r.sync));
 			}
 			a.store.state().json().add(LedgerSync.SECTION, s);
 		}
