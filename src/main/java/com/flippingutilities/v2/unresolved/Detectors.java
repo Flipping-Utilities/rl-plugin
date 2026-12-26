@@ -16,6 +16,8 @@ import com.flippingutilities.v2.model.Pool;
 import com.flippingutilities.v2.model.Rule;
 import com.flippingutilities.v2.model.SuggestionRecord;
 import com.flippingutilities.v2.model.Tax;
+import com.flippingutilities.v2.model.RecordedTwice;
+import com.flippingutilities.v2.model.SameOrder;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TradeState;
 import com.flippingutilities.v2.model.TransactionRecord;
@@ -57,6 +59,13 @@ public final class Detectors
 	private final long now;
 	private final RecipeIndex recipes;
 	private final ItemSource items;
+	/** The orders that were seen in a GE slot at some time. */
+	interface SlotSource
+	{
+		List<TradeRecord> between(String account, int slot, long from, long to);
+	}
+
+	private final SlotSource slots;
 	private final IntFunction<String> names;
 	private final Function<String, String> accountNames;
 	/** Live prices: phase 2 only (its rows are never kept between passes). */
@@ -78,9 +87,10 @@ public final class Detectors
 
 	public Detectors(LedgerSnapshot snap, long now, RecipeIndex recipes, ItemSource items, IntFunction<String> names,
 		Function<String, String> accountNames, PriceSource prices, PriceSource splitPrices, IntFunction<Integer> limits, ZoneId zone,
-		Map<String, Long> legacyUntil)
+		Map<String, Long> legacyUntil, SlotSource slots)
 	{
 		this.legacyUntil = legacyUntil;
+		this.slots = slots;
 		this.snap = snap;
 		this.now = now;
 		this.recipes = recipes;
@@ -130,6 +140,10 @@ public final class Detectors
 			{
 				if (r.tx == null)
 				{
+					if (!f.asksAbout(s))
+					{
+						continue;
+					}
 					missing.computeIfAbsent(s.f.getTradeId(), k -> new ArrayList<>()).add(r);
 				}
 				else if (ItemFacts.isRegularFlip(r.tx))
@@ -235,7 +249,67 @@ public final class Detectors
 				}
 			}
 		}
+		perhapsOne(account, f, flagged, out);
 		return flagged;
+	}
+
+	/**
+	 * Two records of orders just alike in one slot, from two PCs that didn't know of each other: one order explains what both saw, and so do
+	 * two ({@link RecordedTwice}). They count as two until the player says so; the extra one is the one with fewer units, all of which the
+	 * other has.
+	 */
+	private void perhapsOne(String account, ItemFacts f, Set<String> flagged, List<Suggestion> out)
+	{
+		Map<String, RecordedTwice.Order> all = new LinkedHashMap<>();
+		f.recorded.forEach((id, fills) ->
+		{
+			if (account.equals(f.trades.get(id).getAccount()))
+			{
+				all.put(id, new RecordedTwice.Order(f.trades.get(id), new ArrayList<>(fills.values())));
+			}
+		});
+		RecordedTwice.withoutTheOneBefore(all.values());
+		Map<String, RecordedTwice.Order> orders = new LinkedHashMap<>(all);
+		orders.values().removeIf(o -> o.trade.copyOf() != null);
+		List<List<RecordedTwice.Order>> lists = RecordedTwice.alike(orders.values());
+		if (lists.isEmpty())
+		{
+			return;
+		}
+		all.forEach((id, copy) ->
+		{
+			String first = f.trades.get(id).copyOf();
+			for (int i = 0; i < 16 && first != null && f.trades.containsKey(first) && f.trades.get(first).copyOf() != null; i++)
+			{
+				first = f.trades.get(first).copyOf();
+			}
+			if (first != null && orders.containsKey(first))
+			{
+				orders.get(first).isAlso(copy);
+			}
+		});
+		RecordedTwice.Others others = (t, from, to) -> slots.between(account, t.getSlot(), from, to).stream().anyMatch(o -> !SameOrder.alike(o, t)
+			&& (o.getCreatedAt() > from && o.getCreatedAt() < to || o.getUpdatedAt() > from && o.getUpdatedAt() < to));
+		for (List<RecordedTwice.Order> alike : lists)
+		{
+			for (int i = 0; i < alike.size(); i++)
+			{
+				for (int k = i + 1; k < alike.size(); k++)
+				{
+					TradeRecord a = alike.get(i).trade, b = alike.get(k).trade;
+					if (flagged.contains(a.getId()) || flagged.contains(b.getId()) || !f.usable(a.getId(), a) || !f.usable(b.getId(), b)
+						|| RecordedTwice.verdict(alike.get(i), alike.get(k), alike, others) != RecordedTwice.Verdict.UNSURE)
+					{
+						continue;
+					}
+					TradeRecord extra = a.getFilledQty() < b.getFilledQty() ? a : b, kept = extra == a ? b : a;
+					flagged.add(extra.getId());
+					add(out, brokenSuggestion(account, f, extra, kept, "The same item, slot, size and price, probably seen on two PCs: one saw "
+						+ UiFormat.qty(extra.getFilledQty()) + " of " + UiFormat.qty(extra.getTotalQty()) + ", the other "
+						+ UiFormat.qty(kept.getFilledQty()) + ". It's one order, unless you placed it again in between."));
+				}
+			}
+		}
 	}
 
 	private Suggestion brokenSuggestion(String account, ItemFacts f, TradeRecord dup, TradeRecord original, String saw)

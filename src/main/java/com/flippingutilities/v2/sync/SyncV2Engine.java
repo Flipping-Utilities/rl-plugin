@@ -1,6 +1,8 @@
 package com.flippingutilities.v2.sync;
 
 import com.flippingutilities.v2.model.LedgerRecord;
+import com.flippingutilities.v2.model.Method;
+import com.flippingutilities.v2.model.TransactionRecord;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -771,6 +773,7 @@ public class SyncV2Engine
 	private void syncRound(long now, boolean news, Counts counts) throws IOException, SyncException, Incompatible
 	{
 		latest = null;
+		boolean back = hello == null;
 		if (cursor < 0)
 		{
 			cursor = host.loadCursor(game);
@@ -852,6 +855,17 @@ public class SyncV2Engine
 			ledger.pullsEverything(true);
 		}
 		pullNewFoldersAgain();
+
+		if (back && cursor > 0 && latest != null && latest > known)
+		{
+			// while this PC was away others wrote: an order it knew can have ended there, and what it saw since can be of the next one just
+			// like it. The site keeps the units a trade once had, so that has to be known before anything goes up
+			int before = counts.pulled;
+			boolean all = pullAll(counts);
+			changedAt = counts.pulled > before ? now : changedAt;
+			ledger.pullDone();
+			again |= all && held.isEmpty() && ledger.pulledAll();
+		}
 
 		// facts and choices first: an acct record registers the account, which the lease needs. The derived lines of accounts
 		// that write already go along, on condition that nobody else wrote since this PC last pulled
@@ -1473,6 +1487,10 @@ public class SyncV2Engine
 				throw e;
 			}
 			boolean behind = pushed(answer);
+			if (behind)
+			{
+				results = pullFirst(batch, results);
+			}
 			Set<String> leaseTrouble = new TreeSet<>();
 			for (int i = 0; i < batch.size(); i++)
 			{
@@ -1495,7 +1513,10 @@ public class SyncV2Engine
 					pullAnyway |= SyncResult.MERGED.equals(r.getStatus());
 				}
 			}
+			Set<String> back = new TreeSet<>(ledger.foreignAccounts());
 			ledger.acknowledged(batch, results);
+			back.removeAll(ledger.foreignAccounts());
+			foreignUntil.keySet().removeAll(back); // the site took something of it again: its lease is asked for now, not in an hour
 			pushedTotal += batch.size();
 			for (String a : leaseTrouble)
 			{
@@ -1515,6 +1536,27 @@ public class SyncV2Engine
 			}
 		}
 		again = true; // more to push: come back right away
+	}
+
+	/**
+	 * Others wrote since this PC last pulled: units that a result of its shares with another one are perhaps only the units of what they
+	 * wrote. (The site looks at the lease for automatic results only, so a sale the player matched gets this far from a computer that slept
+	 * while another one played.) That comes with the pull, and what still differs then is refused again. Without this the account would
+	 * be repaired, a pull of all of it.
+	 */
+	private static List<SyncResult> pullFirst(List<SyncLedger.Outgoing> batch, List<SyncResult> results)
+	{
+		List<SyncResult> out = new ArrayList<>(results);
+		for (int i = 0; i < batch.size(); i++)
+		{
+			SyncResult r = results.get(i);
+			LedgerRecord line = batch.get(i).getRecord();
+			if (SyncResult.OVER_ALLOCATED.equals(r.code()) && line instanceof TransactionRecord && ((TransactionRecord) line).getMethod() != Method.LEGACY)
+			{
+				out.set(i, SyncResult.rejected(r.getKind(), r.getId(), SyncResult.PULL_REQUIRED, r.getConflicts()));
+			}
+		}
+		return out;
 	}
 
 	/**

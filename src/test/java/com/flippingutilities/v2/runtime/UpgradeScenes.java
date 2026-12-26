@@ -42,6 +42,7 @@ public final class UpgradeScenes extends MultiClientFixture implements LedgerSid
 	{
 		this.at = at;
 		this.zone = zone;
+		aloneIsQuick = true;
 		setUpClients();
 		now.set(at);
 	}

@@ -80,12 +80,20 @@ public final class V1Converter
 		}
 
 		/**
-		 * An order that didn't change, but that the file has with an estimated price only: as it is known exactly, or null. {@link #fillThen} and
-		 * {@link #since} go with it.
+		 * An order that didn't change, but that the file knows less of, its price or when it filled: as it is known exactly, or null. {@link
+		 * #fillThen} and {@link #since} go with it.
+		 *
+		 * @param spent null when the file has the average price only
 		 */
-		default TradeRecord exact(String id, long units, long price)
+		default TradeRecord exact(String id, long units, long price, Long spent)
 		{
 			return null;
+		}
+
+		/** Orders that are {@link #tradeThen} only: the file lacks them now. */
+		default List<String> dropped()
+		{
+			return Collections.emptyList();
 		}
 
 		/** What came of that order since: its later fills, and its last trade. Empty: whoever converts adds that itself. */
@@ -184,6 +192,18 @@ public final class V1Converter
 			if (!sha1.equals(sha2) || file.size() != report.fileBytes)
 			{
 				throw new IOException("the v1 file changed during the conversion; try again");
+			}
+			for (String id : extra == null ? Collections.<String>emptyList() : extra.dropped())
+			{
+				TradeRecord t = extra.tradeThen(id);
+				FillRecord f = extra.fillThen(id);
+				builder.add(t, Math.min(t.getUpdatedAt(), now), null);
+				extra.fact(t, Math.min(t.getUpdatedAt(), now));
+				if (f != null)
+				{
+					builder.add(f, Math.min(f.getAtMax(), now), null);
+					extra.fact(f, Math.min(f.getAtMax(), now));
+				}
 			}
 			report.sha256 = sha1;
 			report.offersRead = global[0];
@@ -289,9 +309,9 @@ public final class V1Converter
 				t = extra.tradeThen(id);
 				f = extra.fillThen(id);
 			}
-			else if (extra != null && o.spentIsEstimate() && extra.exact(id, o.filled, o.price) != null)
+			else if (extra != null && extra.exact(id, o.filled, o.price, o.spentIsEstimate() ? null : (Long) o.spent()) != null)
 			{
-				t = extra.exact(id, o.filled, o.price);
+				t = extra.exact(id, o.filled, o.price, o.spentIsEstimate() ? null : (Long) o.spent());
 				f = extra.fillThen(id);
 			}
 			// (what an earlier conversion read was there then: only what came of it since can be late)
@@ -422,7 +442,7 @@ public final class V1Converter
 		{
 			return "state-" + o.state;
 		}
-		if (o.filled < 0 || o.price < 0 || o.total < 0 || (o.exactPrice != null && o.exactPrice < 0))
+		if (o.time < 0 || (o.tradeStartedAt != null && o.tradeStartedAt < 0) || o.filled < 0 || o.price < 0 || o.total < 0 || (o.exactPrice != null && o.exactPrice < 0))
 		{
 			return "negative";
 		}

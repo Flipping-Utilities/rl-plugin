@@ -604,7 +604,8 @@ final class ScanCoordinator
 	 * Items whose phase-1 result may change when {@code changed} items do, besides those items: a product's guesses read
 	 * its inputs' buys and lots, so a product is rescanned when an input changed (review M20). Only the results that
 	 * read a changed item are: one rune fill no longer rescans every product made with runes. A result whose reads
-	 * aren't known (kept in the pass cache) is rescanned when it is a product of a changed item, as before.
+	 * aren't known (kept in the pass cache) is rescanned when it is a product of a changed item, as before. One that asks whether two
+	 * orders are one is, whatever changed: an order of another item in their slot, in between, makes them two.
 	 */
 	Set<Integer> dependents(Set<Integer> changed)
 	{
@@ -620,6 +621,16 @@ final class ScanCoordinator
 				}
 			}
 		}
+		phase1.forEach((k, found) ->
+		{
+			for (Suggestion s : found)
+			{
+				if (Det.BROKEN.equals(s.getDetector()))
+				{
+					out.add(k.getItem());
+				}
+			}
+		});
 		RecipeIndex recipes = opt.getRecipes();
 		if (recipes != null)
 		{
@@ -893,7 +904,7 @@ final class ScanCoordinator
 			};
 		}
 		return new Detectors(snap, now, opt.getRecipes(), src, names, accountNames, opt.getPrices(), split, opt.getLimits(), opt.getZone(),
-			legacyUntil);
+			legacyUntil, (account, slot, from, to) -> engine.inSlot(account, slot, from, to).join());
 	}
 
 	/** The prices phase 1 reads (rounded, {@link PriceBuckets}); the pass cache compares the same ones. */

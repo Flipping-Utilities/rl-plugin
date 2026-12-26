@@ -54,6 +54,8 @@ abstract class MultiClientFixture
 	ScheduledExecutorService scheduler;
 	final AtomicLong now = new AtomicLong(1_797_000_000_000L);
 	final List<Client> clients = new ArrayList<>();
+	/** A client that is alone doesn't give others 1.5 seconds to leave a folder before each rebuild. */
+	boolean aloneIsQuick;
 	/** The game's name, asked for by each upgrade: a test makes one fail. */
 	volatile java.util.function.Supplier<String> gameName = () -> "osrs";
 
@@ -249,6 +251,9 @@ abstract class MultiClientFixture
 		return client(com.flippingutilities.v2.model.Schema.VERSION, beforeStart);
 	}
 
+	/** Runs once, when an import of a 1.x file has failed and before 2.0 has noted that. */
+	volatile Runnable onFailedImport;
+
 	Client client(int schema, java.util.function.Consumer<V2Runtime> beforeStart)
 	{
 		Client c = new Client(clients.size());
@@ -277,6 +282,12 @@ abstract class MultiClientFixture
 			@Override
 			public SelfCheckMetrics metrics()
 			{
+				Runnable then = onFailedImport;
+				if (then != null && java.util.Arrays.stream(new Throwable().getStackTrace()).anyMatch(e -> e.getMethodName().equals("catchUpLogged")))
+				{
+					onFailedImport = null;
+					then.run();
+				}
 				return metrics;
 			}
 		};
@@ -289,6 +300,10 @@ abstract class MultiClientFixture
 			throw new RuntimeException(e);
 		}
 		clients.add(c);
+		for (Client x : live())
+		{
+			x.rt.folderOpWaitMs = aloneIsQuick && live().size() == 1 ? 0 : V2Runtime.FOLDER_OP_WAIT_MS;
+		}
 		beforeStart.accept(c.rt);
 		c.rt.start().join();
 		return c;

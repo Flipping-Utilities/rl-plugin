@@ -15,6 +15,7 @@ import com.flippingutilities.v2.model.MovementRecord;
 import com.flippingutilities.v2.model.Origin;
 import com.flippingutilities.v2.model.PolicyRecord;
 import com.flippingutilities.v2.model.Pool;
+import com.flippingutilities.v2.model.Refs;
 import com.flippingutilities.v2.model.SuggestionRecord;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TransactionRecord;
@@ -97,6 +98,8 @@ final class ComponentBuilder
 		final Map<String, String> refused = new LinkedHashMap<>();
 		/** Every choice it was replayed with. */
 		Set<String> choices = Collections.emptySet();
+		/** {@link LastVersions#gone}. */
+		Set<String> gone = Collections.emptySet();
 
 		Comp(Ledger l, Set<String> accounts, Set<Integer> items, Reconciler.Reconcile rec, Map<String, TransactionRecord> stored,
 			Map<String, int[]> orphanItems, List<MovementRecord> lots, Map<String, MovementRecord> writtenLots, Map<String, Long> lotArrivals,
@@ -400,6 +403,12 @@ final class ComponentBuilder
 		final List<ChoiceLine> choices = new ArrayList<>();
 		/** The lines of the choices, by id. */
 		final Map<String, JournalLine> choiceLines = new HashMap<>();
+		/**
+		 * Results of 1.x that ended, though nothing else changes them: voided, or one of their trades was deleted (1.x removed it, and the
+		 * player had it removed here too; or the site's trade editor). The site has none of a deleted trade either. Or a choice stands for it
+		 * ({@link Edits#takesOver}).
+		 */
+		final Set<String> gone = new HashSet<>();
 
 		LastVersions(List<JournalLine> lines)
 		{
@@ -423,6 +432,26 @@ final class ComponentBuilder
 				else if (Edits.idOf(r) != null)
 				{
 					movements.merge(Edits.idOf(r), o, LastVersions::later);
+				}
+			}
+			Map<String, List<DecisionRecord>> players = new HashMap<>();
+			for (JournalLine o : choiceLines.values())
+			{
+				if (o.line.getRecord() instanceof DecisionRecord && Edits.standsForOne((DecisionRecord) o.line.getRecord()))
+				{
+					players.computeIfAbsent(((DecisionRecord) o.line.getRecord()).getRef(), k -> new ArrayList<>()).add((DecisionRecord) o.line.getRecord());
+				}
+			}
+			for (JournalLine o : lines)
+			{
+				LedgerRecord r = o.line.getRecord();
+				if (r instanceof VoidRecord)
+				{
+					gone.add(((VoidRecord) r).getTransactionId());
+				}
+				else if (ItemTags.isLegacy(r) && (hasADeletedTrade((TransactionRecord) r) || Edits.takesOver(players, (TransactionRecord) r)))
+				{
+					gone.add(((TransactionRecord) r).getId());
 				}
 			}
 			for (int i = lines.size() - 1; i >= 0; i--)
@@ -452,6 +481,10 @@ final class ComponentBuilder
 			{
 				LedgerRecord r = o.line.getRecord();
 				if (Edits.idOf(r) != null ? movements.get(Edits.idOf(r)) != o : !(applies(r) && !(r instanceof TradeRecord)))
+				{
+					continue;
+				}
+				if (r instanceof TransactionRecord && gone.contains(((TransactionRecord) r).getId()))
 				{
 					continue;
 				}
@@ -486,6 +519,22 @@ final class ComponentBuilder
 				choices.add(new ChoiceLine(o, at, then));
 			}
 			choices.sort(Comparator.<ChoiceLine>comparingLong(x -> x.at).thenComparing((x, y) -> compare(x.line, y.line)));
+		}
+
+		private boolean hasADeletedTrade(TransactionRecord x)
+		{
+			for (List<com.flippingutilities.v2.model.Leg> legs : java.util.Arrays.asList(x.getInputs(), x.getOutputs()))
+			{
+				for (com.flippingutilities.v2.model.Leg l : legs)
+				{
+					JournalLine t = Refs.isFill(l.getRef()) ? trades.get(Refs.id(l.getRef())) : null;
+					if (t != null && (((TradeRecord) t.line.getRecord()).isDeleted() || ((TradeRecord) t.line.getRecord()).isExcluded()))
+					{
+						return true;
+					}
+				}
+			}
+			return false;
 		}
 
 		/** A result of 1.x can come before a fill it names: another PC's upgrade had that one later. It waits for the last of them. */
@@ -616,15 +665,32 @@ final class ComponentBuilder
 		Map<String, StoredRecord> lotLines = new HashMap<>();
 		// legacy results claim their units before anything is replayed: a group member's sale replayed earlier in
 		// arrival order must not take units v1 already used (review L1)
+		LastVersions v = new LastVersions(lines);
 		List<JournalLine> legacy = new ArrayList<>();
 		for (JournalLine o : lines)
 		{
 			LedgerRecord r = o.line.getRecord();
-			if (ItemTags.isLegacy(r) && !ItemTags.legless((TransactionRecord) r))
+			if (ItemTags.isLegacy(r) && !ItemTags.legless((TransactionRecord) r) && !v.gone.contains(((TransactionRecord) r).getId()))
 			{
 				legacy.add(o);
 			}
 		}
+		KeptSales old = new KeptSales(l.state::freezeOf);
+		v.trades.values().forEach(o -> old.add(o.account, o.line.getRecord()));
+		v.choiceLines.values().forEach(o -> old.add(o.account, o.line.getRecord()));
+		for (JournalLine o : lines)
+		{
+			LedgerRecord r = o.line.getRecord();
+			if (r instanceof FillRecord)
+			{
+				old.add(o.account, r);
+			}
+			else if (ItemTags.isLegacy(r) && v.gone.contains(((TransactionRecord) r).getId()))
+			{
+				old.ended((TransactionRecord) r);
+			}
+		}
+		l.state.lostPurchase = old.lost();
 		legacy.sort(ComponentBuilder::compareFacts);
 		l.claimLegacy(legacy.stream().map(o -> LedgerEngine.withAccount((TransactionRecord) o.line.getRecord(), o.account)).collect(java.util.stream.Collectors.toList()));
 		// a void ends its transaction whatever the order: the replay goes by arrival time, and a void journaled after its
@@ -654,7 +720,6 @@ final class ComponentBuilder
 				lotLines.merge(((MovementRecord) r).getId(), o.line, (x, y) -> newerLot(x, y) ? y : x);
 			}
 		}
-		LastVersions v = new LastVersions(lines);
 		for (JournalLine o : v.trades.values())
 		{
 			applyFact(l, o, skipped);
@@ -738,6 +803,7 @@ final class ComponentBuilder
 		Comp c = new Comp(l, accts, items, rec, stored, orphanItems, lotsToWrite(l, new HashMap<>(storedLots)), storedLots, lotArrivals, g.loadMicros,
 			(System.nanoTime() - t1) / 1000);
 		c.lastAt = lastAt;
+		c.gone = v.gone;
 		if (!v.facts.isEmpty())
 		{
 			c.lastFact = v.facts.get(v.facts.size() - 1).line.getRecord();
@@ -969,13 +1035,23 @@ final class ComponentBuilder
 		List<LedgerRecord> made = new ArrayList<>();
 		for (String id : with.rec.orphanIds)
 		{
-			if (!ItemTags.isLegacy(had.results.get(id)))
+			if (!ItemTags.isLegacy(had.results.get(id)) || with.gone.contains(id))
 			{
 				made.add(VoidRecord.builder().transactionId(id).at(at).reason(why).by(by).build());
 			}
 		}
 		with.lots.forEach(m -> made.add(CHANGED.equals(m.getModifiedAt()) ? m.toBuilder().modifiedAt(at).build() : m));
-		made.addAll(with.rec.missing);
+		for (TransactionRecord x : with.rec.missing)
+		{
+			if (ItemTags.isLegacy(x))
+			{
+				with.stored.put(x.getId(), x); // its trade was deleted, and is back before anybody voided it: its line still counts
+			}
+			else
+			{
+				made.add(x);
+			}
+		}
 		return new Applied(with, made, new HashMap<>());
 	}
 
@@ -1169,7 +1245,8 @@ final class ComponentBuilder
 		for (String id : c.rec.orphanIds)
 		{
 			TransactionRecord x = c.stored.get(id);
-			if (x != null && ItemTags.isLegacy(x))
+			boolean deleted = c.gone.contains(id);
+			if (x != null && ItemTags.isLegacy(x) && !deleted)
 			{
 				// frozen v1 results are never voided by a repair (review L1): kept, and reported
 				state.stats.keptLegacy++;
@@ -1179,7 +1256,7 @@ final class ComponentBuilder
 			String a = x != null && x.getAccount() != null ? x.getAccount() : c.accounts.iterator().next();
 			// (the trades it was made of can be gone with their account: a void without an item is missing in the item's history)
 			byAccount.computeIfAbsent(a, k -> new ArrayList<>()).add(StoredRecord.of(now, ItemTags.itemsOf(x, c.l, null, c.orphanItems.get(id)),
-				VoidRecord.builder().transactionId(id).at(now).reason("repair").build()));
+				VoidRecord.builder().transactionId(id).at(now).reason(deleted ? "delete" : "repair").build()));
 		}
 		for (MovementRecord m : c.lots)
 		{

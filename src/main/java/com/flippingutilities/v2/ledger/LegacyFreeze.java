@@ -269,6 +269,12 @@ final class LegacyFreeze
 			&& r.getModifiedAt() < old.getModifiedAt();
 	}
 
+	/** The one in force, of a record and the one before it (or null). */
+	static AccountRecord latest(AccountRecord r, AccountRecord old)
+	{
+		return stale(r, old) ? old : withFreeze(r, old);
+	}
+
 	/**
 	 * An account record keeps the freeze cutover an earlier one set: a hybrid upgrade's cutover is never undone by a
 	 * later record without one (sync v2: another PC's account record, written by the upgrade of an empty 1.x file there,

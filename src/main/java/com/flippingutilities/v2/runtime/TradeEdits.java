@@ -8,6 +8,7 @@ import com.flippingutilities.v2.ledger.StoredRecord;
 import com.flippingutilities.v2.model.DecisionOp;
 import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.DecisionType;
+import com.flippingutilities.v2.model.FillRecord;
 import com.flippingutilities.v2.model.LedgerRecord;
 import com.flippingutilities.v2.model.Leg;
 import com.flippingutilities.v2.model.Method;
@@ -79,16 +80,20 @@ final class TradeEdits
 		private final Set<String> kept = new HashSet<>();
 		/** Units of each trade that a transaction has. */
 		private final Map<String, Long> matched = new HashMap<>();
-		/** When the kept 1.x history ends, or null: what was sold before isn't asked about. */
-		private final Long frozenBefore;
+		/** The trades of the sales that stay as 1.x had them: what it had no purchase for isn't asked about. */
+		private final Set<String> keptSales = new HashSet<>();
 		private final List<StoredRecord> facts;
+		/** All results of 1.x, also those that ended. */
+		private final List<StoredRecord> of1x;
+		private final List<DecisionRecord> choices = new ArrayList<>();
 
 		private Item(String account, LedgerEngine.ItemHistory h)
 		{
 			this.account = account;
 			this.transactions = h.getTransactions();
 			this.facts = h.getFacts();
-			this.frozenBefore = runtimes.get().engine().frozenBefore(account).join();
+			this.of1x = h.getOf1x();
+			h.getKeptSales().forEach(ref -> keptSales.add(Refs.id(ref)));
 			Map<String, DecisionRecord> latest = new LinkedHashMap<>();
 			for (StoredRecord s : h.getFacts())
 			{
@@ -97,7 +102,7 @@ final class TradeEdits
 					TradeRecord t = (TradeRecord) s.getRecord();
 					if (account.equals(t.getAccount()))
 					{
-						trades.put(t.getId(), t);
+						trades.merge(t.getId(), t, Edits::latest);
 					}
 				}
 				else if (s.getRecord() instanceof DecisionRecord)
@@ -114,6 +119,7 @@ final class TradeEdits
 				{
 					continue;
 				}
+				choices.add(d);
 				if (d.getOp() == DecisionOp.DELETE_TRADE || d.getOp() == DecisionOp.INCLUDE_TRADE)
 				{
 					toggles.put(d.getTradeId(), d);
@@ -143,10 +149,13 @@ final class TradeEdits
 			}
 		}
 
-		/** Not one that repeats another trade (1.x added it twice from the GE history): that never counted, and would count twice. */
+		/**
+		 * Not one that repeats another trade (1.x added it twice from the GE history): that never counted, and would count twice. Nor the
+		 * second record of an order two PCs recorded: nobody deleted it, the first one has its units.
+		 */
 		private boolean canComeBack(TradeRecord t)
 		{
-			return deleted(t) && !(t.isExcluded() && V1Mapping.repeats(t));
+			return deleted(t) && t.copyOf() == null && !(t.isExcluded() && V1Mapping.repeats(t));
 		}
 
 		private boolean deleted(TradeRecord t)
@@ -236,7 +245,7 @@ final class TradeEdits
 				{
 					out.add(ItemPages.tradeRow(DELETED, HistoryKind.DELETED, account, t, t.getFilledQty()));
 				}
-				else if (!t.isBuy() && open > 0 && counts(t) && (frozenBefore == null || t.getUpdatedAt() >= frozenBefore))
+				else if (!t.isBuy() && open > 0 && counts(t) && !keptSales.contains(t.getId()))
 				{
 					out.add(ItemPages.tradeRow(NO_BUY, HistoryKind.MISSING_BUY, account, t, open));
 				}
@@ -484,7 +493,204 @@ final class TradeEdits
 		{
 			back.add(marked(t, false, false));
 		}
-		return applyAll(account, back, "The trade counts again", itemId);
+		String done = "The trade counts again";
+		Made1x made = new Made1x(account, itemId, item, t.getId());
+		if (!made.choices.isEmpty())
+		{
+			List<LedgerRecord> all = new ArrayList<>(back);
+			all.addAll(made.choices);
+			ActionResult r = applyAll(account, all, done, made.items.keySet().stream().mapToInt(Integer::intValue).toArray());
+			if (r.isOk())
+			{
+				return r;
+			}
+			// (the trade comes back all the same: its sales are matched as usual, and "To review" asks about the rest)
+			log.warn("account {}: what 1.x made of {} can't be made again", account, t.getId());
+		}
+		return applyAll(account, back, done, itemId);
+	}
+
+	/**
+	 * What 1.x made of a trade that is about to come back, where nothing else says so: a recipe flip, and stock the upgrade closed as older
+	 * than 2.0. Those results ended with the trade, here and on osrs.cloud, and stay so. The player's choice takes their place, as if made in
+	 * 2.0. Its id comes from the result: two PCs that do it at once make one. A flip needs none, as its sale is matched again.
+	 */
+	private final class Made1x
+	{
+		private final String account, back;
+		/** The first one is the trade's own. */
+		private final Map<Integer, Item> items = new LinkedHashMap<>();
+		private final List<DecisionRecord> choices = new ArrayList<>();
+
+		private Made1x(String account, int itemId, Item item, String back)
+		{
+			this.account = account;
+			this.back = back;
+			items.put(itemId, item);
+			Set<String> seen = new HashSet<>();
+			for (StoredRecord s : item.of1x)
+			{
+				TransactionRecord x = (TransactionRecord) s.getRecord();
+				if (account.equals(x.getAccount()) && x.getType() != TxKind.FLIP && tradesOf(x).stream().map(this::first).anyMatch(back::equals)
+					&& seen.add(ownId(x)))
+				{
+					for (int i : s.getItems())
+					{
+						items.computeIfAbsent(i, k -> read(account, k));
+					}
+					TransactionRecord now = Copied1x.placed(x, this::placed);
+					(x.getType() == TxKind.RECIPE ? recipe(now) : closed(now)).forEach(d -> choices.add(latest(d)));
+				}
+			}
+		}
+
+		private List<DecisionRecord> recipe(TransactionRecord x)
+		{
+			// another of its trades is still deleted: the last one that comes back brings the flip along
+			if (!tradesOf(x).stream().allMatch(this::counts)
+				|| items.values().stream().anyMatch(i -> i.transactions.stream().anyMatch(o -> o.getMethod() == Method.LEGACY && tradesOf(o).isEmpty() && ownId(o).equals(ownId(x)))))
+			{
+				return Collections.emptyList(); // (a copy without its trades: the numbers count already)
+			}
+			List<DecisionRecord> out = Recipes1x.choices(x, ownId(x), this::fill, l -> notChosen(l, DecisionOp.RECIPE), now());
+			if (!out.isEmpty())
+			{
+				// (what "The 2.0 way" made of the same flip in between: the two would have to be taken apart one after the other)
+				Set<String> seen = new HashSet<>();
+				items.values().stream().flatMap(i -> i.choices.stream()).filter(d -> d.getOp() == DecisionOp.RECIPE && d.getOrigin() == Origin.MIGRATION
+					&& x.getOutputs().stream().anyMatch(l -> on(d, l)) && seen.add(d.getId())).forEach(d -> out.add(reverted(d)));
+			}
+			return out;
+		}
+
+		/** What is still there of the stock: the purchase that is back, and those that were closed along with it. */
+		private List<DecisionRecord> closed(TransactionRecord x)
+		{
+			List<DecisionRecord> out = new ArrayList<>();
+			Map<String, List<long[]>> used = new HashMap<>();
+			items.values().forEach(i -> i.transactions.stream().filter(o -> !o.getId().equals(x.getId())).forEach(o -> o.getInputs().forEach(l ->
+				used.computeIfAbsent(l.getRef(), k -> new ArrayList<>()).add(new long[]{l.getFrom(), l.getTo()}))));
+			TransactionRecord left = LedgerSync.withoutTaken(x, used, "");
+			for (Leg in : left == null ? Collections.<Leg>emptyList() : left.getInputs())
+			{
+				for (Leg l : Refs.isFill(in.getRef()) && counts(Refs.id(in.getRef())) ? notChosen(in, DecisionOp.WRITEOFF) : Collections.<Leg>emptyList())
+				{
+					out.add(DecisionRecord.builder().id(Recipes1x.id(ownId(x), l)).account(account).type(DecisionType.EDIT).op(DecisionOp.WRITEOFF)
+						.ref(l.getRef()).from(l.getFrom()).to(l.getTo()).writeoffMode(x.getWriteoffMode()).reason(x.getReason()).pinned(true)
+						.madeAt(now()).modifiedAt(now()).origin(Origin.USER).build());
+				}
+			}
+			return out;
+		}
+
+		/** It was made before, and taken back with the trade: an edit of it now, later than that one also when another PC's clock is ahead. */
+		private DecisionRecord latest(DecisionRecord d)
+		{
+			long at = d.getModifiedAt();
+			for (StoredRecord s : items.values().stream().flatMap(i -> i.facts.stream()).filter(s -> s.getRecord() instanceof DecisionRecord
+				&& ((DecisionRecord) s.getRecord()).getId().equals(d.getId())).collect(java.util.stream.Collectors.toList()))
+			{
+				at = Math.max(at, after(Edits.changedAt(s.getRecord())));
+			}
+			return d.toBuilder().modifiedAt(at).build();
+		}
+
+		private boolean counts(String trade)
+		{
+			String id = first(trade);
+			return id.equals(back) || items.values().stream().anyMatch(i -> i.trades.containsKey(id) && i.counts(i.trades.get(id)));
+		}
+
+		/** The record that has the units of this one, when another PC recorded the order too. */
+		private String first(String trade)
+		{
+			String id = trade;
+			for (int n = 0; n < 16; n++)
+			{
+				String next = id.equals(back) ? null : copyOf(id);
+				if (next == null)
+				{
+					return id;
+				}
+				id = next;
+			}
+			return trade;
+		}
+
+		private String copyOf(String trade)
+		{
+			for (Item i : items.values())
+			{
+				TradeRecord t = i.trades.get(trade);
+				if (t != null)
+				{
+					DecisionRecord d = i.toggles.get(trade);
+					List<String> two = d == null || d.getOp() != DecisionOp.DELETE_TRADE ? Collections.emptyList() : MovedChoices.twoOrders(d.getKey());
+					return t.copyOf() != null ? t.copyOf() : two.size() == 2 && two.contains(trade) ? two.get(two.get(0).equals(trade) ? 1 : 0) : null;
+				}
+			}
+			return null;
+		}
+
+		/** Units of a copy as the first record has them: a choice about the copy's would be about a deleted trade. */
+		private List<Leg> placed(Leg l)
+		{
+			String trade = Refs.isFill(l.getRef()) ? Refs.id(l.getRef()) : null, first = trade == null ? null : first(trade);
+			return trade == null || trade.equals(first) ? Collections.singletonList(l) : MovedChoices.now(l, fills(trade), fills(first));
+		}
+
+		private List<FillRecord> fills(String trade)
+		{
+			Map<Integer, FillRecord> out = new java.util.TreeMap<>();
+			items.values().stream().flatMap(i -> i.facts.stream()).filter(s -> s.getRecord() instanceof FillRecord)
+				.map(s -> (FillRecord) s.getRecord()).filter(f -> f.getTradeId().equals(trade)).forEach(f -> out.putIfAbsent(f.getSeq(), f));
+			return new ArrayList<>(out.values());
+		}
+
+		/** The units the player said nothing about yet. What an upgrade made of 1.x's flip goes with the next change of how the past counts. */
+		private List<Leg> notChosen(Leg l, DecisionOp op)
+		{
+			List<long[]> free = Collections.singletonList(new long[]{l.getFrom(), l.getTo()});
+			// (each of two PCs can have closed the same stock: once is enough)
+			for (List<DecisionRecord> some : java.util.stream.Stream.concat(items.values().stream().map(i -> i.choices), java.util.stream.Stream.of(choices))
+				.collect(java.util.stream.Collectors.toList()))
+			{
+				for (DecisionRecord d : some)
+				{
+					if (d.getOp() == op && d.getOrigin() != Origin.MIGRATION && on(d, l))
+					{
+						free = StillHeld.without(free, d.getFrom(), d.getTo());
+					}
+				}
+			}
+			return free.stream().map(u -> Leg.of(l.getRef(), u[0], u[1])).collect(java.util.stream.Collectors.toList());
+		}
+
+		private boolean on(DecisionRecord d, Leg l)
+		{
+			return l.getRef().equals(d.getRef()) && d.getFrom() != null && d.getTo() != null && d.getFrom() < l.getTo() && l.getFrom() < d.getTo();
+		}
+
+		private FillRecord fill(String ref)
+		{
+			for (Item i : items.values())
+			{
+				for (StoredRecord s : i.facts)
+				{
+					if (s.getRecord() instanceof FillRecord && ((FillRecord) s.getRecord()).ref().equals(ref))
+					{
+						return (FillRecord) s.getRecord();
+					}
+				}
+			}
+			return null;
+		}
+	}
+
+	/** Without the suffix of a copy that keeps its numbers only, or that was moved to other units ({@link LedgerSync}): that is it, too. */
+	static String ownId(TransactionRecord x)
+	{
+		return x.getId().endsWith(".n") || x.getId().endsWith(".m") ? x.getId().substring(0, x.getId().length() - 2) : x.getId();
 	}
 
 	private TradeRecord marked(TradeRecord t, boolean deleted, boolean excluded)

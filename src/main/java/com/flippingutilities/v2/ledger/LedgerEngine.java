@@ -84,7 +84,7 @@ public final class LedgerEngine implements AutoCloseable
 {
 	/** Bump when derived state written by an older engine must be rebuilt. 2: repairs write the lots recipes make. 4: the months count each sale once.
 	 * 5: results depend on the last version of every record. */
-	public static final int ENGINE_VERSION = 5;
+	public static final int ENGINE_VERSION = 6;
 
 	static final String STUB_RECALC = "recalculation on a book seeded";
 
@@ -185,6 +185,71 @@ public final class LedgerEngine implements AutoCloseable
 			if (!t.isDeleted() && t.getSlot() != null && t.getSlot() >= 0 && account.equals(t.getAccount()))
 			{
 				out.add(t);
+			}
+		}
+		return out;
+	}
+
+	/** {@link #slotTrades}, with what was deleted since. Ledger thread. */
+	public List<TradeRecord> everInSlots(String account)
+	{
+		List<TradeRecord> out = new ArrayList<>();
+		for (TradeRecord t : state.hot.trades().values())
+		{
+			if (t.getSlot() != null && t.getSlot() >= 0 && account.equals(t.getAccount()))
+			{
+				out.add(t);
+			}
+		}
+		return out;
+	}
+
+	/** The orders seen in a slot of an account at some time, as journaled then. */
+	public CompletableFuture<List<TradeRecord>> inSlot(String account, int slot, long from, long to)
+	{
+		return run(() ->
+		{
+			if (from >= state.hotStart)
+			{
+				return everInSlots(account).stream().filter(t -> t.getSlot() == slot).collect(java.util.stream.Collectors.toList());
+			}
+			List<TradeRecord> out = new ArrayList<>();
+			state.store.loadMonths(account, YearMonth.from(Instant.ofEpochMilli(from).atOffset(ZoneOffset.UTC)),
+				YearMonth.from(Instant.ofEpochMilli(to).atOffset(ZoneOffset.UTC)), s ->
+				{
+					TradeRecord t = s.getRecord() instanceof TradeRecord ? (TradeRecord) s.getRecord() : null;
+					if (t != null && t.getSlot() != null && t.getSlot() == slot)
+					{
+						out.add(t);
+					}
+				});
+			return out;
+		});
+	}
+
+	/** A trade as last journaled, or null: none, or it closed before {@link #hotStart}. Ledger thread. */
+	public TradeRecord hotTrade(String id)
+	{
+		return state.hot.trades().get(id);
+	}
+
+	/** The items with trades that are copies ({@link TradeRecord#copyOf}), or are said to be one in answer to a question. Ledger thread. */
+	public Set<Integer> itemsWithCopies(String account)
+	{
+		Set<Integer> out = new TreeSet<>();
+		for (TradeRecord t : state.hot.trades().values())
+		{
+			if (t.copyOf() != null && account.equals(t.getAccount()))
+			{
+				out.add(t.getItemId());
+			}
+		}
+		for (EngineState.Held h : state.latestChoices.values())
+		{
+			DecisionRecord d = h.line.getRecord() instanceof DecisionRecord ? (DecisionRecord) h.line.getRecord() : null;
+			if (d != null && d.getOp() == DecisionOp.DELETE_TRADE && d.getKey() != null && d.getItemId() != null && account.equals(d.getAccount()))
+			{
+				out.add(d.getItemId());
 			}
 		}
 		return out;
@@ -598,6 +663,9 @@ public final class LedgerEngine implements AutoCloseable
 			{
 				join(append(account, choices, false));
 				join(settleRemote());
+				Set<Integer> items = new HashSet<>();
+				choices.forEach(c -> java.util.Arrays.stream(c.getItems()).forEach(items::add));
+				sync.askForWriter(account, items);
 				return state.refused;
 			}
 			finally
@@ -1017,10 +1085,7 @@ public final class LedgerEngine implements AutoCloseable
 	/** Until when the account's sales are kept as 1.x had them, never matched and never asked about; null: it was recalculated. */
 	public CompletableFuture<Long> frozenBefore(String account)
 	{
-		return run(() -> {
-			AccountRecord a = state.hot.accounts().get(account);
-			return a == null ? null : a.getFrozenBefore();
-		});
+		return run(() -> cutover(account));
 	}
 
 	/**
@@ -1102,7 +1167,7 @@ public final class LedgerEngine implements AutoCloseable
 		return run(() -> {
 			settler.settled(account);
 			Set<String> accounts = graph.cluster(Collections.singleton(account));
-			return ItemHistories.read(state.store, accounts, graph.everLinked(accounts), itemId);
+			return ItemHistories.read(state.store, accounts, graph.everLinked(accounts), itemId, this::cutover);
 		});
 	}
 
@@ -1155,7 +1220,13 @@ public final class LedgerEngine implements AutoCloseable
 				return Collections.emptyMap();
 			}
 		}
-		return read.all();
+		return run(() -> read.all(this::cutover)).join();
+	}
+
+	private Long cutover(String account)
+	{
+		AccountRecord a = account == null ? null : state.hot.accounts().get(account);
+		return a == null ? null : a.getFrozenBefore();
 	}
 
 	/**
@@ -1195,6 +1266,10 @@ public final class LedgerEngine implements AutoCloseable
 	{
 		List<StoredRecord> facts;
 		List<TransactionRecord> transactions;
+		/** The refs of the sales that stay as 1.x had them ({@link KeptSales}): without a known purchase, they aren't asked about. */
+		Set<String> keptSales;
+		/** All results of 1.x, also those that ended. */
+		List<StoredRecord> of1x;
 	}
 
 	@Override
