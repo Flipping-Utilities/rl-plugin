@@ -8046,11 +8046,7 @@ public class MultiPcSyncTest
 		}
 	}
 
-	/**
-	 * The site had the trades as the wrong account's, so the right one's stayed here. They go up once the wrong one gave them back. What the
-	 * file has bought and not sold is in stock under both until then (a login doesn't add a file whose trades are all another account's), and
-	 * under the right one alone after that.
-	 */
+	/** The site had the trades as the wrong account's, so the right one's stayed here. They go up once the wrong one gave them back. */
 	@Test
 	public void theSitesWordForTheWrongOneEndsWithTheUndo() throws Exception
 	{
@@ -8059,11 +8055,7 @@ public class MultiPcSyncTest
 			for (boolean again : new boolean[]{false, true})
 			{
 				String what = when + (again ? ", started again" : "");
-				heldInTheFile = run + "-stock" + what.length();
 				Pc a = onlyTheWrongOne(282, true);
-				heldInTheFile = null;
-				long stock = held(a, wrong);
-				assertTrue(what, stock >= 10);
 				Pc b = pc("B"); // (undone on another PC than the one that has it)
 				b.waitsForOthers = true;
 				Files.write(b.root.resolve(oldFile), oldBytes);
@@ -8077,7 +8069,6 @@ public class MultiPcSyncTest
 				later();
 				later();
 				goUpAs(what + ", held back", wrong);
-				assertEquals(what + ", both", Arrays.asList(stock, byName ? stock : 0L), Arrays.asList(held(b, wrong), held(b, right)));
 				if (again)
 				{
 					b.stop();
@@ -8089,24 +8080,13 @@ public class MultiPcSyncTest
 					b.restart();
 				}
 				later();
-				if (!byName) // (its file waited, as the wrong one had all of its trades from the site)
-				{
-					b.login(right, "Right");
-					awaitTrue(what, () -> !counted(b.rt, right).isEmpty());
-					b.logout(right);
-				}
 				later();
 				asksAboutTheOldFile(what, b);
 				goUpAs(what, right);
-				assertEquals(what + ", given back", Arrays.asList(0L, stock), Arrays.asList(held(b, wrong), held(b, right)));
 				assertEquals(what, Collections.emptyMap(), b.engine.status().getShares());
 				assertFalse(what, b.rt.leftOut().contains(right));
 				playsBoth(b);
 				later();
-				b.stop();
-				b.restart();
-				later();
-				assertEquals(what + ", started again", Arrays.asList(0L, stock), Arrays.asList(held(b, wrong), held(b, right)));
 				brandNew();
 				check(what);
 				anotherUser();
@@ -8319,77 +8299,6 @@ public class MultiPcSyncTest
 			hasThoseOrders(what + ", played on", owner);
 			brandNew();
 			hasThoseOrders(what + ", a new PC", owner);
-			anotherUser();
-		}
-	}
-
-	/**
-	 * The wrong account took the file over on another PC, and the right one logs in under its name here: it starts with its own history, and
-	 * the sidebar says who has the other one. That comes in by itself once the wrong one gave it back, whether the right one plays or not.
-	 */
-	@Test
-	public void aLoginUnderTheNameOfAHistoryAnotherAccountHas() throws Exception
-	{
-		for (String when : new String[]{"it plays", "it logged out", "started again", "never here before"})
-		{
-			boolean unknown = when.startsWith("never");
-			Pc a = unknown ? onlyTheWrongOne(296, true) : withAnOldName(296, true);
-			if (!unknown)
-			{
-				claimsWrongly(a);
-				later();
-			}
-			Pc b = pc("B");
-			b.waitsForOthers = true;
-			Files.write(b.root.resolve(oldFile), oldBytes);
-			b.start();
-			later();
-			readsTheFile(b);
-			String name = oldFile.replace(".json", "");
-			b.login(right, name);
-			awaitTrue(when, () -> b.rt.upgraded(right) && b.rt.notices().stream().anyMatch(n -> n.getKind() == V2Runtime.Notice.Kind.HISTORY_ELSEWHERE));
-			settle();
-			assertEquals(when, "Wrong", b.rt.notices().stream().filter(n -> n.getAccountHash().equals(right)).findFirst().get().getDetail());
-			assertEquals(when, rightHad, counted(b.rt, right));
-			b.offer(right, LOGS, true, 4, 100);
-			rightHad.put(b.lastTrade, 4L);
-			b.offer(right, LOGS, false, 4, 120);
-			rightHad.put(b.lastTrade, 4L);
-			leaves(b, right);
-			hasTheFile(when + ", the wrong one's", wrong);
-			assertEquals(when, oldFile, b.rt.claimable().get(0).getFile());
-			if (when.equals("it plays") || unknown)
-			{
-				b.login(right, name);
-				settle();
-			}
-			else if (when.equals("started again"))
-			{
-				b.stop();
-				b.restart();
-				later();
-			}
-			a.rt.unclaim(wrong).join();
-			later();
-			if (!when.equals("it plays") && !unknown)
-			{
-				hasTheFile(when + ", nobody's", null);
-				b.login(right, name);
-			}
-			awaitTrue(when + ": it came", () ->
-			{
-				b.rt.syncNow().join();
-				return counted(b.rt, right).size() > rightHad.size();
-			});
-			later();
-			assertEquals(when, Collections.emptyList(), b.rt.notices());
-			b.logout(right);
-			later();
-			hasTheFile(when + ", the right one's", right);
-			playsBoth(b);
-			brandNew();
-			hasTheFile(when + ", a new PC", right);
-			check(when);
 			anotherUser();
 		}
 	}

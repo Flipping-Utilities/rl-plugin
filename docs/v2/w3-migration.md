@@ -468,15 +468,8 @@ that go.
   Which computer it was isn't known: osrs.cloud doesn't say who sent a trade.
 - **What it can't do yet, or at all, it says**: an account that is being calculated again right now is asked for once that is done, and a
   damaged copy of the file isn't worth another try.
-- **A login under the file's name** on a PC where another account has all of its trades from osrs.cloud (it took the file over elsewhere)
-  doesn't bring the file in: the site would refuse the trades, and this PC alone would count them twice. The account starts with its own
-  history, the file waits, and the notice `HISTORY_ELSEWHERE` says who has it and where to take it out. Once the trades are given back the
-  file comes in by itself at the next look at the login (`whoseHistory`, `aLoginUnderTheNameOfAHistoryAnotherAccountHas`). An account
-  with a copy of the file here isn't meant by this: those trades are looked at one by one (sync.md, "Every account of this computer").
 
-Known limits: when two PCs took the file over for the same account and the first one is gone, its trades can't be taken out any more. A file
-1.x went on with after the claim has trades nobody else has, so a login under its name brings it in whole; osrs.cloud keeps the shared ones
-under the other account. A note edited on another PC later than the undo keeps that trade in the account. The preview doesn't see units a
+Known limits: a note edited on another PC later than the undo keeps that trade in the account. The preview doesn't see units a
 running client hasn't recorded yet. An order of the file that ended in 2.0 without more units goes back with the file.
 
 ### A damaged 1.x file
