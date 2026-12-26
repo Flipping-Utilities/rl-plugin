@@ -12680,6 +12680,199 @@ public class MultiPcSyncTest
 		assertEquals("", bad.toString());
 	}
 
+	/** An upgrade that is answered before anything of it goes up. @param has so many of the item are still there */
+	private void upgradedWith(Pc p, String x, String name, int has) throws Exception
+	{
+		p.net.offline = true;
+		p.start();
+		p.awaitUpgraded(name);
+		assertTrue(p.rt.rebuild(x, MigrationMode.HYBRID, has == 0 ? null : Collections.singletonMap(560,
+			new com.flippingutilities.v2.migration.MigrationBuild.CarryIn(has, null)), null).join());
+	}
+
+	/**
+	 * Both PCs were upgraded, each with a 1.x file of its own, while one order ran: one's 1.x knew what became of two of the units, the other
+	 * one's counts them as used up. The flip stays, and every other unit is closed once.
+	 */
+	@Test
+	public void aRecipeOf1xAndTheOtherPcsOldStock() throws Exception
+	{
+		String suffix = folderSuffix;
+		long hour = 3_600_000L;
+		StringBuilder bad = new StringBuilder();
+		for (int has : new int[]{0, 6})
+		{
+			for (boolean bFirst : new boolean[]{true, false})
+			{
+				folderSuffix = String.valueOf(folderRun++);
+				String msg = (bFirst ? "B" : "A") + " is on the site first, " + has + " are there: ";
+				try
+				{
+					String x = h(NEW_FOLDER), name = "Both" + folderSuffix;
+					Pc a = pc("A"), b = pc("B");
+					long t = site.now();
+					file(b, name, x, "", 560, offerOf(x + "-b", 560, true, 100, 1_000, 100, t, 3));
+					site.advance(hour);
+					upgradedWith(b, x, name, has);
+					b.login(x, name);
+					shows(b, x, x + "-b", 300, true);
+					b.logout(x);
+					site.advance(hour);
+					file(a, name, x, recipeOf(t + 602_000, x + "-a", 560, x + "-m", 4163), 560, offerOf(x + "-a", 560, true, 300, 1_000, 100, t + 600_000, 3),
+						4163, offerOf(x + "-m", 4163, false, 2, 2, 9_000, t + 601_000, 4));
+					upgradedWith(a, x, name, has);
+					long all = totalOf(a, x);
+					assertEquals(msg, 2 * (9_000 - 180) - 2 * 100, all);
+					a.login(x, name);
+					shows(a, x, x + "-a", 300, true);
+					shows(a, x, x + "-a", 1_000, false);
+					a.logout(x);
+					site.advance(hour);
+					(bFirst ? b : a).net.offline = false;
+					rounds();
+					a.net.offline = b.net.offline = false;
+					rounds();
+					rounds();
+					// (the old stock of a PC that comes later, closed after the first one's upgrade, doesn't count: LedgerSync.reconcile)
+					long stock = has + (bFirst ? 900 : 700);
+					for (MigrationMode mode : new MigrationMode[]{null, MigrationMode.HYBRID})
+					{
+						for (Pc p : new Pc[]{a, b})
+						{
+							String when = msg + mode + " on " + p + ": ";
+							if (mode != null)
+							{
+								assertTrue(p.rt.rebuild(x, mode, null, null).join());
+								rounds();
+								rounds();
+							}
+							for (Pc q : new Pc[]{a, b})
+							{
+								assertEquals(when + q + q.dumpItem(x, 560), Collections.singletonList(1_000L), new ArrayList<>(counted(q, x, 560).values()));
+								assertEquals(when + q, all, totalOf(q, x));
+								assertEquals(when + q + q.dumpItem(x, 560), stock, held(q, x));
+								assertEquals(when + q, "", asked(q, x, null));
+							}
+							assertEquals(when + "the site", all, siteState().profit);
+							check(when);
+						}
+					}
+					sameOnANewPc(msg, a, x);
+					// (a PC can hear of the order one pull before it hears what the other one's 1.x closed of it)
+					String order = x + (counted(a, x, 560).containsKey(x + "-a") ? "-a" : "-b");
+					b.rt.engine().appendImported(x, Collections.singletonList(StoredRecord.of(site.now(), new int[]{560}, TransactionRecord.builder()
+						.id("lc-late").account(x).type(TxKind.WRITEOFF).method(Method.LEGACY).writeoffMode(com.flippingutilities.v2.model.WriteoffMode.CLOSE)
+						.reason("older-than-2.0").provenance("legacy@1").cost(200L).proceeds(0L).profit(0L).tax(0).openedAt(t).closedAt(t + 1).createdAt(t + 1)
+						.input(com.flippingutilities.v2.model.Leg.of("f:" + order + ":0", 0, 2)).build()))).join();
+					rounds();
+					rounds();
+					for (Pc q : new Pc[]{a, b})
+					{
+						assertEquals(msg + "a late closing, " + q + q.dumpItem(x, 560), all, totalOf(q, x));
+						assertEquals(msg + "a late closing, " + q, stock, held(q, x));
+					}
+					refusals.clear(); // (it comes from the site otherwise)
+					check(msg + "a late closing");
+					// (what the flip was made of stays closed or used, whatever becomes of the flip's sale)
+					marked(a, x, x + "-m", true);
+					rounds();
+					assertEquals(msg + "its sale is deleted", 0, totalOf(b, x));
+					back(a, x, x + "-m");
+					rounds();
+					rounds();
+					for (Pc q : new Pc[]{a, b})
+					{
+						assertEquals(msg + "back on " + q, all, totalOf(q, x));
+						assertEquals(msg + "back on " + q, stock, held(q, x));
+					}
+					check(msg + "back");
+				}
+				catch (AssertionError e)
+				{
+					bad.append(msg).append(e.getMessage(), 0, Math.min(Integer.getInteger("chars", 1_500), e.getMessage().length())).append(NL);
+					refusals.clear();
+				}
+				startOver();
+			}
+		}
+		folderSuffix = suffix;
+		assertEquals("", bad.toString());
+	}
+
+	/**
+	 * One order, recorded twice. The player deletes the record with a few units on the PC that has it, and answers "one order" on the other one
+	 * before that hears of it, or after: the order stays, once.
+	 */
+	@Test
+	public void aRecordIsDeletedByHandAndTheOrderIsOne() throws Exception
+	{
+		String suffix = folderSuffix;
+		long hour = 3_600_000L;
+		StringBuilder bad = new StringBuilder();
+		for (String how : new String[]{"online", "offline", "answered first"})
+		{
+			folderSuffix = String.valueOf(folderRun++);
+			String msg = how + ": ";
+			try
+			{
+				String x = h(NEW_FOLDER), name = "Hand" + folderSuffix;
+				Pc a = pc("A"), b = pc("B");
+				a.net.offline = b.net.offline = true;
+				b.seedEmpty(name, x);
+				b.start();
+				b.awaitUpgraded(name);
+				b.login(x, name);
+				shows(b, x, x + "-b", 10, false);
+				b.logout(x);
+				site.advance(hour);
+				a.seedEmpty(name, x);
+				a.start();
+				a.awaitUpgraded(name);
+				a.login(x, name);
+				shows(a, x, x + "-a", 300, true);
+				shows(a, x, x + "-a", 1_000, false);
+				a.logout(x);
+				site.advance(hour);
+				a.net.offline = b.net.offline = false;
+				rounds();
+				rounds();
+				List<com.flippingutilities.v2.unresolved.Suggestion> asked = askedEverywhere(msg);
+				assertEquals(msg, 1, asked.size());
+				a.net.offline = b.net.offline = !how.equals("online");
+				if (how.equals("answered first"))
+				{
+					answers(a, asked.get(0), true);
+					site.advance(60_000);
+				}
+				b.rt.engine().apply(x, decision(x, DecisionOp.DELETE_TRADE).tradeId(x + "-b").build(), 560).join();
+				site.advance(60_000);
+				if (!how.equals("answered first"))
+				{
+					answers(a, asked.get(0), true);
+				}
+				a.net.offline = b.net.offline = false;
+				rounds();
+				rounds();
+				for (Pc p : new Pc[]{a, b})
+				{
+					assertEquals(msg + p + p.dumpItem(x, 560), Collections.singletonList(1_000L), new ArrayList<>(counted(p, x, 560).values()));
+					assertEquals(msg + p, 1_000, held(p, x));
+					assertEquals(msg + p, "", asked(p, x, null));
+				}
+				check(msg);
+				sameOnANewPc(msg, a, x);
+			}
+			catch (AssertionError e)
+			{
+				bad.append(msg).append(e.getMessage(), 0, Math.min(Integer.getInteger("chars", 1_500), e.getMessage().length())).append(NL);
+				refusals.clear();
+			}
+			startOver();
+		}
+		folderSuffix = suffix;
+		assertEquals("", bad.toString());
+	}
+
 	/**
 	 * Two PCs upgraded the same file while they were signed out, and closed what was left of a purchase as old stock. One deletes the purchase,
 	 * then both sync: no PC's closing is on the site. "Bring it back" on any of them closes it again on both.
