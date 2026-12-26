@@ -123,6 +123,8 @@ stale and refused their choices.
   - Stock the upgrade had closed as older than 2.0 gets a choice that closes it again, for the units nobody used since. A rebuild in "The
     2.0 way" leaves that one out, as it closes nothing of 1.x's.
   - Undo takes the choices back with the trade.
+  - Two PCs that upgraded signed out both closed that stock. When a trade of it was deleted before the site got either line, the second
+    PC keeps its own, ended (`LedgerSync.reconcile`), and can say it too.
   - The choice needs the ended result. A PC that never had it (new, or without this account until then) only brings the trade back, and so
     does taking the mark off in the site's editor. The trades are matched as usual then.
   - A rebuild makes the 1.x result again from the file, and it ends at once: its trade is still deleted, or the choice stands for it.

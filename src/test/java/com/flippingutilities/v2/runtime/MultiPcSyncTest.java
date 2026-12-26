@@ -8301,6 +8301,62 @@ public class MultiPcSyncTest
 	}
 
 	/**
+	 * Two PCs upgraded the same file while they were signed out, and closed what was left of a purchase as old stock. One deletes the purchase,
+	 * then both sync: no PC's closing is on the site. "Bring it back" on any of them closes it again on both.
+	 */
+	@Test
+	public void oldStockIsClosedAgainOnBothPcs() throws Exception
+	{
+		String suffix = folderSuffix;
+		long day = 86_400_000L, t = 1_690_000_000_000L;
+		for (String how : new String[]{"back on the second PC", "back on the first one", "the second one was upgraded first"})
+		{
+			folderSuffix = String.valueOf(folderRun++);
+			String x = h(NEW_FOLDER), name = "Closed" + folderSuffix;
+			Pc a = pc("A"), b = pc("B");
+			a.signedIn = b.signedIn = false;
+			file(a, name, x, "", 4151, offerOf("b1", 4151, true, 10, 10, 1_000, t, 1) + "," + offerOf("s1", 4151, false, 4, 4, 2_000, t + day, 1));
+			Files.copy(a.root.resolve(name + ".json"), b.root.resolve(name + ".json"));
+			boolean bFirst = how.endsWith("upgraded first");
+			upgradedAs(bFirst ? b : a, x, name, MigrationMode.HYBRID);
+			site.advance(60_000);
+			upgradedAs(bFirst ? a : b, x, name, MigrationMode.HYBRID);
+			rounds();
+			long all = 4 * (2_000 - 20 - 1_000);
+			assertEquals(how, all, totalOf(a, x));
+			assertEquals(how, 0, held(a, x));
+			marked(a, x, "b1", true);
+			for (Pc p : Arrays.asList(a, b))
+			{
+				p.stop();
+				p.signedIn = true;
+				p.restart();
+				rounds();
+				rounds();
+			}
+			assertEquals(how, 0, totalOf(b, x));
+			back(how.endsWith("first one") ? a : b, x, "b1");
+			rounds();
+			rounds();
+			for (Pc p : Arrays.asList(a, b))
+			{
+				assertEquals(how + ", " + p, all, totalOf(p, x));
+				assertEquals(how + ", " + p, 0, held(p, x));
+			}
+			assertEquals(how, all, siteState().profit);
+			check(how);
+			sameOnANewPc(how, a, x);
+			assertTrue(b.rt.rebuild(x, MigrationMode.HYBRID, null, null).join());
+			rounds();
+			rounds();
+			assertEquals(how + ", rebuilt", 0, held(b, x));
+			check(how + ", rebuilt");
+			startOver();
+		}
+		folderSuffix = suffix;
+	}
+
+	/**
 	 * The same, and the ingredient is sold in 2.0 while the recipe's sale is gone, or before that. The recipe takes its units back, and the
 	 * later sale is asked about. On the site the other result is gone first: it refuses a recipe whose units are taken.
 	 */

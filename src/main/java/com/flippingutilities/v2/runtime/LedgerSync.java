@@ -3311,7 +3311,8 @@ public final class LedgerSync implements SyncLedger
 	 * PC's 2.0 results).</li>
 	 * <li>Its 1.x results sold at or after the site's cutover, or all of them when the site has none: dropped, 2.0 matches
 	 * those sales (they aren't frozen). Not those of the upgrade the site has, made again by a rebuild (the same cutover): the pull
-	 * skipped the site's copies of them, and old stock is closed at that very moment.</li>
+	 * skipped the site's copies of them, and old stock is closed at that very moment. Old stock whose trade was deleted meanwhile stays
+	 * as an ended result: "Bring it back" may need it, and the site may have none.</li>
 	 * <li>Its 1.x flips and recipes when the past counts from zero on the site ({@link MigrationBuild#STARTS_AT_ZERO}): dropped. The old
 	 * stock it closed by starting at zero while sync was off, when the site has the same upgrade in another way: dropped too.</li>
 	 * <li>A 1.x result under an id the site has (the same sale, from the shared part of both files): dropped, the site's
@@ -3355,6 +3356,7 @@ public final class LedgerSync implements SyncLedger
 		// what has to move, and the sizes of the fills it could move on
 		Map<Long, TransactionRecord> overlapping = new LinkedHashMap<>();
 		List<Long> drop = new ArrayList<>();
+		Set<Long> closedLater = new HashSet<>();
 		int onNoLot = 0;
 		boolean fresh = false;
 		if (sv.remoteAcct)
@@ -3376,6 +3378,10 @@ public final class LedgerSync implements SyncLedger
 					|| sv.remoteTxIds.contains(x.getId()))
 				{
 					drop.add(e.getKey());
+					if (closed(x) && !again && !fresh && sv.siteFz != null && !sv.remoteTxIds.contains(x.getId()))
+					{
+						closedLater.add(e.getKey());
+					}
 				}
 				else if (overlaps(x, sv.claimed))
 				{
@@ -3406,8 +3412,12 @@ public final class LedgerSync implements SyncLedger
 			sv.fillQty.putAll(fills.fillQty);
 		}
 		// one that ended here takes no units, nothing of it goes elsewhere, and the site would refuse it
-		Map<Long, End> ended = endedOf(hash, overlapping.keySet(), sv.ownLegacy);
+		Set<Long> canEnd = new HashSet<>(overlapping.keySet());
+		canEnd.addAll(closedLater);
+		Map<Long, End> ended = endedOf(hash, canEnd, sv.ownLegacy);
 		overlapping.keySet().removeAll(ended.keySet());
+		// (old stock both PCs closed, and then a trade of it was deleted before the site got the other one's line: this one says it now)
+		drop.removeAll(ended.keySet());
 		ended.forEach((p, end) ->
 		{
 			if (end == End.BY_CHOICE || !staysWhenEnded(sv.ownLegacy.get(p).getRecord()))
