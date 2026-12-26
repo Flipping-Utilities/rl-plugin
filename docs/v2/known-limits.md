@@ -20,8 +20,9 @@ comes along. With a copied file the PCs can show different profits for good, or 
 - **The computer's clock jumps** by minutes or hours while an offer is open: units can count twice or be missing. Keep the clock on
   automatic. If another PC's clock is more than a month behind, units of an order that both PCs recorded can be missing.
 - **An offer that was running when you upgraded two PCs**, and both have it in their 1.x file: its first units count twice until it ends.
-  "To review" then asks whether it was one order or two. If it ends while neither PC sees it (on mobile), or is finished but not collected
-  yet when you log in again, 2.0 may not ask: delete the extra order. If one PC's 1.x file had the end already, 2.0 doesn't ask either.
+  "To review" then asks whether it was one order or two. In some cases 2.0 doesn't ask, and the units stay double: it ended while neither PC
+  saw it (on mobile), it was finished but not collected at the next login, one of the files is older than that offer or has its end already,
+  or three PCs had it (only two are asked about). Delete the extra order.
 - **Both PCs played, and the second one logs in before the first one's trades are on osrs.cloud**, or before it has them all (it waits 15
   seconds; a new PC with a large history can need longer): the order can count twice, or some of its units go to the order before it or are
   missing. Let the first PC sync before you log in on the other, and on a new PC, wait until your history is in before you
