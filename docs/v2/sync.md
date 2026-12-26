@@ -211,8 +211,8 @@ they are one. The result is what the second PC would have recorded, had it had t
 again where nobody recorded it, both records stay and "To review" asks once whether they are one order. A wrong double can be answered; units
 joined by mistake would be gone, and nobody would notice.
 
-**Which ones** (`RecordedTwice`). Same slot, item, side, size and listed price; an order from a 1.x file or without a listed price is never
-matched. Then:
+**Which ones** (`RecordedTwice`). Same slot, item, side, size and listed price; an order without a listed price is never
+matched, so none of a 1.x file that was over at the upgrade. Then:
 
 - **Two**, when anything contradicts one order. Its units and gp only grow, it ends once, and one PC at a time is logged in. So: units that
   one PC saw fill while the other one had some of them; fewer gp for more units; more units than it had at its end; another order in the
@@ -237,6 +237,9 @@ matched. Then:
   there is one for each: the first part keeps its id, another is `<id>.s<n>`, from the `n`-th unit of the choice on. So are the lots of a
   transfer or a recipe, and the choices about those. If both were marked, or units of both were written off or moved, the last edit counts
   for those units.
+- **Results of 1.x** that name the copy (its order ran on while the PC was upgraded) end, as with a deleted trade. A sale finds the same
+  purchase in the first record. What a recipe flip was made of, and the stock 1.x had closed, are said again as "Bring it back" says them
+  (w3-migration.md), on the first record's units, so the profit is 1.x's (`Copied1x`). Units the other PC sold are not closed.
 - **The writer does it** after each pull that brought orders, before its results are calculated, and once for the whole history of a folder
   (`same`). Everything follows from the last versions of the lines, ids and times too: two PCs that both do it, apart, write the same,
   and doing it again changes nothing. When a PC that didn't know lets the copy grow, marks it or chooses about it, the first one follows.

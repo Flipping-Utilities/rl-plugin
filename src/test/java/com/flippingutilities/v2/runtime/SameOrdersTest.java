@@ -6,13 +6,18 @@ import com.flippingutilities.v2.model.DecisionOp;
 import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.DecisionType;
 import com.flippingutilities.v2.model.FillRecord;
+import com.flippingutilities.v2.model.Leg;
 import com.flippingutilities.v2.model.LedgerRecord;
+import com.flippingutilities.v2.model.Method;
 import com.flippingutilities.v2.model.Origin;
 import com.flippingutilities.v2.model.Pool;
 import com.flippingutilities.v2.model.Quality;
 import com.flippingutilities.v2.model.RecipeNode;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TradeState;
+import com.flippingutilities.v2.model.TransactionRecord;
+import com.flippingutilities.v2.model.TxKind;
+import com.flippingutilities.v2.model.VoidRecord;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -115,7 +120,7 @@ public class SameOrdersTest
 				o.choice(j, s);
 			}
 		}
-		Map<String, List<StoredRecord>> out = o.merge(trades().values().stream().map(SameOrdersTest::sight).collect(Collectors.toList()));
+		Map<String, List<StoredRecord>> out = o.merge(trades().values().stream().filter(SameOrders::hasSlot).map(SameOrdersTest::sight).collect(Collectors.toList()));
 		List<StoredRecord> all = new ArrayList<>();
 		out.forEach((journal, l) ->
 		{
@@ -538,6 +543,73 @@ public class SameOrdersTest
 		assertEquals(Arrays.asList("f:other:0", "f:a:0", "f:a:1"), r.getRefs());
 		assertEquals(Arrays.asList(0, 1, 2), r.getTree().getLegs());
 		assertEquals("the sale is where it was", "f:sale:0 0-10", where("r"));
+	}
+
+	/** A result of 1.x, as {@code b}, whose PC was upgraded while the order ran: two of its items were used, and the rest was old stock. */
+	private void of1x()
+	{
+		twoCopies();
+		TradeRecord sale = trade("sale", 62, 62, 2, TradeState.COMPLETE).toBuilder().itemId(9).buy(false).slot(null).totalQty(2).build();
+		journal(StoredRecord.of(62, new int[]{9}, sale));
+		journal(StoredRecord.of(62, new int[]{9}, FillRecord.builder().tradeId("sale").seq(0).itemId(9).buy(false).qty(2).spent(900).atMin(62).atMax(62)
+			.quality(Quality.LEGACY).build()));
+		journal(StoredRecord.of(63, new int[]{9, ITEM}, result("made", TxKind.RECIPE).input(Leg.of("f:b:0", 99, 101)).output(Leg.of("f:sale:0", 0, 2))
+			.cost(200L).build()));
+		journal(StoredRecord.of(63, new int[]{ITEM}, result("old", TxKind.WRITEOFF).input(Leg.of("f:b:0", 0, 99)).input(Leg.of("f:b:0", 101, 300))
+			.build()));
+	}
+
+	private static TransactionRecord.TransactionRecordBuilder result(String id, TxKind type)
+	{
+		return TransactionRecord.builder().id(id).account(ACCOUNT).type(type).method(Method.LEGACY).closedAt(62).createdAt(63L).tax(0);
+	}
+
+	/** The result ends with the copy. What it said is said of the first record's units, by a choice. */
+	@Test
+	public void aResultOf1xNamesTheCopy()
+	{
+		of1x();
+		mergedForGood();
+		assertEquals("[f:sale:0 0-2 of [f:a:0, f:a:1]]", choices().values().stream().filter(d -> d.getOp() == DecisionOp.RECIPE)
+			.map(d -> d.getRef() + " " + d.getFrom() + "-" + d.getTo() + " of " + d.getRefs()).collect(Collectors.toList()).toString());
+		assertEquals("[f:a:0 0-99, f:a:1 1-200]", closings());
+	}
+
+	private String closings()
+	{
+		return choices().values().stream().filter(d -> d.isActive() && d.getOp() == DecisionOp.WRITEOFF)
+			.map(d -> d.getRef() + " " + d.getFrom() + "-" + d.getTo()).sorted().collect(Collectors.toList()).toString();
+	}
+
+	/** The other PC sold some of what 1.x had closed: those units are that sale's. */
+	@Test
+	public void theStock1xClosedWasSoldOnTheOtherPc()
+	{
+		of1x();
+		journal(StoredRecord.of(70, new int[]{ITEM}, TransactionRecord.builder().id("sold").account(ACCOUNT).type(TxKind.FLIP).method(Method.V2).closedAt(70).tax(0)
+			.input(Leg.of("f:a:0", 0, 50)).output(Leg.of("f:s:0", 0, 50)).build()));
+		mergedForGood();
+		assertEquals("[f:a:0 50-99, f:a:1 1-200]", closings());
+	}
+
+	/** The player's word about the same units stays, and so does a flip that was taken apart. A result that ended before makes nothing. */
+	@Test
+	public void aResultOf1xIsNotMadeAgain()
+	{
+		of1x();
+		line(90, choice("mine", DecisionOp.WRITEOFF, 90).ref("f:b:0").from(200L).to(210L).build());
+		mergedForGood();
+		assertEquals("[f:a:0 0-99, f:a:1 1-100, f:a:1 100-110, f:a:1 110-200]", closings());
+		DecisionRecord flip = choices().values().stream().filter(d -> d.getOp() == DecisionOp.RECIPE).findFirst().get();
+		line(2_000, flip.toBuilder().revertedAt(2_000L).modifiedAt(2_000L).build());
+		assertEquals(0, merge());
+
+		lines.clear();
+		of1x();
+		line(64, VoidRecord.builder().transactionId("made").at(64).build());
+		line(64, VoidRecord.builder().transactionId("old").at(64).build());
+		mergedForGood();
+		assertEquals(Collections.emptyMap(), choices());
 	}
 
 	/** A sale recorded twice was made with a recipe that left units of another item, some of which are gone since. */

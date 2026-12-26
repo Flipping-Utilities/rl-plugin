@@ -199,7 +199,7 @@ public final class FillCoalescer
 			lookedUp = null;
 		}
 		Pending p = pending.get(snapshot.getId());
-		if (p != null && !isOpenOrder(p, snapshot))
+		if (p != null && !isOpenOrder(p, snapshot, fillAtMax, waited))
 		{
 			p = null;
 		}
@@ -548,7 +548,7 @@ public final class FillCoalescer
 			}
 		}
 		Pending p = pending.get(t.getId());
-		if (p != null && isOpenOrder(p, t))
+		if (p != null && isOpenOrder(p, t, seen.getAtMax(), waited))
 		{
 			return here || after(p.trade, seen, elsewhere.get(), waited) == null;
 		}
@@ -702,7 +702,9 @@ public final class FillCoalescer
 			{
 				continue;
 			}
-			if (t.getCreatedAt() <= seen.getAtMax() && t.getUpdatedAt() > seen.getAtMax() && SameOrder.fits(SameOrder.of(s), SameOrder.of(t)))
+			if (t.getCreatedAt() <= seen.getAtMax() && t.getUpdatedAt() > seen.getAtMax() && SameOrder.fits(SameOrder.of(s), SameOrder.of(t))
+				&& SameOrder.endsOnce(SameOrder.of(s), s.getState() != TradeState.ACTIVE, seen.getAtMax(), SameOrder.of(t),
+					t.getState() == TradeState.ACTIVE, t.getUpdatedAt()))
 			{
 				return t;
 			}
@@ -780,9 +782,12 @@ public final class FillCoalescer
 	}
 
 	/** An open order and a sight under its id: further along, or an older one that waited. */
-	private static boolean isOpenOrder(Pending p, TradeRecord s)
+	private static boolean isOpenOrder(Pending p, TradeRecord s, long at, boolean waited)
 	{
-		return SameOrder.fits(SameOrder.of(p.trade), SameOrder.of(s)) || SameOrder.fits(SameOrder.of(s), SameOrder.of(p.trade));
+		SameOrder.Seen open = SameOrder.of(p.trade), seen = SameOrder.of(s);
+		boolean older = waited && at < p.trade.getUpdatedAt();
+		return (SameOrder.fits(open, seen) || SameOrder.fits(seen, open)) && (!older || SameOrder.endsOnce(seen, s.getState() != TradeState.ACTIVE, at,
+			open, p.trade.getState() == TradeState.ACTIVE, p.trade.getUpdatedAt()));
 	}
 
 	/**

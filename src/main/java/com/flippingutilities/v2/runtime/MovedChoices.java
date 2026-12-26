@@ -6,6 +6,8 @@ import com.flippingutilities.v2.model.DecisionOp;
 import com.flippingutilities.v2.model.DecisionRecord;
 import com.flippingutilities.v2.model.DecisionType;
 import com.flippingutilities.v2.model.FillRecord;
+import com.flippingutilities.v2.model.Leg;
+import com.flippingutilities.v2.model.Origin;
 import com.flippingutilities.v2.model.RecipeNode;
 import com.flippingutilities.v2.model.Refs;
 import com.flippingutilities.v2.model.TradeRecord;
@@ -157,6 +159,62 @@ final class MovedChoices
 				return;
 			}
 		}
+	}
+
+	boolean deleted(TradeRecord t)
+	{
+		DecisionRecord last = lastToggle(t.getId());
+		return last == null ? t.isDeleted() : last.getOp() == DecisionOp.DELETE_TRADE;
+	}
+
+	/** Whether the player made such a choice about some of these units, and it is in force. Named by where they were, or by where they are. */
+	boolean said(DecisionOp op, Leg l)
+	{
+		return choices.values().stream().anyMatch(c -> c.d.getOrigin() != Origin.MIGRATION
+			&& (isOn(c.d, op, l) || now(l).stream().anyMatch(n -> isOn(c.d, op, n))));
+	}
+
+	/** Whether a choice says already what 1.x's result said of some of these units. */
+	boolean standsForOne(DecisionOp op, Leg l)
+	{
+		return choices.values().stream().anyMatch(c -> Edits.standsForOne(c.d) && isOn(c.d, op, l));
+	}
+
+	private static boolean isOn(DecisionRecord d, DecisionOp op, Leg l)
+	{
+		return d.isActive() && d.getOp() == op && l.getRef().equals(d.getRef()) && d.getFrom() != null && d.getTo() != null
+			&& d.getFrom() < l.getTo() && l.getFrom() < d.getTo();
+	}
+
+	/**
+	 * A choice nobody made yet: one that is there stays as it is, also when it was taken back. What an upgrade chose about the same units goes:
+	 * they have one choice.
+	 */
+	void add(DecisionRecord d, StoredRecord like)
+	{
+		if (choices.containsKey(d.getId()))
+		{
+			return;
+		}
+		for (Choice c : new ArrayList<>(choices.values()))
+		{
+			if (c.d.getOrigin() == Origin.MIGRATION && isOn(c.d, d.getOp(), Leg.of(d.getRef(), d.getFrom(), d.getTo())))
+			{
+				long at = Edits.changedAt(c.d) + 1;
+				choose(c, c.d.toBuilder().revertedAt(at).modifiedAt(at).build(), c.line);
+			}
+		}
+		Choice c = new Choice(d.getAccount());
+		choices.put(d.getId(), c);
+		choose(c, d, like);
+	}
+
+	/** Where these units are now. */
+	List<Leg> now(Leg l)
+	{
+		List<Units> units = now(l.getRef(), l.getFrom(), l.getTo(), false);
+		return units == null ? Collections.singletonList(l)
+			: units.stream().map(u -> Leg.of(u.ref, u.from, u.to)).collect(java.util.stream.Collectors.toList());
 	}
 
 	boolean anyChanged()

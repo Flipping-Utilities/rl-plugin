@@ -1,5 +1,6 @@
 package com.flippingutilities.v2.storage.v1;
 
+import com.flippingutilities.v2.model.SameOrder;
 import com.google.gson.stream.JsonReader;
 import com.google.gson.stream.JsonToken;
 import java.io.BufferedReader;
@@ -54,6 +55,18 @@ public final class V1Reader
 		 */
 		public Long lastModifiedAt;
 		public final Map<Integer, V1Offer> lastOffers = new HashMap<>();
+		/** The file has {@link #lastOffers}, be there one or none. */
+		boolean saysSlots;
+
+		/**
+		 * The slot can have held {@code o}, the file's last offer of it, still when 1.x looked last. 1.x keeps what it last saw in each
+		 * slot, also an offer with nothing filled, and forgets it when the slot is emptied in front of it.
+		 */
+		boolean stillThere(V1Offer o)
+		{
+			V1Offer last = lastOffers.get(o.slot);
+			return !saysSlots || last != null && last.isActive() && SameOrder.fits(V1Sync.seen(o), V1Sync.seen(last));
+		}
 	}
 
 	private V1Reader()
@@ -188,6 +201,7 @@ public final class V1Reader
 			return;
 		}
 		r.beginObject();
+		s.saysSlots = true;
 		while (r.hasNext())
 		{
 			String key = r.nextName();
