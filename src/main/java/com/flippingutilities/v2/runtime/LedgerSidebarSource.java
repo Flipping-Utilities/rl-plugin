@@ -565,7 +565,7 @@ public final class LedgerSidebarSource implements LiveSource, LedgerSource, Side
 			snap.getPositions().getOrDefault(a, Collections.emptyMap()).forEach((item, p) ->
 				held.merge(item, p.getOpenLots().stream().mapToLong(Ledger.OpenUnits::qty).sum(), Long::sum));
 		}
-		Map<Integer, PeriodTotals.Row> made = oldTotals.since(r.engine(), Collections.singletonList(new TimeSpan(0, Long.MAX_VALUE)), shown)
+		Map<Integer, PeriodTotals.Row> made = oldTotals.since(r.engine(), Collections.singletonList(new TimeSpan(0, Long.MAX_VALUE)), 1, shown)
 			.get(0).getByItem();
 		List<SearchHit> items = new ArrayList<>();
 		held.forEach((item, qty) -> items.add(new SearchHit(item, name(item), true, qty,
