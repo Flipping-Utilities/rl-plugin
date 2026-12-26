@@ -304,6 +304,9 @@ matched, so none of a 1.x file that was over at the upgrade. Then:
   recorded the second one may have ended the first itself.
 - **Collected.** At the logout an ended order whose slot is empty, or has the next one without units, gets the time of that (`col`,
   records.md). A whole order just like it that a later login finds elsewhere is the next one then, and nobody is asked.
+- **Only neighbours in time are compared** (`RecordedTwice.near`). Who buys the same all year has thousands of alike orders, and each was
+  compared with every other one, on the ledger thread. An order that was over an hour before the next one began is another one. One that a
+  login found whole, or that nobody saw end, is compared back or on to the next one like it whose times are known.
 
 **When they are one:**
 
