@@ -710,7 +710,12 @@ final class TradeEdits
 	/** Without the suffix of a copy that keeps its numbers only, or that was moved to other units ({@link LedgerSync}): that is it, too. */
 	static String ownId(TransactionRecord x)
 	{
-		return x.getId().endsWith(".n") || x.getId().endsWith(".m") ? x.getId().substring(0, x.getId().length() - 2) : x.getId();
+		return ownId(x.getId());
+	}
+
+	static String ownId(String result)
+	{
+		return result.endsWith(".n") || result.endsWith(".m") ? result.substring(0, result.length() - 2) : result;
 	}
 
 	private TradeRecord marked(TradeRecord t, boolean deleted, boolean excluded)

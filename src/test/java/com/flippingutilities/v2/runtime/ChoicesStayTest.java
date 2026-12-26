@@ -441,12 +441,111 @@ public class ChoicesStayTest extends MultiClientFixture
 		TradeEdits edits = new TradeEdits(() -> w.rt, () -> java.time.ZoneOffset.UTC);
 		String was = recipeOf(w.rt, A, "made1");
 		assertTrue(edits.apply(4163, A + ":r:" + was).isOk());
+		assertTrue(edits.apply(4153, A + ":r:" + recipeOf(w.rt, A, "made0")).isOk());
 		makerFile(false);
 		now.addAndGet(DAY);
 		assertTrue(w.rt.rebuild(A, MigrationMode.RECALC, null, null).join());
 		settle();
 		assertTrue(!was.equals(recipeOf(w.rt, A, "made1")));
 		assertTrue(figures(w), figures(w).contains("pos 4161 2 2000"));
+		assertTrue("it isn't made again as the file lacks it: " + figures(w), figures(w).contains("pos 4151 2 2000"));
+	}
+
+	private static final String[] FLIPS = {
+		// a set taken apart: its two pieces, and 100 gp besides
+		flip(1, 100, "'5000':{'set':3}", "'5001':{'pieceA':3},'5002':{'pieceB':3}"),
+		// sold in two orders, made of two things
+		flip(2, 0, "'5011':{'partA':5},'5012':{'partB':10}", "'5010':{'soldA':2,'soldB':3}"),
+		// two of one sale: of different purchases, and of the same one
+		flip(3, 0, "'5021':{'fromA':4}", "'5020':{'both':4}"), flip(4, 7, "'5021':{'fromB':6}", "'5020':{'both':6}"),
+		flip(5, 0, "'5031':{'from':2}", "'5030':{'twice':2}"), flip(6, 0, "'5031':{'from':5}", "'5030':{'twice':5}")};
+
+	private static String flip(int k, long coins, String of, String made)
+	{
+		java.util.function.UnaryOperator<String> side = s -> s.replaceAll("'(\\w+)':(\\d+)", "'$1':{'offerUuid':'$1','amountConsumed':$2}");
+		return "{'timeOfCreation':" + (1_797_000_000_000L - 98 * DAY + k) + ",'coinCost':" + coins + ",'inputs':{" + side.apply(of) + "},'outputs':{" + side.apply(made) + "}}";
+	}
+
+	/** @param with which of {@link #FLIPS} it has */
+	private void flipsFile(java.util.function.IntPredicate with) throws Exception
+	{
+		long t = 1_797_000_000_000L - 100 * DAY;
+		String[][] all = {{"5000", "set 1 3 90000"}, {"5001", "pieceA 0 3 70000"}, {"5002", "pieceB 0 3 50000"}, {"5010", "soldA 0 2 9000", "soldB 0 3 9500"},
+			{"5011", "partA 1 5 1000"}, {"5012", "partB 1 10 300"}, {"5020", "both 0 10 4000"}, {"5021", "fromA 1 4 1100", "fromB 1 6 1200", "more 1 5 900"},
+			{"5030", "twice 0 9 700"}, {"5031", "from 1 9 200"}, {"5040", "plain 1 4 500", "sold 0 3 800"}};
+		List<String> items = new ArrayList<>();
+		int slot = 0;
+		for (String[] i : all)
+		{
+			List<String> offers = new ArrayList<>();
+			for (int k = 1; k < i.length; k++)
+			{
+				String[] o = i[k].split(" ");
+				boolean buy = o[1].equals("1");
+				offers.add(offer(o[0], buy, Integer.parseInt(i[0]), Integer.parseInt(o[2]), Long.parseLong(o[3]), t + (buy ? 0 : DAY) + 1_000 * k, slot++ % 8));
+			}
+			items.add(item(Integer.parseInt(i[0]), String.join(",", offers)));
+		}
+		List<String> flips = new ArrayList<>();
+		for (int k = 0; k < FLIPS.length; k++)
+		{
+			if (with.test(k))
+			{
+				flips.add(FLIPS[k]);
+			}
+		}
+		Path f = root.resolve(NAME + ".json");
+		Files.write(f, ("{'trades':[" + String.join(",", items) + "],'recipeFlipGroups':[{'recipeKey':'r','recipeFlips':[" + String.join(",", flips)
+			+ "]}],'accountId':'" + A + "','lastModifiedAt':1700000000001}").replace('\'', '"').getBytes(StandardCharsets.UTF_8));
+		v1MayChange(f);
+	}
+
+	/** Without how many results it is: "The 2.0 way" has two of a flip that was sold in two orders. */
+	private static String money(Client w)
+	{
+		return figures(w).lines().filter(l -> !l.startsWith(" act ") && !l.startsWith(" tx ")).map(l -> l.replaceAll("count=[0-9]+", "")).collect(Collectors.joining(System.lineSeparator()));
+	}
+
+	/**
+	 * 1.x lost some or all of its recipe flips after the upgrade: a rebuild makes them again as the upgrade had them, in either way, and also once
+	 * the account started at zero in between. The figures are those of a file that still has them.
+	 */
+	@Test
+	public void recipeFlipsThat1xLostStay() throws Exception
+	{
+		MigrationMode r = MigrationMode.RECALC, h = MigrationMode.HYBRID, f = MigrationMode.FRESH;
+		for (MigrationMode[] ways : new MigrationMode[][]{{r, r, h, r, f, r, h}, {h, h, r, r, h, f, h, r}})
+		{
+			List<String> were = new ArrayList<>();
+			for (int lost = -1; lost <= FLIPS.length; lost++)
+			{
+				int gone = lost;
+				now.set(1_797_000_000_000L);
+				flipsFile(k -> true);
+				Client w = client();
+				awaitUpgraded(w, NAME);
+				assertTrue(w.rt.rebuild(A, ways[0], null, null).join());
+				settle();
+				flipsFile(k -> gone < 0 || gone < FLIPS.length && k != gone);
+				for (int i = 0; i < ways.length; i++)
+				{
+					String msg = Arrays.toString(ways) + ", " + i + ", lost " + (lost == FLIPS.length ? "all" : String.valueOf(lost));
+					if (i > 0)
+					{
+						now.addAndGet(DAY);
+						assertTrue(msg, w.rt.rebuild(A, ways[i], null, null).join());
+						settle();
+					}
+					if (lost < 0)
+					{
+						were.add(money(w));
+					}
+					assertEquals(msg, were.get(i), money(w));
+					assertEquals(msg, 0, lost(w));
+				}
+				startOver();
+			}
+		}
 	}
 
 	/** What was answered about old stock in the upgrade's wizard stays too, unless it is answered anew. */

@@ -154,6 +154,7 @@ public final class V1BackupFile
 	{
 		private final LongIntMap known = new LongIntMap(1 << 12);
 		private final V1Reader.Summary summary;
+		private final java.util.Map<String, Long> soldInRecipes = new java.util.HashMap<>();
 
 		/** An unreadable file throws. */
 		public Content(V1Source file) throws IOException
@@ -181,8 +182,21 @@ public final class V1BackupFile
 						}
 					});
 				}
+				last.soldInRecipes.forEach((id, n) -> soldInRecipes.merge(f.getOrderIds().getOrDefault(id, id), n, Math::max));
 			}
 			summary = last;
+		}
+
+		/** The sales in recipe flips of the file, by 2.0's ids. */
+		public java.util.Set<String> soldInRecipes()
+		{
+			return soldInRecipes.keySet();
+		}
+
+		/** The units of this sale that are in recipe flips of the file, by 2.0's id of it. */
+		public long unitsSoldInRecipes(String tradeId)
+		{
+			return soldInRecipes.getOrDefault(tradeId, 0L);
 		}
 
 		public boolean has(String tradeId)

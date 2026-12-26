@@ -6574,6 +6574,10 @@ public final class V2Runtime implements AutoCloseable
 		com.google.gson.JsonElement lastOffersOf;
 		final List<StoredRecord> facts = new ArrayList<>();
 		final List<StoredRecord> choices = new ArrayList<>();
+		/** The recipe flips of 1.x that the file could have lost ({@link CarriedRecipes}). */
+		com.flippingutilities.v2.migration.KeptRecipe.All recipes = com.flippingutilities.v2.migration.KeptRecipe.All.NONE;
+		/** The choices for those it did lose. */
+		final List<StoredRecord> recipesAgain = new ArrayList<>();
 		/** The file the account takes over ({@link #claim}), or null. */
 		String claims;
 		/** What the account has of that, or of a claim before ({@link Claims#claim}). Null: none. */
@@ -6913,7 +6917,8 @@ public final class V2Runtime implements AutoCloseable
 				}
 				Map<String, StoredRecord> marks = new HashMap<>();
 				Set<String> gone = new HashSet<>();
-				collect(a, r, dead, ids, (rec, e) ->
+				CarriedRecipes recipes = new CarriedRecipes(hash, modeOf(a), mode);
+				collect(a, r, dead, ids, recipes, (rec, e) ->
 				{
 					if (!all && back == null && rec instanceof TradeRecord && Edits.markedAt((TradeRecord) rec) > 0)
 					{
@@ -6958,6 +6963,12 @@ public final class V2Runtime implements AutoCloseable
 				{
 					gone.addAll(r.leftOut);
 					r.leftOut = gone;
+				}
+				if (file != null)
+				{
+					Set<String> others = r.leftOut;
+					r.recipes = recipes.of(a.store, dead, file, m.get(Migrator.RECIPES), ids,
+						k -> k.units().keySet().stream().noneMatch(others::contains) && (back == null || !back.gives(k)));
 				}
 				if (back != null)
 				{
@@ -7040,7 +7051,7 @@ public final class V2Runtime implements AutoCloseable
 	}
 
 	/** Reads the journal for what the new history gets of it: without what an account gives back. */
-	private static void collect(AccountRuntime a, Rebuild r, Set<Long> dead, Map<String, String> ids, Look look) throws IOException
+	private static void collect(AccountRuntime a, Rebuild r, Set<Long> dead, Map<String, String> ids, CarriedRecipes recipes, Look look) throws IOException
 	{
 		boolean[] again = {true};
 		while (again[0])
@@ -7054,8 +7065,10 @@ public final class V2Runtime implements AutoCloseable
 				LedgerRecord rec = e.getRecord();
 				if (dead.contains(e.getPosition()))
 				{
+					recipes.replaced(e);
 					return;
 				}
+				recipes.line(e);
 				r.closings.add(OldOrders.renamed(rec, ids)); // (made again of the same units, one keeps its id; those of what goes too: osrs.cloud has them)
 				if (r.back != null)
 				{
@@ -7690,7 +7703,7 @@ public final class V2Runtime implements AutoCloseable
 			goes.addAll(r.leftOut);
 			V1Source source = (r.back != null ? r.back.source(profile).without(goes).withOrderIds(r.orderIdsByFile)
 				: Claims.history(profile.gameRoot(), r.hash, r.file, r.orderIdsByFile, r.claimed, r.leftOut)).withArrivals(r.late);
-			Migrator.Baseline base = Migrator.baselineAt(profile, source, host.gson(), r.cutover, r.then, r.exact).withClosings(r.closings);
+			Migrator.Baseline base = Migrator.baselineAt(profile, source, host.gson(), r.cutover, r.then, r.exact, r.recipes).withClosings(r.closings);
 			int orders = base.getResult().getOrders();
 			MigrationPreview p = r.preview;
 			MigrationMode m = mode != null ? mode : r.stays;
@@ -7716,6 +7729,8 @@ public final class V2Runtime implements AutoCloseable
 				r.choices.removeIf(c -> Recipes1x.isClosing(c.getRecord())); // (nothing of 1.x's stock is closed then)
 			}
 			MigrationMode chosen = m;
+			base.getKept().stream().filter(k -> chosen == MigrationMode.RECALC && k.getChoice() != null || k.isSince(r.cutover))
+				.forEach(k -> r.recipesAgain.add(k.getChoice()));
 			// (the player wasn't asked about the stock of a file the account takes over: none of that stays open)
 			// ("The 2.0 way" closes nothing, and the window doesn't ask: what was ticked stays noted for the other two)
 			Map<Integer, MigrationBuild.CarryIn> held = m == MigrationMode.RECALC ? Collections.emptyMap()
@@ -7845,6 +7860,12 @@ public final class V2Runtime implements AutoCloseable
 		}
 		note(m, Migrator.CAME_LATER, r, MigrationBuild.Then.NOT_YET);
 		note(m, Migrator.AHEAD, r, MigrationBuild.Then.AHEAD);
+		if (base != null && !base.getKept().isEmpty())
+		{
+			com.google.gson.JsonArray recipes = new com.google.gson.JsonArray();
+			base.getKept().forEach(k -> recipes.add(k.toJson()));
+			m.add(Migrator.RECIPES, recipes);
+		}
 		if (!r.dropped.isEmpty())
 		{
 			com.google.gson.JsonArray gone = new com.google.gson.JsonArray();
@@ -7916,7 +7937,7 @@ public final class V2Runtime implements AutoCloseable
 		int facts = carryFacts(a, r.facts);
 		r.choices.addAll(CarriedChoices.takenAgain(a.store, r.choicesAgain));
 		r.choices.addAll(StillHeld.takenBack(a.store, r.heldMoves, options.now()));
-		Set<String> lost = CarriedChoices.apply(engine, a.store, r.hash, r.choices);
+		Set<String> lost = CarriedChoices.apply(engine, a.store, r.hash, r.choices, r.recipesAgain);
 		if (base != null) // (else it gave its only 1.x file back)
 		{
 			recipesOf1x(a, base.getResult(), r.choicesAgain);
@@ -8012,8 +8033,8 @@ public final class V2Runtime implements AutoCloseable
 				scanFiles(); // it waits for its account again
 			}
 		});
-		log.info("rebuilt {} as {}: {} lines and {} lines of choices carried over, {} choices without effect now", r.hash, mode.wire(), facts,
-			r.choices.size(), lost.size());
+		log.info("rebuilt {} as {}: {} lines and {} lines of choices carried over, {} choices without effect now, {} recipe flips the file has lost", r.hash,
+			mode.wire(), facts, r.choices.size(), lost.size(), base == null ? 0 : base.getKept().size());
 	}
 
 	/**

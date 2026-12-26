@@ -769,9 +769,20 @@ the engine match a sale after the cutover themselves.
   and after a rebuild). It becomes the decision a recalculation makes of it. Its id is made from what it is (`MigrationBuild.nameOf`), not
   from its place in the file, so another PC or a rebuild makes the same one, and one the player undid stays undone. In "As 1.x showed it" and
   "Start at zero" the units an order had at the upgrade are closed: the recipe is about the others, with their share of the ingredients
-  (`aRecipeMadeIn1xIsOneHere`). A recipe flip removed in 1.x later stays here. One whose ingredients aren't in stock (the upgrade closed them,
+  (`aRecipeMadeIn1xIsOneHere`). A recipe flip removed in 1.x later stays here ("Take apart" removes it), also through a rebuild: see below. One whose ingredients aren't in stock (the upgrade closed them,
   or their purchase was deleted) has no effect: its trades count as without it, until the ingredients are there
   (`aRecipeOf1xWithoutItsItems`).
+- **A recipe flip the file has lost** (1.x forgets one along with its trades, and an emptied file has none) is made again from the journal by
+  every rebuild, those that take the site's ids included. `CarriedRecipes` reads them before the folder goes: the upgrade's own choices in
+  "The 2.0 way", 1.x's results in "As 1.x showed it", and for later rebuilds `migration.recipes` in account.json, as "Start at zero" has
+  neither and a result can be numbers only by then (another PC's results had its units). `V1Baseline.notIn` leaves out the ones the file still
+  makes: same time first, then the same units, then a part. The others are read as if the file had them (`KeptRecipe`), so any way counts
+  them as it would have. Not made again: one the player changed or took apart in 2.0 (that choice is carried), and one with an order that was
+  deleted. If 1.x removed an order and the player answered "delete", its recipe flip goes with it, in "As 1.x showed it" too.
+  osrs.cloud goes on with the account as 1.x showed it, so after "The 2.0 way" and a sync the journal has a flip twice: as a choice, and as
+  the site's result. `RecipeOrigins` says which flip a choice stands for (`KeptRecipe.of`, kept in account.json): back in "As 1.x showed it" it
+  is made once, with the time and the id it had (`aLostRecipeFlipCountsOnceInEitherWay`). The tests of the rest:
+  (`recipeFlipsThat1xLostStay`, `aRecipeFlipThat1xLostBeforeTheFirstPull`, `aRecipeTakenApartInAChangedFile`).
 - "The 2.0 way" reads all of the file's recipes, whenever they were made. One can use more units of an order than that had at the
   upgrade: then all parts of the order are converted, each a fill as osrs.cloud has it, and the recipe names the units in each
   (`MigrationBuild.since`, `pieces`). A sale in two parts has a decision for each, with its share of the ingredients
@@ -802,7 +813,7 @@ orders.)
   does it again. After three failures the orders keep their ids.
 - 1.x can have removed one of these orders from the file since the upgrade. A rebuild is refused then otherwise, as it would lose the order;
   here it comes from the journal, as the upgrade read it. The question about it stays (`V1Sync.PENDING_DELETIONS`), and so does the
-  answer, both under the new id.
+  answer, both under the new id. The recipe flips 1.x lost with it come from the journal too.
 - An account switched off here isn't compared, also when that happened only now because its file is a copy: it is once it is on again.
 - An order can have come to the site, or to this PC, later than that: 1.x's file got it after the upgrade, or an old file was taken over.
   When one side has old orders that the other doesn't, all months are read, not only those up to March 2022 (`OLD_LATE`).
