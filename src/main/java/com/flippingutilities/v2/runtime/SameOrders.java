@@ -353,23 +353,52 @@ final class SameOrders
 		RecordedTwice.Others others = (t, from, to) -> slots.getOrDefault(t.getSlot(), Collections.emptyList()).stream().anyMatch(s ->
 			(s.created > from && s.created < to || s.updated > from && s.updated < to)
 				&& !s.alike(t.getItemId(), t.isBuy(), t.getTotalQty(), t.getOfferPrice()));
-		for (List<RecordedTwice.Order> alike : RecordedTwice.alike(known.values()))
+		RecordedTwice.alike(known.values()).forEach(alike -> join(alike, RecordedTwice.near(alike), others));
+	}
+
+	/** @param near of each order, the places of the later ones it can be ({@link RecordedTwice#near}) */
+	private void join(List<RecordedTwice.Order> alike, List<int[]> near, RecordedTwice.Others others)
+	{
+		List<RecordedTwice.Order> left = new ArrayList<>(alike);
+		Set<Integer> joined = new HashSet<>();
+		for (int i = 0; i < alike.size(); i++)
 		{
-			for (int i = 0; i < alike.size(); i++)
+			int[] later = near.get(i);
+			for (int j = 0; j < later.length && !joined.contains(i); j++)
 			{
-				for (int k = i + 1; k < alike.size(); k++)
+				int k = later[j];
+				if (k <= 0 || joined.contains(k))
 				{
-					RecordedTwice.Order a = alike.get(i), b = alike.get(k);
-					if (!choices.deleted(a.trade) && !choices.deleted(b.trade) && !choices.saidTwo(a.trade, b.trade)
-						&& RecordedTwice.verdict(a, b, alike, others) == RecordedTwice.Verdict.ONE)
+					continue;
+				}
+				RecordedTwice.Order a = alike.get(i), b = alike.get(k);
+				RecordedTwice.Verdict v = choices.deleted(a.trade) || choices.deleted(b.trade) || choices.saidTwo(a.trade, b.trade)
+					? RecordedTwice.Verdict.UNSURE : RecordedTwice.verdict(a, b, left, others);
+				if (v != RecordedTwice.Verdict.ONE)
+				{
+					later[j] = v == RecordedTwice.Verdict.TWO ? 0 : ~k; // (two stay two, whatever comes to light)
+					continue;
+				}
+				drop(orders.get(a.trade.getId()), orders.get(b.trade.getId()));
+				a.isAlso(b);
+				left.remove(b);
+				joined.add(k);
+				// what is known of the order now can say more about those that it wasn't sure of
+				int first = i;
+				for (int h = i; h >= 0; h--)
+				{
+					int[] of = near.get(h);
+					for (int m = 0; m < of.length; m++)
 					{
-						drop(orders.get(a.trade.getId()), orders.get(b.trade.getId()));
-						a.isAlso(b);
-						alike.remove(k);
-						i = -1; // (what is known of the order now can say more about the others)
-						break;
+						if (of[m] < 0 && (h == i || of[m] == ~i))
+						{
+							of[m] = ~of[m];
+							first = h;
+						}
 					}
 				}
+				i = first - 1;
+				break;
 			}
 		}
 	}
