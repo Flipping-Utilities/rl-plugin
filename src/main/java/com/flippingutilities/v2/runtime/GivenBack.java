@@ -106,7 +106,9 @@ final class GivenBack
 		}
 		GivenBack b = new GivenBack(claim, copy.orders(), new HashSet<>(orderIds.keySet()));
 		b.ownCopy = ownCopy;
-		Filepath now = link == null ? null : root.joinSegment(link);
+		// (a file of its own that said nothing at the claim says nothing now either, and somebody else's can have the name since: what came
+		// from it is in the account's folder)
+		Filepath now = link == null || claim.has(Claims.WITHOUT_OWN) ? null : root.joinSegment(link);
 		boolean isCopy = claim.has(COPY) && claim.get(COPY).getAsBoolean();
 		if (now != null && now.exists())
 		{

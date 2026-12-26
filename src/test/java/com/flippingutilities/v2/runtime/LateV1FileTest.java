@@ -7,6 +7,8 @@ import com.flippingutilities.v2.model.Quality;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TradeState;
 import com.flippingutilities.v2.storage.fills.OfferSeen;
+import com.flippingutilities.v2.unresolved.RecipeIndex;
+import com.flippingutilities.v2.unresolved.UnresolvedService;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import java.nio.charset.StandardCharsets;
@@ -449,7 +451,19 @@ public class LateV1FileTest extends MultiClientFixture
 		x.logout();
 		v1MayChange(root.resolve(name + ".json"));
 		looks(w);
+		assertEquals("one order or two isn't asked", 0, questions(w));
 		assertStays(w, name, 20L, 20L, 19L, 30L, 20L);
+	}
+
+	private long questions(Client w)
+	{
+		try (UnresolvedService review = new UnresolvedService(w.rt.engine(), UnresolvedService.Options.builder().clock(now::get).inline(true)
+			.recipes(new RecipeIndex(() -> null)).build()))
+		{
+			review.start();
+			review.fullPass();
+			return review.view().getSuggestions().stream().filter(s -> s.getKey().startsWith("broken:")).count();
+		}
 	}
 
 	private static void filled(GameSim.Order o, int units)

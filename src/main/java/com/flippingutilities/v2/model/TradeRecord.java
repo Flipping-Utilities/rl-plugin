@@ -37,6 +37,11 @@ public class TradeRecord implements LedgerRecord
 	/** Pool tag for this trade's units (null = the account/item default). */
 	Pool pool;
 	Long modifiedAt;
+	/**
+	 * This record is a second copy of that trade: two PCs recorded the same order, and its units are in that one. Set together with
+	 * {@link #deleted}, and like a mark it goes by {@link #modifiedAt}.
+	 */
+	String sameAs;
 	String extra;
 
 	/** In {@code extra}, of a deleted trade, when: it left the account with its 1.x file, and another one can have it ({@code gb}). */
@@ -52,13 +57,13 @@ public class TradeRecord implements LedgerRecord
 
 	public TradeRecord givenBack(long at)
 	{
-		return toBuilder().deleted(true).modifiedAt(at).extra(noted(extra, GIVEN_BACK, at)).build();
+		return toBuilder().deleted(true).sameAs(null).modifiedAt(at).extra(noted(extra, GIVEN_BACK, at)).build();
 	}
 
 	/** The account has it (again). */
 	public TradeRecord taken(long at)
 	{
-		return toBuilder().deleted(false).modifiedAt(at).extra(noted(extra, TAKEN, at)).build();
+		return toBuilder().deleted(false).sameAs(null).modifiedAt(at).extra(noted(extra, TAKEN, at)).build();
 	}
 
 	/** Its last change is that the account took it again, with its 1.x file. */
@@ -90,6 +95,12 @@ public class TradeRecord implements LedgerRecord
 			o.addProperty(what, at);
 		}
 		return o.size() == 0 ? null : o.toString();
+	}
+
+	/** The trade that has this copy's units, or null: it counts by itself, or the player deleted it. */
+	public String copyOf()
+	{
+		return deleted ? sameAs : null;
 	}
 
 	@Override

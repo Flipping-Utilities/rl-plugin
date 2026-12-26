@@ -171,7 +171,7 @@ public final class CsvExporter
 			case TRADES:
 				for (TradeRecord t : trades.values())
 				{
-					if (t.getUpdatedAt() < from || t.getUpdatedAt() >= to || (t.isDeleted() && !includeRemoved) || t.isGivenBack())
+					if (t.getUpdatedAt() < from || t.getUpdatedAt() >= to || (t.isDeleted() && !includeRemoved) || t.isGivenBack() || t.copyOf() != null)
 					{
 						continue;
 					}
@@ -189,7 +189,7 @@ public final class CsvExporter
 				{
 					TradeRecord t = trades.get(f.getTradeId());
 					boolean removed = t != null && t.isDeleted();
-					if (f.getAtMax() < from || f.getAtMax() >= to || (removed && (!includeRemoved || t.isGivenBack())))
+					if (f.getAtMax() < from || f.getAtMax() >= to || (removed && (!includeRemoved || t.isGivenBack() || t.copyOf() != null)))
 					{
 						continue;
 					}

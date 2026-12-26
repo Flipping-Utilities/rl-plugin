@@ -5,6 +5,10 @@ import com.flippingutilities.v2.migration.MigrationMode;
 import com.flippingutilities.v2.model.Quality;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TradeState;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
@@ -250,6 +254,129 @@ public class UnclaimTest extends ClaimFixture
 				assertEquals(what + ", started again", own, filled(w.rt, A));
 				again();
 			}
+		}
+	}
+
+	/** Nothing readable said any more what its own file had when it took the other one over: its trades from there stay all the same. */
+	@Test
+	public void itsOwnFileCannotBeRead() throws Exception
+	{
+		for (String since : new String[]{"gone", "damaged"})
+		{
+			Path mine = root.resolve(NEW + ".json");
+			Files.move(file(9022), mine);
+			v1MayChange(mine);
+			file(9009);
+			Client w = waiting();
+			trade2(w, "before", NEW);
+			assertTrue(w.rt.rebuild(A, MigrationMode.RECALC, null, null).join());
+			settle();
+			own = filled(w.rt, A);
+			figures = figures(w, A);
+			loseCopies();
+			if (since.equals("gone"))
+			{
+				Files.delete(mine);
+			}
+			else
+			{
+				Files.write(mine, "{\"trades\":[{".getBytes(StandardCharsets.UTF_8));
+				v1MayChange(mine);
+			}
+			looksAgain(w);
+			w.rt.claim(old + ".json", A, NEW).join();
+			settle();
+			assertTrue(since, filled(w.rt, A).size() > own.size() + 20);
+			assertTrue(since, w.rt.unclaimPreview(A).join().getStaying() >= own.size());
+			w.rt.unclaim(A).join();
+			settle();
+			looksAgain(w);
+			assertEquals(since, own, filled(w.rt, A));
+			assertEquals(since, figures, figures(w, A));
+			assertOffered(since, w);
+			close(w);
+			w = client();
+			w.rt.read(() -> null).join();
+			looksAgain(w);
+			assertEquals(since + ", started again", own, filled(w.rt, A));
+			again();
+		}
+	}
+
+	/**
+	 * The file it gave back has all of the account's own trades too, as 1.x copied it to the new name, and lies under that name when the
+	 * copy of the own one is lost during the next claim. A rebuild reads it for the own trades only.
+	 */
+	@Test
+	public void theFileGivenBackIsntTakenForItsOwn() throws Exception
+	{
+		Path f = file(9009), mine = root.resolve(NEW + ".json"), next = root.resolve("Third.json");
+		String first = old;
+		byte[] was = Files.readAllBytes(f);
+		JsonObject some = new JsonParser().parse(new String(was, StandardCharsets.UTF_8)).getAsJsonObject();
+		JsonArray items = some.getAsJsonArray("trades");
+		while (items.size() > 2)
+		{
+			items.remove(items.size() - 1);
+		}
+		some.add("recipeFlipGroups", new JsonArray());
+		Files.write(mine, some.toString().getBytes(StandardCharsets.UTF_8));
+		v1MayChange(mine);
+		Files.move(file(9022), next);
+		v1MayChange(next);
+		old = first;
+		Files.write(f, was);
+		v1MayChange(f);
+		Client w = client();
+		await("read", () -> w.rt.claimable().stream().filter(x -> x.getOrders() != null).count() == 2);
+		trade2(w, "before", NEW);
+		assertTrue(w.rt.rebuild(A, MigrationMode.HYBRID, null, null).join());
+		settle();
+		own = filled(w.rt, A);
+		figures = figures(w, A);
+		w.rt.claim(old + ".json", A, NEW).join();
+		w.rt.unclaim(A).join();
+		settle();
+		looksAgain(w);
+		assertEquals(own, filled(w.rt, A));
+		assertEquals(figures, figures(w, A));
+		w.rt.claim("Third.json", A, NEW).join();
+		settle();
+		Map<String, Long> both = filled(w.rt, A);
+		String shown = figures(w, A);
+		assertTrue(both.size() > own.size() + 20);
+		loseCopies();
+		for (String c : copies())
+		{
+			if (c.startsWith("own-"))
+			{
+				Files.delete(root.resolve("accounts").resolve(".1x").resolve(c));
+			}
+		}
+		Files.write(mine, was);
+		v1MayChange(mine);
+		looksAgain(w);
+		assertEquals("read again", both, filled(w.rt, A));
+		for (MigrationMode mode : new MigrationMode[]{MigrationMode.HYBRID, MigrationMode.RECALC, MigrationMode.HYBRID})
+		{
+			assertTrue(w.rt.rebuild(A, mode, null, null).join());
+			settle();
+			assertEquals("rebuilt, " + mode, both, filled(w.rt, A));
+		}
+		assertEquals(shown, figures(w, A));
+		w.rt.unclaim(A).join();
+		settle();
+		assertEquals("given back too", own, filled(w.rt, A));
+		assertEquals(figures, figures(w, A));
+	}
+
+	/** 2.0's own copies of the account's 1.x file. */
+	private void loseCopies() throws Exception
+	{
+		Path dir = root.resolve("accounts").resolve(".backups");
+		if (Files.exists(dir))
+		{
+			com.google.common.io.MoreFiles.deleteRecursively(dir, com.google.common.io.RecursiveDeleteOption.ALLOW_INSECURE);
 		}
 	}
 

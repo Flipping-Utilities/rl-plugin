@@ -204,6 +204,7 @@ only grow; it ends once; a slot holds one order at a time.
 | An order with nothing filled in a 1.x file or among another PC's lines goes on here | one (2) |
 | Nobody recorded how it ended, but another PC or 1.x recorded the one after it | two (4): the first one ended unseen |
 | It ended elsewhere and waits to be collected | one (1) |
+| Two PCs recorded it, each under its own id, because the second didn't have the first one's lines | two, and one once the account's writer has both (sync.md, "One order, two PCs") |
 | It ended in 2.0, waits to be collected, and a 1.x client shows it; or the other way round, once or several times | one (1) |
 | The same offer starts right after the login, before the GE is read (3 s) | two (2, 4): for the read's reconciliation a slot an order started in since the login is empty |
 | The same, nothing of it fills, the client closes within those seconds, and a 1.x client goes on with it | two (4): the start alone ended the first one |

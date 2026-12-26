@@ -17,14 +17,17 @@ import com.flippingutilities.v2.model.TransactionRecord;
 import com.flippingutilities.v2.storage.AccountStore;
 import com.google.gson.JsonObject;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
 /**
  * What an account had left at its upgrade, where the past isn't recalculated: the items the player ticked in the upgrade's window. No
- * record says so. All else that was bought before the upgrade is in a result 1.x showed, or closed as older than 2.0.
+ * record says so. All else that was bought before the upgrade is in a result 1.x showed, or closed as older than 2.0. (The units of a
+ * result that names only its sale are in no record either, but 1.x had sold those: the build doesn't take them for unsold.)
  */
 final class StillHeld
 {
@@ -84,7 +87,7 @@ final class StillHeld
 			else if (r instanceof FillRecord)
 			{
 				FillRecord f = (FillRecord) r;
-				if (f.getSeq() == 0 && f.isBuy() && f.getAtMin() < cutover)
+				if (f.getSeq() == 0 && f.isBuy() && f.getAtMax() < cutover)
 				{
 					bought.put(f.getTradeId(), f);
 				}
@@ -102,36 +105,54 @@ final class StillHeld
 				}
 			}
 		});
-		Map<String, Long> open = new HashMap<>();
+		Map<String, List<long[]>> open = new HashMap<>();
 		bought.forEach((id, f) ->
 		{
 			TradeRecord t = trades.get(id);
 			if (t != null && !t.isDeleted() && !t.isExcluded() && then.get(id) != MigrationBuild.Then.NOT_YET)
 			{
-				open.put(Refs.fill(id, 0), f.getQty());
+				open.put(Refs.fill(id, 0), Collections.singletonList(new long[]{0, f.getQty()}));
 			}
 		});
 		for (TransactionRecord x : results.values())
 		{
 			for (Leg l : x.getInputs())
 			{
-				open.computeIfPresent(l.getRef(), (ref, n) -> n - (l.getTo() - l.getFrom()));
+				open.computeIfPresent(l.getRef(), (ref, free) -> without(free, l.getFrom(), l.getTo()));
 			}
 		}
-		Map<Integer, Map<String, Long>> byItem = new HashMap<>();
+		Map<Integer, Map<String, List<long[]>>> byItem = new HashMap<>();
 		Map<Integer, Pool> pool = new HashMap<>();
-		open.forEach((ref, n) ->
+		open.forEach((ref, free) ->
 		{
-			if (n > 0)
+			if (!free.isEmpty())
 			{
 				int item = bought.get(Refs.id(ref)).getItemId();
-				byItem.computeIfAbsent(item, k -> new HashMap<>()).put(Refs.id(ref), n);
+				byItem.computeIfAbsent(item, k -> new HashMap<>()).put(Refs.id(ref), free);
 				pool.putIfAbsent(item, pools.get(ref));
 			}
 		});
 		Map<Integer, MigrationBuild.CarryIn> out = new HashMap<>();
 		byItem.forEach((item, of) -> out.put(item,
-			new MigrationBuild.CarryIn(of.values().stream().mapToLong(Long::longValue).sum(), pool.get(item), of)));
+			new MigrationBuild.CarryIn(of.values().stream().flatMap(List::stream).mapToLong(u -> u[1] - u[0]).sum(), pool.get(item), of)));
+		return out;
+	}
+
+	/** What is left of ranges of units. */
+	static List<long[]> without(List<long[]> free, long from, long to)
+	{
+		List<long[]> out = new ArrayList<>();
+		for (long[] u : free)
+		{
+			if (u[0] < Math.min(u[1], from))
+			{
+				out.add(new long[]{u[0], Math.min(u[1], from)});
+			}
+			if (Math.max(u[0], to) < u[1])
+			{
+				out.add(new long[]{Math.max(u[0], to), u[1]});
+			}
+		}
 		return out;
 	}
 }

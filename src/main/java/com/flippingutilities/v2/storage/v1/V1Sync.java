@@ -646,7 +646,8 @@ public final class V1Sync
 
 	/**
 	 * How many finished trades that came from the 1.x file {@code now} lacks: a rebuild from it would drop them. Trades deleted
-	 * in 2.0 don't count, nor those from the upgrade ({@code after}) on, which a rebuild carries over.
+	 * in 2.0 don't count, nor those from the upgrade ({@code after}) on, which a rebuild carries over. One that was removed in 1.x and
+	 * brought back in 2.0 is one of these: after a rebuild it has the upgrade's line and the last one, and no deletion in between.
 	 */
 	public int missingFrom(V1BackupFile.Content now, long after) throws IOException
 	{
@@ -656,11 +657,11 @@ public final class V1Sync
 			if (e.getRecord() instanceof TradeRecord)
 			{
 				TradeRecord t = (TradeRecord) e.getRecord();
-				if (t.isDeleted())
+				if (t.isDeleted() || e.getArrivedAt() >= after)
 				{
 					missing.remove(t.getId());
 				}
-				else if (e.getArrivedAt() < after && t.getState() != TradeState.ACTIVE && t.getFilledQty() > 0
+				else if (t.getState() != TradeState.ACTIVE && t.getFilledQty() > 0
 					&& !now.has(t.getId(), t.getItemId(), t.isBuy(), t.getUpdatedAt(), t.getFilledQty(), t.getSpent() / t.getFilledQty()))
 				{
 					missing.add(t.getId());
@@ -668,6 +669,66 @@ public final class V1Sync
 			}
 		});
 		return missing.size();
+	}
+
+	/**
+	 * Whether {@code copy} can stand for the account's own 1.x file next to {@code claimed}, the one it took over: the two have every trade
+	 * that came from them, with all the units recorded here. And at least one of these only the copy has whole: else nothing says that
+	 * it is this account's, as another one can have the name by now.
+	 */
+	public boolean isOwnCopy(V1BackupFile.Content copy, V1BackupFile.Content claimed, long after) throws IOException
+	{
+		if (copy.isAnothers(store.accountHash()))
+		{
+			return false;
+		}
+		Map<String, TradeRecord> was = new HashMap<>();
+		Set<String> deleted = new HashSet<>(), since = new HashSet<>();
+		store.loadAll(e ->
+		{
+			if (e.getRecord() instanceof TradeRecord)
+			{
+				TradeRecord t = (TradeRecord) e.getRecord();
+				if (e.getArrivedAt() < after)
+				{
+					was.put(t.getId(), t);
+				}
+				else
+				{
+					since.add(t.getId());
+				}
+				if (t.isDeleted())
+				{
+					deleted.add(t.getId());
+				}
+				else
+				{
+					deleted.remove(t.getId());
+				}
+			}
+		});
+		boolean says = false;
+		for (TradeRecord t : was.values())
+		{
+			if (t.getFilledQty() <= 0 || deleted.contains(t.getId()))
+			{
+				continue;
+			}
+			boolean finished = t.getState() != TradeState.ACTIVE;
+			if (claimed.hasUnitsOf(t))
+			{
+				continue;
+			}
+			if (copy.hasUnitsOf(t))
+			{
+				says |= finished;
+			}
+			else if (finished && !since.contains(t.getId()) || copy.has(t.getId()) || claimed.has(t.getId()))
+			{
+				return false; // (what neither has is carried over: an open order, which 1.x can have under another id, or one 2.0 brought back)
+			}
+		}
+		return says;
 	}
 
 	/** Links an account that has no v1 file to a new one under its current name (the escape hatch creates it). */
@@ -1424,6 +1485,8 @@ public final class V1Sync
 		boolean guessed;
 		boolean excluded;
 		boolean deleted;
+		/** Another PC's record has its units ({@link TradeRecord#copyOf}): the order is that one. */
+		boolean copy;
 		String note;
 		long updatedAt;
 		/** When its first fill was known at the latest, 0: it has none; {@link SameOrder#filledFrom} of it, and its units. */
@@ -1497,6 +1560,7 @@ public final class V1Sync
 				k.guessed = t.getState() == TradeState.CANCELLED && flagged(t, FillCoalescer.UNOBSERVED);
 				k.excluded = t.isExcluded();
 				k.deleted = t.isDeleted();
+				k.copy = t.copyOf() != null;
 				k.note = t.getNote();
 				k.updatedAt = t.getUpdatedAt();
 			}
@@ -2255,7 +2319,7 @@ public final class V1Sync
 			List<Known> over = new ArrayList<>();
 			for (Known k : known)
 			{
-				if (k.state != null && k.slot != null)
+				if (k.state != null && k.slot != null && !k.copy)
 				{
 					there.add(k);
 					if (k.state != TradeState.ACTIVE)

@@ -251,7 +251,7 @@ public class FillCoalescerTest
 			OfferSeen seen = new OfferSeen(snap("new", 1, 6, 600, TradeState.ACTIVE, login + 5 * SEC), login, login + 5 * SEC, Quality.LIVE,
 				OfferSeen.Start.RUNNING);
 			assertEquals("open", c.endedByLogin(seen, slots).getId());
-			assertEquals(1, reads.get());
+			assertTrue("the orders, when this one's first units came, and when the others' did: " + reads.get(), reads.get() <= 3);
 		}
 	}
 
@@ -353,13 +353,17 @@ public class FillCoalescerTest
 	}
 
 	@Test
-	public void worstQualityOfTheBufferedFillsWins() throws Exception
+	public void whatALoginFoundIsARecordOfItsOwn() throws Exception
 	{
 		try (AccountStore s = open(tempRoot("fc")))
 		{
 			FillCoalescer c = new FillCoalescer(s);
 			c.observe(snap("a", 1, 3, 300, TradeState.ACTIVE, T0), T0 - 100 * MIN, T0, Quality.OFFLINE);
-			c.observe(snap("a", 1, 4, 400, TradeState.COMPLETE, T0 + MIN), T0 + MIN, T0 + MIN, Quality.LIVE);
+			List<LedgerRecord> out = c.observe(snap("a", 1, 4, 400, TradeState.COMPLETE, T0 + MIN), T0 + MIN, T0 + MIN, Quality.LIVE);
+			assertEquals("each with its trade line", 4, out.size());
+			assertEquals("another PC can tell by it that it is the same order", 3, fills(s).get(0).getQty());
+			assertEquals(Quality.LIVE, fills(s).get(1).getQuality());
+			assertTiles(s);
 			FillRecord f = fills(s).get(0);
 			assertEquals(Quality.OFFLINE, f.getQuality());
 			// the offline range starts no earlier than the order itself (created at T0; review M9)
@@ -626,7 +630,7 @@ public class FillCoalescerTest
 	}
 
 	/**
-	 * A login shows an order nobody saw start, and it fills again seconds later: one record. An earlier sight of the slot, that waited in a
+	 * A login shows an order nobody saw start, and it fills again seconds later. An earlier sight of the slot, that waited in a
 	 * file, is of the same order. When the order was seen to start, it isn't.
 	 */
 	@Test
@@ -647,7 +651,7 @@ public class FillCoalescerTest
 				}
 				c.observe(snap("a", 1, 8, 800, TradeState.ACTIVE, T0 + 3 * SEC), T0 + 3 * SEC, T0 + 3 * SEC, Quality.LIVE);
 				c.flushAll();
-				assertEquals("one record", 1, fills(s).size());
+				assertEquals("what the login found, and what filled since", running ? 2 : 1, fills(s).size());
 				long before = T0 - MIN;
 				OfferSeen seen = new OfferSeen(snap("b", 1, 3, 300, TradeState.ACTIVE, before).toBuilder().createdAt(before).build(), before, before,
 					Quality.OFFLINE, OfferSeen.Start.RUNNING);
@@ -695,6 +699,87 @@ public class FillCoalescerTest
 			c.observe(snap("a", 1, 3, 300, TradeState.CANCELLED, T0 + MIN), T0 + MIN, T0 + MIN, Quality.LIVE);
 			assertEquals(5, trades(s).get("a").getFilledQty());
 			assertTiles(s);
+		}
+	}
+
+	/** Two PCs had recorded one order, and the first one's record of it had ended by the time this one found more in the slot. */
+	@Test
+	public void theFirstRecordHadEnded() throws Exception
+	{
+		for (boolean ended : new boolean[]{true, false})
+		{
+			try (AccountStore s = open(tempRoot("fc")))
+			{
+				FillCoalescer c = new FillCoalescer(s);
+				c.observe(snap("mine", 1, 2, 200, TradeState.ACTIVE, T0), T0 - MIN, T0, Quality.OFFLINE);
+				c.flushAll();
+				c.observe(snap("mine", 1, 6, 600, TradeState.ACTIVE, T0 + 9 * MIN), T0 + MIN, T0 + 9 * MIN, Quality.OFFLINE);
+				// the other PC's lines, and that mine is a copy
+				s.append(Arrays.asList(snap("first", 1, 4, 400, ended ? TradeState.CANCELLED : TradeState.ACTIVE, T0 + 5 * MIN), FillRecord.builder()
+					.tradeId("first").seq(0).itemId(500).buy(true).qty(4).spent(400).atMin(T0 - MIN).atMax(T0 + 5 * MIN).quality(Quality.LIVE).build(),
+					snap("mine", 1, 2, 200, TradeState.ACTIVE, T0).toBuilder().deleted(true).sameAs("first").modifiedAt(1L).build()));
+				c.catchUp();
+				c.observe(snap(c.activeTrades().get(0).getId(), 1, 10, 1000, TradeState.COMPLETE, T0 + 10 * MIN), T0 + 10 * MIN, T0 + 10 * MIN,
+					Quality.LIVE);
+				Map<String, TradeRecord> t = trades(s);
+				assertEquals(ended ? 4 : 10, t.get("first").getFilledQty());
+				assertEquals(ended ? 3 : 2, t.size());
+				if (ended)
+				{
+					TradeRecord next = t.values().stream().filter(x -> x.getId().startsWith("mine.")).findFirst().get();
+					assertEquals("the next order just like it, whole", 10, next.getFilledQty());
+				}
+				assertTiles(s);
+			}
+		}
+	}
+
+	/** This PC placed an order that filled while it was offline, and saw it whole; another PC had recorded one in that slot since it was placed. */
+	@Test
+	public void theOrderSeenLastIsNotTheOneCreatedLast() throws Exception
+	{
+		try (AccountStore s = open(tempRoot("fc")))
+		{
+			FillCoalescer c = new FillCoalescer(s);
+			s.append(Arrays.asList(snap("other", 1, 5, 500, TradeState.ACTIVE, T0 + 5 * MIN).toBuilder().createdAt(T0 + 5 * MIN).build(),
+				FillRecord.builder().tradeId("other").seq(0).itemId(500).buy(true).qty(5).spent(500).atMin(T0 + 5 * MIN).atMax(T0 + 5 * MIN)
+					.quality(Quality.OFFLINE).build()));
+			c.observe(snap("mine", 1, 10, 1000, TradeState.COMPLETE, T0 + 9 * MIN), T0, T0 + 9 * MIN, Quality.OFFLINE);
+			c.reconcileLogin(Collections.singletonList(new SlotSnapshot(1, 500, true, 10, 10, 1000, true, false)),
+				new ArrayList<>(trades(s).values()), T0 + 10 * MIN, T0 + 20 * MIN);
+			assertEquals("it didn't go on: the slot shows what this PC had seen", 5, trades(s).get("other").getFilledQty());
+			assertNotEquals(TradeState.ACTIVE, trades(s).get("other").getState());
+			assertTiles(s);
+		}
+	}
+
+	/** The order goes on after a restart, seen under the id of the copy: it isn't one the player deleted, unless he deleted the first. */
+	@Test
+	public void whatACopyShowsIsOfTheFirst() throws Exception
+	{
+		for (boolean unwanted : new boolean[]{false, true})
+		{
+			try (AccountStore s = open(tempRoot("fc")))
+			{
+				s.append(Arrays.asList(snap("mine", 1, 2, 200, TradeState.ACTIVE, T0).toBuilder().deleted(true).sameAs("first").modifiedAt(1L).build(),
+					FillRecord.builder().tradeId("mine").seq(0).itemId(500).buy(true).qty(2).spent(200).atMin(T0).atMax(T0).quality(Quality.OFFLINE).build(),
+					snap("first", 1, 2, 200, TradeState.ACTIVE, T0 - MIN).toBuilder().deleted(unwanted).build(),
+					FillRecord.builder().tradeId("first").seq(0).itemId(500).buy(true).qty(2).spent(200).atMin(T0 - MIN).atMax(T0 - MIN)
+						.quality(Quality.LIVE).build()));
+				FillCoalescer c = new FillCoalescer(s);
+				OfferSeen seen = new OfferSeen(snap("mine", 1, 7, 700, TradeState.ACTIVE, T0 + MIN), T0, T0 + MIN, Quality.OFFLINE,
+					OfferSeen.Start.RUNNING);
+				List<TradeRecord> slots = new ArrayList<>(trades(s).values());
+				assertEquals("what is known of it is enough only when it is deleted", unwanted, c.knows(seen, () -> slots, false));
+				if (unwanted)
+				{
+					assertTrue(c.observe(seen.getTrade(), T0, T0 + MIN, Quality.OFFLINE).isEmpty());
+				}
+				else
+				{
+					assertEquals("first", c.openOrder(seen, slots, false).getId());
+				}
+			}
 		}
 	}
 }

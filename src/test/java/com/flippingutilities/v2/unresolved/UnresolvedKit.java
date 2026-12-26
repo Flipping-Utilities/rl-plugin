@@ -113,6 +113,28 @@ final class UnresolvedKit
 		return id;
 	}
 
+	/**
+	 * What one PC saw of a buy of {@code total} at {@code price} each in a GE slot.
+	 *
+	 * @param seen how many it had, at which time, and 1: while that PC watched, 0: found by a login
+	 */
+	void order(String account, int item, String id, int slot, long price, long total, long[]... seen)
+	{
+		List<LedgerRecord> rs = new java.util.ArrayList<>();
+		long units = 0, at = 0;
+		for (long[] s : seen)
+		{
+			rs.add(FillRecord.builder().tradeId(id).seq(rs.size()).account(account).itemId(item).buy(true).qty(s[0] - units)
+				.spent((s[0] - units) * price).atMin(s[2] == 1 || at == 0 ? s[1] : at).atMax(s[1]).quality(s[2] == 1 ? Quality.LIVE : Quality.OFFLINE).build());
+			units = s[0];
+			at = s[1];
+		}
+		clock.set(Math.max(clock.get(), at));
+		rs.add(0, TradeRecord.builder().id(id).account(account).itemId(item).buy(true).totalQty(total).filledQty(units).spent(units * price)
+			.offerPrice(price).state(units == total ? TradeState.COMPLETE : TradeState.ACTIVE).createdAt(seen[0][1]).updatedAt(at).slot(slot).build());
+		engine.append(account, rs).join();
+	}
+
 	String buy(String account, int item, long qty, long unit, long at)
 	{
 		return trade(account, item, true, qty, unit, at, false);
