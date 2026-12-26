@@ -4583,6 +4583,8 @@ public final class LedgerSync implements SyncLedger
 	 * An upgrade "The 2.0 way" made no 1.x results. When the site counts as 1.x did, and this PC's file has sales from then that the site
 	 * doesn't have, nobody has a result of them: the account is calculated once more the site's way ({@link Migrator#SITE_WAY}). Not for a
 	 * sale the site has without a result: 1.x had no purchase for it.
+	 * The other way round, the site has no cutover and this PC's upgrade kept 1.x's figures or started at zero: its results are dropped, and
+	 * with them what 1.x's recipes made of what. That is calculated once more too, as "The 2.0 way" reads the recipes as choices.
 	 * Sync thread.
 	 */
 	private boolean reconcile(String hash)
@@ -4753,7 +4755,7 @@ public final class LedgerSync implements SyncLedger
 				MigrationMode own = V2Runtime.modeOf(a);
 				runtime.countsLike(a, sv.siteFz == null ? MigrationMode.RECALC : startsAtZero ? MigrationMode.FRESH
 					: sv.remoteKept || sv.remoteClosed || own != MigrationMode.FRESH ? MigrationMode.HYBRID : own);
-				if (onlyHere)
+				if (onlyHere || sv.siteFz == null && (own != MigrationMode.RECALC || !sv.ownLegacy.isEmpty()))
 				{
 					a.store.state().section("migration").addProperty(Migrator.SITE_WAY, true);
 				}

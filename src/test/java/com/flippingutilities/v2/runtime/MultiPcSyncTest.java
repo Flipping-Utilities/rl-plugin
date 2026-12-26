@@ -11791,7 +11791,114 @@ public class MultiPcSyncTest
 		folderSuffix = suffix;
 	}
 
-	/** Waits until an upgrade "The 2.0 way" is calculated the site's way, if it has to be. */
+	/**
+	 * The other way round: the first PC has a small 1.x file, an empty one or none, so the site has no figures of 1.x. The second one has the
+	 * large history and kept 1.x's. They can't stay, and 1.x's recipe flips went with them: what was made of what counted nowhere.
+	 */
+	@Test
+	public void theLargeHistoryComesToARecalculatedSite() throws Exception
+	{
+		String suffix = folderSuffix;
+		long day = 86_400_000L;
+		for (String[] how : new String[][]{{"HYBRID", "a small file", "at once"}, {"HYBRID", "a small file with the recipe", "logged in"},
+			{"HYBRID", "an empty file", "after a failure and a start"}, {"HYBRID", "no file", "at once"}, {"FRESH", "no file", "after a failure and a start"},
+			{"FRESH", "a small file", "logged in"}})
+		{
+			String msg = String.join(", ", how);
+			folderSuffix = String.valueOf(folderRun++);
+			String x = h(NEW_FOLDER), name = "Large" + folderSuffix;
+			Pc a = pc("A"), b = pc("B");
+			long t = site.now() - 9 * day;
+			String shared = offerOf("b1", 4151, true, 10, 10, 1_000, t, 1), recipe = recipeOf(t + 3 * day, "p1", 4161, "m1", 4163);
+			String parts = offerOf("p1", 4161, true, 5, 5, 1_000, t, 3), made = offerOf("m1", 4163, false, 2, 2, 9_000, t + 2 * day, 4);
+			boolean both = how[1].endsWith("recipe");
+			if (both)
+			{
+				file(a, name, x, recipe, 4151, shared, 4161, parts, 4163, made);
+			}
+			else if (how[1].equals("a small file"))
+			{
+				file(a, name, x, "", 4151, shared);
+			}
+			else if (how[1].equals("an empty file"))
+			{
+				a.seedEmpty(name, x);
+			}
+			a.start();
+			if (!how[1].equals("no file"))
+			{
+				a.awaitUpgraded(name);
+			}
+			a.login(x, name);
+			a.flip(x, 563, 10, 200, 210); // (recorded by 2.0, and older than the other PC's upgrade)
+			a.logout(x);
+			rounds();
+			site.advance(day);
+			file(b, name, x, recipe, 4151, shared + "," + offerOf("s1", 4151, false, 4, 4, 2_000, t + day, 1), 4161, parts, 4163, made);
+			b.net.offline = true;
+			b.start();
+			b.awaitUpgraded(name);
+			assertTrue(b.rt.rebuild(x, MigrationMode.valueOf(how[0]), null, null).join());
+			// what the player does there before it syncs: a flip, and a sale that isn't counted
+			b.login(x, name);
+			b.flip(x, 561, 10, 119, 127);
+			b.flip(x, 562, 10, 100, 100);
+			if (!how[2].equals("logged in"))
+			{
+				b.logout(x);
+			}
+			TradeRecord hidden = b.trades(x).stream().filter(o -> o.getItemId() == 562 && !o.isBuy()).findFirst().get();
+			b.rt.engine().append(x, Collections.singletonList(hidden.toBuilder().excluded(true).modifiedAt(site.now()).build())).join();
+			boolean fails = how[2].startsWith("after");
+			java.util.concurrent.atomic.AtomicInteger rebuilds = new java.util.concurrent.atomic.AtomicInteger();
+			b.rt.beforeRebuildDoneForTest = hash ->
+			{
+				rebuilds.incrementAndGet();
+				if (fails)
+				{
+					throw new IllegalStateException("for the test");
+				}
+			};
+			b.net.offline = false;
+			settle();
+			awaitTrue(msg, () -> rebuilds.get() == 1);
+			if (fails)
+			{
+				rounds();
+				b.stop();
+				b.restart();
+			}
+			long all = 4 * (2_000 - 40 - 1_000) + 2 * (9_000 - 180 - 1_000) + 10 * (127 - 2 - 119) + 10 * (210 - 4 - 200);
+			for (String then : new String[]{"", ", kept 1.x's figures once more"})
+			{
+				if (!then.isEmpty())
+				{
+					assertEquals(msg + ", once", 1, rebuilds.get());
+					sameOnANewPc(msg + ", a new PC", a, x);
+					assertTrue(b.rt.rebuild(x, MigrationMode.HYBRID, null, null).join());
+				}
+				rounds();
+				inTheSitesWay(b, x);
+				rounds();
+				rounds();
+				for (Pc p : Arrays.asList(a, b))
+				{
+					assertEquals(msg + p + then, all, totalOf(p, x));
+					assertEquals(msg + p + then, 6 + 3 + 10, held(p, x)); // (what the hidden sale would have sold too)
+					assertEquals(msg + p + then, MigrationMode.RECALC, p.rt.read(() -> V2Runtime.modeOf(p.rt.accountRuntime(x))).join());
+					assertTrue(msg + p + then, p.trade(x, hidden.getId()).isExcluded());
+				}
+				check(msg + then);
+				assertEquals(msg + then, all, siteState().profit);
+				assertEquals(msg + then, 1, b.rt.engine().itemHistory(x, 4163).join().getFacts().stream().filter(s -> s.getRecord() instanceof DecisionRecord
+					&& ((DecisionRecord) s.getRecord()).getOp() == DecisionOp.RECIPE).count());
+			}
+			startOver();
+		}
+		folderSuffix = suffix;
+	}
+
+	/** Waits until an upgrade is calculated the site's way, if it has to be. */
 	private void inTheSitesWay(Pc p, String x) throws Exception
 	{
 		awaitTrue("in the site's way", () -> p.rt.read(() -> p.rt.accountRuntime(x) != null
