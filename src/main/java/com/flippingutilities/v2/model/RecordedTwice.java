@@ -385,6 +385,90 @@ public final class RecordedTwice
 		return o.trade.getId().startsWith(z.trade.getId() + "."); // (FillCoalescer.anotherId)
 	}
 
+	/**
+	 * The pairs that needn't be two orders by what is known of when each was there: who buys the same all year has thousands of them, and
+	 * most are over long before the next one begins. The rest is {@link Verdict#TWO}.
+	 *
+	 * @param alike by when they were created
+	 * @return of each order, the places of the later ones it has to be compared with, in order
+	 */
+	public static List<int[]> near(List<Order> alike)
+	{
+		int n = alike.size();
+		long[] since = new long[n], start = new long[n], last = new long[n], units = new long[n];
+		List<Integer> order = new ArrayList<>(n);
+		for (int i = 0; i < n; i++)
+		{
+			Order o = alike.get(i);
+			since[i] = o.since();
+			start[i] = o.foundWhole() ? o.stories().stream().mapToLong(s -> s.sights.get(0).at).min().getAsLong() : since[i];
+			last[i] = o.stories().stream().anyMatch(s -> !s.over) ? Long.MAX_VALUE : o.last() + ANY_CLOCK_MS;
+			units[i] = o.stories().stream().mapToLong(s -> s.fills.get(0).getAtMax()).min().getAsLong();
+			order.add(i);
+		}
+		// one that was found whole can have been there for ever, and one that nobody saw end can be there still: until another one like it
+		// was seen in the slot
+		order.sort(Comparator.comparingLong(i -> units[i]));
+		long[] byUnits = new long[n], begun = new long[n + 1], ends = new long[n + 1];
+		begun[0] = Long.MIN_VALUE;
+		ends[n] = Long.MAX_VALUE;
+		for (int i = 0; i < n; i++)
+		{
+			byUnits[i] = units[order.get(i)];
+			begun[i + 1] = Math.max(begun[i], start[order.get(i)]);
+		}
+		for (int i = n - 1; i >= 0; i--)
+		{
+			ends[i] = Math.min(ends[i + 1], last[order.get(i)]);
+		}
+		long[] from = new long[n], to = new long[n];
+		for (int i = 0; i < n; i++)
+		{
+			from[i] = Math.max(start[i], begun[before(byUnits, since[i] - BETWEEN_MS)]);
+			to[i] = Math.min(last[i], ends[before(byUnits, since[i] + BETWEEN_MS + 1)]);
+		}
+		order.sort(Comparator.comparingLong(i -> from[i]));
+		List<List<Integer>> later = new ArrayList<>(n);
+		for (int i = 0; i < n; i++)
+		{
+			later.add(new ArrayList<>());
+		}
+		for (int i = 0; i < n; i++)
+		{
+			int a = order.get(i);
+			for (int k = i + 1; k < n && from[order.get(k)] <= last[a]; k++)
+			{
+				int b = order.get(k);
+				if (start[b] <= to[a] && from[a] <= last[b] && start[a] <= to[b])
+				{
+					later.get(Math.min(a, b)).add(Math.max(a, b));
+				}
+			}
+		}
+		List<int[]> out = new ArrayList<>(n);
+		later.forEach(l -> out.add(l.stream().mapToInt(i -> i).sorted().toArray()));
+		return out;
+	}
+
+	/** How many of the times, in order, are before {@code at}. */
+	private static int before(long[] times, long at)
+	{
+		int from = 0, to = times.length;
+		while (from < to)
+		{
+			int mid = (from + to) >>> 1;
+			if (times[mid] < at)
+			{
+				from = mid + 1;
+			}
+			else
+			{
+				to = mid;
+			}
+		}
+		return from;
+	}
+
 	/** Whether a copy can still be one, now that more is known of both. {@code firstFills} can have the copy's among them. */
 	public static boolean stillOne(TradeRecord first, List<FillRecord> firstFills, TradeRecord copy, List<FillRecord> copyFills)
 	{

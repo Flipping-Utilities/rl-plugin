@@ -81,7 +81,9 @@ results and its name go up by themselves.
   trades for that (`migration.byName`), also after its past is counted another way or a backup is restored.
 - **Such an account can be somebody's that plays** (an `Alt.json` that was made by copying `Main.json`). Once it has something of its own,
   a trade recorded here or a history on the site, and the player switches it on, it stays on (`migration.own` = `keptOn`): its own trades
-  and their results go up. With nothing of its own it is switched off again.
+  and their results go up. With nothing of its own it is switched off again. A login under the name of the file says that the file is the
+  account's, whenever it comes: the account is then as one whose file waited for that login, and if it went off by itself it goes on
+  again. What the player switched off stays off.
 - **A trade that two accounts of this computer have goes up as one's only** (`SharedTrades`), as the site keeps it as the account's that
   sends it first, for good. It doesn't matter whether that other one is on the site, waits to go up, is still being upgraded or is switched
   off. Whose it is: the one the site has it of; else the one whose id its file named (`migration.named`); else the one with more trades
@@ -307,6 +309,9 @@ matched, so none of a 1.x file that was over at the upgrade. Then:
   recorded the second one may have ended the first itself.
 - **Collected.** At the logout an ended order whose slot is empty, or has the next one without units, gets the time of that (`col`,
   records.md). A whole order just like it that a later login finds elsewhere is the next one then, and nobody is asked.
+- **Only neighbours in time are compared** (`RecordedTwice.near`). Who buys the same all year has thousands of alike orders, and each was
+  compared with every other one, on the ledger thread. An order that was over an hour before the next one began is another one. One that a
+  login found whole, or that nobody saw end, is compared back or on to the next one like it whose times are known.
 
 **When they are one:**
 
@@ -322,7 +327,8 @@ matched, so none of a 1.x file that was over at the upgrade. Then:
   purchase in the first record. What a recipe flip was made of, and the stock 1.x had closed, are said again as "Bring it back" says them
   (w3-migration.md), on the first record's units, so the profit is 1.x's (`Copied1x`). Units the other PC sold are not closed. When both
   PCs were upgraded, one's 1.x can have closed as old stock what the other one's used in a recipe flip: the flip has the units, and the
-  closing is said again without them. The units go by their place in the order.
+  closing is said again without them. The units go by their place in the order. A closing that doesn't count, as its upgrade was later than
+  the site's, isn't said again either (`LatestEdits.namesACopy`).
 - **The writer does it** after each pull that brought orders, before its results are calculated, and once for the whole history of a folder
   (`same`). Everything follows from the last versions of the lines, ids and times too: two PCs that both do it, apart, write the same,
   and doing it again changes nothing. When a PC that didn't know lets the copy grow, marks it or chooses about it, the first one follows.
@@ -340,7 +346,8 @@ it is taken back (`MovedChoices.withoutOlderDeletes`).
 
 **Two orders under one id** (`TwoUnderOneId`). Both PCs knew an open order; it ended on one of them, offline, and the same was placed again;
 the other one takes that for the order it knew. The site has the fills of the PC that came first. The other PC's are an order of their own
-then, `<id>.<time>`, with the choices made about them. What both knew is of the order that ended first (`RecordedTwice.withoutTheOneBefore`).
+then, `<id>.<time>`, with the choices made about them, and what waited in `slots.json` (`AccountRuntime.goesOnAs`): the player can have
+logged out before the pull was complete. What both knew is of the order that ended first (`RecordedTwice.withoutTheOneBefore`).
 Not in a folder that doesn't have all of the site's lines yet: after a restored backup it is this PC's own order that the site has.
 
 **A PC that was away pulls before it pushes** (the first round after a hello): the site keeps the units a trade once had, so what this PC saw
@@ -812,6 +819,19 @@ site doesn't have (one it has without a result is a sale 1.x had no purchase for
 goes with the old folder, and the new one is reconciled like any second PC that kept 1.x's figures. A rebuild that fails is tried again at
 the next start.
 
+**The other way round, the site has no figures of 1.x**, because the first PC's 1.x file was small or empty, or it had none, and this one
+kept 1.x's (or started at zero). The site's way wins here too, also when nearly all of the history is on this PC: what the first PC recorded
+with 2.0 is on the site with its results, and this PC's cutover would freeze those sales, also for every other PC. So this PC's 1.x results
+are dropped, and when the site lacks one of those sales, or the recipe flip of one, the account is calculated once more in the same way
+(`migration.siteWay`), as an upgrade "The 2.0 way" would have: the sales are matched by 2.0, 1.x's recipe flips become choices, and what the
+player chose or 2.0 recorded here is carried over. Without that, the recipe flips were gone: their products counted as sold without a
+purchase (`theLargeHistoryComesToARecalculatedSite`). The profit from before the upgrade is 2.0's then, not what 1.x showed; "Compare with
+1.x" has both. Old stock that the upgrade had closed is in stock again, also when the player had said how much of it is left: 2.0 can have
+sold other units of it than 1.x, so that answer has to be given once more. A player who only chooses another way for an account whose sales
+are on the site gets the site's results back, without another calculation (`anotherWayWhileSyncWasOff`). Not found: this PC started at zero,
+both 1.x files have the same sales, and only this one's has a recipe flip. An upgrade that starts at zero doesn't write down 1.x's recipe
+flips, so nothing here says that one is missing; "The 2.0 way" chosen on this PC brings it in.
+
 The reconcile only knows what the site has at that pull. When the other PC's first upload was cut short (RuneLite
 closed, offline) and resumes after this one reconciled, its pushes are answered by the refusal rules above: a 1.x result
 the site has from this PC is `IMMUTABLE` (the site's copy stands), one on units this PC's results took is
@@ -847,7 +867,10 @@ changes nothing.
 - A tick taken back on a PC whose upgrade was later than the site's: its closings don't count, except for units that were opened that way.
   Those it closes again, at the site's cutover (`closedAgain`).
 - A push can be cut between the void and the closing of the rest. The site then has more units open until the next round.
-- Tests: `whatOnePcStillHadStaysOpen`, `tickedAfterTheFirstSync`.
+- One order that both PCs recorded: the note goes to the same units of the first record. It wins over a closing there too, and yields to
+  the units a recipe flip has (`MovedChoices.lastWord`). When both PCs were asked and the later upgrade closed units the earlier answer
+  names, the later answer is about the whole order and the earlier one ends (`heldAsSaidLater`): the same six aren't there twice.
+- Tests: `whatOnePcStillHadStaysOpen`, `tickedAfterTheFirstSync`, `aRecipeOf1xAndTheOtherPcsOldStock`.
 
 The other order: an account that came from the site first, then its 1.x file appears on this PC. The upgrade converts
 the file in a throwaway folder, appends the lines the journal lacks (by sync identity, derived lines left out) as this

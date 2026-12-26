@@ -1073,8 +1073,14 @@ public final class FillCoalescer
 	 *
 	 * @return the records journaled
 	 */
-	@SuppressWarnings("deprecation")
 	public List<LedgerRecord> recover() throws IOException
+	{
+		load();
+		return catchUp();
+	}
+
+	@SuppressWarnings("deprecation")
+	private void load() throws IOException
 	{
 		pending.clear();
 		torn.clear();
@@ -1103,6 +1109,7 @@ public final class FillCoalescer
 						p.journaledQty = j.get("jq").getAsLong();
 						p.journaledSpent = j.get("js").getAsLong();
 						p.nextSeq = j.get("seq").getAsInt();
+						p.resync = true; // (some of its lines can have come from elsewhere since this was written, and more be on their way)
 						if (j.has("a0"))
 						{
 							p.bufMin = j.get("a0").getAsLong();
@@ -1131,7 +1138,16 @@ public final class FillCoalescer
 		{
 			rebuildFromJournal();
 		}
-		return catchUp();
+	}
+
+	/** {@link #goesOnAs} for an order that nobody has open: in what the last session left. */
+	public void leftGoesOnAs(String id, TradeRecord as) throws IOException
+	{
+		load();
+		if (!pending.containsKey(as.getId())) // (its file was lost: this is what the journal has open)
+		{
+			goesOnAs(id, as);
+		}
 	}
 
 	/**
