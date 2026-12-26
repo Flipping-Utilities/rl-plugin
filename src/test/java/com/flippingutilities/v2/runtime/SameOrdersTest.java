@@ -13,11 +13,13 @@ import com.flippingutilities.v2.model.Origin;
 import com.flippingutilities.v2.model.Pool;
 import com.flippingutilities.v2.model.Quality;
 import com.flippingutilities.v2.model.RecipeNode;
+import com.flippingutilities.v2.model.RecordValidator;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TradeState;
 import com.flippingutilities.v2.model.TransactionRecord;
 import com.flippingutilities.v2.model.TxKind;
 import com.flippingutilities.v2.model.VoidRecord;
+import com.flippingutilities.v2.model.WriteoffMode;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -126,6 +128,7 @@ public class SameOrdersTest
 		{
 			for (StoredRecord s : l)
 			{
+				assertEquals("it can be journaled", Collections.emptyList(), RecordValidator.problems(s.getRecord()));
 				assertEquals("choices only", !journal.equals(ACCOUNT), s.getRecord() instanceof DecisionRecord && !journal.equals(ACCOUNT));
 				if (s.getRecord() instanceof DecisionRecord)
 				{
@@ -168,12 +171,13 @@ public class SameOrdersTest
 	/** "Remove the extra order", said of {@code extra}. */
 	private DecisionRecord oneOrder(String id, String extra, long at)
 	{
-		return choice(id, DecisionOp.DELETE_TRADE, at).tradeId(extra).key("broken:560:a+b").build();
+		return choice(id, DecisionOp.DELETE_TRADE, at).tradeId(extra).key("broken:560:a+b").type(DecisionType.ANSWER).origin(Origin.SUGGESTION).build();
 	}
 
 	private DecisionRecord.DecisionRecordBuilder choice(String id, DecisionOp op, long at)
 	{
-		return DecisionRecord.builder().id(id).account(ACCOUNT).type(DecisionType.EDIT).op(op).madeAt(at).modifiedAt(at).origin(Origin.USER);
+		return DecisionRecord.builder().id(id).account(ACCOUNT).type(DecisionType.EDIT).op(op).madeAt(at).modifiedAt(at).origin(Origin.USER)
+			.writeoffMode(op == DecisionOp.WRITEOFF ? WriteoffMode.CLOSE : null);
 	}
 
 	private String where(String id)
@@ -561,7 +565,8 @@ public class SameOrdersTest
 
 	private static TransactionRecord.TransactionRecordBuilder result(String id, TxKind type)
 	{
-		return TransactionRecord.builder().id(id).account(ACCOUNT).type(type).method(Method.LEGACY).closedAt(62).createdAt(63L).tax(0);
+		return TransactionRecord.builder().id(id).account(ACCOUNT).type(type).method(Method.LEGACY).closedAt(62).createdAt(63L).tax(0)
+			.writeoffMode(type == TxKind.WRITEOFF ? WriteoffMode.CLOSE : null);
 	}
 
 	/** The result ends with the copy. What it said is said of the first record's units, by a choice. */
@@ -601,6 +606,73 @@ public class SameOrdersTest
 			.input(Leg.of("f:b:1", 0, 10)).build()));
 		mergedForGood();
 		assertEquals("[f:a:0 0-99, f:a:1 1-200, f:a:2 0-10]", closings());
+	}
+
+	/** The PC of the first record closed the units too that the other one's recipe took: its 1.x only knew that they were gone. */
+	@Test
+	public void theFirstPcClosedWhatWentIntoARecipe()
+	{
+		StoredRecord first = StoredRecord.of(64, new int[]{ITEM}, result("old1", TxKind.WRITEOFF).input(Leg.of("f:a:0", 0, 100)).build());
+		StoredRecord none = StoredRecord.of(64, new int[]{ITEM}, VoidRecord.builder().transactionId("old").at(64).build());
+		// both closed it, or only that PC
+		for (boolean both : new boolean[]{true, false})
+		{
+			String closed = both ? "[f:a:0 0-99, f:a:1 1-200]" : "[f:a:0 0-99]";
+			lines.clear();
+			of1x();
+			journal(both ? first : none);
+			journal(first);
+			mergedForGood();
+			assertEquals(closed, closings());
+
+			// it is upgraded after they were joined
+			lines.clear();
+			of1x();
+			if (!both)
+			{
+				journal(none);
+			}
+			mergedForGood();
+			journal(first);
+			assertEquals("when B closed it, that says it already", both, merge() == 0);
+			assertEquals(0, merge());
+			assertEquals(closed, closings());
+		}
+
+		// all it closed went into the recipe: nothing is closed, and a choice says so
+		lines.clear();
+		of1x();
+		journal(none);
+		journal(StoredRecord.of(64, new int[]{ITEM}, result("old1", TxKind.WRITEOFF).input(Leg.of("f:a:0", 99, 100)).build()));
+		mergedForGood();
+		assertEquals("[]", closings());
+		assertEquals(1, choices().values().stream().filter(d -> !d.isActive() && d.getOp() == DecisionOp.WRITEOFF).count());
+	}
+
+	/** Two PCs' recipes, one after the other: what the first one left closed gives way to the second. */
+	@Test
+	public void aRecipeThatComesLater()
+	{
+		of1x();
+		StoredRecord made = lines.stream().filter(s -> s.getRecord() instanceof TransactionRecord && ((TransactionRecord) s.getRecord()).getId().equals("made"))
+			.findFirst().get();
+		lines.remove(made);
+		journal(StoredRecord.of(64, new int[]{ITEM}, VoidRecord.builder().transactionId("old").at(64).build()));
+		journal(StoredRecord.of(64, new int[]{ITEM}, result("old1", TxKind.WRITEOFF).input(Leg.of("f:a:0", 0, 100)).input(Leg.of("f:a:1", 0, 200)).build()));
+		journal(StoredRecord.of(65, new int[]{ITEM}, result("old2", TxKind.WRITEOFF).input(Leg.of("f:b:0", 40, 50)).build()));
+		mergedForGood();
+		assertEquals("[]", closings());
+		journal(made);
+		mergedForGood();
+		assertEquals("[f:a:0 0-99, f:a:1 1-200]", closings());
+		TradeRecord sale = trade("sale2", 62, 62, 2, TradeState.COMPLETE).toBuilder().itemId(9).buy(false).slot(null).totalQty(2).build();
+		journal(StoredRecord.of(66, new int[]{9}, sale));
+		journal(StoredRecord.of(66, new int[]{9}, FillRecord.builder().tradeId("sale2").seq(0).itemId(9).buy(false).qty(2).spent(900).atMin(62).atMax(62)
+			.quality(Quality.LEGACY).build()));
+		journal(StoredRecord.of(66, new int[]{9, ITEM}, result("made2", TxKind.RECIPE).input(Leg.of("f:b:0", 10, 12)).output(Leg.of("f:sale2:0", 0, 2))
+			.cost(20L).build()));
+		mergedForGood();
+		assertEquals("[f:a:0 0-10, f:a:0 12-99, f:a:1 1-200]", closings());
 	}
 
 	/** The player's word about the same units stays, and so does a flip that was taken apart. A result that ended before makes nothing. */
@@ -646,7 +718,7 @@ public class SameOrdersTest
 	public void anAnswerIsAboutTheOrder()
 	{
 		twoCopies();
-		line(90, choice("k", DecisionOp.DELETE_TRADE, 90).op(DecisionOp.POOL_TRADE).tradeId(null).key("held:560:f:b:0+f:c:4").build());
+		line(90, choice("k", DecisionOp.NONE, 90).type(DecisionType.DISMISS).key("held:560:f:b:0+f:c:4").build());
 		mergedForGood();
 		assertEquals("held:560:f:a:0+f:c:4", choices().get("k").getKey());
 		assertEquals(1, choices().size());
@@ -711,6 +783,42 @@ public class SameOrdersTest
 		line(91, oneOrder("other", "b", 91));
 		mergedForGood();
 		assertEquals("one is taken back", 1, Arrays.asList(where("one"), where("other")).stream().filter("taken back"::equals).count());
+	}
+
+	/**
+	 * The player removed the record with fewer units on its PC, and says on the other one that both are one order, before either hears of the
+	 * other. That record began first, so the order is that one's: it isn't deleted by what was said when it had a few units.
+	 */
+	@Test
+	public void theOneThatBeganFirstWasDeletedByHand()
+	{
+		DecisionRecord gone = choice("gone", DecisionOp.DELETE_TRADE, 85).tradeId("a").build();
+		// it is known when they are joined, or comes later, or never
+		for (int known : new int[]{0, 1, 2})
+		{
+			lines.clear();
+			line(20, trade("a", 10, 20, 300, TradeState.ACTIVE).toBuilder().spent(29_000).build());
+			line(10, fill("a", 0, 10, 10, 100, 10_000));
+			line(20, fill("a", 1, 20, 20, 200, 19_000));
+			line(60, trade("b", 60, 60, 400, TradeState.ACTIVE).toBuilder().spent(38_500).build());
+			line(60, fill("b", 0, 59, 60, 400, 38_500)); // (its PC had never seen the account before)
+			if (known == 0)
+			{
+				line(85, gone);
+			}
+			line(90, oneOrder("one", "a", 90));
+			mergedForGood();
+			if (known == 1)
+			{
+				line(85, gone);
+				mergedForGood();
+			}
+			assertEquals("a", trades().get("b").copyOf());
+			assertEquals(400, trades().get("a").getFilledQty());
+			assertEquals("nothing deletes it", Collections.emptyList(), choices().values().stream().filter(DecisionRecord::isActive).collect(Collectors.toList()));
+			line(120, choice("later", DecisionOp.DELETE_TRADE, 120).tradeId("a").build());
+			assertEquals("the whole order is deleted", 0, merge());
+		}
 	}
 
 	/** "Both orders are real" holds, also when it looks like one order afterwards. */

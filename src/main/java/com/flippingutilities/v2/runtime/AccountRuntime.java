@@ -305,6 +305,29 @@ final class AccountRuntime
 	}
 
 	/**
+	 * The order open here under this id is another one than the journal has there. Also when the player has logged out since: what it had
+	 * seen of the order waits in its file.
+	 */
+	void goesOnAs(String trade, TradeRecord as) throws IOException
+	{
+		if (player != null)
+		{
+			player.coalescer.goesOnAs(trade, as);
+		}
+		else if (store.tryAcquirePlayer())
+		{
+			try
+			{
+				new FillCoalescer(new InboxFactLog(store, inbox, null)).leftGoesOnAs(trade, as);
+			}
+			finally
+			{
+				store.releasePlayer();
+			}
+		}
+	}
+
+	/**
 	 * The v1 file is as the writer last wrote or imported it: nothing 1.x saved waits for a re-import. A player waits
 	 * for this before recording (a 1.x client of the profile saved offers of this account a moment ago), so the same
 	 * offers can't reach the journal twice, once from the v1 file and once from the coalescer.

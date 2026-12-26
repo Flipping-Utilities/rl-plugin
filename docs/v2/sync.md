@@ -307,6 +307,9 @@ matched, so none of a 1.x file that was over at the upgrade. Then:
   recorded the second one may have ended the first itself.
 - **Collected.** At the logout an ended order whose slot is empty, or has the next one without units, gets the time of that (`col`,
   records.md). A whole order just like it that a later login finds elsewhere is the next one then, and nobody is asked.
+- **Only neighbours in time are compared** (`RecordedTwice.near`). Who buys the same all year has thousands of alike orders, and each was
+  compared with every other one, on the ledger thread. An order that was over an hour before the next one began is another one. One that a
+  login found whole, or that nobody saw end, is compared back or on to the next one like it whose times are known.
 
 **When they are one:**
 
@@ -320,7 +323,9 @@ matched, so none of a 1.x file that was over at the upgrade. Then:
   for those units.
 - **Results of 1.x** that name the copy (its order ran on while the PC was upgraded) end, as with a deleted trade. A sale finds the same
   purchase in the first record. What a recipe flip was made of, and the stock 1.x had closed, are said again as "Bring it back" says them
-  (w3-migration.md), on the first record's units, so the profit is 1.x's (`Copied1x`). Units the other PC sold are not closed.
+  (w3-migration.md), on the first record's units, so the profit is 1.x's (`Copied1x`). Units the other PC sold are not closed. When both
+  PCs were upgraded, one's 1.x can have closed as old stock what the other one's used in a recipe flip: the flip has the units, and the
+  closing is said again without them. The units go by their place in the order.
 - **The writer does it** after each pull that brought orders, before its results are calculated, and once for the whole history of a folder
   (`same`). Everything follows from the last versions of the lines, ids and times too: two PCs that both do it, apart, write the same,
   and doing it again changes nothing. When a PC that didn't know lets the copy grow, marks it or chooses about it, the first one follows.
@@ -332,11 +337,14 @@ matched, so none of a 1.x file that was over at the upgrade. Then:
 key (`broken:<item>:<ids>`): it is a copy as above for as long as that answer stands, and the sales it had are matched to the other one.
 "Both orders are real" keeps them apart for good. Taking the first answer back makes them two again, with two exceptions. What filled since
 and was recorded under the kept one stays there. And when the kept one's units are known from later on only (its PC had never played the
-account), they are joined for good, or sales in between would lose their purchase.
+account), they are joined for good, or sales in between would lose their purchase. The order is then the record with fewer units, which the
+answer deleted. If the player had also deleted that record by hand, where nobody had heard of the answer, that was about its few units:
+it is taken back (`MovedChoices.withoutOlderDeletes`).
 
 **Two orders under one id** (`TwoUnderOneId`). Both PCs knew an open order; it ended on one of them, offline, and the same was placed again;
 the other one takes that for the order it knew. The site has the fills of the PC that came first. The other PC's are an order of their own
-then, `<id>.<time>`, with the choices made about them. What both knew is of the order that ended first (`RecordedTwice.withoutTheOneBefore`).
+then, `<id>.<time>`, with the choices made about them, and what waited in `slots.json` (`AccountRuntime.goesOnAs`): the player can have
+logged out before the pull was complete. What both knew is of the order that ended first (`RecordedTwice.withoutTheOneBefore`).
 Not in a folder that doesn't have all of the site's lines yet: after a restored backup it is this PC's own order that the site has.
 
 **A PC that was away pulls before it pushes** (the first round after a hello): the site keeps the units a trade once had, so what this PC saw
@@ -350,6 +358,10 @@ of the next order would stay on the one that ended. It is the pull the round mak
 - Two orders are joined, and nothing asks, when the second one looks exactly like the first where nobody watched: one PC, offline, last saw 8
   of 100, the order was cancelled and placed again on mobile, and it has 8 again, for the same gp, when the other PC logs in. 8 units are
   missing then. What that login found is what proves one order otherwise.
+- The player answers "one order" on one PC, and deletes the record with fewer units by hand on the other one after that, but before it hears
+  of the answer. When the order had become that record in between, all of it is deleted, until "Bring it back".
+- An order of a 1.x file has no listed price until it fills further, so one that two PCs' files have with the same units, and that fills
+  further on one of them only, isn't matched, and nothing asks.
 - Two orders under one id, when the first one's end reaches the site between the second PC's pull and its push, so within one round of
   both: the second PC's line replaces that end before anybody reads it, and the two stay one.
 
