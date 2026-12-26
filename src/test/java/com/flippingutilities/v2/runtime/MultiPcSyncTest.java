@@ -8671,6 +8671,163 @@ public class MultiPcSyncTest
 		}
 	}
 
+	/** How an order went on that was running in both PCs' 1.x files: with so many of its 1,000 units in A's, in B's; what the logins on each PC
+	 * showed then ("a300" found, "a+500" while it watched, "up" B upgrades, "next400" another one just like it); all its units; what counts
+	 * until it is answered (0: at least all); and what a login shows after the answer. */
+	private static final String[][] RUNNING_IN_1X = {
+		{"it goes on on one PC", "300", "300", "up a300 a+1000", "1000", "1300", ""},
+		{"by turns", "300", "300", "up a300 a+500 b500 b+700 a700 a+1000", "1000", "0", ""},
+		{"it ends before the other one's first sync", "300", "300", "a300 a+1000 up", "1000", "1300", ""},
+		{"the other file is behind", "300", "200", "up a300 a+1000", "1000", "1200", ""},
+		{"the PC with the older file goes on", "300", "200", "up b300 b+1000", "1000", "1200", ""},
+		{"nobody plays before it is answered", "300", "300", "up", "300", "600", "b300 b+1000"},
+		{"then the next one just like it", "300", "300", "up a300 a+1000 next400", "1400", "1700", ""},
+		{"the other file is weeks old, and it was placed again since", "300", "300", "up a300 a+1000", "1300", "1300", ""},
+	};
+
+	/**
+	 * An order was running at the upgrade, and both PCs' 1.x files have it, each under an id of its own. 1.x keeps no listed price, so nothing
+	 * tells it from another one just like it: it counts twice and is asked about, the same on every PC, and is never joined by itself. Either
+	 * answer holds on every PC, on a new one and when the account is calculated again, either way. {@code -Dv2.running.only=} picks some by a
+	 * part of their name; with that or {@code -Dv2.running.all=true} each runs with every way to upgrade and both answers.
+	 */
+	@Test
+	@Category(SlowTests.class)
+	public void anOrderRunningInBoth1xFilesIsAsked() throws Exception
+	{
+		String suffix = folderSuffix, only = System.getProperty("v2.running.only", "").replace('_', ' ');
+		MigrationMode[][] ways = {{MigrationMode.HYBRID, MigrationMode.HYBRID}, {MigrationMode.RECALC, MigrationMode.RECALC}, {MigrationMode.HYBRID, MigrationMode.RECALC},
+			{MigrationMode.RECALC, MigrationMode.HYBRID}};
+		boolean all = Boolean.getBoolean("v2.running.all") || !only.isEmpty();
+		for (int i = 0; i < RUNNING_IN_1X.length; i++)
+		{
+			String[] how = RUNNING_IN_1X[i];
+			for (int k = 0; k < 2 * ways.length; k++)
+			{
+				boolean one = k < ways.length;
+				if (how[0].contains(only) && (all || k == i % 4 || k == 4 + (i + 1 + i / 4) % 4) && !(one && how[0].contains("weeks")))
+				{
+					runningInBoth(how, ways[k % 4], one);
+				}
+			}
+		}
+		folderSuffix = suffix;
+	}
+
+	private void runningInBoth(String[] how, MigrationMode[] way, boolean one) throws Exception
+	{
+		folderSuffix = String.valueOf(folderRun++);
+		String x = h(NEW_FOLDER), name = "Running" + folderSuffix, what = how[0] + ", " + Arrays.toString(way) + (one ? ", one order" : ", two orders") + ": ";
+		long day = 86_400_000L, t = site.now() - (how[0].contains("weeks") ? 30 : 1) * day;
+		int[] in = {Integer.parseInt(how[1]), Integer.parseInt(how[2])};
+		Pc a = pc("A"), b = pc("B");
+		String had = offerOf(folderSuffix + "old", 561, true, 10, 10, 1_000, t - day, 1);
+		file(a, name, x, "", 561, had, 560, offerOf(folderSuffix + "a", 560, true, in[0], 1000, 100, how[0].contains("weeks") ? site.now() - day : t + 60_000, 3));
+		file(b, name, x, "", 561, had, 560, offerOf(folderSuffix + "b", 560, true, in[1], 1000, 100, t, 3));
+		upgradedAs(a, x, name, way[0]);
+		rounds();
+		int n = 0;
+		for (String step : how[3].split(" "))
+		{
+			if (step.equals("up"))
+			{
+				upgradedAs(b, x, name, way[1]);
+				if (way[0] != way[1])
+				{
+					inTheSitesWay(b, x);
+				}
+				rounds();
+				continue;
+			}
+			step(step.startsWith("b") ? b : a, x, name, step, n++);
+		}
+		check(what + "synced");
+		long real = one ? Long.parseLong(how[4]) : 0, twice = Long.parseLong(how[5]);
+		for (Pc p : pcs)
+		{
+			assertTrue(what + p + p.dumpItem(x, 560), twice == 0 ? bought(p, x) > real : bought(p, x) == twice);
+		}
+		twice = bought(a, x);
+		assertEquals(what, twice, bought(b, x));
+		long closed = one ? 0 : twice + 10 - held(a, x);
+		List<com.flippingutilities.v2.unresolved.Suggestion> asked = askedEverywhere(what);
+		assertEquals(what + keys(asked) + a.dumpItem(x, 560), 1, asked.size());
+		answers(way[0] == way[1] ? a : b, asked.get(0), one);
+		rounds();
+		real = one ? real : twice;
+		if (!how[6].isEmpty())
+		{
+			runningNow(what + "answered", x, real, way[0], in, closed);
+			for (String step : how[6].split(" "))
+			{
+				step(step.startsWith("b") ? b : a, x, name, step, n++);
+			}
+			real += 700;
+		}
+		runningNow(what + "answered", x, real, way[0], in, closed);
+		for (Pc p : new Pc[]{a, b})
+		{
+			for (MigrationMode m : new MigrationMode[]{way[0], way[0] == MigrationMode.HYBRID ? MigrationMode.RECALC : MigrationMode.HYBRID})
+			{
+				assertTrue(what, p.rt.rebuild(x, m, null, null).join());
+				rounds();
+				runningNow(what + "calculated again on " + p + ", " + m, x, real, way[0], in, closed);
+			}
+		}
+		brandNew();
+		rounds();
+		runningNow(what + "a new PC", x, real, way[0], in, closed);
+		// the 50 that are sold now come out of it once
+		a.login(x, name);
+		trades(a, x, 560, false, 50, 150, site.now());
+		a.logout(x);
+		rounds();
+		check(what + "a sale");
+		for (Pc p : pcs)
+		{
+			assertEquals(what + p, 0, withoutAPurchase(p, x));
+		}
+		startOver();
+	}
+
+	/** One of the steps of {@link #RUNNING_IN_1X}: a login finds the order like this, or it fills up to here while its PC watches. */
+	private void step(Pc p, String x, String name, String step, int n) throws Exception
+	{
+		boolean next = step.startsWith("next"), live = next || step.contains("+");
+		if (!live || next)
+		{
+			site.advance(3_600_000L);
+		}
+		p.login(x, name);
+		settle();
+		shows(p, x, x + (next ? "-next" : "-" + p), Long.parseLong(step.replaceAll("[^0-9]", "")), !live);
+		p.logout(x);
+		rounds();
+	}
+
+	/** @param closed so many units weren't in stock when it was asked; "two orders" changes nothing. 0: it is one order */
+	private void runningNow(String what, String x, long units, MigrationMode way, int[] in, long closed) throws Exception
+	{
+		check(what);
+		assertEquals(what, Collections.emptyList(), keys(askedEverywhere(what)));
+		long held = held(pcs.get(0), x) - (way == MigrationMode.RECALC ? 10 : 0);
+		for (Pc p : pcs)
+		{
+			assertEquals(what + " on " + p + p.dumpItem(x, 560), units, bought(p, x));
+			assertEquals(what + " on " + p, held, held(p, x) - (way == MigrationMode.RECALC ? 10 : 0));
+			assertEquals(what + " on " + p, calculatedFresh(p, x), calculated(p, x));
+		}
+		if (way == MigrationMode.RECALC)
+		{
+			assertEquals(what + ", in stock", units, held);
+		}
+		else
+		{
+			// (what 1.x showed as bought at the upgrade stays closed)
+			assertTrue(what + ", in stock " + held, closed == 0 ? held == units - in[0] || held == units - in[1] : held == units - closed + 10);
+		}
+	}
+
 	/** The PC that has the deleted record goes on with the order before it hears of the answer: the units it has more count, once. */
 	@Test
 	public void theOrderGoesOnWhereTheAnswerIsntKnown() throws Exception

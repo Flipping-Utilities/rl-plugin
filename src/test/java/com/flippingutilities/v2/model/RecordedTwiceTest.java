@@ -26,6 +26,8 @@ public class RecordedTwiceTest
 		private long at;
 		private TradeState state = TradeState.ACTIVE;
 		private String extra;
+		private Long price = 100L;
+		private boolean buy = true;
 
 		private Seen(String id, long created)
 		{
@@ -57,6 +59,26 @@ public class RecordedTwiceTest
 			return this;
 		}
 
+		/** The 1.x file had it like this, by its average: that keeps no listed price. */
+		private Seen in1x(long units, long each, long at)
+		{
+			price = null;
+			return to(units, units * each, at, Quality.LEGACY);
+		}
+
+		/** What it is listed at was seen since. */
+		private Seen listed(long price)
+		{
+			this.price = price;
+			return this;
+		}
+
+		private Seen sale()
+		{
+			buy = false;
+			return this;
+		}
+
 		private Seen cancelled(long at)
 		{
 			this.at = at;
@@ -80,7 +102,7 @@ public class RecordedTwiceTest
 
 		private TradeRecord trade()
 		{
-			return TradeRecord.builder().id(id).account("acc").itemId(560).buy(true).slot(3).offerPrice(100L).totalQty(1000).filledQty(units).spent(spent)
+			return TradeRecord.builder().id(id).account("acc").itemId(560).buy(buy).slot(3).offerPrice(price).totalQty(1000).filledQty(units).spent(spent)
 				.state(units == 1000 ? TradeState.COMPLETE : state).createdAt(created * 1000).updatedAt(at * 1000).extra(extra).source("plugin").build();
 		}
 
@@ -244,11 +266,75 @@ public class RecordedTwiceTest
 		{
 			assertTrue(o.toString(), RecordedTwice.alike(Arrays.asList(new RecordedTwice.Order(t, fills), new RecordedTwice.Order(o, fills))).isEmpty());
 		}
-		for (TradeRecord o : new TradeRecord[]{t.toBuilder().offerPrice(null).build(), t.toBuilder().slot(null).build()})
-		{
-			assertTrue("not known", RecordedTwice.alike(Arrays.asList(new RecordedTwice.Order(o, fills), new RecordedTwice.Order(o, fills))).isEmpty());
-		}
+		TradeRecord noSlot = t.toBuilder().slot(null).build();
+		assertTrue("not known", RecordedTwice.alike(Arrays.asList(new RecordedTwice.Order(noSlot, fills), new RecordedTwice.Order(noSlot, fills))).isEmpty());
 		assertEquals(1, RecordedTwice.alike(Arrays.asList(new RecordedTwice.Order(t, fills), new RecordedTwice.Order(t.toBuilder().id("b").build(), fills))).size());
+	}
+
+	private static boolean alike(Seen a, Seen b)
+	{
+		List<List<RecordedTwice.Order>> lists = RecordedTwice.alike(Arrays.asList(a.order(), b.order()));
+		assertEquals("either way", lists.size(), RecordedTwice.alike(Arrays.asList(b.order(), a.order())).size());
+		assertEquals(!lists.isEmpty(), SameOrder.alike(a.trade(), b.trade()));
+		return !lists.isEmpty();
+	}
+
+	/** Both PCs' 1.x files had the order while it was running. A buy costs at most what it is listed at, a sale brings at least that. */
+	@Test
+	public void theListedPriceIsntKnown()
+	{
+		assertTrue(alike(seen("a", 0).in1x(300, 98, 60), seen("b", 0).in1x(200, 97, 50)));
+		assertTrue(alike(seen("a", 0).in1x(300, 98, 60), seen("b", 0).in1x(300, 98, 60).listed(98)));
+		assertTrue("filled cheaper", alike(seen("a", 0).in1x(300, 98, 60), seen("b", 0).in1x(300, 98, 60).listed(120)));
+		assertFalse("it cost more", alike(seen("a", 0).in1x(300, 98, 60), seen("b", 0).in1x(300, 90, 60).listed(97)));
+		assertTrue(alike(seen("a", 0).sale().in1x(300, 98, 60), seen("b", 0).sale().in1x(300, 98, 60).listed(98)));
+		assertTrue("sold dearer", alike(seen("a", 0).sale().in1x(300, 98, 60), seen("b", 0).sale().in1x(300, 98, 60).listed(80)));
+		assertFalse("it brought less", alike(seen("a", 0).sale().in1x(300, 98, 60), seen("b", 0).sale().in1x(300, 105, 60).listed(100)));
+		assertFalse("they are compared by what is known", alike(seen("a", 0).in1x(300, 98, 60), seen("b", 0).sale().in1x(300, 98, 60)));
+		assertFalse("over in the 1.x file", alike(seen("a", 0).in1x(300, 98, 60).cancelled(70), seen("b", 0).in1x(300, 98, 60)));
+		assertFalse("whole there", alike(seen("a", 0).in1x(1000, 98, 60), seen("b", 0).in1x(300, 98, 60).listed(98)));
+		// with each price that fits
+		Seen a = seen("a", 0).in1x(300, 98, 60), b = seen("b", 0).in1x(300, 98, 60).listed(98), c = seen("c", 0).in1x(300, 98, 60).listed(99);
+		assertEquals("[[a, b], [a, c]]", RecordedTwice.alike(Arrays.asList(a.order(), b.order(), c.order())).stream()
+			.map(l -> l.stream().map(o -> o.trade.getId()).sorted().collect(java.util.stream.Collectors.toList())).sorted(java.util.Comparator.comparing(String::valueOf))
+			.collect(java.util.stream.Collectors.toList()).toString());
+	}
+
+	/** It is asked: a 1.x file can be old, and orders just alike have been placed since. What proves two orders still does. */
+	@Test
+	public void anOrderOf1xIsNeverJoinedByItself()
+	{
+		assertEquals(Verdict.UNSURE, verdict(seen("a", 0).in1x(300, 98, 60), seen("b", 0).in1x(300, 98, 60)));
+		assertEquals("the other file is behind", Verdict.UNSURE, verdict(seen("a", 0).in1x(300, 98, 60), seen("b", 0).in1x(200, 98, 50)));
+		assertEquals("it went on", Verdict.UNSURE, verdict(seen("a", 0).in1x(300, 98, 60), seen("b", 0).in1x(300, 98, 60).listed(98).to(700, 68_600, HOUR, Quality.LIVE)));
+		assertEquals("found as it was left", Verdict.UNSURE, verdict(seen("a", 0).in1x(300, 98, 60), seen("b", HOUR).listed(98).to(300, 29_400, HOUR, Quality.OFFLINE)));
+		assertEquals("weeks ago", Verdict.UNSURE, verdict(seen("a", 0).in1x(300, 98, 60), seen("b", 1000 * HOUR).in1x(300, 98, 1000 * HOUR)));
+		assertEquals("it had more before", Verdict.TWO, verdict(seen("a", 0).in1x(300, 98, 60), seen("b", 5 * HOUR).in1x(200, 98, 5 * HOUR)));
+		assertEquals("it ended before that", Verdict.TWO, verdict(seen("a", 0).in1x(300, 98, 60).listed(98).to(400, 39_200, HOUR, Quality.LIVE).cancelled(HOUR + 60),
+			seen("b", 5 * HOUR).in1x(500, 98, 5 * HOUR)));
+	}
+
+	/** 1.x keeps an average that is rounded down: up to 1 gp for each unit is missing, in either file. */
+	@Test
+	public void theAverageOf1xIsRounded()
+	{
+		for (boolean buy : new boolean[]{true, false})
+		{
+			for (long gp : new long[]{29_399, 29_400, 29_550, 29_699, 29_700})
+			{
+				Seen a = seen("a", 0).in1x(300, 98, 60), b = seen("b", HOUR).listed(buy ? 200 : 50).to(300, gp, HOUR, Quality.OFFLINE);
+				if (!buy)
+				{
+					a.sale();
+					b.sale();
+				}
+				assertEquals(gp + "", gp < 29_400 || gp > 29_699 ? Verdict.TWO : Verdict.UNSURE, verdict(a, b));
+			}
+		}
+		// a sale for 98.9 each isn't listed at 99, whole gp or not
+		assertTrue(alike(seen("a", 0).sale().in1x(300, 98, 60), seen("b", 0).sale().in1x(300, 98, 60).listed(98)));
+		assertEquals("more units, for less gp", Verdict.TWO, verdict(seen("a", 0).in1x(300, 98, 60), seen("b", HOUR).listed(200).to(301, 29_399, HOUR, Quality.OFFLINE)));
+		assertEquals("(another file's average, 1 gp apart)", Verdict.TWO, verdict(seen("a", 0).in1x(300, 98, 60), seen("b", 0).in1x(300, 99, 60)));
 	}
 
 	/** A copy has what the other one does; more is known of both later. */

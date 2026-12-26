@@ -43,6 +43,8 @@ public class DetVersionTest
 		GOLDEN.put(7, "4c5d93ab16ad22d0");
 		// (the fixture has two records of one order, perhaps, since this one)
 		GOLDEN.put(8, "3f3785eb20ecdb84");
+		// (orders that were running in a 1.x file, which has no listed price: not in the fixture)
+		GOLDEN.put(9, "3f3785eb20ecdb84");
 	}
 
 	/** One of each phase-1 row: recipe, decant, cross-account, missing buy (kept and rebought), broken order, a dismantle split by value. */
