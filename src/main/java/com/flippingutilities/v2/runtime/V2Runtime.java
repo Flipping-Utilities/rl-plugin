@@ -6723,12 +6723,13 @@ public final class V2Runtime implements AutoCloseable
 				r.pending = claims == null ? V1Sync.renamed(v1.get(V1Sync.PENDING_DELETIONS), ids) : null;
 				r.lastOffers = v1.get(V1LastOffers.KEY);
 				r.lastOffersOf = v1.get(V1LastOffers.OF);
-				CarriedRecipes recipes = new CarriedRecipes(hash);
+				CarriedRecipes recipes = new CarriedRecipes(hash, modeOf(a), mode);
 				a.store.loadAll(e ->
 				{
 					LedgerRecord rec = e.getRecord();
 					if (dead.contains(e.getPosition()))
 					{
+						recipes.replaced(e);
 						return;
 					}
 					recipes.line(e);
@@ -6758,7 +6759,7 @@ public final class V2Runtime implements AutoCloseable
 						r.facts.add(StoredRecord.of(e.getArrivedAt(), e.getItems(), OldOrders.renamed(rec, ids)));
 					}
 				});
-				r.recipes = recipes.of(a.store, dead, file, m.get(Migrator.RECIPES), modeOf(a) == MigrationMode.FRESH, ids);
+				r.recipes = recipes.of(a.store, dead, file, m.get(Migrator.RECIPES), ids);
 				if (claims != null)
 				{
 					oneOrderEach(r);

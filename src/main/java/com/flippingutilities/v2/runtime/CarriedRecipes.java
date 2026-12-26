@@ -4,6 +4,7 @@ import com.flippingutilities.v2.ledger.Edits;
 import com.flippingutilities.v2.ledger.StoredRecord;
 import com.flippingutilities.v2.migration.KeptRecipe;
 import com.flippingutilities.v2.migration.MigrationBuild;
+import com.flippingutilities.v2.migration.MigrationMode;
 import com.flippingutilities.v2.migration.Migrator;
 import com.flippingutilities.v2.model.DecisionOp;
 import com.flippingutilities.v2.model.DecisionRecord;
@@ -16,6 +17,7 @@ import com.flippingutilities.v2.model.Refs;
 import com.flippingutilities.v2.model.TradeRecord;
 import com.flippingutilities.v2.model.TransactionRecord;
 import com.flippingutilities.v2.model.TxKind;
+import com.flippingutilities.v2.model.VoidRecord;
 import com.flippingutilities.v2.storage.AccountStore;
 import com.flippingutilities.v2.storage.JournalEntry;
 import com.flippingutilities.v2.storage.v1.V1BackupFile;
@@ -42,14 +44,21 @@ import lombok.extern.slf4j.Slf4j;
 final class CarriedRecipes
 {
 	private final String account;
+	private final MigrationMode was;
+	/** Null: as it was. */
+	private final MigrationMode to;
 	/** By id. */
 	private final Map<String, StoredRecord> choices = new LinkedHashMap<>();
-	private final Map<String, TransactionRecord> results = new LinkedHashMap<>();
+	private final Map<String, TransactionRecord> results = new LinkedHashMap<>(), remote = new LinkedHashMap<>();
+	/** Those with their units, of results that hold numbers only now, as another PC's results have the units ({@link LedgerSync#numbersOnly}). */
+	private final Map<String, TransactionRecord> replaced = new HashMap<>();
 	private final Set<String> changed = new HashSet<>();
 
-	CarriedRecipes(String account)
+	CarriedRecipes(String account, MigrationMode was, MigrationMode to)
 	{
 		this.account = account;
+		this.was = was;
+		this.to = to;
 	}
 
 	/** A line of the journal that isn't dead. */
@@ -68,38 +77,88 @@ final class CarriedRecipes
 				choices.put(d.getId(), StoredRecord.of(e.getArrivedAt(), e.getItems(), d));
 			}
 		}
-		else if (r instanceof TransactionRecord && !e.isRemote() && ((TransactionRecord) r).getMethod() == Method.LEGACY && ((TransactionRecord) r).getType() == TxKind.RECIPE)
+		else if (isResult(r))
 		{
-			results.put(((TransactionRecord) r).getId(), (TransactionRecord) r);
+			(e.isRemote() ? remote : results).put(((TransactionRecord) r).getId(), (TransactionRecord) r);
 		}
+		else if (r instanceof VoidRecord)
+		{
+			remote.remove(((VoidRecord) r).getTransactionId());
+		}
+	}
+
+	/** A dead line. */
+	void replaced(JournalEntry e)
+	{
+		if (!e.isRemote() && isResult(e.getRecord()) && !((TransactionRecord) e.getRecord()).getOutputs().isEmpty())
+		{
+			replaced.put(((TransactionRecord) e.getRecord()).getId(), (TransactionRecord) e.getRecord());
+		}
+	}
+
+	private static boolean isResult(LedgerRecord r)
+	{
+		return r instanceof TransactionRecord && ((TransactionRecord) r).getMethod() == Method.LEGACY && ((TransactionRecord) r).getType() == TxKind.RECIPE;
 	}
 
 	/**
 	 * Those the file could have lost: it has fewer units of one of their sales in recipe flips than this history.
 	 *
 	 * @param before of {@link Migrator#RECIPES}, or null
-	 * @param fresh  the history starts at zero, so it says nothing of recipe flips from before the upgrade
 	 * @param ids    those that change with this rebuild ({@link OldOrders#ids})
 	 */
-	KeptRecipe.All of(AccountStore store, Set<Long> dead, V1BackupFile.Content file, JsonElement before, boolean fresh, Map<String, String> ids) throws IOException
+	KeptRecipe.All of(AccountStore store, Set<Long> dead, V1BackupFile.Content file, JsonElement before, Map<String, String> ids) throws IOException
 	{
 		choices.keySet().removeAll(changed);
+		boolean fresh = was == MigrationMode.FRESH; // (such a history says nothing of recipe flips from before the upgrade)
 		Map<String, KeptRecipe> byResult = new LinkedHashMap<>();
 		for (JsonElement e : before != null && before.isJsonArray() ? before.getAsJsonArray() : new JsonArray())
 		{
 			KeptRecipe k = KeptRecipe.fromJson(e.getAsJsonObject());
 			byResult.put(k.getResult(), k);
 		}
+		Map<String, KeptRecipe> known = new LinkedHashMap<>();
+		remote.forEach((id, x) ->
+		{
+			// (they come back from the site, but not in another way; and one of this PC's file is made again, as if the file still had it)
+			if (was == MigrationMode.HYBRID && (to != null && to != was || byResult.containsKey(TradeEdits.ownId(x)) || replaced.containsKey(TradeEdits.ownId(x))))
+			{
+				results.putIfAbsent(id, x);
+			}
+		});
+		for (TransactionRecord x : new ArrayList<>(results.values()))
+		{
+			String of = TradeEdits.ownId(x);
+			KeptRecipe k = byResult.get(of);
+			if (k != null || x.getOutputs().isEmpty())
+			{
+				results.remove(x.getId());
+			}
+			if (k != null)
+			{
+				known.put(of, k);
+			}
+			else if (x.getOutputs().isEmpty() && replaced.containsKey(of))
+			{
+				results.put(of, replaced.get(of));
+			}
+		}
 		Map<String, Long> sold = new HashMap<>();
+		known.values().forEach(k -> k.getSold().values().forEach(orders -> orders.forEach((id, n) -> sold.merge(id, n, Long::sum))));
 		choices.values().forEach(s -> soldBy(s).forEach((id, n) -> sold.merge(id, n, Long::sum)));
 		results.values().forEach(x -> soldBy(x).forEach((id, n) -> sold.merge(id, n, Long::sum)));
 		sold.entrySet().removeIf(e -> file.unitsSoldInRecipes(e.getKey()) >= e.getValue());
+		known.values().removeIf(k -> k.getSold().values().stream().noneMatch(orders -> orders.keySet().stream().anyMatch(sold::containsKey)));
 		choices.values().removeIf(s -> soldBy(s).keySet().stream().noneMatch(sold::containsKey));
 		results.values().removeIf(x -> soldBy(x).keySet().stream().noneMatch(sold::containsKey));
 		List<KeptRecipe> found = new ArrayList<>();
 		if (fresh)
 		{
 			byResult.values().stream().filter(k -> k.getChoice() == null || !changed.contains(((DecisionRecord) k.getChoice().getRecord()).getId())).forEach(found::add);
+		}
+		else
+		{
+			found.addAll(known.values());
 		}
 		if (found.isEmpty() && choices.isEmpty() && results.isEmpty())
 		{
@@ -108,7 +167,7 @@ final class CarriedRecipes
 		Journal j = new Journal(store, dead, found);
 		for (TransactionRecord x : results.values())
 		{
-			add(found, byResult.containsKey(x.getId()) ? byResult.get(x.getId()) : j.of(x));
+			add(found, j.of(x));
 		}
 		for (StoredRecord s : choices.values())
 		{

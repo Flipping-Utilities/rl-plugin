@@ -14892,6 +14892,121 @@ public class MultiPcSyncTest
 		}
 	}
 
+	/**
+	 * The second PC's file had a recipe flip, and 1.x lost it after the upgrade: with one of its two orders, or with all of the file but an
+	 * order. Its orders take the site's ids, and the flip stays, with one result, also after another rebuild and in the other way and back.
+	 */
+	@Test
+	public void aRecipeFlipThat1xLostBeforeTheFirstPull() throws Exception
+	{
+		String suffix = folderSuffix;
+		long t = 1_600_000_000_000L, day = 86_400_000L; // (before the tax)
+		for (MigrationMode mode : new MigrationMode[]{MigrationMode.RECALC, MigrationMode.HYBRID})
+		{
+			MigrationMode other = mode == MigrationMode.RECALC ? MigrationMode.HYBRID : MigrationMode.RECALC;
+			for (String gone : new String[]{"the product", "the ingredient", "all but one", "all"})
+			{
+				for (boolean keep : new boolean[]{false, true})
+				{
+					folderSuffix = String.valueOf(folderRun++);
+					String x = h(NEW_FOLDER), name = "Lost" + folderSuffix, msg = mode + ", " + gone + ", " + (keep ? "kept: " : "not answered: ");
+					long profit = mode == MigrationMode.RECALC ? 31_890 : 32_390;
+					Pc a = pc("A"), b = pc("B");
+					for (Pc p : new Pc[]{a, b})
+					{
+						// (each upgrade gave them its own ids)
+						String i = p.name + folderSuffix + "-";
+						List<Object> file = new ArrayList<>(Arrays.asList(
+							4151, offerOf(i + "b1", 4151, true, 10, 10, 1_000, t, 1) + "," + offerOf(i + "s1", 4151, false, 4, 4, 2_000, t + day, 1) + ","
+								+ offerOf(i + "s2", 4151, false, 6, 6, 2_500, t + 2 * day, 1),
+							1333, offerOf(i + "k1", 1333, true, 8, 8, 100, t, 2) + "," + offerOf(i + "k2", 1333, false, 3, 3, 150, t + day, 2),
+							561, offerOf(i + "m1", 561, false, 5, 5, 900_000, t + day, 3),
+							4161, offerOf(i + "r1", 4161, true, 2, 2, 1_000, t, 4), 4163, offerOf(i + "r2", 4163, false, 2, 2, 9_000, t + day, 4),
+							560, offerOf(i + "v1", 560, false, 5, 5, 400, t, 5) + "," + offerOf(i + "v2", 560, true, 5, 5, 300, t + day, 5)));
+						if (p == b)
+						{
+							long at = site.now() - 3 * day;
+							file.addAll(Arrays.asList(2434, offerOf("n1" + folderSuffix, 2434, true, 10, 10, 1_000, at, 7) + ","
+								+ offerOf("n2" + folderSuffix, 2434, false, 10, 10, 1_300, at + day, 7)));
+						}
+						file(p, name, x, p == b ? recipeOf(t + day + 1_000, i + "r1", 4161, i + "r2", 4163) : "", file.toArray());
+					}
+					upgradedAs(a, x, name, mode);
+					rounds();
+					b.net.offline = true;
+					b.start();
+					b.awaitUpgraded(name);
+					if (b.rt.statusOf(x).getMode() != mode)
+					{
+						assertTrue(b.rt.rebuild(x, mode, null, null).join());
+					}
+					assertEquals(msg + "before", profit, totalOf(b, x));
+					long stock = held(b, x);
+					site.advance(day);
+					String i = "B" + folderSuffix + "-";
+					Path f = b.root.resolve(name + ".json");
+					JsonObject o = new JsonParser().parse(new String(Files.readAllBytes(f), StandardCharsets.UTF_8)).getAsJsonObject();
+					o.getAsJsonArray("trades").forEach(item ->
+					{
+						com.google.gson.JsonArray offers = item.getAsJsonObject().getAsJsonObject("h").getAsJsonArray("sO");
+						for (int k = offers.size() - 1; k >= 0; k--)
+						{
+							String id = offers.get(k).getAsJsonObject().get("uuid").getAsString();
+							if (gone.equals("all") || gone.equals("all but one") && !id.equals(i + "k1") || gone.equals("the product") && id.equals(i + "r2")
+								|| gone.equals("the ingredient") && id.equals(i + "r1"))
+							{
+								offers.remove(k);
+							}
+						}
+					});
+					if (gone.startsWith("all"))
+					{
+						o.add("recipeFlipGroups", new com.google.gson.JsonArray());
+					}
+					Files.write(f, o.toString().getBytes(StandardCharsets.UTF_8));
+					b.rt.checkV1Soon();
+					if (gone.startsWith("the"))
+					{
+						awaitTrue(msg + "asked", () -> removedIn1x(b, x) == 1);
+					}
+					if (keep)
+					{
+						b.rt.resolvePendingDeletions(x, false).join();
+					}
+					b.net.offline = false;
+					renamed(b);
+					for (String when : new String[]{"synced", "made again", "the other way", "and back"})
+					{
+						if (when.equals("made again") || when.equals("the other way"))
+						{
+							boolean another = !when.equals("made again");
+							site.advance(day);
+							b.net.offline = another;
+							assertTrue(b.rt.rebuild(x, another ? other : mode, null, null).join());
+							if (another)
+							{
+								assertEquals(msg + when, mode == MigrationMode.RECALC ? 32_390 : 31_890, totalOf(b, x));
+								b.net.offline = false; // (the site's way counts then)
+								continue;
+							}
+						}
+						renamed(b);
+						check(msg + when);
+						assertEquals(msg + when + ", orders", 12, siteState().fills.size());
+						assertEquals(msg + when + ", the site", profit, siteState().profit);
+						assertEquals(msg + when + ", A", profit, totalOf(a, x));
+						assertEquals(msg + when + ", B", profit, totalOf(b, x));
+						assertEquals(msg + when + ", in stock", stock, held(b, x));
+						assertEquals(msg + when + ", in stock on A", stock, held(a, x));
+					}
+					sameOnANewPc(msg, b, x);
+					startOver();
+				}
+			}
+		}
+		folderSuffix = suffix;
+	}
+
 	private static int removedIn1x(Pc p, String x)
 	{
 		return p.rt.read(() -> p.rt.accountRuntime(x).v1.pendingDeletions().size()).join();
