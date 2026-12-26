@@ -10669,7 +10669,11 @@ public class MultiPcSyncTest
 			for (GameSim.Order o : game.orders)
 			{
 				List<TradeRecord> of = new ArrayList<>();
-				trades.values().stream().filter(t -> t.getOfferPrice() == o.price && !t.isDeleted() && !answered.contains(t.getId())).forEach(of::add);
+				// (one with nothing filled is a note for the other PCs, and ends when a slot loads late)
+				trades.values().stream().filter(t -> t.getOfferPrice() == o.price && t.getFilledQty() > 0 && !t.isDeleted() && !answered.contains(t.getId()))
+					.forEach(of::add);
+				assertFalse(p + ": " + o + " still runs", !Arrays.asList(game.slots).contains(o)
+					&& trades.values().stream().anyMatch(t -> t.getOfferPrice() == o.price && t.getState() == TradeState.ACTIVE && !t.isDeleted()));
 				int least = known.values().stream().mapToInt(k -> k.getOrDefault(o, 0)).max().getAsInt();
 				String what = p + ": " + o + ", known " + least + ", recorded " + of;
 				long qty = 0, spent = 0;

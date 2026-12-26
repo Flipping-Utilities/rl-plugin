@@ -174,7 +174,8 @@ The GE tells a login what is in the slots, not who put it there. An order placed
 here until that PC's lines come, and then count twice. So:
 
 - **A logout asks for a round** right after its last fills are journaled (`V2Runtime.OtherPcs.push`), at once, not at the next 5 s
-  tick.
+  tick. Orders that run with nothing filled go up too, with 0 units (storage.md, "The same order?", 4). A client that is closed while
+  the account plays records those before sync's last push (`V2Runtime.beforeLastPush`).
 - **A login asks for a pull** (`OtherPcs.pull`, `SyncV2Engine.nextPull`), and what the account's GE shows waits in
   `accounts/.pending` until that round has everything the site has, or failed, at most 15 s (`V2Runtime.OTHER_PCS_MS`). Then it is
   recorded in the order it was seen, with the times it was seen. All of it waits, not only orders this PC doesn't know: one it knows
@@ -203,6 +204,11 @@ PCs"):
 - the site takes longer than the 15 s;
 - a rebuild, putting the 1.x file back or "Write my 2.0 trades" is asked for within the few seconds in which what a closed client
   left waits for a pull: it is recorded at once then, because these need all of the history.
+
+An order that was over before this PC knew of it isn't recorded at all then, and stays that way: its line comes later, but nobody looks
+at the offer again after it is collected. Of one that had some units filled on the other PC the rest is
+missing. It takes the same cases, and a PC that syncs for the first time with a long history: pulling 20,000 orders took 8 s on one
+PC with the site's handler, 60,000 took 30 s. When the lines come before the offer is collected, the next login counts all of it.
 
 ## An account with a new folder
 
