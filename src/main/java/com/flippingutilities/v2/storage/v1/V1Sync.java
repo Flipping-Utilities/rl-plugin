@@ -1047,6 +1047,7 @@ public final class V1Sync
 		Filepath file = name == null ? null : gameRoot.joinSegment(name);
 		if (file != null && file.exists())
 		{
+			store.state().v1().remove(UNREAD);
 			markSeen(file.size(), file.getLastModifiedTime().toMillis());
 		}
 	}
@@ -1057,6 +1058,43 @@ public final class V1Sync
 		v1.addProperty("size", size);
 		v1.addProperty("mtime", mtime);
 		store.saveState();
+	}
+
+	/** {@code v1} key: SHA-256 of the file that couldn't be imported as it is; empty when another program held it. */
+	private static final String UNREAD = "unread";
+	private long unreadAt;
+	private String readingSha;
+
+	private void unread(String sha)
+	{
+		store.state().v1().addProperty(UNREAD, sha == null ? "" : sha);
+		unreadAt = store.options().now();
+	}
+
+	/**
+	 * The file that couldn't be imported has another content by now, though its size and time are the same (the good one was put back like
+	 * that), or it can be read by now: then it counts as changed. Looked at once a minute; only the bytes, as long as it is the damaged one.
+	 */
+	public void lookAgain()
+	{
+		JsonObject v1 = store.state().v1();
+		if (v1 == null || !v1.has(UNREAD) || fileName() == null || Math.abs(store.options().now() - unreadAt) < V1BackupFile.LOOKS_MS)
+		{
+			return;
+		}
+		unreadAt = store.options().now();
+		try
+		{
+			if (!V1Converter.sha256(gameRoot.joinSegment(fileName())).equals(v1.get(UNREAD).getAsString()))
+			{
+				v1.remove(UNREAD);
+				v1.addProperty("mtime", -1);
+			}
+		}
+		catch (IOException e)
+		{
+			log.debug("{} can't be read now", fileName(), e); // another program holds it, or it is gone
+		}
 	}
 
 	/** Size and mtime of the file when {@link #checkForExternalChanges} began to read it. */
@@ -1073,6 +1111,7 @@ public final class V1Sync
 			markSeen();
 			return;
 		}
+		unread(readingSha);
 		markSeen(reading[0], reading[1]);
 	}
 
@@ -1373,6 +1412,7 @@ public final class V1Sync
 		{
 			return null;
 		}
+		lookAgain();
 		JsonObject v1 = store.state().v1();
 		long size = file.size();
 		long mtime = file.getLastModifiedTime().toMillis();
@@ -1381,6 +1421,7 @@ public final class V1Sync
 			return null;
 		}
 		reading = new long[]{size, mtime};
+		readingSha = null;
 		if (archived() && names.anothers(fileName()))
 		{
 			// the account's own file is the copy; whoever has the name now started this one
@@ -1388,11 +1429,12 @@ public final class V1Sync
 			markSeen();
 			return null;
 		}
-		String sha = V1Converter.sha256(file);
+		String sha = readingSha = V1Converter.sha256(file);
 		if (v1.has("sha256") && sha.equals(v1.get("sha256").getAsString()))
 		{
 			v1.addProperty("size", size);
 			v1.addProperty("mtime", mtime);
+			v1.remove(UNREAD);
 			store.saveState();
 			return null;
 		}
@@ -1411,6 +1453,7 @@ public final class V1Sync
 			}
 			// its history came from the copy that stands in; the file is looked at again once 1.x has saved it
 			log.info("{} is damaged: nothing is imported from it", fileName());
+			unread(sha);
 			markSeen(size, mtime);
 			return null;
 		}
@@ -2524,6 +2567,7 @@ public final class V1Sync
 		v1.addProperty("size", seen.size);
 		v1.addProperty("mtime", seen.mtime);
 		v1.addProperty("sha256", seen.sha256);
+		v1.remove(UNREAD);
 		v1.addProperty("syncedAt", store.options().now());
 	}
 }

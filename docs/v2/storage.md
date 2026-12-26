@@ -480,9 +480,14 @@ groups are decoded. Closing a month costs about 27 µs a line, most of it checki
   lost (`account.json` was read from its `.bak`), the file waits until the next login under its name, which brings nothing in twice. A
   file that can't be read at the login that says whose it is (half written, or held by another program) is that account's all the same,
   also when that login comes while the file is being read (`readAlready`), and comes in at the next look (`broughtIn`). Orders such a login shows as over, which nobody saw run, are judged again then
-  (`Player.overAgain`): 1.x can have had them open. A damaged file is read again when it changes. Known limits:
-  - 2.0 is restarted while another program still holds the file: its trades can wait until the next login, and an order that had nothing
-    filled when 1.x saw it last, and is over by then, is missing.
+  (`Player.overAgain`): 1.x can have had them open. They are kept in `session.json` until the file is in (`overAtLogin`, the newest 32), so a
+  restart, a crash or a rebuild meanwhile loses none, and the next order in such a slot is known to be another one, also when it is the same
+  again, placed on mobile (`HeldFileTest`). A damaged file is read again when it changes. The good one can be put back with the same size
+  and time (a copy tool, a sync client), so its SHA-256 is compared once a minute while it is damaged; the account's own file too
+  (`V1Sync.lookAgain`, `V2Runtime.isAttached`). Known limits:
+  - 2.0 is restarted while another program still holds the file: its trades can wait until the next login.
+  - The computer's clock jumps by minutes while 1.x and 2.0 both have the order: when it was ahead at 1.x's save, the next order there can
+    count twice, and when it was ahead in 2.0, some units can be missing after the next start.
   - Somebody else has the name now and 1.x goes on in the old holder's file: that player's trades go into the account that took it in, as
     with a claimed one.
   - Two accounts had the name one after the other. The second one's is deleted here, 1.x still saved its file after that, and the first

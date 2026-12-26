@@ -639,7 +639,12 @@ public final class V2Runtime implements AutoCloseable
 					tryLeasePlayer(a);
 				}
 			}
-			if (a.store.holdsLease() && !a.store.isReadOnly() && !a.v1Settled())
+			boolean writes = a.store.holdsLease() && !a.store.isReadOnly();
+			if (writes)
+			{
+				a.v1.lookAgain();
+			}
+			if (writes && !a.v1Settled())
 			{
 				if (leftWaits(a) && !leftMayBeRecorded(a))
 				{
@@ -3373,7 +3378,7 @@ public final class V2Runtime implements AutoCloseable
 			if (owner != null && !GivenBack.has(owner.store.state(), file) && owner.v1.fileName() != null && !converting.contains(owner.hash))
 			{
 				MigrationStatus st = statuses.get(file);
-				if ((st == null || st.getState() == MigrationStatus.State.FAILED) && !attached.contains(attachKey(file)))
+				if ((st == null || st.getState() == MigrationStatus.State.FAILED) && !isAttached(file))
 				{
 					if (leftWaits(owner, file) && !leftMayBeRecorded(owner))
 					{
@@ -3483,7 +3488,7 @@ public final class V2Runtime implements AutoCloseable
 			return false;
 		}
 		AccountRuntime a = accounts.get(c.getTakenBy());
-		if (a == null || converting.contains(a.hash) || a.store.isReadOnly() || !a.store.holdsLease() || attached.contains(key))
+		if (a == null || converting.contains(a.hash) || a.store.isReadOnly() || !a.store.holdsLease() || isAttached(c.getFile()))
 		{
 			return true;
 		}
@@ -3526,10 +3531,7 @@ public final class V2Runtime implements AutoCloseable
 		}
 		catch (IOException | RuntimeException e)
 		{
-			if (isDamaged(file))
-			{
-				attached.add(key); // looked at again when it changes, not every minute
-			}
+			isDamaged(file); // (looked at again when it changes, not every minute)
 			throw e;
 		}
 		if (!its)
@@ -3985,11 +3987,10 @@ public final class V2Runtime implements AutoCloseable
 		}
 		MigrationStatus s = file == null ? null : statuses.get(file);
 		boolean failed = s != null && s.getState() == MigrationStatus.State.FAILED; // when 2.0 looked into it, at its start
-		if (failed && isDamaged(file) && a.v1.fileName() != null)
+		if (failed && a.v1.fileName() != null && isDamaged(file))
 		{
 			// the login says whose it is: read when 1.x saves it again
 			broughtIn.put(file, a.hash);
-			attached.add(attachKey(file));
 			unread.add(a.hash);
 			return;
 		}
@@ -4014,7 +4015,7 @@ public final class V2Runtime implements AutoCloseable
 			Filepath f = profile.gameRoot().joinSegment(e.getKey());
 			try
 			{
-				if (name.equalsIgnoreCase(e.getKey()) && f.exists() && !V1Files.isAsTaken(f, e.getValue()) && !attached.contains(attachKey(e.getKey()))
+				if (name.equalsIgnoreCase(e.getKey()) && f.exists() && !V1Files.isAsTaken(f, e.getValue()) && !isAttached(e.getKey())
 					&& !deletedV1(e.getKey()) && hasItsTrades(a, e.getKey()))
 				{
 					return e.getKey();
@@ -4356,7 +4357,7 @@ public final class V2Runtime implements AutoCloseable
 		{
 			V1Files.Candidate c = V1Files.unclaimedFor(profile, a.hash, displayName == null ? "" : displayName);
 			if (c == null || beingClaimed.contains(c.getFile()) || statuses.containsKey(c.getFile())
-				|| GivenBack.has(a.store.state(), c.getFile()) || attached.contains(attachKey(c.getFile())))
+				|| GivenBack.has(a.store.state(), c.getFile()) || isAttached(c.getFile()))
 			{
 				return;
 			}
@@ -6162,16 +6163,68 @@ public final class V2Runtime implements AutoCloseable
 		}
 	}
 
+	/** One that is damaged isn't read again before it changes ({@link #isAttached}). */
 	private boolean isDamaged(String file)
 	{
 		try
 		{
-			return V1BackupFile.isDamaged(profile.gameRoot().joinSegment(file));
+			String key = attachKey(file), sha = V1Converter.sha256(profile.gameRoot().joinSegment(file));
+			if (!V1BackupFile.isDamaged(profile.gameRoot().joinSegment(file)))
+			{
+				return false;
+			}
+			attached.add(key);
+			damaged.put(key, new Damaged(sha, options.now()));
+			return true;
 		}
 		catch (IOException e)
 		{
 			return false; // another program holds it
 		}
+	}
+
+	/** By {@link #attachKey}: files of {@link #attached} that couldn't be imported as they are. Ledger thread. */
+	private final Map<String, Damaged> damaged = new HashMap<>();
+
+	private static final class Damaged
+	{
+		final String sha;
+		long at;
+
+		Damaged(String sha, long at)
+		{
+			this.sha = sha;
+			this.at = at;
+		}
+	}
+
+	/**
+	 * Nothing is to do about this file as it is now. A damaged one can be put back whole with the same size and time: its bytes are looked
+	 * at once a minute. Ledger thread.
+	 */
+	private boolean isAttached(String file)
+	{
+		String key = attachKey(file);
+		Damaged d = attached.contains(key) ? damaged.get(key) : null;
+		if (d == null || Math.abs(options.now() - d.at) < V1BackupFile.LOOKS_MS)
+		{
+			return attached.contains(key);
+		}
+		d.at = options.now();
+		try
+		{
+			if (V1Converter.sha256(profile.gameRoot().joinSegment(file)).equals(d.sha))
+			{
+				return true;
+			}
+		}
+		catch (IOException e)
+		{
+			return true; // another program holds it
+		}
+		attached.remove(key);
+		damaged.remove(key);
+		return false;
 	}
 
 	/** A v1 file as it is now (name, size, time): imported once per change. */
