@@ -48,6 +48,14 @@ public final class SampleCloud implements CloudSource
 			.unknownFiles(java.util.Collections.emptyList()));
 	}
 
+	public SampleCloud sameTrades()
+	{
+		java.util.Map<String, String> with = new java.util.TreeMap<>();
+		with.put("11", "Old main");
+		with.put("22", "Novitas");
+		return gone(null).set(b -> b.sharedWith(with));
+	}
+
 	@Override
 	public void sendAgain(String accountId)
 	{

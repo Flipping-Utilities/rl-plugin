@@ -302,6 +302,10 @@ public class CloudAccountTest
 		assertEquals(CloudSnapshot.Sync.SITE_ERROR, sync(SyncV2Status.State.OFFLINE, SyncV2Status.Reason.SITE_ERROR));
 		assertEquals(CloudSnapshot.Sync.PLUGIN_TOO_OLD, sync(SyncV2Status.State.INCOMPATIBLE, SyncV2Status.Reason.PLUGIN_TOO_OLD));
 
+		status = SyncV2Status.builder().state(SyncV2Status.State.WRITER).syncedAt(now).shares(Collections.singletonMap("8", "7")).build();
+		assertEquals(Collections.singletonMap("8", "Pak hem"), cloud.cloud().getSharedWith());
+		assertEquals(CloudSnapshot.Sync.SYNCED, cloud.cloud().getSync());
+
 		status = SyncV2Status.builder().state(SyncV2Status.State.WRITER).syncedAt(now)
 			.accounts(Collections.singletonMap("7", SyncV2Status.AccountState.OTHER_USER)).build();
 		assertEquals(Collections.singletonList("Pak hem"), cloud.cloud().getOthersAccounts());

@@ -87,6 +87,9 @@ final class CloudAccount implements CloudSource
 			if (settings.get(Option.SYNC_TRADES) && status != null)
 			{
 				b.accounts(withGone(b.build().getAccounts(), status));
+				Map<String, String> shares = new TreeMap<>();
+				status.getShares().forEach((hash, other) -> shares.put(hash, accountNames.apply(other)));
+				b.sharedWith(shares);
 			}
 		}
 		else if (s.isPending())

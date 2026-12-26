@@ -58,6 +58,10 @@ public class CloudSnapshot
 		}
 	}
 
+	/** Accounts (ids) with the same 1.x trades as another one, by the name of that: nothing tells whose they are, so neither sends them. */
+	@Builder.Default
+	java.util.Map<String, String> sharedWith = java.util.Collections.emptyMap();
+
 	/** An account of this computer. */
 	@Value
 	public static class Account

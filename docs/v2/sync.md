@@ -81,9 +81,19 @@ results and its name go up by themselves.
   trades for that (`migration.byName`), also after its past is counted another way or a backup is restored.
 - **Such an account can be somebody's that plays** (an `Alt.json` that was made by copying `Main.json`). Once it has something of its own,
   a trade recorded here or a history on the site, and the player switches it on, it stays on (`migration.own` = `keptOn`): its own trades
-  and their results go up. The trades of the file are the other account's on the site, which refuses each line of them once; then they are
-  refused for good (`isAnothers`). They still count here,
-  and so does a sale of units that only the file has, whose result the site can't take. With nothing of its own it is switched off again.
+  and their results go up. With nothing of its own it is switched off again.
+- **A trade that two accounts of this computer have goes up as one's only** (`SharedTrades`), as the site keeps it as the account's that
+  sends it first, for good. It doesn't matter whether that other one is on the site, waits to go up, is still being upgraded or is switched
+  off. Whose it is: the one the site has it of; else the one whose id its file named (`migration.named`); else the one with more trades
+  from 1.x, as a copy is older. The other one's lines of these trades, and the results made of them, are put with the refused ones without
+  being sent, and its sync section says of whom they are (`sharedWith`). They still count here, and so does a sale of units that only the
+  copy has, whose result the site can't take.
+  - Equal in all of that: neither sends them (`doubt`), and the page says so under both names. Deleting one of the two settles it.
+  - Deleted on this computer and never on the site: the shared trades go as the one's that is left. If the site has the deleted one
+    (`there`), they stay its own; switching the account that is left off and on tries once more.
+  - A file that waits for its character's login is nobody's: it doesn't hold back an account with the same trades.
+  - What the site refuses all the same because it has the trade as another account's is refused for good (`isAnothers`). A result made of
+    a purchase that isn't there yet is sent again until it is.
 - **Known limits.** Such an account counts twice on that computer. The way out when nothing of it is its own: log out, delete it on that
   computer, and switch it on again; what osrs.cloud has of it comes back. The delete warns when it takes trades that osrs.cloud doesn't
   have (`LedgerSync.unsentTrades`). And if the PC that took the file over

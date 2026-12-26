@@ -238,6 +238,21 @@ public class SettingsPagesTest
 	}
 
 	@Test
+	public void twoAccountsWithTheSameTradesSaySo() throws Exception
+	{
+		edt(() ->
+		{
+			SettingsRenders.Run r = opened();
+			r.cloud.sameTrades();
+			CloudScreen s = r.cloud();
+			s.refresh();
+			assertTrue(text(s), text(s).contains("Novitas has the same 1.x trades, so neither sends them. Delete the account they don't belong to."));
+			assertTrue(text(s), text(s).contains("Old main has the same 1.x trades"));
+			assertNull(s.accounts().again("22"));
+		});
+	}
+
+	@Test
 	public void anAccountThatIsGoneFromTheSiteCanBeSentAgain() throws Exception
 	{
 		edt(() ->

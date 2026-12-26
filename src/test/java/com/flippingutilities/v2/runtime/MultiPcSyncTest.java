@@ -1262,7 +1262,7 @@ public class MultiPcSyncTest
 
 	/**
 	 * Alt.json was made by copying Main.json, and Alt plays: once the player switches it on, its own trades and results go up, and those of
-	 * the file, which are Main's, are refused once each. With nothing of its own it stays off.
+	 * the file, which are Main's, aren't sent. With nothing of its own it stays off.
 	 */
 	@Test
 	public void anAccountWithACopyOfAnothersFile() throws Exception
@@ -1312,7 +1312,7 @@ public class MultiPcSyncTest
 			assertTrue(what + ": its own trade is there", siteState().fills.containsKey(t));
 			assertTrue(what + ": and its result", siteResults(z).contains("FLIP"));
 			int refused = refusals.size();
-			assertTrue(what, !off || refused > 0);
+			assertEquals(what, new ArrayList<>(), new ArrayList<>(refusals));
 			a.stop();
 			a.restart();
 			a.login(z, alt);
@@ -1321,17 +1321,296 @@ public class MultiPcSyncTest
 			rounds(30, 60_000);
 			assertTrue(what, siteState().fills.containsKey(next));
 			assertFalse(what, a.rt.leftOut().contains(z));
+			assertEquals(what + ": and none of the file's results", 2, siteResults(z).split(", ").length);
 			System.out.println("[e2e] a copied file, " + what + ": off " + off + ", refusals " + refused + ", " + refusals.size() + " after 30 min more, "
 				+ a.engine.status());
-			if (off)
-			{
-				assertEquals(what + ": once each", refused, refusals.size());
-				assertEquals(what, new HashSet<>(refusals).size(), refusals.size());
-				assertEquals(what, 0, unsent(a, z));
-			}
+			assertEquals(what, new ArrayList<>(), new ArrayList<>(refusals));
+			assertEquals(what, 0, unsent(a, z));
+			assertEquals(what, Collections.emptySet(), a.engine.status().getSending());
 			anotherUser();
 			refusals.clear();
 		}
+	}
+
+	/** Alt.json, a copy of Main.json (its last items) without the account id. */
+	private static void copiedFile(Pc a, String name, String alt, String z, int items) throws IOException
+	{
+		JsonObject o = new JsonParser().parse(new String(Files.readAllBytes(a.root.resolve(name + ".json")), StandardCharsets.UTF_8)).getAsJsonObject();
+		o.remove("accountId");
+		com.google.gson.JsonArray all = o.getAsJsonArray("trades"), some = new com.google.gson.JsonArray();
+		for (int i = Math.max(0, all.size() - items); i < all.size(); i++)
+		{
+			some.add(all.get(i));
+		}
+		o.add("trades", some);
+		Files.write(a.root.resolve(alt + ".json"), o.toString().getBytes(StandardCharsets.UTF_8));
+		a.characters.put(V2Runtime.nameKey(alt), ids(z));
+	}
+
+	private static long profitOf(Pc p, String x)
+	{
+		return p.rt.engine().totals(0, Long.MAX_VALUE, Collections.singleton(x)).join().getTotal().getProfit();
+	}
+
+	/** What the site has as x's: other is the user's other account. */
+	private int fillsOf(String x, String other) throws IOException
+	{
+		return siteState(Collections.singleton(other)).fills.size();
+	}
+
+	/** Main has all of its trades on the site and Alt only what it traded itself, nothing was refused, and a new PC shows the same of Main. */
+	private void eachHasItsOwn(String what, Pc a, String m, String z, int own) throws Exception
+	{
+		assertEquals(what, new ArrayList<>(), new ArrayList<>(refusals));
+		assertEquals(what + ": Alt's", own, fillsOf(z, m));
+		assertEquals(what + ": Main's", a.rt.read(() -> liveFills(a, m)).join().intValue(), fillsOf(m, z));
+		assertEquals(what, Collections.emptySet(), a.engine.status().getSending());
+		assertEquals(what, 0, unsent(a, z));
+		assertEquals(what, 0, unsent(a, m));
+		Pc b = pc("New");
+		b.start();
+		settle();
+		site.advance(LEASE_OVER_MS);
+		settle();
+		assertEquals(what + ": Main on a new PC", profitOf(a, m), profitOf(b, m));
+		assertEquals(what + ": Alt's own result only", "FLIP 62", siteResults(z));
+	}
+
+	private static int liveFills(Pc p, String x) throws IOException
+	{
+		com.flippingutilities.v2.storage.AccountStore store = p.rt.accountRuntime(x).store;
+		Set<Long> dead = p.rt.ledgerStore().dead(x);
+		Set<String> trades = new HashSet<>();
+		for (java.time.YearMonth month : store.months())
+		{
+			store.scanMonth(month, en ->
+			{
+				if (en.getRecord() instanceof FillRecord && !dead.contains(en.getPosition()))
+				{
+					trades.add(((FillRecord) en.getRecord()).getTradeId());
+				}
+			});
+		}
+		return trades.size();
+	}
+
+	/** Alt has a copy of Main's file and is switched on while Main is off. Main's trades stay Main's, whenever that one is switched on. */
+	@Test
+	public void aCopiedFileWhileTheOtherIsOff() throws Exception
+	{
+		for (int n = 0; n < 4; n++)
+		{
+			boolean swap = (n & 1) != 0, mainFirst = (n & 2) != 0;
+			String what = (swap ? "Main has the larger id" : "Main has the smaller id") + (mainFirst ? ", on before Alt" : ", on after Alt");
+			String m = h(swap ? "7122" : "7121"), z = h(swap ? "7121" : "7122");
+			Pc a = pc("A");
+			a.waitsForOthers = true;
+			String name = a.seedFuzz(7_120 + n, 40, m);
+			copiedFile(a, name, "Aaa Alt", z, 1_000);
+			a.net.offline = true;
+			a.start();
+			a.rt.keepHere(m, true).join();
+			readsTheFiles(a);
+			a.login(z, "Aaa Alt");
+			awaitTrue("opened", () -> a.rt.upgraded(z) && a.rt.upgraded(m));
+			a.flip(z, LOGS, 2, 900, 950);
+			settle();
+			a.net.offline = false;
+			if (mainFirst)
+			{
+				a.rt.keepHere(m, false).join();
+			}
+			for (int i = 0; i < 20; i++)
+			{
+				a.tick();
+				a.rt.read(() -> null).join();
+				site.advance(5_000);
+				if (a.rt.leftOut().contains(z))
+				{
+					a.rt.keepHere(z, false).join();
+				}
+			}
+			rounds(6, 60_000);
+			assertFalse(what, a.rt.leftOut().contains(z));
+			assertEquals(what + ": Alt's", 2, fillsOf(z, m));
+			if (!mainFirst)
+			{
+				assertEquals(what + ": nothing of Main goes while it is off", 0, fillsOf(m, z));
+				if (swap)
+				{
+					a.stop();
+					a.restart();
+					awaitTrue("again", () -> a.rt.upgraded(z) && a.rt.upgraded(m));
+				}
+				a.rt.keepHere(m, false).join();
+			}
+			rounds(6, 60_000);
+			site.advance(LEASE_OVER_MS);
+			settle();
+			eachHasItsOwn(what, a, m, z, 2);
+			anotherUser();
+		}
+	}
+
+	/** Alt has a copy of some of Main's file and plays before Main went up, or was upgraded. */
+	@Test
+	public void aCopiedFileBeforeTheOtherWentUp() throws Exception
+	{
+		for (int n = 0; n < 6; n++)
+		{
+			boolean swap = (n & 1) != 0, upgrading = n >= 2, named = n < 4;
+			String what = (swap ? "Main has the larger id" : "Main has the smaller id") + (upgrading ? ", still being upgraded" : ", waits to go up")
+				+ (named ? "" : ", no file has an id");
+			String m = h(swap ? "7132" : "7131"), z = h(swap ? "7131" : "7132");
+			Pc a = pc("A");
+			String name = a.seedFuzz(7_130 + n, upgrading ? 3_000 : 1_500, m);
+			copiedFile(a, name, "Aaa Alt", z, 2);
+			if (!named)
+			{
+				forgetId(a, name);
+			}
+			a.net.offline = !upgrading;
+			if (upgrading)
+			{
+				a.start();
+				if (!named)
+				{
+					a.login(m, name); // (tells whose the file is)
+					a.logout(m);
+				}
+				a.login(z, "Aaa Alt");
+			}
+			else
+			{
+				a.start();
+				a.awaitUpgraded(name);
+				a.login(z, "Aaa Alt");
+			}
+			awaitTrue("opened", () -> a.rt.upgraded(z));
+			boolean before = !a.rt.upgraded(m);
+			a.flip(z, LOGS, 2, 900, 950);
+			int early = 0;
+			for (int i = 0; i < 200 && (i < 6 || !a.rt.upgraded(m)); i++)
+			{
+				a.tick();
+				a.rt.read(() -> null).join();
+				early = Math.max(early, a.rt.upgraded(m) ? 0 : fillsOf(z, m));
+				site.advance(200);
+				if (a.rt.leftOut().contains(z))
+				{
+					a.rt.keepHere(z, false).join();
+				}
+			}
+			a.net.offline = false;
+			awaitTrue("upgraded", () -> a.rt.upgraded(m));
+			for (int i = 0; i < 20; i++)
+			{
+				a.tick();
+				a.rt.read(() -> null).join();
+				site.advance(5_000);
+				if (a.rt.leftOut().contains(z))
+				{
+					a.rt.keepHere(z, false).join();
+				}
+			}
+			waitLong();
+			System.out.println("[e2e] a copy before the other, " + what + ": Alt opened first " + before + ", had " + early + " fills there before Main was upgraded");
+			eachHasItsOwn(what, a, m, z, 2);
+			anotherUser();
+		}
+	}
+
+	/** The same file under two names, and nothing tells whose it is: neither sends it, and the page says so. Once one is deleted, the other does. */
+	@Test
+	public void twoWithTheSameFile() throws Exception
+	{
+		for (int n = 0; n < 2; n++)
+		{
+			String m = h(n == 0 ? "7141" : "7142"), z = h(n == 0 ? "7142" : "7141");
+			Pc a = pc("A");
+			String name = a.seedFuzz(7_140, 40, m);
+			copiedFile(a, name, "Aaa Alt", z, 1_000);
+			forgetId(a, name);
+			a.net.offline = true;
+			a.start();
+			a.login(m, name);
+			awaitTrue("opened", () -> a.rt.upgraded(m));
+			a.flip(m, LOGS, 2, 900, 950);
+			a.logout(m);
+			a.login(z, "Aaa Alt");
+			awaitTrue("opened", () -> a.rt.upgraded(z));
+			a.flip(z, LOGS, 2, 900, 950);
+			a.logout(z);
+			a.net.offline = false;
+			settle();
+			rounds(6, 60_000);
+			assertFalse(a.rt.leftOut().contains(m) || a.rt.leftOut().contains(z));
+			assertEquals(2, fillsOf(m, z));
+			assertEquals(2, fillsOf(z, m));
+			Map<String, String> both = new TreeMap<>();
+			both.put(m, z);
+			both.put(z, m);
+			assertEquals(both, a.engine.status().getShares());
+			assertEquals(Collections.emptySet(), a.engine.status().getSending());
+			a.stop();
+			a.restart();
+			awaitTrue("again", () -> a.rt.upgraded(z) && a.rt.upgraded(m));
+			rounds(3, 60_000);
+			assertEquals(both, a.engine.status().getShares());
+			assertEquals(4, siteState().fills.size());
+			a.rt.deleteAccount(z, false).join();
+			rounds(6, 60_000);
+			site.advance(LEASE_OVER_MS);
+			settle();
+			assertEquals(new ArrayList<>(), new ArrayList<>(refusals));
+			assertEquals(Collections.emptyMap(), a.engine.status().getShares());
+			assertEquals(a.rt.read(() -> liveFills(a, m)).join().intValue(), fillsOf(m, z));
+			Pc b = pc("New");
+			b.start();
+			settle();
+			site.advance(LEASE_OVER_MS);
+			settle();
+			assertEquals(profitOf(a, m), profitOf(b, m));
+			anotherUser();
+		}
+	}
+
+	/** An earlier version sent the copy first: the site has the trades as Alt's. That stays so, and Main's are not sent again and again. */
+	@Test
+	public void theSiteHasThemOfTheCopy() throws Exception
+	{
+		String m = h("7151"), z = h("7152");
+		Pc a = pc("A");
+		String name = a.seedFuzz(7_150, 40, m);
+		copiedFile(a, name, "Aaa Alt", z, 3);
+		Path main = a.root.resolve(name + ".json");
+		byte[] was = Files.readAllBytes(main);
+		Files.delete(main);
+		a.start();
+		a.login(z, "Aaa Alt");
+		awaitTrue("opened", () -> a.rt.upgraded(z));
+		a.flip(z, LOGS, 2, 900, 950);
+		settle();
+		int its = fillsOf(z, m);
+		assertTrue(String.valueOf(its), its > 2);
+		a.logout(z);
+		Files.write(main, was);
+		a.stop();
+		a.restart();
+		a.login(m, name);
+		awaitTrue("opened", () -> a.rt.upgraded(m));
+		a.flip(m, LOGS, 2, 900, 950);
+		rounds(6, 60_000);
+		assertEquals(new ArrayList<>(), new ArrayList<>(refusals));
+		assertEquals(its, fillsOf(z, m));
+		assertEquals(a.rt.read(() -> liveFills(a, m)).join() - (its - 2), fillsOf(m, z));
+		assertEquals(Collections.emptySet(), a.engine.status().getSending());
+		assertEquals(Collections.emptyMap(), a.engine.status().getShares());
+		// deleted on this computer only: they are still Alt's there
+		a.rt.deleteAccount(z, false).join();
+		rounds(6, 60_000);
+		assertEquals(new ArrayList<>(), new ArrayList<>(refusals));
+		assertEquals(its, fillsOf(z, m));
 	}
 
 	private static int unsent(Pc p, String account)

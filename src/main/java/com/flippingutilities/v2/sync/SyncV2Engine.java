@@ -571,7 +571,7 @@ public class SyncV2Engine
 				: anyWriter ? SyncV2Status.State.WRITER : SyncV2Status.State.FOLLOWER;
 			publish(SyncV2Status.builder().state(state).cursor(cursor).pushed(counts.pushed).pulled(counts.pulled)
 				.rejected(counts.rejected).nextAttemptAt(nextContactAt()).refusedForGood(ledger.refusedForGood())
-				.linkedWaiting(ledger.linkedWaiting()).orphanVoids(ledger.orphanVoids()).notPlayedHere(notPlayed.size()).sending(sending)
+				.linkedWaiting(ledger.linkedWaiting()).orphanVoids(ledger.orphanVoids()).notPlayedHere(notPlayed.size()).sending(sending).shares(ledger.shares())
 				.accounts(accountStates(now)));
 		}
 		catch (Incompatible e)

@@ -106,6 +106,21 @@ public class V1Source
 		return out;
 	}
 
+	/** 2.0's id of every trade of the file. */
+	public java.util.Set<String> allTrades() throws IOException
+	{
+		java.util.Set<String> out = new java.util.HashSet<>();
+		try (InputStream in = open())
+		{
+			V1Reader.read(in, (itemId, name, by, offers) -> offers.forEach(o ->
+			{
+				rename(o);
+				out.add(V1Mapping.tradeId(o, itemId));
+			}));
+		}
+		return out;
+	}
+
 	void rename(V1Offer o)
 	{
 		String id = o.uuid == null ? null : orderIds.get(o.uuid);

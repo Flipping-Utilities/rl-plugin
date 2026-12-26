@@ -50,6 +50,12 @@ public interface SyncLedger
 		return java.util.Collections.emptySet();
 	}
 
+	/** Accounts with trades another one has too, where nothing tells whose they are, so neither sends them; with that one. */
+	default java.util.Map<String, String> shares()
+	{
+		return java.util.Collections.emptyMap();
+	}
+
 	/** Results that stay on this PC because they use items bought on an account that is left out (status). */
 	default int linkedWaiting()
 	{

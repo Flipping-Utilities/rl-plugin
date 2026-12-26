@@ -151,6 +151,7 @@ public final class SettingsRenders
 			r.cloud.set(b -> b.linkedWaiting(3).unknownFiles(Arrays.asList("Zezima", "Woox")));
 		}, cloud, FOLD, TALL, NARROW_FOLD));
 		m.put("15-other-user", new Shot(r -> r.cloud.signedIn(CloudSnapshot.Sync.SYNCED).set(b -> b.othersAccounts(Arrays.asList("Pak hem"))), cloud));
+		m.put("19-same-trades", new Shot(r -> r.cloud.sameTrades(), cloud, FOLD, TALL, NARROW_FOLD));
 		m.put("19-removed", new Shot(r -> r.cloud.gone(CloudSnapshot.Gone.REMOVED), cloud, FOLD, TALL, NARROW_FOLD));
 		m.put("19-vanished", new Shot(r -> r.cloud.gone(CloudSnapshot.Gone.VANISHED), cloud, FOLD, TALL, NARROW_FOLD));
 		m.put("20-data", new Shot(none, data, FOLD, TALL, NARROW_FOLD));
