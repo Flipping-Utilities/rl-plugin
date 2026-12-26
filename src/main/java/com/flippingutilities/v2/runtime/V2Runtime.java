@@ -7392,6 +7392,7 @@ public final class V2Runtime implements AutoCloseable
 		{
 			try
 			{
+				onLedger(() -> mayClaim(file, hash)); // refused for what it is, not for the trades in it
 				Set<String> elsewhere = heldElsewhere(file, hash);
 				if (!elsewhere.isEmpty())
 				{
@@ -7440,7 +7441,7 @@ public final class V2Runtime implements AutoCloseable
 	{
 		if (file == null || !profile.gameRoot().joinSegment(file).exists())
 		{
-			return Collections.emptySet(); // (claimStart says so)
+			return Collections.emptySet(); // (gone since: claimStart says so)
 		}
 		Set<String> orders;
 		try
@@ -7720,8 +7721,8 @@ public final class V2Runtime implements AutoCloseable
 		}
 	}
 
-	/** Ledger thread. Null: the account has nothing here yet. */
-	private Rebuild claimStart(String file, String hash) throws IOException
+	/** The file, when the account may take it over now; else that fails with why not. Ledger thread. */
+	private MigrationStatus mayClaim(String file, String hash) throws IOException
 	{
 		if (file == null || hash == null || !hash.matches("[0-9]{1,20}"))
 		{
@@ -7763,16 +7764,25 @@ public final class V2Runtime implements AutoCloseable
 			{
 				throw new IllegalStateException("This account can't be opened now; try again in a moment");
 			}
-			converting.add(hash);
-			taken(s);
-			return null;
 		}
-		if (a.player == null && !a.store.playerFree())
+		else if (a.player == null && !a.store.playerFree())
 		{
 			throw new IllegalStateException("Log out of " + (a.displayName() == null ? "this account" : a.displayName()) + " in the other RuneLite client"
 				+ " first");
 		}
+		return s;
+	}
+
+	/** Ledger thread. Null: the account has nothing here yet. */
+	private Rebuild claimStart(String file, String hash) throws IOException
+	{
+		MigrationStatus s = mayClaim(file, hash);
 		taken(s);
+		if (!accounts.containsKey(hash))
+		{
+			converting.add(hash);
+			return null;
+		}
 		return rebuildStart(hash, file, null);
 	}
 
