@@ -4683,6 +4683,8 @@ public final class LedgerSync implements SyncLedger
 		final Set<String> opened = new HashSet<>();
 		final List<Long> ownAcct = new ArrayList<>();
 		final Map<Long, JournalEntry> ownLegacy = new LinkedHashMap<>();
+		/** The items 2.0 saw trades of on this PC. */
+		final Set<Integer> tradedHere = new HashSet<>();
 		/** Old stock the player still has, by what was said on this PC or another one ({@link StillHeld}). */
 		final List<LedgerRecord> held = new ArrayList<>();
 		/** When the first sale was that only this PC has; not looked for when both have 1.x's results. */
@@ -5008,6 +5010,14 @@ public final class LedgerSync implements SyncLedger
 		sv.closings.values().stream().filter(x -> !sv.opened.contains(x.getId())).forEach(x -> claim(x, closed));
 		sv.ownLegacy.values().stream().map(e -> (TransactionRecord) e.getRecord()).filter(x -> closed(x) && !sv.opened.contains(x.getId()))
 			.forEach(x -> claim(x, closed));
+		boolean opened = java.util.stream.Stream.concat(sv.closings.values().stream(), sv.ownLegacy.values().stream().map(e -> (TransactionRecord) e.getRecord()))
+			.anyMatch(x -> closed(x) && sv.opened.contains(x.getId()) && overlaps(x, held));
+		int[] traded = opened ? java.util.Arrays.stream(items).filter(sv.tradedHere::contains).toArray() : new int[0];
+		if (traded.length > 0)
+		{
+			// (the PC that opened it can have done so before it knew of a sale made here, and may not write the account any more)
+			runtime.read(() -> runtime.engine().writesResults(hash, traded)).join();
+		}
 		List<StoredRecord> again = runtime.read(() -> closedAgain(hash, sv, closed, ids)).join();
 		if (!(closings.isEmpty() && again.isEmpty()) && !runtime.read(() -> runtime.engine().writesResults(hash, items)).join())
 		{
@@ -5138,6 +5148,10 @@ public final class LedgerSync implements SyncLedger
 				}
 				else if (r instanceof FillRecord)
 				{
+					if (!en.isRemote() && ((FillRecord) r).getQuality() != com.flippingutilities.v2.model.Quality.LEGACY)
+					{
+						sv.tradedHere.add(((FillRecord) r).getItemId());
+					}
 					if (!en.isRemote() && !((FillRecord) r).isBuy() && (sv.recalculated || sv.siteFz == null) && !hasSite(acct(hash, a), r))
 					{
 						sv.firstOnlyHere = Math.min(sv.firstOnlyHere, ((FillRecord) r).getAtMin());

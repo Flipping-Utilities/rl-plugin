@@ -13623,6 +13623,75 @@ public class MultiPcSyncTest
 	}
 
 	/**
+	 * Both PCs said that six units are there before either had synced, and two are sold since: the one whose upgrade was later says that there
+	 * are none any more. And a sale made without a connection, while the other PC says that the units are there: one of the two writes its result.
+	 */
+	@Test
+	public void whatIsThereIsSaidOnBothPcs() throws Exception
+	{
+		String suffix = folderSuffix;
+		long day = 86_400_000L, t = 1_690_000_000_000L, each = 2_000 - 20 - 1_000, live = 3_000 - 60 - 1_000;
+		for (MigrationMode mode : new MigrationMode[]{MigrationMode.HYBRID, MigrationMode.FRESH})
+		{
+			long before = mode == MigrationMode.HYBRID ? 4 * each : 0;
+			for (String what : new String[]{"both said it before their first sync", "sold on A meanwhile", "sold on B meanwhile"})
+			{
+				folderSuffix = String.valueOf(folderRun++);
+				String x = h(NEW_FOLDER), name = "Both" + folderSuffix, msg = mode + ", " + what + ": ";
+				Pc a = pc("A"), b = pc("B"), sells = what.contains("on B") ? b : a, says = sells == a ? b : a;
+				file(a, name, x, "", 4151, offerOf("b1", 4151, true, 10, 10, 1_000, t, 1) + "," + offerOf("s1", 4151, false, 4, 4, 2_000, t + day, 1));
+				Files.copy(a.root.resolve(name + ".json"), b.root.resolve(name + ".json"));
+				boolean first = what.startsWith("both");
+				a.signedIn = b.signedIn = !first;
+				for (Pc p : Arrays.asList(a, b))
+				{
+					upgradedAs(p, x, name, mode);
+					if (first)
+					{
+						says(p, x, mode, 6, 4151);
+					}
+					rounds();
+					site.advance(60_000);
+				}
+				if (first)
+				{
+					for (Pc p : Arrays.asList(a, b))
+					{
+						p.stop();
+						p.signedIn = true;
+						p.restart();
+						rounds();
+						rounds();
+					}
+					answeredIs(msg + "there", 6, x, a, b);
+				}
+				else
+				{
+					sells.net.offline = true;
+				}
+				sells.login(x, name);
+				sells.offer(x, 4151, false, 2, 3_000);
+				sells.logout(x);
+				if (!first)
+				{
+					site.advance(60_000);
+					says(says, x, mode, 6, 4151);
+					rounds();
+					sells.net.offline = false;
+				}
+				site.advance(LEASE_OVER_MS);
+				answeredIs(msg + "two sold", 4, x, a, b);
+				assertEquals(msg + "two sold", before + 2 * live, siteState().profit);
+				says(b, x, mode, 0, 4151);
+				answeredIs(msg + "none there", 0, x, a, b);
+				assertEquals(msg + "none there", before + 2 * live, siteState().profit);
+				startOver();
+			}
+		}
+		folderSuffix = suffix;
+	}
+
+	/**
 	 * Six units are still there on both PCs. Two of them are used on one PC without a connection, and the player says on the other one that
 	 * none are there, before or after that. Those two were there: what used them counts on every PC, and the other four are closed.
 	 */
