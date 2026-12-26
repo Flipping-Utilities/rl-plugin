@@ -7725,6 +7725,74 @@ public class MultiPcSyncTest
 		folderSuffix = suffix;
 	}
 
+	/**
+	 * 1.x copied the history at a rename, so the account's own file and the one it gives back have the same trades. One of them that its own
+	 * file lacks later, and that the player keeps, isn't one of the file given back: a rebuild has it. Nobody has logged in since the upgrade:
+	 * the undo knows from the journal alone that 1.x's results count (the state gets the account's record at a login).
+	 */
+	@Test
+	public void aTradeBothFilesHaveStaysTheAccounts() throws Exception
+	{
+		String suffix = folderSuffix;
+		long day = 86_400_000L;
+		for (MigrationMode mode : new MigrationMode[]{MigrationMode.HYBRID, MigrationMode.RECALC})
+		{
+			folderSuffix = String.valueOf(folderRun++);
+			String x = h("982" + mode.ordinal()), name = "Renamed" + folderSuffix;
+			Pc a = pc("A"), b = pc("B");
+			a.waitsForOthers = true;
+			long t = site.now() - 5 * day;
+			String buy = offerOf("b1", 4151, true, 10, 10, 1_000, t, 1), sale = offerOf("s1", 4151, false, 4, 4, 2_000, t + day, 1);
+			String later = "," + offerOf("s2", 4151, false, 3, 3, 2_500, t + 2 * day, 2);
+			file(a, name, x, "", 4151, buy + "," + sale);
+			file(a, "Old Name", "none", "", 4151, buy + "," + sale + later);
+			Path f = a.root.resolve("Old Name.json");
+			Files.write(f, new String(Files.readAllBytes(f), StandardCharsets.UTF_8).replace("\"accountId\":\"none\",", "").getBytes(StandardCharsets.UTF_8));
+			oldFile = "Old Name.json";
+			upgradedAs(a, x, name, mode);
+			b.start();
+			readsTheFile(a);
+			rounds();
+			long before = totalOf(a, x), stock = held(a, x);
+			Map<String, Long> had = counted(a.rt, x);
+			Long since = a.rt.engine().frozenBefore(x).join();
+			assertEquals(mode == MigrationMode.HYBRID, since != null);
+			a.rt.claim(oldFile, x, name).join();
+			rounds();
+			assertTrue(mode + "", totalOf(a, x) > before);
+			a.rt.unclaim(x).join();
+			rounds();
+			rounds();
+			assertEquals(mode + ", given back", had, counted(a.rt, x));
+			for (Pc p : pcs)
+			{
+				Long now = p.rt.engine().frozenBefore(x).join();
+				assertEquals(mode + ", given back" + p, since == null ? 0 : (long) since, now == null ? 0 : (long) now);
+			}
+			check(mode + ", given back");
+			file(a, name, x, "", 4151, buy);
+			site.advance(120_000);
+			a.rt.checkV1Soon();
+			awaitTrue("asks", () -> !a.rt.pendingDeletions(x).join().getTrades().isEmpty());
+			a.rt.resolvePendingDeletions(x, Collections.emptySet()).join();
+			for (int i = 0; i < 2; i++)
+			{
+				assertTrue(a.rt.rebuild(x, mode, null, null).join());
+				rounds();
+				rounds();
+				for (Pc p : pcs)
+				{
+					assertEquals(mode + ", rebuilt " + i + p, had, counted(p.rt, x));
+					assertEquals(mode + ", rebuilt " + i + p, before, totalOf(p, x));
+					assertEquals(mode + ", rebuilt " + i + p, stock, held(p, x));
+				}
+				check(mode + ", rebuilt " + i);
+			}
+			startOver();
+		}
+		folderSuffix = suffix;
+	}
+
 	/** A second PC gave a file back before its first sync, and that one has the account calculated once more: the file stays out. */
 	@Test
 	public void calculatedOnceMoreWithoutTheFileGivenBack() throws Exception

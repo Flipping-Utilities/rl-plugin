@@ -19,7 +19,7 @@ import java.util.Map;
  * units v1 already used, whatever the arrival order of the accounts of a group. Account records keep the freeze
  * cutover an earlier one set ({@link #withFreeze}) and an older record changes nothing ({@link #stale}).</p>
  */
-final class LegacyFreeze
+public final class LegacyFreeze
 {
 	// All fields belong to the ledger thread, like the ledger (not thread-safe).
 	private final LedgerState state;
@@ -270,7 +270,7 @@ final class LegacyFreeze
 	}
 
 	/** The one in force, of a record and the one before it (or null). */
-	static AccountRecord latest(AccountRecord r, AccountRecord old)
+	public static AccountRecord latest(AccountRecord r, AccountRecord old)
 	{
 		return stale(r, old) ? old : withFreeze(r, old);
 	}

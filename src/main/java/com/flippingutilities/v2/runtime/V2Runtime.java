@@ -6063,7 +6063,11 @@ public final class V2Runtime implements AutoCloseable
 		}
 		r.wasConfirmed = back != null ? back.confirmed() : a.confirmed();
 		r.confirmedByUserAt = back != null ? back.confirmedByUserAt() : a.v1.confirmedByUserAt();
-		r.record = a.store.state().account();
+		r.record = back == null ? null : engine.account(hash).join(); // (the state's one doesn't have the claim's cutover before a login)
+		if (r.record == null)
+		{
+			r.record = a.store.state().account();
+		}
 		r.gaveBack = a.store.state().gaveBack().deepCopy();
 		MigrationPreview open = reviews.get(hash); // (refused, it stays open: another way can still do)
 		r.preview = claims == null && back == null ? open : null; // (of another history than it gets now)

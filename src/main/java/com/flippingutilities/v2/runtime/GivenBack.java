@@ -1,6 +1,7 @@
 package com.flippingutilities.v2.runtime;
 
 import com.flippingutilities.v2.ledger.Edits;
+import com.flippingutilities.v2.ledger.LegacyFreeze;
 import com.flippingutilities.v2.ledger.StoredRecord;
 import com.flippingutilities.v2.migration.MigrationBuild;
 import com.flippingutilities.v2.migration.MigrationMode;
@@ -17,6 +18,7 @@ import com.flippingutilities.v2.storage.AccountStore;
 import com.flippingutilities.v2.storage.Dirs;
 import com.flippingutilities.v2.storage.JournalBuilder;
 import com.flippingutilities.v2.storage.JournalEntry;
+import com.flippingutilities.v2.storage.JournalLedgerStore;
 import com.flippingutilities.v2.storage.ProfileStore;
 import com.flippingutilities.v2.storage.v1.LeftOut;
 import com.flippingutilities.v2.storage.v1.V1Archive;
@@ -141,8 +143,15 @@ final class GivenBack
 				// (not what it had given back by then: it can have taken the same file over before)
 				Map<String, TradeRecord> latest = new HashMap<>();
 				Set<String> voided = new HashSet<>();
+				// (its state only gets the record at a login: before one, it doesn't say from when 2.0 counts)
+				AccountRecord[] acct = {null};
+				Set<Long> dead = JournalLedgerStore.deadIn(s.state());
 				s.loadAll(e ->
 				{
+					if (e.getRecord() instanceof AccountRecord && !dead.contains(e.getPosition()))
+					{
+						acct[0] = LegacyFreeze.latest((AccountRecord) e.getRecord(), acct[0]);
+					}
 					if (e.getRecord() instanceof TradeRecord)
 					{
 						TradeRecord t = (TradeRecord) e.getRecord();
@@ -169,10 +178,9 @@ final class GivenBack
 				b.mode = m.has(Migrator.MODE) ? MigrationMode.fromWire(m.get(Migrator.MODE).getAsString()) : MigrationMode.RECALC;
 				b.auto = m.has(Migrator.AUTO) && m.get(Migrator.AUTO).getAsBoolean();
 				b.stillHeld = StillHeld.before(s);
-				AccountRecord a = s.state().account();
 				b.confirmed = m.has(V1Sync.CONFIRMED_AT);
 				b.confirmedByUserAt = !b.confirmed || m.has(V1Sync.CONFIRMED_BY_2) ? 0 : m.get(V1Sync.CONFIRMED_AT).getAsLong();
-				b.frozenBefore = a == null || a.getFrozenBefore() == null ? 0 : a.getFrozenBefore();
+				b.frozenBefore = acct[0] == null || acct[0].getFrozenBefore() == null ? 0 : acct[0].getFrozenBefore();
 			}
 		}
 		return b;
