@@ -6805,81 +6805,79 @@ public class MultiPcSyncTest
 	public void openOffersOfAFileThatIsGivenBack() throws Exception
 	{
 		openInTheFile = true;
-		for (boolean own : new boolean[]{true})
+		boolean own = false;
+		for (String when : new String[]{"online", "signed out", "started again", "played before", "away", "away since the undo"})
 		{
-			for (String when : new String[]{"online", "signed out", "started again", "played before", "away", "away since the undo"})
+			ownFileToo = own = !own;
+			String what = when + (own ? ", own file" : "");
+			Pc a = withAnOldName(221, true);
+			Pc b = pc("B");
+			b.waitsForOthers = true;
+			Files.copy(a.root.resolve(oldFile), b.root.resolve(oldFile));
+			b.start();
+			readsTheFile(b);
+			claimsWrongly(a);
+			later();
+			hasTheFile(what, wrong);
+			a.signedIn = !when.equals("signed out");
+			a.net.offline = when.equals("away since the undo");
+			a.rt.unclaim(wrong).join();
+			later();
+			if (a.net.offline)
 			{
-				ownFileToo = own;
-				String what = when + (own ? ", own file" : "");
-				Pc a = withAnOldName(221, true);
-				Pc b = pc("B");
-				b.waitsForOthers = true;
-				Files.copy(a.root.resolve(oldFile), b.root.resolve(oldFile));
-				b.start();
-				readsTheFile(b);
-				claimsWrongly(a);
-				later();
-				hasTheFile(what, wrong);
-				a.signedIn = !when.equals("signed out");
-				a.net.offline = when.equals("away since the undo");
-				a.rt.unclaim(wrong).join();
-				later();
-				if (a.net.offline)
-				{
-					inEverySlot(a);
-					a.net.offline = false;
-				}
-				a.signedIn = true;
-				later();
-				if (when.equals("started again"))
-				{
-					a.stop();
-					a.restart();
-					later();
-				}
-				hasTheFile(what + ", given back", null);
-				showsNothingOfTheFile(what, a);
-				a.net.offline = when.equals("away");
-				if (when.equals("played before"))
-				{
-					inEverySlot(a);
-					hasTheFile(what, null);
-				}
-				Pc claims = when.startsWith("away") ? b : a;
-				claims.rt.claim(oldFile, right, "Right").join();
-				later();
-				if (a.net.offline)
-				{
-					inEverySlot(a);
-					a.net.offline = false;
-					later();
-				}
-				hasTheFile(what + ", taken", right);
-				showsNothingOfTheFile(what, a);
 				inEverySlot(a);
-				hasTheFile(what + ", the right one", right);
-				inEverySlot(b);
-				hasTheFile(what + ", played on the other PC", right);
+				a.net.offline = false;
+			}
+			a.signedIn = true;
+			later();
+			if (when.equals("started again"))
+			{
 				a.stop();
 				a.restart();
 				later();
-				assertTrue(claims.rt.rebuild(right, MigrationMode.RECALC, null, null).join());
-				later();
-				assertEquals(own, a.rt.rebuild(wrong, MigrationMode.RECALC, null, null).join());
-				later();
-				inEverySlot(a);
-				hasTheFile(what + ", rebuilt", right);
-				showsNothingOfTheFile(what, a);
-				assertEquals(what, 1, a.rt.writeV1Copy(wrong).join().getWritten());
-				String written = new String(Files.readAllBytes(a.root.resolve(a.rt.read(() -> a.rt.accountRuntime(wrong).v1.fileName()).join())),
-					StandardCharsets.UTF_8);
-				assertTrue(what, wrongHad.keySet().stream().allMatch(written::contains));
-				assertTrue(what, fromFile.keySet().stream().noneMatch(written::contains));
-				brandNew();
-				hasTheFile(what + ", a new PC", right);
-				check(what);
-				anotherUser();
 			}
+			hasTheFile(what + ", given back", null);
+			showsNothingOfTheFile(what, a);
+			a.net.offline = when.equals("away");
+			if (when.equals("played before"))
+			{
+				inEverySlot(a);
+				hasTheFile(what, null);
+			}
+			Pc claims = when.startsWith("away") ? b : a;
+			claims.rt.claim(oldFile, right, "Right").join();
+			later();
+			if (a.net.offline)
+			{
+				inEverySlot(a);
+				a.net.offline = false;
+				later();
+			}
+			hasTheFile(what + ", taken", right);
+			showsNothingOfTheFile(what, a);
+			inEverySlot(a);
+			hasTheFile(what + ", the right one", right);
+			inEverySlot(b);
+			hasTheFile(what + ", played on the other PC", right);
+			a.stop();
+			a.restart();
+			later();
+			assertTrue(claims.rt.rebuild(right, MigrationMode.RECALC, null, null).join());
+			later();
+			assertEquals(own, a.rt.rebuild(wrong, MigrationMode.RECALC, null, null).join());
+			later();
+			inEverySlot(a);
+			hasTheFile(what + ", rebuilt", right);
+			showsNothingOfTheFile(what, a);
+			assertEquals(what, 1, a.rt.writeV1Copy(wrong).join().getWritten());
+			String written = new String(Files.readAllBytes(a.root.resolve(a.rt.read(() -> a.rt.accountRuntime(wrong).v1.fileName()).join())),
+				StandardCharsets.UTF_8);
+			assertTrue(what, wrongHad.keySet().stream().allMatch(written::contains));
+			assertTrue(what, fromFile.keySet().stream().noneMatch(written::contains));
+			brandNew();
+			hasTheFile(what + ", a new PC", right);
+			check(what);
+			anotherUser();
 		}
 	}
 
@@ -11288,6 +11286,80 @@ public class MultiPcSyncTest
 		}
 	}
 
+	/**
+	 * The same account gets the file again on the other PC, and the one that gave it back only hears of it: it journals what is newer than that,
+	 * and skips what is older. The other PC's clock doesn't matter once it knows of the undo: what it writes is later than that. When it
+	 * doesn't, the clocks say what was last, and all agree.
+	 */
+	@Test
+	public void theOtherPcTakesTheFileAgain() throws Exception
+	{
+		for (String how : new String[]{"here", "away", "away, the other clock behind", "away over both", "away over both, the other clock behind"})
+		{
+			ownFileToo = false;
+			boolean unheard = how.startsWith("away over both"), behind = how.endsWith("behind");
+			Pc a = withAnOldName(293, true);
+			Pc b = pc("B");
+			b.waitsForOthers = true;
+			b.skew = behind ? -120_000 : 0;
+			Files.copy(a.root.resolve(oldFile), b.root.resolve(oldFile));
+			b.start();
+			settle();
+			readsTheFile(b);
+			claimsWrongly(a);
+			later();
+			a.net.offline = unheard;
+			a.rt.unclaim(wrong).join();
+			if (unheard)
+			{
+				site.advance(60_000);
+			}
+			else
+			{
+				later();
+				hasTheFile(how + ", given back", null);
+			}
+			a.net.offline = how.startsWith("away");
+			b.rt.claim(oldFile, wrong, "Wrong").join();
+			String noted = fromFile.keySet().stream().filter(id -> !b.trade(wrong, id).isExcluded()).findFirst().get();
+			TradeRecord t = b.trade(wrong, noted);
+			b.rt.engine().append(wrong, Collections.singletonList(t.toBuilder().account(wrong).note("for the raid")
+				.modifiedAt(Math.max(b.now(), Edits.markedAt(t) + 1)).build())).join();
+			later();
+			a.net.offline = false;
+			later();
+			later();
+			boolean has = !(unheard && behind);
+			hasTheFile(how, has ? wrong : null);
+			for (Pc p : has ? new Pc[]{a, b, brandNew()} : new Pc[0])
+			{
+				assertEquals(how + ": " + p, "for the raid", p.trade(wrong, noted).getNote());
+				assertFalse(how + ": " + p, p.trade(wrong, noted).isDeleted());
+			}
+			if (has)
+			{
+				assertTrue(b.rt.rebuild(wrong, MigrationMode.RECALC, null, null).join());
+				later();
+				hasTheFile(how + ", rebuilt", wrong);
+				if (unheard)
+				{
+					// (the trade with the note stays: its last edit is from after the undo, so that PC never heard that it was given back)
+					check(how);
+					anotherUser();
+					continue;
+				}
+				b.rt.unclaim(wrong).join();
+				later();
+				hasTheFile(how + ", given back there", null);
+			}
+			a.rt.claim(oldFile, right, "Right").join();
+			later();
+			hasTheFile(how + ", the right one", right);
+			check(how);
+			anotherUser();
+		}
+	}
+
 	private void days(int n) throws Exception
 	{
 		for (int i = 0; i < n; i++)
@@ -15192,7 +15264,7 @@ public class MultiPcSyncTest
 			answeredIs(msg + "claimed again", 6, x, a, b);
 			says(a, x, MigrationMode.HYBRID, sameItem ? 11 : 5, other);
 			answeredIs(msg + "said again", 11, x, a, b);
-			says(b, x, MigrationMode.HYBRID, 0, other);
+			says(a, x, MigrationMode.HYBRID, 0, other);
 			answeredIs(msg + "not there", sameItem ? 0 : 6, x, a, b);
 			says(b, x, MigrationMode.HYBRID, 6, 4151);
 			a.rt.unclaim(x).join();

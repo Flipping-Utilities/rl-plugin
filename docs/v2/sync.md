@@ -914,7 +914,8 @@ trade id under one account, so it has to hear of that before another account can
   (`V2Runtime.noteThen`, `noteExact`; `whatIsStillThereWhenAFileIsGivenBack`).
 - **Given back on one PC, claimed later for the same account on another.** The last word counts. A trade that was given back once is the
   file's on every PC (`TradeRecord.wasGivenBack`), not one the account had before, so the new claim can be undone as well
-  (`aFileIsGivenBackHereAndClaimedThere`).
+  (`aFileIsGivenBackHereAndClaimedThere`). A PC that knows of the undo writes later than that whatever its clock says; one that doesn't,
+  and whose clock is behind, can have claimed "before" it: then the undo counts, on every PC (`theOtherPcTakesTheFileAgain`).
 - **Orders that took the site's ids** ("Old orders under two ids") are the file's under both. The undo compares the file's ids and those
   its orders have here (`GivenBack`), an account of this PC with a copy is let go under both (`SharedTrades`), and an order that was given
   back is nobody's to compare with: claimed again, a file's orders keep the ids it has (`OldOrders`;
