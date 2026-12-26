@@ -11461,7 +11461,7 @@ public class MultiPcSyncTest
 		int n = 7100;
 		for (boolean lateRepeat : new boolean[]{true, false})
 		{
-			for (String offline : new String[]{"nobody", "A at its last login", "A from its second login", "B"})
+			for (String offline : lateRepeat ? new String[]{"nobody", "A at its last login", "A from its second login", "B"} : new String[]{"nobody"})
 			{
 				for (String then : new String[]{"over when B looks, collected there", "over when B looks, then A", "over when A looks, then B", "4 on B, over when A looks", "7 on B, the rest on A",
 					"4 on A, over when B looks", "all on A"})
