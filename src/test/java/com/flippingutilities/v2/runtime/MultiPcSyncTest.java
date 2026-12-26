@@ -7972,6 +7972,21 @@ public class MultiPcSyncTest
 		}
 	}
 
+	/**
+	 * A file that was given back waits for its login again, and it can be the one that the right account's is a copy of: the player is asked.
+	 * The trades go up once it is gone.
+	 */
+	private void asksAboutTheOldFile(String what, Pc p) throws Exception
+	{
+		assertEquals(what, new com.flippingutilities.v2.sync.SyncV2Status.Shared(oldFile, com.flippingutilities.v2.sync.SyncV2Status.Shared.Why.FILE),
+			p.engine.status().getShares().get(right));
+		goUpAs(what + ", asked", null);
+		Files.delete(p.root.resolve(oldFile));
+		p.rt.scanFilesForTest().join();
+		later();
+		later();
+	}
+
 	/** An old name's file is the wrong account's. The right one has never been here. */
 	private Pc onlyTheWrongOne(long seed, boolean signedIn) throws Exception
 	{
@@ -8018,6 +8033,7 @@ public class MultiPcSyncTest
 				a.net.offline = false;
 				later();
 				later();
+				asksAboutTheOldFile(what, a);
 				goUpAs(what, right);
 				assertEquals(what, Collections.emptyMap(), a.engine.status().getShares());
 				assertFalse(what, a.rt.leftOut().contains(right) || a.rt.leftOut().contains(wrong));
@@ -8064,6 +8080,7 @@ public class MultiPcSyncTest
 				}
 				later();
 				later();
+				asksAboutTheOldFile(what, b);
 				goUpAs(what, right);
 				assertEquals(what, Collections.emptyMap(), b.engine.status().getShares());
 				assertFalse(what, b.rt.leftOut().contains(right));
