@@ -62,7 +62,7 @@ public final class Det
 	 * Version of what the phase-1 detectors produce. The persisted pass cache ({@link PassCache}) is only used under the
 	 * same version: bump it whenever a detector, a threshold above or a text of a backlog row changes.
 	 */
-	static final int VERSION = 6;
+	static final int VERSION = 7;
 
 	/**
 	 * A loss under this is never out of scale ({@link #lossOutOfScale}): a small group on an account that made little (or

@@ -229,14 +229,18 @@ public final class MigrationBuild implements V1Converter.Extra
 	public static class Then
 	{
 		/** One that is older than the upgrade, but that 1.x only saved afterwards: what 1.x had shown doesn't change by it. */
-		public static final Then NOT_YET = new Then(null, null, Collections.emptyList());
+		public static final Then NOT_YET = new Then(null, null, Collections.emptyList(), false);
+		/** One the upgrade read, but dated after it, as the clock was ahead: 1.x's results have it. */
+		public static final Then AHEAD = new Then(null, null, Collections.emptyList(), false);
 
-		/** Null: {@link #NOT_YET}. */
+		/** Null: {@link #NOT_YET}, {@link #AHEAD}. */
 		TradeRecord trade;
 		/** Null when nothing had filled. */
 		FillRecord fill;
 		/** What came since: its later fills by number, then its last trade. */
 		List<StoredRecord> since;
+		/** 1.x took it out of the file: it drops an order that runs once the next one is in its slot. */
+		boolean dropped;
 	}
 
 	/** @param then by offer id; what came after it is carried over by the rebuild, like all 2.0 recorded since */
@@ -294,6 +298,20 @@ public final class MigrationBuild implements V1Converter.Extra
 			return exact.get(id).getSince();
 		}
 		return then.containsKey(id) && whole.contains(id) ? then.get(id).getSince() : Collections.emptyList();
+	}
+
+	/** (recalculated, such an order comes with what 2.0 recorded) */
+	@Override
+	public List<String> dropped()
+	{
+		return mode == MigrationMode.RECALC ? Collections.emptyList()
+			: then.entrySet().stream().filter(e -> e.getValue().isDropped()).map(Map.Entry::getKey).sorted().collect(java.util.stream.Collectors.toList());
+	}
+
+	/** The orders of the file that are dated after now. */
+	List<String> ahead()
+	{
+		return trades.values().stream().filter(t -> t.getUpdatedAt() >= cutover).map(TradeRecord::getId).sorted().collect(java.util.stream.Collectors.toList());
 	}
 
 	@Override
