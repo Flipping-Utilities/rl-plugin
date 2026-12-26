@@ -13,6 +13,7 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -87,6 +88,14 @@ final class Sources
 		return state.srcs.containsKey(ref) || stubBook(ref) != null;
 	}
 
+	/** The account whose source this is, or null when there is none. Never hydrates. */
+	String ownerOf(String ref)
+	{
+		Src s = state.srcs.get(ref);
+		Book b = s == null ? stubBook(ref) : null;
+		return s != null ? s.account : b == null ? null : b.stubs.accounts[b.stubs.indexOf(ref)];
+	}
+
 	List<Src> fillsOf(String tradeId)
 	{
 		List<Src> out = new ArrayList<>();
@@ -132,16 +141,16 @@ final class Sources
 		{
 			byRef.computeIfAbsent(l.getRef(), k -> new ArrayList<>()).add(l);
 		}
-		Map<Book, List<Stubs.Row>> compact = new LinkedHashMap<>();
+		Map<Book, List<Stubs.Row>> compact = new LinkedHashMap<>(), twins = new LinkedHashMap<>();
 		for (List<DerivedState.OpenLot> group : byRef.values())
 		{
 			DerivedState.OpenLot f = group.get(0);
-			if (hasSrc(f.getRef()))
+			String account = state.accountId(f.getAccount()), owner = ownerOf(f.getRef());
+			if (owner != null && state.scopeOf(owner).equals(state.scopeOf(account)))
 			{
-				continue;
+				continue; // (accounts that share their stock have it once)
 			}
 			group.sort(Comparator.comparingLong(DerivedState.OpenLot::getFrom));
-			String account = state.accountId(f.getAccount());
 			Book b = state.bookRaw(state.scopeOf(account), f.getItemId());
 			b.hydrated = false;
 			Stubs.Row row = new Stubs.Row(f.getRef(), account, f.getSourceQty(), f.getSourceTotal(), f.getOrderTime(),
@@ -150,7 +159,11 @@ final class Sources
 			{
 				row.run(l.getFrom(), l.getTo(), Pool.fromWire(l.getPool()), l.getAvailableAt());
 			}
-			if (b.srcs.isEmpty())
+			if (owner != null)
+			{
+				twins.computeIfAbsent(b, k -> new ArrayList<>()).add(row);
+			}
+			else if (b.srcs.isEmpty())
 			{
 				compact.computeIfAbsent(b, k -> new ArrayList<>()).add(row);
 			}
@@ -159,6 +172,11 @@ final class Sources
 				placeStub(stubLot(row, b.item), b);
 			}
 		}
+		twins.forEach((b, rows) ->
+		{
+			b.twins = Stubs.of(b.twins, rows);
+			state.twins.computeIfAbsent(b.scope, k -> new HashSet<>()).add(b.item);
+		});
 		for (Map.Entry<Book, List<Stubs.Row>> e : compact.entrySet())
 		{
 			Book b = e.getKey();

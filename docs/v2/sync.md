@@ -122,9 +122,9 @@ results and its name go up by themselves.
     account they belong to switched off here, nobody looks for it on the site, and the copies can go as the other one's.
   - What the site refuses all the same because it has the trade as another account's is refused for good (`isAnothers`). A result made of
     a purchase that isn't there yet is sent again until it is.
-- **Known limits.** While both are here, the file's profit counts for both. Its open units show under one of the two only, as the engine has
-  each order once: the account that took the file over can show too few. Deleting the one that stays ends both (the others made of the file
-  are calculated again), and what osrs.cloud has of it comes back when it is switched on. And if the PC that took the file over
+- **Known limits.** While both are here, the file's history counts for both, its stock too (w2-engine.md, "Two accounts with the same
+  trades"). Deleting the one that stays ends that, and what osrs.cloud has of it comes back when it is switched on. The delete warns when it
+  takes trades that osrs.cloud doesn't have (`LedgerSync.unsentTrades`). And if the PC that took the file over
   was offline, and the second one sent the file for its name first, the site has the trades as the other account's and refuses them for
   the right one: the first PC counts them for both.
 - **A login doesn't wait**: its own file is upgraded next, and its trades are recorded meanwhile.

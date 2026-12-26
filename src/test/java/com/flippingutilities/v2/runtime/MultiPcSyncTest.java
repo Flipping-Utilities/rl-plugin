@@ -15768,6 +15768,113 @@ public class MultiPcSyncTest
 		}
 	}
 
+	/**
+	 * Main and Alt have equal files, so both have the purchase six of are still there, under one id. Each shows them, and Alt keeps them when
+	 * Main is deleted, as the page advises, and when Main is back. Also in a folder where an earlier version saved Alt's figures without them.
+	 */
+	@Test
+	public void oneOfTwoWithTheSameFileIsDeleted() throws Exception
+	{
+		String suffix = folderSuffix;
+		for (boolean synced : new boolean[]{false, true})
+		{
+			for (String saved : new String[]{"right", "wrong", "wrong, made again"})
+			{
+				folderSuffix = String.valueOf(folderRun++);
+				String msg = (synced ? "with sync, " : "without sync, ") + saved + ": ";
+				String m = h(NEW_FOLDER), z = h("8" + NEW_FOLDER + folderSuffix), name = "Twice" + folderSuffix, alt = "Zzz" + folderSuffix;
+				Pc b = pc("B");
+				b.signedIn = synced;
+				long day = 86_400_000L;
+				file(b, name, m, "", 4151, offerOf("b1", 4151, true, 10, 10, 1_000, site.now() - day * 3, 1) + ","
+					+ offerOf("s1", 4151, false, 4, 4, 2_000, site.now() - day * 2, 1));
+				copiedFile(b, name, alt, z, 1_000);
+				b.start();
+				for (String x : new String[]{m, z})
+				{
+					b.login(x, x.equals(m) ? name : alt);
+					awaitTrue("opened", () -> b.rt.upgraded(x));
+					b.logout(x);
+				}
+				assertEquals(msg + "Main's, both there", 6, held(b, m));
+				assertEquals(msg + "Alt's, both there", 6, held(b, z));
+				b.login(z, alt);
+				b.flip(z, LOGS, 2, 900, 950);
+				b.logout(z);
+				assertEquals(msg + "Alt played", 6, held(b, z));
+				long main = totalOf(b, m), all = totalOf(b, z);
+				b.stop();
+				if (!saved.equals("right"))
+				{
+					withoutStock(b, z, saved.equals("wrong") ? 6 : com.flippingutilities.v2.ledger.LedgerEngine.ENGINE_VERSION);
+				}
+				b.restart();
+				if (saved.endsWith("again"))
+				{
+					assertEquals(msg + "as saved", 0, held(b, z));
+					assertTrue(b.rt.rebuild(z, MigrationMode.RECALC, null, null).join());
+				}
+				assertEquals(msg + "Main's after a restart", 6, held(b, m));
+				assertEquals(msg + "Alt's after a restart", 6, held(b, z));
+				String key = b.rt.deleteAccount(m, false).join();
+				assertEquals(msg + "Main deleted", 6, held(b, z));
+				b.stop();
+				b.restart();
+				assertEquals(msg + "Main deleted, after a restart", 6, held(b, z));
+				b.rt.bringBack(key).join();
+				assertEquals(msg + "Main's, back", 6, held(b, m));
+				assertEquals(msg + "Main back", 6, held(b, z));
+				for (String x : new String[]{m, z})
+				{
+					assertTrue(b.rt.rebuild(x, MigrationMode.RECALC, null, null).join());
+					assertEquals(msg + "Main's, made again", 6, held(b, m));
+					assertEquals(msg + "made again", 6, held(b, z));
+				}
+				assertEquals(msg, main, totalOf(b, m));
+				assertEquals(msg, all, totalOf(b, z));
+				b.login(z, alt);
+				b.offer(z, 4151, false, 6, 3_000);
+				b.logout(z);
+				assertEquals(msg + "sold", 0, held(b, z));
+				assertEquals(msg + "Main's are still there", 6, held(b, m));
+				b.rt.deleteAccount(m, false).join();
+				if (synced)
+				{
+					rounds();
+					check(msg + "synced");
+					assertEquals(msg, Collections.singleton(z), siteState().accounts);
+					assertEquals(msg, totalOf(b, z), siteState().profit);
+					sameOnANewPc(msg, b, z);
+				}
+				assertEquals(msg + "nothing is missing", "", asked(b, z, null));
+				startOver();
+			}
+		}
+		folderSuffix = suffix;
+	}
+
+	/** The saved figures of an account as the engine of this version left them for the second one of two with the same trades. */
+	private static void withoutStock(Pc p, String x, int engine) throws IOException
+	{
+		Path f;
+		try (java.util.stream.Stream<Path> all = Files.walk(p.root))
+		{
+			f = all.filter(q -> q.getFileName().toString().equals("lots.json.gz") && q.getParent().getFileName().toString().equals(x)).findFirst().get();
+		}
+		JsonObject o;
+		try (java.io.Reader r = new java.io.InputStreamReader(new java.util.zip.GZIPInputStream(Files.newInputStream(f)), StandardCharsets.UTF_8))
+		{
+			o = new JsonParser().parse(r).getAsJsonObject();
+		}
+		assertTrue("saved with its stock", o.getAsJsonArray("lots").size() > 0);
+		o.add("lots", new com.google.gson.JsonArray());
+		o.addProperty("engine", engine);
+		try (java.io.Writer w = new java.io.OutputStreamWriter(new java.util.zip.GZIPOutputStream(Files.newOutputStream(f)), StandardCharsets.UTF_8))
+		{
+			w.write(o.toString());
+		}
+	}
+
 	/** The client dies while it makes the account again with the site's ids: the next start does. */
 	@Test
 	public void playedWhileOldOrdersGetTheSitesIds() throws Exception

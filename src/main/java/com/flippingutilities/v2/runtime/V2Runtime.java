@@ -5388,14 +5388,6 @@ public final class V2Runtime implements AutoCloseable
 	/** An account other than this one that has one of these trades (id to item), or null. Ledger thread. */
 	private String whoHas(Map<String, Integer> trades, String but) throws IOException
 	{
-		Set<String> all = allThatHave(trades, but, true);
-		return all.isEmpty() ? null : all.iterator().next();
-	}
-
-	/** @param one the first is enough */
-	private Set<String> allThatHave(Map<String, Integer> trades, String but, boolean one) throws IOException
-	{
-		Set<String> out = new java.util.LinkedHashSet<>();
 		for (AccountRuntime a : accounts.values())
 		{
 			boolean[] found = {false};
@@ -5406,42 +5398,11 @@ public final class V2Runtime implements AutoCloseable
 					&& ids.getOrDefault(t.getKey(), t.getKey()).equals(((TradeRecord) en.getRecord()).getId()));
 				if (found[0])
 				{
-					out.add(a.hash);
-					break;
+					return a.hash;
 				}
-			}
-			if (one && !out.isEmpty())
-			{
-				break;
 			}
 		}
-		return out;
-	}
-
-	/** The other accounts here made of the same 1.x file: a few of its trades tell. Ledger thread. */
-	private Set<String> twins(AccountRuntime a) throws IOException
-	{
-		Map<String, Integer> some = new HashMap<>(fewOfItsFile(a));
-		int most = some.size() + SAME_TRADES;
-		for (YearMonth month : a.v1.fileName() == null ? Collections.<YearMonth>emptyList() : a.store.months())
-		{
-			a.store.scanMonthFrom(month, 0, en ->
-			{
-				if (en.getRecord() instanceof TradeRecord)
-				{
-					some.put(((TradeRecord) en.getRecord()).getId(), ((TradeRecord) en.getRecord()).getItemId());
-				}
-				if (some.size() >= most)
-				{
-					throw AccountStore.StopScan.INSTANCE;
-				}
-			});
-			if (some.size() >= most)
-			{
-				break;
-			}
-		}
-		return allThatHave(some, a.hash, false);
+		return null;
 	}
 
 	/**
@@ -9850,7 +9811,6 @@ public final class V2Runtime implements AutoCloseable
 				taken.add(c.getFile());
 			}
 		}
-		Set<String> twins = twins(a);
 		boolean wasPlaying = a.player != null;
 		stopPlaying(a, options.now());
 		backup(a, "before-delete");
@@ -9901,10 +9861,6 @@ public final class V2Runtime implements AutoCloseable
 		accounts.remove(id);
 		forgetCrashedLogins(id);
 		engine.open().join(); // (calculates those that were linked with it, too)
-		for (String twin : twins)
-		{
-			engine.rebuild(twin).join(); // the engine has each order once, so units that are open can have been missing from one of the two
-		}
 		// the account is deleted from here on: what can't go along with it stays, and is never upgraded again
 		if (hasV1 && alsoV1File)
 		{
