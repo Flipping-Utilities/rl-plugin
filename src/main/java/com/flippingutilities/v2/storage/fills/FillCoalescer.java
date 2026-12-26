@@ -1522,6 +1522,11 @@ public final class FillCoalescer
 				}
 			}
 		});
+		// (the order one of them was goes on under the other id)
+		if (out.values().stream().anyMatch(j -> j.trade != null && !takenForOver(j.trade)))
+		{
+			out.values().removeIf(j -> j.trade != null && takenForOver(j.trade));
+		}
 		return out;
 	}
 

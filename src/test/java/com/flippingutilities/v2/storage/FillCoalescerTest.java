@@ -256,6 +256,22 @@ public class FillCoalescerTest
 		}
 	}
 
+	/** An order was taken for over with nothing filled, and went on under an id made from its own: its end shown again is that one's (seed 600070). */
+	@Test
+	public void theEndOfAnOrderThatWasTakenForOverIsRecordedOnce() throws Exception
+	{
+		try (AccountStore s = open(tempRoot("fc")))
+		{
+			TradeRecord over = snap("p1-1", 1, 0, 0, TradeState.CANCELLED, T0 + MIN).toBuilder().extra("{\"" + FillCoalescer.UNOBSERVED + "\":1}").build();
+			TradeRecord done = snap("p1-1.x", 1, 10, 1000, TradeState.COMPLETE, T0 + 9 * MIN).toBuilder().createdAt(T0 + 5 * MIN).build();
+			s.append(Arrays.asList(over, done, FillRecord.builder().tradeId("p1-1.x").seq(0).account(ACC).itemId(500).buy(true).qty(10).spent(1000)
+				.atMin(T0 + 5 * MIN).atMax(T0 + 9 * MIN).quality(Quality.LIVE).build()));
+			FillCoalescer c = new FillCoalescer(s);
+			assertTrue(c.observe(snap("p1-1", 1, 10, 1000, TradeState.COMPLETE, T0 + 20 * MIN), T0 + 9 * MIN, T0 + 20 * MIN, Quality.OFFLINE).isEmpty());
+			assertTrue(c.hasRecorded(over));
+		}
+	}
+
 	/** A full disk: the fills stay, are tried again once a minute, and that they wait is known until they are written. */
 	@Test
 	public void aRecordThatFailsIsTriedAgainAfterAMinute() throws Exception
