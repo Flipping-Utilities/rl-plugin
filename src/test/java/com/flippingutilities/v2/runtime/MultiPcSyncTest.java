@@ -1259,7 +1259,19 @@ public class MultiPcSyncTest
 			}
 			days(2);
 			assertEquals(what, ids(wrong, right), siteState().accounts);
-			assertTrue(what, before ? !b.rt.ledgerStore().accounts().contains(z) : b.rt.leftOut().contains(z));
+			if (before)
+			{
+				assertFalse(what, b.rt.ledgerStore().accounts().contains(z));
+			}
+			else if (more == 0)
+			{
+				assertFalse(what + ": all of it is in the other one, so it is set aside", b.rt.upgraded(z));
+				assertEquals(what, wrong, b.rt.deletedAccounts().get(0).getTwiceOf());
+			}
+			else
+			{
+				assertTrue(what + ": it has more", b.rt.leftOut().contains(z) && b.rt.upgraded(z));
+			}
 			synchronized (refusals)
 			{
 				assertEquals(what, Collections.emptyList(), refusals);
