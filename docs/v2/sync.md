@@ -749,6 +749,10 @@ the engine match a sale after the cutover themselves.
   order's average, and with it what the recipe made. 1.x drops an order that runs from its file once the next one is in its slot: what the
   upgrade read of it comes from the journal too (`Then.dropped`). An order the clock had dated after the upgrade was in the file and counts;
   its id is in account.json (`migration.ahead`). Test: `ordersThat1xChangedSinceKeepTheirResults`.
+  An order that came from another PC isn't one of those, though the file lacks it and it is older than the upgrade: 1.x's result of it is
+  the site's. account.json has how far the lines read from the file go in each month (`migration.ofFile`), and which of those a rebuild
+  didn't find in the file any more (`migration.dropped`). Before that, a rebuild made 1.x results of the other PC's orders too, paired in
+  another order now and then: the site had one result too many (`aRebuildMakesNo1xResultsOfAnotherPcsOrders`).
 - A released 1.x saves an average price without its fraction, for every order of the file: also those 2.0 wrote into it, and those 1.x found
   finished in their GE slots at a login. Where the journal has the exact price of an order and the file as many units for the estimate, a
   rebuild takes the order from the journal, with its parts (`V2Runtime.noteExact`). The site refuses a fill that has other gp than the one it
