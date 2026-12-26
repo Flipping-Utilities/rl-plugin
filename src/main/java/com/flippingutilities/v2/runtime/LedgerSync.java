@@ -100,7 +100,7 @@ public final class LedgerSync implements SyncLedger
 	/** Derived lines accepted (or pulled back) past their cursor. */
 	static final String ACKED = "acked";
 	static final String RETRY = "retry";
-	/** Lines the site refused for good: never sent again (status). */
+	/** Lines the site refused for good, and results of 1.x that ended before they went up: never sent (again) (status). */
 	static final String REFUSED = "refused";
 	/** After a resync: per month, derived lines before this offset reached the site once and are never dropped. */
 	static final String KEEP = "keep";
@@ -1040,6 +1040,7 @@ public final class LedgerSync implements SyncLedger
 		Set<Long> done = scan.derivedPhase ? s.acked : s.answered;
 		Hashes h = scan.needsHashes ? hashes.get(hash) : null;
 		List<Long> gone = new ArrayList<>();
+		List<JournalEntry> ended = new ArrayList<>();
 		List<YearMonth> months = a.store.months();
 		for (; scan.month < months.size(); scan.nextMonth())
 		{
@@ -1096,11 +1097,21 @@ public final class LedgerSync implements SyncLedger
 					stoppedAt[0] = off;
 					throw AccountStore.StopScan.INSTANCE;
 				}
-				if (result && voidedHere(hash, h, (TransactionRecord) r))
+				End why = result && legacy(r) ? h.edits.ends((TransactionRecord) r) : End.NO;
+				if (result && (why != End.NO || voidedHere(hash, h, (TransactionRecord) r)))
 				{
-					// made and voided before it went up: it would only be in the way of what came after it. The void goes, in case an
+					if (why == End.BY_CHOICE)
+					{
+						gone.add(p);
+						return;
+					}
+					if (why == End.BY_TRADE && staysWhenEnded(r))
+					{
+						ended.add(en);
+					}
+					// made and voided before it went up, or ended with a trade: it would only be in the way of what came after it. The void goes, in case an
 					// answer was lost and the site has it
-					gone.add(p);
+					notSent(r, p, s, gone);
 					return;
 				}
 				JournalEntry up = newest(en, h);
@@ -1142,6 +1153,11 @@ public final class LedgerSync implements SyncLedger
 				}
 				out.add(outgoing(hash, up, p));
 			});
+			for (JournalEntry en : ended)
+			{
+				voidsIt(hash, a, en.getItems(), en.getRecord());
+			}
+			ended.clear();
 			if (!gone.isEmpty())
 			{
 				runtime.ledgerStore().markDead(hash, gone);
@@ -1205,6 +1221,7 @@ public final class LedgerSync implements SyncLedger
 		}
 		Hashes h = derivedPhase ? hashesOf(hash, a, Long.MAX_VALUE) : null;
 		List<Long> gone = new ArrayList<>();
+		List<Long> off = new ArrayList<>();
 		List<Long> done = new ArrayList<>();
 		List<Long> waits = new ArrayList<>();
 		List<Long> away = new ArrayList<>();
@@ -1228,7 +1245,8 @@ public final class LedgerSync implements SyncLedger
 					if (derivedPhase && en.getRecord() instanceof TransactionRecord
 						&& voidedHere(hash, h, (TransactionRecord) en.getRecord()))
 					{
-						gone.add(en.getPosition()); // the site refused it, and it was voided here since: only the void still matters
+						notSent(en.getRecord(), en.getPosition(), s, gone); // the site refused it, and it was voided here since: only the void still matters
+						off.add(en.getPosition());
 					}
 					else if (derivedPhase && newest(en, h) == null)
 					{
@@ -1260,7 +1278,10 @@ public final class LedgerSync implements SyncLedger
 		if (!gone.isEmpty())
 		{
 			runtime.ledgerStore().markDead(hash, gone);
-			gone.forEach(s.retry::remove);
+		}
+		for (long p : off)
+		{
+			s.retry.remove(p);
 			s.dirty = true;
 		}
 		for (long p : away)
@@ -1279,6 +1300,29 @@ public final class LedgerSync implements SyncLedger
 			s.retry.remove(p);
 			s.acked.add(p);
 			s.dirty = true;
+		}
+	}
+
+	/**
+	 * A recipe flip of 1.x, and what an upgrade closed: only that line says what was made of what, or what wasn't there any more, when a trade
+	 * of it comes back (TradeEdits). Any other result is calculated again then.
+	 */
+	private static boolean staysWhenEnded(LedgerRecord r)
+	{
+		return legacy(r) && ((TransactionRecord) r).getType() != TxKind.FLIP;
+	}
+
+	/** A result that isn't sent, as it ended here: it dies, unless {@link #staysWhenEnded}. */
+	private static void notSent(LedgerRecord r, long position, Acct s, List<Long> dies)
+	{
+		if (staysWhenEnded(r))
+		{
+			s.refused.add(position);
+			s.dirty = true;
+		}
+		else
+		{
+			dies.add(position);
 		}
 	}
 
@@ -1835,6 +1879,40 @@ public final class LedgerSync implements SyncLedger
 		return here[0];
 	}
 
+	enum End
+	{
+		/** It counts. */
+		NO,
+		/** Voided, or one of its trades is deleted or left out: the line may be needed when that is back ({@link #staysWhenEnded}). */
+		BY_TRADE,
+		/** A choice stands for it ({@link Edits#takesOver}): nothing needs it any more. */
+		BY_CHOICE
+	}
+
+	/** Whether a 1.x result has ended here. Ledger thread. */
+	private End ended(String hash, AccountRuntime a, TransactionRecord x) throws IOException
+	{
+		if (ownVoid(hash, a, x.getId()) >= 0)
+		{
+			return End.BY_TRADE;
+		}
+		return hashesNow(hash, a).edits.ends(x);
+	}
+
+	/**
+	 * It ended with a trade, and this PC said so nowhere: from here on it has, or the result would count again on this PC alone once the
+	 * trade is back. (The account's writer voids it by itself, but any PC sends its 1.x results.) Ledger thread.
+	 */
+	private void voidsIt(String hash, AccountRuntime a, int[] items, LedgerRecord x) throws IOException
+	{
+		if (ownVoid(hash, a, ((TransactionRecord) x).getId()) < 0)
+		{
+			long now = runtime.options().now();
+			runtime.engine().appendImported(hash, Collections.singletonList(StoredRecord.of(now, items,
+				VoidRecord.builder().transactionId(((TransactionRecord) x).getId()).at(now).reason("delete").build()))).join();
+		}
+	}
+
 	/** The account the site judges a line by: the one it names, or that of its journal (a void names none). */
 	private static String about(Outgoing g)
 	{
@@ -2018,8 +2096,16 @@ public final class LedgerSync implements SyncLedger
 		{
 			// made from a fill the site's version replaced since, and voided for it: the site doesn't have it and needn't. Sending
 			// it again would end in a repair, a pull of the whole history
-			dies(hash, p);
-			dies(hash, voidedAt);
+			if (staysWhenEnded(rec))
+			{
+				s.refused.add(p); // (and its void)
+				s.acked.add(voidedAt);
+			}
+			else
+			{
+				dies(hash, p);
+				dies(hash, voidedAt);
+			}
 			s.retry.remove(p);
 			s.retry.remove(voidedAt);
 			s.dirty = true;
@@ -2080,6 +2166,24 @@ public final class LedgerSync implements SyncLedger
 				mergeCount(a, "repairs", 1);
 				return;
 			}
+		}
+		End end = legacy(rec) && (SyncResult.IMMUTABLE.equals(code) || SyncResult.OVER_ALLOCATED.equals(code))
+			? ended(hash, a, (TransactionRecord) rec) : End.NO;
+		if (end != End.NO)
+		{
+			// it doesn't count here either, so a copy of its numbers would be all that does
+			s.retry.remove(p);
+			if (end == End.BY_TRADE && staysWhenEnded(rec))
+			{
+				voidsIt(hash, a, g.getItems(), rec);
+				s.refused.add(p);
+			}
+			else
+			{
+				dies(hash, p);
+			}
+			s.dirty = true;
+			return;
 		}
 		if (legacy(rec) && SyncResult.IMMUTABLE.equals(code))
 		{
@@ -3286,7 +3390,7 @@ public final class LedgerSync implements SyncLedger
 	private static LatestEdits.Again editedNow(LatestEdits.Again x)
 	{
 		return new LatestEdits.Again(((DecisionRecord) x.record).toBuilder()
-			.modifiedAt(com.flippingutilities.v2.ledger.Edits.changedAt(x.record) + 1).build(), x.items, true, x.after);
+			.modifiedAt(Edits.changedAt(x.record) + 1).build(), x.items, true, x.after);
 	}
 
 	private List<StoredRecord> lines(List<LatestEdits.Again> again)
@@ -3791,15 +3895,26 @@ public final class LedgerSync implements SyncLedger
 			});
 			sv.fillQty.putAll(fills.fillQty);
 		}
+		// one that ended here takes no units, nothing of it goes elsewhere, and the site would refuse it
+		Map<Long, End> ended = endedOf(hash, overlapping.keySet(), sv.ownLegacy);
+		overlapping.keySet().removeAll(ended.keySet());
+		ended.forEach((p, end) ->
+		{
+			if (end == End.BY_CHOICE || !staysWhenEnded(sv.ownLegacy.get(p).getRecord()))
+			{
+				drop.add(p);
+			}
+		});
+		ended.keySet().removeAll(drop);
 		List<StoredRecord> moved = new ArrayList<>();
 		for (Map.Entry<Long, TransactionRecord> e : overlapping.entrySet())
 		{
 			boolean numbers = hasNumbers(e.getValue());
 			TransactionRecord x = numbers ? moveOnFreeUnits(e.getValue(), sv) : withoutTaken(e.getValue(), sv.claimed, ".m");
 			drop.add(e.getKey());
-			if (x == null && !numbers)
+			if (x == null && !numbers || soldThere(e.getValue(), sv.claimed))
 			{
-				continue; // other results hold all it closed
+				continue; // other results hold all it closed, or count this sale
 			}
 			if (x == null)
 			{
@@ -3842,6 +3957,16 @@ public final class LedgerSync implements SyncLedger
 				{
 					mergeCount(a, "acctReplaced", sv.ownAcct.size());
 				}
+			}
+			if (!ended.isEmpty())
+			{
+				Acct s = acct(hash, a);
+				for (long p : ended.keySet())
+				{
+					voidsIt(hash, a, sv.ownLegacy.get(p).getItems(), sv.ownLegacy.get(p).getRecord());
+				}
+				s.refused.addAll(ended.keySet());
+				s.dirty = true;
 			}
 			a.store.state().section(SECTION).addProperty(RECONCILED, true);
 			if (sv.remoteAcct)
@@ -4029,6 +4154,25 @@ public final class LedgerSync implements SyncLedger
 			.clearOutputs().clearMakes().build();
 	}
 
+	/** Those of the lines whose 1.x result has {@link #ended} here. */
+	private Map<Long, End> endedOf(String hash, Set<Long> lines, Map<Long, JournalEntry> ownLegacy)
+	{
+		return lines.isEmpty() ? new HashMap<>() : runtime.read(() ->
+		{
+			AccountRuntime a = writable(hash);
+			Map<Long, End> out = new HashMap<>();
+			for (long p : lines)
+			{
+				End end = a == null ? End.NO : ended(hash, a, (TransactionRecord) ownLegacy.get(p).getRecord());
+				if (end != End.NO)
+				{
+					out.put(p, end);
+				}
+			}
+			return out;
+		}).join();
+	}
+
 	/** The lowest start of {@code qty} free units in {@code [0, size)}, or -1. */
 	private static long freeRange(List<long[]> used, long qty, long size)
 	{
@@ -4059,6 +4203,12 @@ public final class LedgerSync implements SyncLedger
 			}
 		}
 		return false;
+	}
+
+	/** Whether another result counts what this one sold: the sale itself, not only the stock it came from. */
+	private static boolean soldThere(TransactionRecord x, Map<String, List<long[]>> claimed)
+	{
+		return x.getOutputs().stream().anyMatch(l -> overlapsAny(l.getFrom(), l.getTo(), claimed.getOrDefault(l.getRef(), Collections.emptyList())));
 	}
 
 	private static boolean overlapsAny(long from, long to, List<long[]> used)
