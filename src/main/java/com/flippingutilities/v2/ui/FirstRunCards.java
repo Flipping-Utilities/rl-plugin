@@ -597,6 +597,8 @@ final class FirstRunCards
 				return "Some choices have no effect";
 			case NOT_CALCULATED:
 				return "Not calculated again";
+			case HISTORY_ELSEWHERE:
+				return "Your 1.x history is in another account";
 			default:
 				return "Trades removed outside 2.0";
 		}
@@ -631,6 +633,9 @@ final class FirstRunCards
 					+ (n.getCount() == 1 ? "It is" : "They are") + " kept, and can count again when it is calculated another way.";
 			case NOT_CALCULATED:
 				return who + "'s history is as it was. " + n.getDetail();
+			case HISTORY_ELSEWHERE:
+				return "All trades 1.x saved as " + who + " were added to " + n.getDetail() + ". If that's wrong, take them out of " + n.getDetail()
+					+ " on the computer where you added them: Backup and data, 1.x history of an old name. They load here then.";
 			default:
 				return UiFormat.qty(n.getCount()) + " trade" + (n.getCount() == 1 ? " was" : "s were") + " removed from "
 					+ (n.getDetail() == null ? who + "'s 1.x file" : n.getDetail()) + " outside 2.0 (1.x, or the file"

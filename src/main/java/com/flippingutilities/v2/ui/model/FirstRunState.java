@@ -116,7 +116,9 @@ public class FirstRunState
 			/** {@code count} of the user's choices have no effect on the history made anew ("Apply" in the review). Dismiss. */
 			CHOICES_LOST,
 			/** A review or a rebuild the player asked for couldn't be done; {@code detail} is why. Dismiss. */
-			NOT_CALCULATED
+			NOT_CALCULATED,
+			/** Another account, {@code detail}, has the history 1.x saved under this one's name. Until it is taken out of that one. */
+			HISTORY_ELSEWHERE
 		}
 
 		Kind kind;
