@@ -65,8 +65,20 @@ public interface DataSource
 		return NOT_AVAILABLE;
 	}
 
-	/** The account's name changed since 1.x: the history saved under the old one becomes its own, for good ({@link DataSnapshot.OldName#getFile()}). */
+	/** The account's name changed since 1.x: the history saved under the old one becomes its own ({@link DataSnapshot.OldName#getFile()}). */
 	default ActionResult takeOver(String accountId, String file)
+	{
+		return NOT_AVAILABLE;
+	}
+
+	/** What {@link #giveBack} would do. Reads the whole history. */
+	default OldNameBack checkGiveBack(String accountId)
+	{
+		return OldNameBack.refused(NOT_AVAILABLE.getMessage());
+	}
+
+	/** That history wasn't this account's: it waits for its own login again. What the account traded stays. */
+	default ActionResult giveBack(String accountId)
 	{
 		return NOT_AVAILABLE;
 	}

@@ -110,17 +110,10 @@ public final class Migrator
 		Map<String, MigrationBuild.Then> exact;
 		/** The all-time profit of the file the account took over alone, when it has one of its own too; else null. */
 		Long claimedAllTime;
-		/** {@link #result}, but its recipe flips have their orders that the file lacks now, as the upgrade read them. */
-		V1Baseline.Result recalculated;
-		/** The recipe flips of the journal that the file doesn't have any more. */
-		List<KeptRecipe> kept;
 		/** What was closed of the account's old stock before. */
 		@lombok.With
 		MigrationBuild.Closings closings;
 	}
-
-	/** {@code migration} key: {@link Baseline#kept}, for the next rebuild. */
-	public static final String RECIPES = "recipes";
 
 	/** {@code migration} key: ids of orders from before the upgrade that 1.x only saved after it ({@link MigrationBuild.Then#NOT_YET}). */
 	public static final String CAME_LATER = "cameLater";
@@ -158,7 +151,7 @@ public final class Migrator
 	/** {@link #baseline(ProfileStore, String, Gson)} of a v1 file, or of the compressed copy that stands in for it. */
 	public static Baseline baseline(ProfileStore profile, V1Source source, Gson gson) throws IOException
 	{
-		return baselineAt(profile, source, gson, V1Baseline.ALL, Collections.emptyMap(), Collections.emptyMap(), KeptRecipe.All.NONE);
+		return baselineAt(profile, source, gson, V1Baseline.ALL, Collections.emptyMap(), Collections.emptyMap());
 	}
 
 	/**
@@ -167,29 +160,19 @@ public final class Migrator
 	 *
 	 * @param then  the orders of the file that went on since, as they were
 	 * @param exact {@link Baseline#exact}
-	 * @param kept  the recipe flips of 1.x that the journal has
 	 */
 	public static Baseline baselineAt(ProfileStore profile, V1Source source, Gson gson, long cutover, Map<String, MigrationBuild.Then> then,
-		Map<String, MigrationBuild.Then> exact, KeptRecipe.All kept) throws IOException
+		Map<String, MigrationBuild.Then> exact) throws IOException
 	{
 		String sha = source.sha256();
 		AccountData data = V1Baseline.load(source, gson, then);
 		long now = profile.options().now();
 		V1Baseline.Result all = V1Baseline.compute(data);
-		long last90 = V1Baseline.periodTotal(data, now - 90 * DAY_MS), last30 = V1Baseline.periodTotal(data, now - 30 * DAY_MS);
-		List<KeptRecipe> gone = V1Baseline.notIn(data, kept);
-		Map<String, MigrationBuild.Then> dropped = new java.util.HashMap<>(then);
-		dropped.values().removeIf(t -> !t.isDropped());
-		// (recalculated, one that has its choice still goes on with that one)
-		List<com.flippingutilities.model.RecipeFlipGroup> groups = V1Baseline.add(data, gone.stream().filter(k -> k.getChoice() == null)
-			.collect(java.util.stream.Collectors.toList()), dropped);
-		V1Baseline.Result recalculated = dropped.isEmpty() && gone.isEmpty() ? all : V1Baseline.compute(data, V1Baseline.ALL, dropped);
-		data.setRecipeFlipGroups(groups);
-		V1Baseline.add(data, gone.stream().filter(k -> !k.isSince(cutover)).collect(java.util.stream.Collectors.toList()), dropped);
 		long upTo = cutover == V1Baseline.ALL ? cutover : Math.min(cutover, V1Baseline.last(data) + 1);
-		return new Baseline(all, sha, now, last90, last30, LiveSeed.of(data), V1Baseline.since(data), V1Baseline.until(data),
-			upTo != V1Baseline.ALL && (upTo == cutover || !then.isEmpty() || !gone.isEmpty()) ? V1Baseline.compute(data, upTo, then) : all, upTo, then, exact,
-			V1Baseline.claimedAllTime(data), recalculated, gone, new MigrationBuild.Closings());
+		return new Baseline(all, sha, now, V1Baseline.periodTotal(data, now - 90 * DAY_MS),
+			V1Baseline.periodTotal(data, now - 30 * DAY_MS), LiveSeed.of(data), V1Baseline.since(data), V1Baseline.until(data),
+			upTo != V1Baseline.ALL && (upTo == cutover || !then.isEmpty()) ? V1Baseline.compute(data, upTo, then) : all, upTo, then, exact, V1Baseline.claimedAllTime(data),
+			new MigrationBuild.Closings());
 	}
 
 	/**
@@ -246,6 +229,16 @@ public final class Migrator
 		MigrationMode mode, Map<Integer, MigrationBuild.CarryIn> carryIn, long cutover, Gson gson, Baseline baseline,
 		boolean auto, java.util.function.LongConsumer progress, boolean byMonth, OldStock.Plan oldStock) throws IOException
 	{
+		return migrate(profile, source, hash, displayName, game, mode, carryIn, cutover, gson, baseline, auto, progress, byMonth, oldStock,
+			null);
+	}
+
+	/** @param also lines the history gets with it, or null */
+	public static Outcome migrate(ProfileStore profile, V1Source source, String hash, String displayName, String game,
+		MigrationMode mode, Map<Integer, MigrationBuild.CarryIn> carryIn, long cutover, Gson gson, Baseline baseline,
+		boolean auto, java.util.function.LongConsumer progress, boolean byMonth, OldStock.Plan oldStock, MigrationBuild.Also also)
+		throws IOException
+	{
 		long started = System.currentTimeMillis();
 		if (baseline == null)
 		{
@@ -260,12 +253,13 @@ public final class Migrator
 		{
 			setAside(profile, hash, "failed");
 		}
-		MigrationBuild build = new MigrationBuild(mode, mode == MigrationMode.RECALC ? baseline.getRecalculated() : baseline.getBefore(),
+		MigrationBuild build = new MigrationBuild(mode, mode == MigrationMode.RECALC ? baseline.getResult() : baseline.getBefore(),
 			cutover, carryIn);
 		build.setThen(baseline.getThen());
 		build.setExact(baseline.getExact());
 		build.setClosings(baseline.getClosings());
 		build.setProgress(progress);
+		build.setAlso(also);
 		ConversionReport report = V1Converter.convert(profile, source, hash, displayName, game, build);
 		try
 		{

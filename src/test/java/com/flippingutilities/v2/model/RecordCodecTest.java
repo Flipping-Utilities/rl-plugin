@@ -27,6 +27,23 @@ public class RecordCodecTest
 	}
 
 	/** The wire format is frozen: these lines must never change for schema 1. */
+	/** What {@code extra} says of a trade isn't the name of another field: the line would lose one of the two, or couldn't be read. */
+	@Test
+	public void aTradeThatWentAndCameBackWithItsFile()
+	{
+		for (Integer ticks : new Integer[]{null, 12})
+		{
+			TradeRecord t = Samples.trade().toBuilder().ticksToFirstFill(ticks).deleted(false).build();
+			TradeRecord gone = (TradeRecord) RecordCodec.decode(RecordCodec.encode(t.givenBack(1_797_000_000_000L)));
+			assertEquals(t.givenBack(1_797_000_000_000L), gone);
+			assertTrue(gone.isGivenBack() && !gone.isTaken());
+			TradeRecord back = (TradeRecord) RecordCodec.decode(RecordCodec.encode(gone.taken(1_797_000_000_001L)));
+			assertTrue(back.isTaken() && !back.isGivenBack() && !back.isDeleted());
+			assertEquals(ticks, back.getTicksToFirstFill());
+			assertTrue("edited since", !back.toBuilder().modifiedAt(1_797_000_000_002L).build().isTaken());
+		}
+	}
+
 	@Test
 	public void frozenLines()
 	{

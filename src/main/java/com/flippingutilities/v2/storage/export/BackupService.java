@@ -164,8 +164,19 @@ public final class BackupService
 	@SuppressWarnings("deprecation")
 	public static Summary restore(ProfileStore profile, StreamSource source, Set<String> only) throws IOException
 	{
+		return restore(profile, source, only, (state, to) -> { });
+	}
+
+	/** What an account's new folder gets besides what the backup has, written with it. */
+	public interface Besides
+	{
+		void add(AccountState state, JournalBuilder to) throws IOException;
+	}
+
+	public static Summary restore(ProfileStore profile, StreamSource source, Set<String> only, Besides besides) throws IOException
+	{
 		Map<String, Section> sections = verify(source, new Summary());
-		return rebuild(profile, source, only, sections);
+		return rebuild(profile, source, only, sections, besides);
 	}
 
 	/**
@@ -337,7 +348,7 @@ public final class BackupService
 	/** Pass 2 of a restore: each account is rebuilt from the verified stream and swapped in. */
 	@SuppressWarnings("deprecation")
 	private static Summary rebuild(ProfileStore profile, StreamSource source, Set<String> only,
-		Map<String, Section> sections) throws IOException
+		Map<String, Section> sections, Besides besides) throws IOException
 	{
 		Summary sum = new Summary();
 		Map<String, JournalBuilder> builders = new LinkedHashMap<>();
@@ -404,6 +415,7 @@ public final class BackupService
 				state.keepByName(now);
 				relinkV1(state, currentLink(profile, hash));
 				com.flippingutilities.v2.storage.JournalLedgerStore.forgetPull(state); // these are older lines
+				besides.add(state, b.getValue());
 				String[] aside = {null};
 				try
 				{

@@ -7,6 +7,7 @@ import com.flippingutilities.v2.ui.model.AccountScope;
 import com.flippingutilities.v2.ui.model.ActionResult;
 import com.flippingutilities.v2.ui.model.DataSnapshot;
 import com.flippingutilities.v2.ui.model.DataSource;
+import com.flippingutilities.v2.ui.model.OldNameBack;
 import com.flippingutilities.v2.ui.model.RestoreCheck;
 import java.nio.file.Paths;
 import java.util.ArrayList;
@@ -30,7 +31,10 @@ public final class SampleData implements DataSource
 	public boolean recorded = true;
 	public boolean backups = true;
 	public DataSnapshot.V1 v1 = DataSnapshot.V1.KEPT;
-	/** The histories that wait. */
+	/** The old name Novitas' and Pak hem's history came from, and those that wait. */
+	public String oldName;
+	/** What {@link #checkGiveBack} says. */
+	public OldNameBack back = new OldNameBack(null, 1_234, 56, 0);
 	public List<DataSnapshot.OldName> oldNames = new ArrayList<>();
 	/** What {@link #check} says; null: 14 offers came since. */
 	public RestoreCheck check;
@@ -73,7 +77,7 @@ public final class SampleData implements DataSource
 				.v1(recorded ? v1 : DataSnapshot.V1.ONLY).v1File(one.getDisplayName() + ".json").canReview(recorded)
 				.deleteBlocked(one.isLoggedIn() ? "Log out of " + one.getDisplayName() + " first" : null)
 				.v1Deletable(v1 == DataSnapshot.V1.KEPT).unsent(unsent)
-				.oldNames(oldNames).build())
+				.oldName(oldName).oldNames(oldName == null ? oldNames : new ArrayList<>()).build())
 			.deleted(new ArrayList<>(deleted)).build();
 	}
 
@@ -159,8 +163,23 @@ public final class SampleData implements DataSource
 	public ActionResult takeOver(String accountId, String file)
 	{
 		calls.add("takeOver " + accountId + " " + file);
-		oldNames = new ArrayList<>();
-		return ActionResult.done(file.replace(".json", "") + "'s 1.x history is in " + name(accountId) + " now", null);
+		oldName = file.replace(".json", "");
+		return ActionResult.done(oldName + "'s 1.x history is in " + name(accountId) + " now", () -> oldName = null);
+	}
+
+	@Override
+	public OldNameBack checkGiveBack(String accountId)
+	{
+		return back;
+	}
+
+	@Override
+	public ActionResult giveBack(String accountId)
+	{
+		calls.add("giveBack " + accountId);
+		String was = oldName;
+		oldName = null;
+		return ActionResult.done(was + "'s history waits for its own login again", null);
 	}
 
 	@Override

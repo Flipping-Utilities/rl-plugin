@@ -74,6 +74,8 @@ public final class MigrationWizard extends JPanel
 
 	static final int CARRY_PAGE = 20;
 	static final String FIXED = "osrs.cloud has this account's history, and keeps the past counted as it was at the upgrade.";
+	/** The way osrs.cloud has it can have replaced this PC's, with what the player had said of the old stock. */
+	static final String GONE = "What you bought and never sold is in Holdings. Take out what you don't have any more with \"Gone…\" there.";
 
 	private final Model model;
 	private final IntFunction<String> names;
@@ -329,6 +331,10 @@ public final class MigrationWizard extends JPanel
 			card.add(Txt.regular(title(now), Theme.TEXT));
 			card.add(WrapText.small(text(now), Theme.MUTED));
 			body.add(card);
+			if (now == MigrationMode.RECALC)
+			{
+				body.add(WrapText.small(GONE, Theme.LIGHT));
+			}
 		}
 		else
 		{
