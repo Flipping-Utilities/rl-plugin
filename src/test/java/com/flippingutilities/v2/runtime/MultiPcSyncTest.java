@@ -7962,7 +7962,15 @@ public class MultiPcSyncTest
 					break;
 				}
 				case "rebuild":
-					assertTrue(p.rt.rebuild(hash, MigrationMode.RECALC, null, null).join());
+					try
+					{
+						assertTrue(p.rt.rebuild(hash, MigrationMode.RECALC, null, null).join());
+					}
+					catch (java.util.concurrent.CompletionException e)
+					{
+						// (made again already, and no round since: madeAgainBeforeItIsBack)
+						assertEquals(V2Runtime.STILL_COMING, e.getCause().getMessage());
+					}
 					break;
 				case "piece2":
 				case "piece3":
@@ -13127,6 +13135,312 @@ public class MultiPcSyncTest
 			startOver();
 		}
 		folderSuffix = suffix;
+	}
+
+	/** This PC lost the results it had pulled of an account, as if they never came. */
+	private void withoutPulledResults(Pc p, String hash) throws Exception
+	{
+		p.rt.read(() ->
+		{
+			List<Long> gone = new ArrayList<>();
+			p.rt.accountRuntime(hash).store.loadAll(e ->
+			{
+				if (e.isRemote() && e.getRecord() instanceof TransactionRecord)
+				{
+					gone.add(e.getPosition());
+				}
+			});
+			assertFalse(gone.isEmpty());
+			p.rt.ledgerStore().markDead(hash, gone);
+			p.rt.engine().reloadLater(hash, Collections.emptySet(), true).join();
+			return null;
+		}).join();
+		p.rt.engine().settleRemote().join();
+		p.stop();
+		p.restart();
+	}
+
+	/** Rebuilt here, or upgraded from a file while the site has the account: it writes and sends nothing before it is compared with the site's. */
+	@Test
+	public void nothingIsWrittenBeforeItIsCompared() throws Exception
+	{
+		int n = 8_450;
+		for (String how : new String[]{"a rebuild", "a second PC, upgraded offline"})
+		{
+			Pc a = pc("A"), b = pc("B"), p = how.equals("a rebuild") ? a : b;
+			String x = h(String.valueOf(n)), name = a.seedFuzz(n++, 100, x);
+			Files.copy(a.root.resolve(name + ".json"), b.root.resolve(name + ".json"));
+			if (p == b)
+			{
+				b.net.offline = true;
+				b.start();
+				b.awaitUpgraded(name);
+			}
+			upgradedAs(a, x, name, MigrationMode.RECALC);
+			a.login(x, name);
+			a.flip(x, 561, 10, 119, 127);
+			a.logout(x);
+			rounds();
+			// (several pages: more than one round goes by)
+			p.net.pageLimit = 200;
+			List<String> early = Collections.synchronizedList(new ArrayList<>());
+			java.util.concurrent.atomic.AtomicInteger looks = new java.util.concurrent.atomic.AtomicInteger();
+			java.util.function.BooleanSupplier waits = () -> p.rt.read(() ->
+			{
+				AccountRuntime r = p.rt.accountRuntime(x);
+				JsonObject s = r == null ? null : r.store.state().section(LedgerSync.SECTION);
+				return s != null && !(s.has(LedgerSync.RECONCILED) && s.get(LedgerSync.RECONCILED).getAsBoolean());
+			}).join();
+			Runnable look = () ->
+			{
+				if (waits.getAsBoolean())
+				{
+					looks.incrementAndGet();
+					if (!p.ledger.unreconciled().contains(x))
+					{
+						early.add("the engine isn't told that it waits");
+					}
+					if (p.rt.engine().writes(x) && !p.engine.isLocal()) // (offline it writes for itself)
+					{
+						early.add("writes");
+					}
+				}
+			};
+			p.net.afterPull = look;
+			p.net.onPush = records ->
+			{
+				if (records.stream().anyMatch(o -> x.equals(o.getAccount())) && waits.getAsBoolean())
+				{
+					early.add("sends " + records.size());
+				}
+			};
+			if (p == a)
+			{
+				assertTrue(a.rt.rebuild(x, MigrationMode.RECALC, null, null).join());
+			}
+			b.net.offline = false;
+			if (p == b)
+			{
+				b.login(x, name);
+			}
+			for (int i = 0; i < 10; i++)
+			{
+				p.tick();
+				look.run(); // (between two rounds)
+				site.advance(1_000);
+			}
+			rounds();
+			assertTrue(how + ": it was looked at meanwhile", looks.get() > 0);
+			assertEquals(how, Collections.emptyList(), early);
+			check(how);
+			startOver();
+		}
+	}
+
+	private static int repaired(Pc p, String hash)
+	{
+		return p.rt.read(() ->
+		{
+			JsonObject m = p.rt.accountRuntime(hash).store.state().section(LedgerSync.SECTION).getAsJsonObject(LedgerSync.MERGE);
+			return m == null || !m.has("repairs") ? 0 : m.get("repairs").getAsInt();
+		}).join();
+	}
+
+	/**
+	 * The site has a result that this PC doesn't, and refuses the one this PC makes of the same units. This PC pulls the account again from
+	 * the start, and takes the site's.
+	 */
+	@Test
+	public void aRefusedResultStartsARepair() throws Exception
+	{
+		String suffix = folderSuffix;
+		newAccount(2_650);
+		String x = h(NEW_FOLDER);
+		one.flip(x, LOGS, 100, 140, 150);
+		one.logout(x);
+		settle();
+		site.advance(LEASE_OVER_MS);
+		Map<String, String> was = siteState().liveJson;
+		withoutPulledResults(other, x);
+		other.login(x, player);
+		settle();
+		for (int i = 0; i < 3; i++)
+		{
+			site.advance(3_600_000);
+			settle();
+		}
+		synchronized (refusals)
+		{
+			// (and the voids of those it had made: the site never had them)
+			assertTrue(refusals.toString(), refusals.stream().anyMatch(r -> r.contains(SyncResult.OVER_ALLOCATED))
+				&& refusals.stream().allMatch(r -> r.contains(SyncResult.OVER_ALLOCATED) || r.contains("UNKNOWN_TRANSACTION")));
+			refusals.clear();
+		}
+		assertEquals("once", 1, repaired(other, x));
+		assertEquals("", mapDiff(was, siteState().liveJson));
+		check("repaired");
+		other.stop();
+		other.restart();
+		settle();
+		check("repaired, after a restart");
+		folderSuffix = suffix;
+	}
+
+	/** Repairs don't help against a site that refuses what this PC calculates whatever it does: they end, and the status says so. */
+	@Test
+	public void repairsThatDontHelpEnd() throws Exception
+	{
+		Assume.assumeTrue("the site refuses results", isFake());
+		String suffix = folderSuffix;
+		newAccount(2_660);
+		String x = h(NEW_FOLDER);
+		fake().refuseResults = Integer.MAX_VALUE;
+		one.flip(x, LOGS, 100, 140, 150);
+		String here = numbers(one, x);
+		com.flippingutilities.v2.sync.SyncV2Status.AccountState stopped = com.flippingutilities.v2.sync.SyncV2Status.AccountState.REPAIRS_STOPPED;
+		for (int i = 0; i < 30; i++)
+		{
+			settle();
+			assertTrue("only then", one.engine.status().getAccounts().get(x) != stopped || repaired(one, x) == LedgerSync.REPAIR_MAX);
+			site.advance(3_600_000);
+		}
+		assertEquals(stopped, one.engine.status().getAccounts().get(x));
+		assertEquals(LedgerSync.REPAIR_MAX, repaired(one, x));
+		assertEquals("it counts here", here, numbers(one, x));
+		long pulled = one.engine.counters()[2];
+		site.advance(24 * 3_600_000L);
+		settle();
+		assertEquals("nothing is pulled again", pulled, one.engine.counters()[2]);
+		fake().refuseResults = 0;
+		one.flip(x, LOGS, 10, 141, 152);
+		settle();
+		assertEquals("what comes after it goes up", 1, results(one.lastTrade, false));
+		refusals.clear();
+		folderSuffix = suffix;
+	}
+
+	/** An account that another osrs.cloud user has, on a PC where nobody plays it: it is shown as that, and nothing of it is asked for. */
+	@Test
+	public void anotherSiteUsersAccountThatIsntPlayed() throws Exception
+	{
+		Pc o = pc("O", user + "-other");
+		String x = h("9811"), name = o.seedFuzz(97, 20, x);
+		o.start();
+		o.awaitUpgraded(name);
+		o.login(x, name);
+		settle(o);
+		o.stop();
+		Pc a = pc("A");
+		a.seedFuzz(97, 20, x);
+		a.start();
+		a.awaitUpgraded(name);
+		for (int i = 0; i < 3; i++)
+		{
+			settle();
+			assertEquals(com.flippingutilities.v2.sync.SyncV2Status.AccountState.OTHER_USER, a.engine.status().getAccounts().get(x));
+			site.advance(2 * 3_600_000L);
+		}
+		assertEquals("no lease", Collections.emptySet(), a.net.leaseAsks);
+		assertEquals("no result", 0, a.net.derivedPushedCount(x));
+		synchronized (refusals)
+		{
+			assertTrue(refusals.toString(), refusals.size() <= 4 && refusals.stream()
+				.allMatch(r -> r.contains("ACCOUNT_OWNED_BY_OTHER_USER") && r.contains("\"k\":\"acct\"")));
+			refusals.clear();
+		}
+	}
+
+	/** The site voids results this PC never got: nothing to take back here, and the status counts them. */
+	@Test
+	public void voidsOfResultsThatArentHereAreCounted() throws Exception
+	{
+		Assume.assumeTrue("the site voids results", isFake());
+		String suffix = folderSuffix;
+		newAccount(2_670);
+		String x = h(NEW_FOLDER);
+		one.flip(x, LOGS, 100, 140, 150);
+		settle();
+		assertEquals(0, other.engine.status().getOrphanVoids());
+		withoutPulledResults(other, x);
+		int voids = fake().voidSome(user, x, new Random(1), 1).size();
+		assertTrue(voids > 0);
+		other.tick();
+		assertEquals(voids, other.engine.status().getOrphanVoids());
+		one.tick();
+		assertEquals(0, one.engine.status().getOrphanVoids());
+		folderSuffix = suffix;
+	}
+
+	/**
+	 * The site refused a result, so the account is pulled again from the start. Meanwhile another PC's fills of an order arrive that this PC
+	 * recorded otherwise, and the line goes down after each page. The order counts once, with all of its units.
+	 */
+	@Test
+	public void aRepairWhileAnOrderIsPutRight() throws Exception
+	{
+		Assume.assumeTrue("the site refuses a result", isFake());
+		String x = twoWith("6195");
+		Pc a = pcs.get(0), b = pcs.get(1);
+		a.login(x, "Mover");
+		shows(a, x, x + "-a", 100, false);
+		a.logout(x);
+		settle();
+		a.net.offline = true;
+		site.advance(LEASE_OVER_MS);
+		a.login(x, "Mover");
+		shows(a, x, x + "-a", 200, false);
+		a.logout(x);
+		a.tick();
+		site.advance(60_000);
+		b.rt.otherPcsMs = 1;
+		b.login(x, "Mover");
+		settle(b);
+		assertTrue("B writes it", b.engine.isWriter(x));
+		fake().refuseResults = 1;
+		b.flip(x, 561, 10, 119, 127);
+		String sale = b.lastTrade;
+		b.net.afterPush = () -> b.net.pullBudget = fake().refuseResults == 0 ? 0 : b.net.pullBudget; // (the pull waits)
+		for (int i = 0; i < 3; i++)
+		{
+			b.tick();
+		}
+		b.net.afterPush = null;
+		assertEquals("refused, and to be pulled again", 1, repaired(b, x));
+		shows(b, x, x + "-b", 250, true);
+		site.advance(20_000);
+		shows(b, x, x + "-b", 400, false);
+		a.net.offline = false;
+		a.tick();
+		java.util.function.BooleanSupplier overtaken = () -> b.rt.read(() ->
+			b.rt.accountRuntime(x).store.state().section(LedgerSync.SECTION).has(LedgerSync.OVERTAKEN)).join();
+		b.net.pageLimit = 1;
+		int rounds = 0;
+		for (int i = 0; i < 40; i++)
+		{
+			b.net.pullBudget = 1; // (the line goes down after each page)
+			b.tick();
+			site.advance(1_000);
+			rounds += overtaken.getAsBoolean() ? 1 : 0;
+		}
+		assertTrue("the pull goes on with an order to put right", rounds > 1);
+		b.net.pullBudget = Integer.MAX_VALUE;
+		b.net.pageLimit = Integer.MAX_VALUE;
+		settle(b);
+		assertFalse(overtaken.getAsBoolean());
+		b.logout(x);
+		settle();
+		site.advance(3_700_000);
+		settle();
+		for (Pc p : pcs)
+		{
+			assertEquals(p + NL + p.dumpItem(x, 560), Collections.singletonMap(x + "-a", 400L), counted(p, x, 560));
+		}
+		assertEquals("the refused result", 1, results(sale, false));
+		refusals.clear();
+		check("repaired in between");
+		Pc c = brandNew();
+		assertEquals(counted(a, x, 560), counted(c, x, 560));
+		check("a new PC");
 	}
 
 	/** The history is made again, and once more before it was back from the site: refused, and it says what to wait for. */
