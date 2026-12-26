@@ -15,6 +15,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -101,6 +102,19 @@ public final class Claims
 		V1Source s = V1Archive.fullSource(gameRoot, hash, file).withOrderIds(orderIds).without(leftOut);
 		return claim == null || !claim.has(OWN) ? s
 			: s.withOwn(new V1Source(file, V1Archive.ownCopy(gameRoot, claim.get(OWN).getAsString())).withOrderIds(orderIds).without(leftOut));
+	}
+
+	/** The ids {@link #history}'s orders have in those files, and the ones they have here. */
+	static Set<String> orders(Filepath gameRoot, String hash, String file, Map<String, String> orderIds, JsonObject claim) throws IOException
+	{
+		Set<String> in = new HashSet<>(V1Archive.fullSource(gameRoot, hash, file).orders().keySet());
+		if (claim.has(OWN))
+		{
+			in.addAll(new V1Source(file, V1Archive.ownCopy(gameRoot, claim.get(OWN).getAsString())).orders().keySet());
+		}
+		Set<String> out = new HashSet<>(in);
+		in.forEach(id -> out.add(orderIds.getOrDefault(id, id)));
+		return out;
 	}
 
 	/** The same claim, with another copy of the account's own file. Null: there is none ({@link #WITHOUT_OWN}). */

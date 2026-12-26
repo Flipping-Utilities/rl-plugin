@@ -883,6 +883,10 @@ trade id under one account, so it has to hear of that before another account can
 - **Given back on one PC, claimed later for the same account on another.** The last word counts. A trade that was given back once is the
   file's on every PC (`TradeRecord.wasGivenBack`), not one the account had before, so the new claim can be undone as well
   (`aFileIsGivenBackHereAndClaimedThere`).
+- **Orders that took the site's ids** ("Old orders under two ids") are the file's under both. The undo compares the file's ids and those
+  its orders have here (`GivenBack`), an account of this PC with a copy is let go under both (`SharedTrades`), and an order that was given
+  back is nobody's to compare with: claimed again, a file's orders keep the ids it has (`OldOrders`;
+  `aFileWhoseOldOrdersTookTheSitesIdsIsGivenBack`).
 - **How the past counts.** A claim can have changed that on the site (`fz`), so the account's own record says it again after the undo
   (`ownPast`, next to `givesBack`). Only when the site had the account by then: a PC that claimed and gave back before its first sync
   takes the site's way, as at any first sync (`calculatedOnceMoreWithoutTheFileGivenBack`).

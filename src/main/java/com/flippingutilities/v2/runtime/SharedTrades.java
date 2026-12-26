@@ -125,12 +125,20 @@ final class SharedTrades
 			return at != LedgerSync.LongLongMap.MISSING && Edits.markedAt(t) <= at;
 		}
 
-		void gives(long id, TradeRecord t)
+		/** Under the ids it had before too. */
+		void gives(TradeRecord t)
 		{
-			int was = ids.get(id, NONE);
-			if (was != NONE)
+			List<String> earlier = before.getOrDefault(t.getId(), Collections.emptyList());
+			int was = ids.get(LongIntMap.hash(t.getId()), NONE);
+			old -= was != NONE && (was & OLD) != 0 ? Math.max(1, earlier.size()) : 0;
+			gives(LongIntMap.hash(t.getId()), t);
+			earlier.forEach(id -> gives(LongIntMap.hash(id), t));
+		}
+
+		private void gives(long id, TradeRecord t)
+		{
+			if (ids.get(id, NONE) != NONE)
 			{
-				old -= (was & OLD) != 0 ? 1 : 0;
 				ids.put(id, NONE);
 			}
 			gaveBack = gaveBack == null ? new LedgerSync.LongLongMap() : gaveBack;
@@ -268,7 +276,7 @@ final class SharedTrades
 					long id = LongIntMap.hash(t.getId());
 					if (t.isGivenBack())
 					{
-						has.gives(id, t);
+						has.gives(t);
 						return;
 					}
 					if (has.gave(id, t))

@@ -4418,8 +4418,14 @@ public final class LedgerSync implements SyncLedger
 			return;
 		}
 		Set<String> file;
+		Map<String, String> ids;
 		try
 		{
+			ids = runtime.read(() ->
+			{
+				AccountRuntime a = writable(hash);
+				return a == null ? Collections.<String, String>emptyMap() : a.v1.takenIds();
+			}).join();
 			file = new HashSet<>(com.flippingutilities.v2.storage.v1.V1Archive.originalSource(runtime.profile().gameRoot(),
 				claim[0].get("file").getAsString(), claim[0].get("original").getAsString()).orders().keySet());
 		}
@@ -4432,6 +4438,7 @@ public final class LedgerSync implements SyncLedger
 		{
 			file.removeAll(LeftOutTrades.ids(claim[0].getAsJsonArray(LeftOutTrades.IDS)));
 		}
+		new ArrayList<>(file).stream().map(ids::get).filter(java.util.Objects::nonNull).forEach(file::add);
 		List<LatestEdits.Again> taken = new ArrayList<>();
 		for (LatestEdits.Again x : back)
 		{
@@ -5694,16 +5701,41 @@ public final class LedgerSync implements SyncLedger
 			return true; // (not read again in every round: once more when the wait is over)
 		}
 		comparedSoFar.remove(hash);
+		JsonObject[] claim = {null};
+		String[] file = {null};
+		Map<String, String> orderIds = new HashMap<>();
 		Boolean late = runtime.read(() ->
 		{
 			AccountRuntime a = writable(hash);
-			return a == null || !runtime.isItsOwn(a) ? null : Boolean.valueOf(a.store.state().section(SECTION).has(OLD_LATE));
+			if (a == null || !runtime.isItsOwn(a))
+			{
+				return null;
+			}
+			if (a.store.state().claim() != null)
+			{
+				claim[0] = a.store.state().claim().deepCopy();
+				file[0] = a.v1.fileName();
+				orderIds.putAll(a.v1.orderIds());
+			}
+			return a.store.state().section(SECTION).has(OLD_LATE);
 		}).join();
 		if (late == null)
 		{
 			return false; // nothing of it goes up
 		}
-		OldOrders orders = new OldOrders(late);
+		Set<String> ofFiles = null;
+		if (claim[0] != null)
+		{
+			try
+			{
+				ofFiles = Claims.orders(runtime.profile().gameRoot(), hash, file[0], orderIds, claim[0]);
+			}
+			catch (IOException e)
+			{
+				log.warn("sync v2: {}: the 1.x file it took over can't be read, so its old orders keep their ids", hash, e);
+			}
+		}
+		OldOrders orders = new OldOrders(late || ofFiles != null, ofFiles); // (such a file can be much older than the day it came)
 		sliced(() -> !shared.read(this::linesOf, deadline()));
 		do
 		{

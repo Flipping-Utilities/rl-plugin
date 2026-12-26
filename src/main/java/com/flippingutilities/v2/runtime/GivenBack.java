@@ -53,15 +53,21 @@ final class GivenBack
 	private static final String COPY = "copy";
 
 	final JsonObject claim;
-	/** How many units the file has of each of its trades. */
-	private final Map<String, Long> inFile;
+	/** How many units the file has of each of its trades, by the id the trade has here. */
+	private final Map<String, Long> inFile = new HashMap<>();
+	/** The ids the file has -> those of their trades. */
+	private final Map<String, String> ids = new HashMap<>();
+	/** The ids orders have here that osrs.cloud had under others ({@link OldOrders}): the file's -> the site's. */
+	private final Map<String, String> taken;
 	/** The trades the account had before it took the file over. */
 	private final Set<String> before = new HashSet<>();
 	/** 1.x's results it had before, without what a move on osrs.cloud added to their ids. */
 	private final Set<String> resultsBefore = new HashSet<>();
+	/** What those say that name no trades: a result has another id once its sale has. */
+	private final Set<String> numbersBefore = new HashSet<>();
 	/** Orders of the file that went on in 2.0. */
 	private final Set<String> wentOn = new HashSet<>();
-	/** The file's ids of orders 2.0 had begun under its own ({@code V1Sync.orderIds}): those trades stay. */
+	/** The file's ids of orders 2.0 had begun under its own ({@code V1Sync.ALIASES}): those trades stay. */
 	private final Set<String> under2;
 	/** The account's own 1.x file, null: it has none. It is read without the trades that go. */
 	private String own;
@@ -82,20 +88,28 @@ final class GivenBack
 	private boolean confirmed;
 	private long confirmedByUserAt;
 
-	private GivenBack(JsonObject claim, Map<String, Long> inFile, Set<String> under2)
+	private GivenBack(JsonObject claim, Set<String> under2, Map<String, String> taken)
 	{
 		this.claim = claim;
-		this.inFile = inFile;
 		this.under2 = under2;
+		this.taken = taken;
+	}
+
+	private void has(String id, long units)
+	{
+		String trade = under2.contains(id) ? id : taken.getOrDefault(id, id);
+		ids.put(id, trade);
+		inFile.merge(trade, units, Math::max);
 	}
 
 	/**
 	 * Reads the kept copy of the file and the account's folder from before: not on the ledger thread.
 	 *
-	 * @param link     the 1.x file the account is linked to now, or null
-	 * @param orderIds {@code V1Sync.orderIds}
+	 * @param link   the 1.x file the account is linked to now, or null
+	 * @param under2 the file's ids of orders 2.0 had begun under its own ({@code V1Sync.ALIASES})
+	 * @param taken  {@code V1Sync.takenIds}
 	 */
-	static GivenBack read(ProfileStore profile, JsonObject claim, String link, Map<String, String> orderIds) throws IOException
+	static GivenBack read(ProfileStore profile, JsonObject claim, String link, Set<String> under2, Map<String, String> taken) throws IOException
 	{
 		String file = claim.get("file").getAsString();
 		String original = claim.get("original").getAsString();
@@ -107,7 +121,8 @@ final class GivenBack
 		{
 			throw new IllegalStateException("The data needed to take this history out again is gone from this computer. Nothing changed.");
 		}
-		GivenBack b = new GivenBack(claim, copy.orders(), new HashSet<>(orderIds.keySet()));
+		GivenBack b = new GivenBack(claim, under2, taken);
+		copy.orders().forEach(b::has);
 		b.ownCopy = ownCopy;
 		boolean isCopy = claim.has(COPY) && claim.get(COPY).getAsBoolean();
 		// (a file of its own that said nothing at the claim says nothing now either, and somebody else's can have the name since: what came
@@ -134,7 +149,7 @@ final class GivenBack
 		if (!file.equals(b.own) && !V1Archive.isOriginal(root, original, root.joinSegment(file)) && holds(root, file, file, original))
 		{
 			// a 1.x client that had it open saved it again: whatever is new in it goes along with it
-			new V1Source(file, root.joinSegment(file)).orders().forEach((id, units) -> b.inFile.merge(id, units, Math::max));
+			new V1Source(file, root.joinSegment(file)).orders().forEach(b::has);
 		}
 		if (was != null)
 		{
@@ -159,14 +174,19 @@ final class GivenBack
 					}
 					else if (e.getRecord() instanceof TransactionRecord && ((TransactionRecord) e.getRecord()).getMethod() == Method.LEGACY)
 					{
-						b.resultsBefore.add(((TransactionRecord) e.getRecord()).getId());
+						TransactionRecord x = (TransactionRecord) e.getRecord();
+						b.resultsBefore.add(x.getId());
+						if (!taken.isEmpty() && x.getInputs().isEmpty() && x.getOutputs().isEmpty())
+						{
+							b.numbersBefore.add(SharedTrades.numbersOf(x));
+						}
 					}
 					else if (e.getRecord() instanceof VoidRecord)
 					{
 						voided.add(((VoidRecord) e.getRecord()).getTransactionId());
 					}
 				});
-				latest.values().stream().filter(t -> !t.isGivenBack()).forEach(t -> b.before.add(t.getId()));
+				latest.values().stream().filter(t -> !t.isGivenBack()).forEach(t -> b.before.add(taken.getOrDefault(t.getId(), t.getId())));
 				b.resultsBefore.removeAll(voided);
 				new ArrayList<>(b.resultsBefore).forEach(id -> b.resultsBefore.add(LedgerSync.upgradeId(id)));
 				JsonObject linked = s.state().v1();
@@ -186,9 +206,10 @@ final class GivenBack
 		return b;
 	}
 
-	private boolean hadResult(String id)
+	private boolean hadResult(TransactionRecord x)
 	{
-		return resultsBefore.contains(LedgerSync.isMadeAgain(id) ? id : LedgerSync.upgradeId(id));
+		return resultsBefore.contains(LedgerSync.isMadeAgain(x.getId()) ? x.getId() : LedgerSync.upgradeId(x.getId()))
+			|| numbersBefore.contains(SharedTrades.numbersOf(x));
 	}
 
 	String own()
@@ -370,7 +391,7 @@ final class GivenBack
 				else if (e.getRecord() instanceof TransactionRecord)
 				{
 					TransactionRecord x = (TransactionRecord) e.getRecord();
-					if (x.getMethod() == Method.LEGACY && x.getInputs().isEmpty() && x.getOutputs().isEmpty() && !hadResult(x.getId()))
+					if (x.getMethod() == Method.LEGACY && x.getInputs().isEmpty() && x.getOutputs().isEmpty() && !hadResult(x))
 					{
 						numbers.put(x.getId(), e);
 					}
@@ -419,14 +440,23 @@ final class GivenBack
 		g.addProperty("at", now);
 		g.addProperty(WAS, aside.getFileName());
 		List<String> kept = new ArrayList<>();
-		for (String id : inFile.keySet())
+		JsonObject under = new JsonObject();
+		ids.forEach((id, trade) ->
 		{
-			if (!goes(id) || under2.contains(id))
+			if (!goes(trade) || under2.contains(id))
 			{
 				kept.add(id);
+				if (!trade.equals(id))
+				{
+					under.addProperty(id, trade);
+				}
 			}
-		}
+		});
 		g.add(LeftOutTrades.KEPT, LeftOutTrades.json(kept));
+		if (under.size() > 0)
+		{
+			g.add(LeftOutTrades.UNDER, under);
+		}
 		if (claim.has(COPY))
 		{
 			g.add(COPY, claim.get(COPY));

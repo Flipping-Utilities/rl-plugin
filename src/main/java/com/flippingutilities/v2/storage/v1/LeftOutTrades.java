@@ -20,6 +20,8 @@ public final class LeftOutTrades
 	public static final String IDS = "leftOut";
 	/** In a file given back: the orders of it that stayed with the account, by the id the file has. */
 	public static final String KEPT = "kept";
+	/** Of those, the ones that have the site's ids here ({@link V1Sync#takenIds}): the file's -> the site's. Another PC can give them back later. */
+	public static final String UNDER = "under";
 	/** The file waits for its name, or for the copy that stood in for it to go ({@code runtime.GivenBack}). */
 	public static final String OPEN = "open";
 	/** The name the claim gave the file: the account's. */

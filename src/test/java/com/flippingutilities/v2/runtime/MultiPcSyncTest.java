@@ -6034,14 +6034,33 @@ public class MultiPcSyncTest
 		{
 			RuntimeFixture.addV1Offer(f, heldInTheFile, 0, true, 10, 1_000, 1_796_990_000_000L);
 		}
+		if (fromBeforeIds)
+		{
+			beforeIds(p, oldFile.replace(".json", ""));
+		}
 		JsonObject o = new JsonParser().parse(new String(Files.readAllBytes(f), StandardCharsets.UTF_8)).getAsJsonObject();
 		o.remove("accountId");
+		if (fromBeforeIds)
+		{
+			o.getAsJsonArray("trades").forEach(t -> t.getAsJsonObject().getAsJsonObject("h").getAsJsonArray("sO")
+				.forEach(e -> e.getAsJsonObject().remove("uuid")));
+		}
+		withoutIds = o.toString().getBytes(StandardCharsets.UTF_8);
+		if (fromBeforeIds)
+		{
+			Files.write(f, withoutIds);
+			giveIds(p, oldFile.replace(".json", ""));
+			o = new JsonParser().parse(new String(Files.readAllBytes(f), StandardCharsets.UTF_8)).getAsJsonObject();
+		}
 		oldBytes = o.toString().getBytes(StandardCharsets.UTF_8);
 		Files.write(f, oldBytes);
 	}
 
 	/** The file as 1.x left it. */
 	private byte[] oldBytes;
+	/** Its orders are from before 1.x gave them ids: each PC with a copy gave them other ones. */
+	private boolean fromBeforeIds;
+	private byte[] withoutIds;
 
 	private void plays(Pc p, String hash) throws Exception
 	{
@@ -7366,6 +7385,100 @@ public class MultiPcSyncTest
 			hasTheFile(how + ", a new PC", owner);
 			check(how);
 			anotherUser();
+		}
+	}
+
+	/**
+	 * Two PCs have copies of a file whose old orders got other ids on each. The second one took the site's ids for them when its account took the
+	 * file over: they are the file's under both, when it is given back on either PC and whoever claims it next.
+	 */
+	@Test
+	public void aFileWhoseOldOrdersTookTheSitesIdsIsGivenBack() throws Exception
+	{
+		fromBeforeIds = true;
+		for (String what : new String[]{"there, claimed there", "there, claimed on the first, own file", "on the first, claimed there, own file",
+			"on the first, by the same one there"})
+		{
+			boolean own = what.endsWith("own file");
+			ownFileToo = own;
+			Pc a = withAnOldName(291, true);
+			Pc b = pc("B");
+			b.waitsForOthers = true;
+			Files.write(b.root.resolve(oldFile), withoutIds);
+			giveIds(b, oldFile.replace(".json", ""));
+			b.start();
+			settle();
+			readsTheFile(b);
+			claimsWrongly(a);
+			later();
+			b.rt.claim(oldFile, wrong, "Wrong").join();
+			renamed(b);
+			later();
+			hasTheFile(what + ", claimed on both", wrong);
+			Map<String, String> taken = b.rt.read(() -> b.rt.accountRuntime(wrong).v1.takenIds()).join();
+			assertTrue(what, new HashSet<>(taken.values()).containsAll(fromFile.keySet()));
+			if (own)
+			{
+				assertTrue(b.rt.rebuild(wrong, MigrationMode.RECALC, null, null).join());
+				later();
+				hasTheFile(what + ", rebuilt", wrong);
+			}
+			if (what.startsWith("there"))
+			{
+				// (it had them from the first one's claim before its own: they stay until that one is undone)
+				assertEquals(what, 0, b.rt.unclaimPreview(wrong).join().getTrades());
+				b.rt.unclaim(wrong).join();
+				renamed(b);
+				hasTheFile(what + ", given back there", wrong);
+			}
+			assertEquals(what, taken.size(), a.rt.unclaimPreview(wrong).join().getTrades());
+			a.rt.unclaim(wrong).join();
+			renamed(a, b);
+			hasTheFile(what + ", given back", null);
+			for (Pc p : pcs)
+			{
+				// (without a file there is nothing to rebuild it from)
+				assertEquals(what, own && p == a || p.rt.takenOver(wrong).join() != null, p.rt.rebuild(wrong, MigrationMode.RECALC, null, null).join());
+			}
+			renamed(a, b);
+			hasTheFile(what + ", rebuilt without it", null);
+			String owner = what.contains("same") ? wrong : right;
+			Pc next = what.contains("claimed there") || what.contains("same") ? b : a;
+			if (next.rt.takenOver(wrong).join() != null)
+			{
+				next.rt.unclaim(wrong).join(); // (it was given back on the other one only)
+				renamed(a, b);
+				hasTheFile(what + ", given back on both", null);
+			}
+			next.rt.claim(oldFile, owner, owner.equals(wrong) ? "Wrong" : "Right").join();
+			renamed(a, b);
+			hasThoseOrders(what + ", claimed again", owner);
+			playsBoth(a);
+			playsBoth(b);
+			assertTrue(next.rt.rebuild(owner, MigrationMode.RECALC, null, null).join());
+			renamed(a, b);
+			hasThoseOrders(what + ", played on", owner);
+			brandNew();
+			hasThoseOrders(what + ", a new PC", owner);
+			anotherUser();
+		}
+	}
+
+	/** Like {@link #hasTheFile}, whatever ids the orders have. */
+	private void hasThoseOrders(String when, String owner) throws Exception
+	{
+		check(when);
+		for (Pc p : pcs)
+		{
+			for (String hash : new String[]{wrong, right})
+			{
+				List<Long> units = new ArrayList<>(plus(hash.equals(wrong) ? wrongHad : rightHad, hash.equals(owner)).values());
+				List<Long> has = new ArrayList<>(counted(p.rt, hash).values());
+				Collections.sort(units);
+				Collections.sort(has);
+				assertEquals(when + ": " + p + (hash.equals(wrong) ? " wrong" : " right"), units, has);
+			}
+			assertEquals(when + ": " + p, 0, p.ledger.rejectedWaiting() + p.ledger.refusedForGood());
 		}
 	}
 

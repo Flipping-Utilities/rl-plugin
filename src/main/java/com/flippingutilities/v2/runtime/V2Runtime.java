@@ -6726,7 +6726,7 @@ public final class V2Runtime implements AutoCloseable
 		{
 			// (what the rebuild will read: that file and the account's own)
 			V1Source own = r.ownFile == null ? null : new V1Source(r.file, r.ownFile).withOrderIds(a.v1.orderIds()).without(r.leftOut);
-			V1Source taken = V1Source.file(profile, claims).without(r.leftOut);
+			V1Source taken = V1Source.file(profile, claims).withOrderIds(a.v1.takenIds()).without(r.leftOut); // (it can have had the file before)
 			file = new V1BackupFile.Content(own == null ? taken : taken.withOwn(own));
 		}
 		else if (back != null)
@@ -6824,7 +6824,7 @@ public final class V2Runtime implements AutoCloseable
 				r.choicesAgain.clear();
 				JsonObject v1 = a.store.state().v1() == null || back != null && r.file == null ? new JsonObject() : a.store.state().v1();
 				r.orderIds = v1.get(V1Sync.ALIASES);
-				r.takenIds = a.v1.takenIds();
+				r.takenIds = back != null && r.file == null ? new HashMap<>() : a.v1.takenIds(); // (they are about its files)
 				OldOrders.take(r.takenIds, ids);
 				r.orderIdsByFile = V1Sync.targets(r.orderIds, r.takenIds);
 				r.kept = v1.get(V1Sync.KEPT);
@@ -8488,20 +8488,41 @@ public final class V2Runtime implements AutoCloseable
 			}
 			LiveTrades live = new LiveTrades();
 			Set<String> there = new HashSet<>();
-			eachMonth(other, e ->
+			Map<String, String> taken = onLedger(() -> accounts.containsKey(other) ? accounts.get(other).v1.takenIds() : new HashMap<>());
+			com.google.gson.JsonArray gave = onLedger(() -> accounts.containsKey(other) ? accounts.get(other).store.state().gaveBack().deepCopy()
+				: new com.google.gson.JsonArray());
+			for (com.google.gson.JsonElement g : gave)
 			{
-				if (e.getRecord() instanceof TradeRecord && orders.contains(((TradeRecord) e.getRecord()).getId()))
+				com.google.gson.JsonElement under = g.getAsJsonObject().get(LeftOutTrades.UNDER);
+				if (under != null)
 				{
-					live.add((TradeRecord) e.getRecord());
-					there.add(((TradeRecord) e.getRecord()).getId());
+					under.getAsJsonObject().entrySet().forEach(t -> taken.put(t.getKey(), t.getValue().getAsString()));
+				}
+			}
+			Map<String, List<String>> as = new HashMap<>(); // the ids the other one can have them under
+			orders.forEach(id ->
+			{
+				as.computeIfAbsent(id, k -> new ArrayList<>(1)).add(id);
+				if (taken.containsKey(id))
+				{
+					as.computeIfAbsent(taken.get(id), k -> new ArrayList<>(1)).add(id);
 				}
 			});
-			if (out.addAll(live.ids()) && has == null)
+			eachMonth(other, e ->
+			{
+				if (e.getRecord() instanceof TradeRecord && as.containsKey(((TradeRecord) e.getRecord()).getId()))
+				{
+					live.add((TradeRecord) e.getRecord());
+					there.addAll(as.get(((TradeRecord) e.getRecord()).getId()));
+				}
+			});
+			Set<String> its = new HashSet<>();
+			live.ids().forEach(id -> its.addAll(as.get(id)));
+			if (out.addAll(its) && has == null)
 			{
 				has = onLedger(() -> accounts.containsKey(other) ? accounts.get(other).displayName() : null);
 			}
-			for (com.google.gson.JsonElement g : onLedger(() -> accounts.containsKey(other) ? accounts.get(other).store.state().gaveBack().deepCopy()
-				: new com.google.gson.JsonArray()))
+			for (com.google.gson.JsonElement g : gave)
 			{
 				// (what went on in 2.0 has another id there)
 				Set<String> kept = LeftOutTrades.ids(g.getAsJsonObject().getAsJsonArray(LeftOutTrades.KEPT));
@@ -8660,7 +8681,8 @@ public final class V2Runtime implements AutoCloseable
 	{
 		JsonObject[] claim = {null};
 		String[] link = {null};
-		Map<String, String> ids = onLedger(() ->
+		Set<String> under2 = new HashSet<>();
+		Map<String, String> taken = onLedger(() ->
 		{
 			AccountRuntime a = hash == null ? null : accounts.get(hash);
 			if (hash != null && heldAside.containsKey(hash))
@@ -8685,9 +8707,11 @@ public final class V2Runtime implements AutoCloseable
 			engine.flush().join();
 			claim[0] = a.store.state().claim().deepCopy();
 			link[0] = a.v1.fileName();
-			return new HashMap<>(a.v1.orderIds());
+			JsonObject v1 = a.store.state().v1();
+			under2.addAll(V1Sync.targets(v1 == null ? null : v1.get(V1Sync.ALIASES), Collections.emptyMap()).keySet());
+			return a.v1.takenIds();
 		});
-		GivenBack back = GivenBack.read(profile, claim[0], link[0], ids);
+		GivenBack back = GivenBack.read(profile, claim[0], link[0], under2, taken);
 		if (back.hadSome())
 		{
 			Set<String> once = new HashSet<>();
