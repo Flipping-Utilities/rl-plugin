@@ -408,7 +408,8 @@ of the next order would stay on the one that ended. It is the pull the round mak
 - An order that was over in one PC's 1.x file and still running in the other's isn't compared: its units there count besides it, and nothing
   asks.
 - An order that was running in both 1.x files counts twice while it runs, and stays so when no PC sees its end: nothing asks. When it is over
-  and not collected yet, a login that knew it by the other PC's record too can finish that one as well.
+  and not collected yet, a login that knew it by the other PC's record too can finish that one as well. So can one that three 1.x files had, or
+  one in a slot for which another PC's file still had the order before it: what is known of that then looks like another order in between.
 - Two orders under one id, when the first one's end reaches the site between the second PC's pull and its push, so within one round of
   both: the second PC's line replaces that end before anybody reads it, and the two stay one.
 

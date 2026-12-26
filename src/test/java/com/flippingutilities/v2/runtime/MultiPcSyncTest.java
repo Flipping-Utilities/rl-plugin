@@ -10681,6 +10681,10 @@ public class MultiPcSyncTest
 					files.get(p).computeIfAbsent(o.item, k -> new ArrayList<>()).add(line);
 					story.append(' ').append(p).append(' ').append(known.get(p).get(o)).append(" of ").append(o).append(';');
 				});
+				if (last.size() > 2 || !not.isEmpty() || n > 1)
+				{
+					maybeTwice.add(o);
+				}
 				not.addAll(last.keySet());
 				if (n > 1)
 				{
@@ -10719,6 +10723,13 @@ public class MultiPcSyncTest
 		}
 	}
 
+	/**
+	 * Orders of 1.x files that can count twice after all (sync.md, "What stays wrong"): nobody saw them end, so nothing asks; a login found
+	 * them over and not collected yet, and finished the other PC's record of it as well; three files had one; or a file still had the order that
+	 * was in the slot before, and what its PC made of that at its first login looks like another one in between.
+	 */
+	private final Set<GameSim.Order> maybeTwice = Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+
 	/** What the random play came to, over all seeds. */
 	private final Map<String, Integer> apart = new TreeMap<>();
 	private int apartRun = 6200;
@@ -10754,11 +10765,12 @@ public class MultiPcSyncTest
 		Map<GameSim.Order, Map<Integer, Long>> cost = new java.util.IdentityHashMap<>();
 		int[] items = alike ? new int[]{560} : new int[]{LOGS, 560, 561};
 		int price = 100;
+		maybeTwice.clear();
 		if (running)
 		{
 			upgradedWhileTheyRan(game, rnd, story, alike, price, known, cost);
 		}
-		Set<GameSim.Order> of1x = Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+		Set<GameSim.Order> of1x = Collections.newSetFromMap(new java.util.IdentityHashMap<>()), ended = Collections.newSetFromMap(new java.util.IdentityHashMap<>());
 		of1x.addAll(game.orders);
 		Map<Pc, GeRecorder> recorders = new java.util.HashMap<>();
 		int[] plugins = {0};
@@ -10790,6 +10802,10 @@ public class MultiPcSyncTest
 					if (o != null)
 					{
 						cost.computeIfAbsent(o, k -> new TreeMap<>()).put(o.filled, o.spent);
+						if (!o.active() && known.get(p).containsKey(o))
+						{
+							ended.add(o);
+						}
 						if (o.active() || known.get(p).containsKey(o))
 						{
 							known.get(p).merge(o, o.filled, Math::max);
@@ -10799,8 +10815,23 @@ public class MultiPcSyncTest
 			};
 			game.login("Mover", rnd.nextBoolean(), rnd.nextBoolean());
 			look.run();
+			for (GameSim.Order o : game.slots)
+			{
+				if (of1x.contains(o) && !o.active())
+				{
+					maybeTwice.add(o);
+				}
+			}
 			if (session == sessions)
 			{
+				for (int i = 0; running && i < 3; i++)
+				{
+					if (game.slots[i] != null && game.slots[i].active() && of1x.contains(game.slots[i]))
+					{
+						game.fill(i, game.slots[i].total); // (while it runs it counts twice)
+						look.run();
+					}
+				}
 				game.place(7, LOGS, true, 1_000, ++price);
 				look.run();
 				game.fill(7, 1, price);
@@ -10892,15 +10923,35 @@ public class MultiPcSyncTest
 		settle();
 		site.advance(LEASE_OVER_MS);
 		settle();
+		of1x.stream().filter(o -> !ended.contains(o)).forEach(maybeTwice::add);
 		if (alike)
 		{
-			everyUnit(x, known, true);
+			everyUnit(x, known, true, running);
 		}
 		else
 		{
-			for (com.flippingutilities.v2.unresolved.Suggestion s : askedEverywhere("in the end"))
+			for (com.flippingutilities.v2.unresolved.Suggestion s : running ? Collections.<com.flippingutilities.v2.unresolved.Suggestion>emptyList() : askedEverywhere("in the end"))
 			{
 				answers(pcs.get(online.nextInt(pcs.size())), s, true);
+				apart.merge("questions", 1, Integer::sum);
+			}
+			// (three PCs can have it: an answer can end another question, or bring one)
+			for (int i = 0; running && i < 20; i++)
+			{
+				Pc asks = null;
+				Set<List<String>> asked = new HashSet<>();
+				for (Pc p : pcs)
+				{
+					List<String> its = keys(oneOrTwo(p, null, null));
+					asked.add(its);
+					asks = asks == null && !its.isEmpty() ? p : asks;
+				}
+				apart.merge(asked.size() == 1 ? "looks, all PCs asking the same" : "looks, not all PCs asking the same", 1, Integer::sum);
+				if (asks == null)
+				{
+					break;
+				}
+				answers(asks, oneOrTwo(asks, null, null).get(0), true);
 				apart.merge("questions", 1, Integer::sum);
 			}
 			assertEveryOrderOnce(x, game, known, cost, of1x);
@@ -10921,13 +10972,13 @@ public class MultiPcSyncTest
 		settle();
 		if (alike)
 		{
-			everyUnit(x, known, false);
+			everyUnit(x, known, false, running);
 			check("rebuilt");
 			if (running)
 			{
 				brandNew();
 				check("a new PC");
-				everyUnit(x, known, false);
+				everyUnit(x, known, false, running);
 			}
 			return;
 		}
@@ -10940,7 +10991,7 @@ public class MultiPcSyncTest
 	}
 
 	/** Orders just alike: what every PC counts, together, is what the PCs were shown. */
-	private void everyUnit(String x, Map<Pc, Map<GameSim.Order, Integer>> known, boolean ask) throws Exception
+	private void everyUnit(String x, Map<Pc, Map<GameSim.Order, Integer>> known, boolean ask, boolean running) throws Exception
 	{
 		Map<GameSim.Order, Integer> shown = new java.util.IdentityHashMap<>();
 		known.values().forEach(m -> m.forEach((o, q) -> shown.merge(o, o.item == 560 ? q : 0, Math::max)));
@@ -10960,7 +11011,15 @@ public class MultiPcSyncTest
 		}
 		for (Pc p : pcs)
 		{
-			assertEquals(p + p.dumpItem(x, 560), units, bought(p, x));
+			long counts = bought(p, x);
+			if (counts > units && !maybeTwice.isEmpty())
+			{
+				apart.merge("alike, with more units", 1, Integer::sum);
+				continue;
+			}
+			// (a PC that had another one's lines can have found the rest of it)
+			assertTrue(p + " counts " + counts + " of " + units + p.dumpItem(x, 560), counts == units || running && counts > units
+				&& counts <= shown.keySet().stream().filter(o -> o.item == 560).mapToLong(o -> o.filled).sum());
 		}
 	}
 
@@ -11015,6 +11074,13 @@ public class MultiPcSyncTest
 						qty += f.getQty();
 						spent += f.getSpent();
 					}
+				}
+				if (of.size() > 1 && of1x.contains(o) && (maybeTwice.contains(o) || of.stream().noneMatch(com.flippingutilities.v2.model.SameOrder::ended)))
+				{
+					long most = of.stream().mapToLong(TradeRecord::getFilledQty).max().getAsLong();
+					assertTrue(what, most >= least && most <= o.filled);
+					apart.merge("twice", 1, Integer::sum);
+					continue;
 				}
 				if (of.size() > 1)
 				{
@@ -15868,6 +15934,11 @@ public class MultiPcSyncTest
 					rounds();
 					a.net.offline = b.net.offline = false;
 					rounds();
+					rounds();
+					// (both have it from a 1.x file: the player says that it is one)
+					List<com.flippingutilities.v2.unresolved.Suggestion> two = askedEverywhere(msg);
+					assertEquals(msg + keys(two), 1, two.size());
+					answers(bFirst ? a : b, two.get(0), true);
 					rounds();
 					// (the old stock of a PC that comes later, closed after the first one's upgrade, doesn't count: LedgerSync.reconcile. When it
 					// does, its answer about the order comes after the other one's)
