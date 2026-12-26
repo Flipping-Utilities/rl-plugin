@@ -1513,7 +1513,10 @@ public class SyncV2Engine
 					pullAnyway |= SyncResult.MERGED.equals(r.getStatus());
 				}
 			}
+			Set<String> back = new TreeSet<>(ledger.foreignAccounts());
 			ledger.acknowledged(batch, results);
+			back.removeAll(ledger.foreignAccounts());
+			foreignUntil.keySet().removeAll(back); // the site took something of it again: its lease is asked for now, not in an hour
 			pushedTotal += batch.size();
 			for (String a : leaseTrouble)
 			{

@@ -1434,6 +1434,16 @@ public final class LedgerSync implements SyncLedger
 			long p = g.getToken();
 			if (r.isAccepted())
 			{
+				if (foreign.remove(about(g)))
+				{
+					// (its account record went up long ago: any line tells.) What was refused goes now, not in an hour: its results need it there
+					log.info("sync v2: account {} is this osrs.cloud user's again", about(g));
+					AccountRuntime of = writable(about(g));
+					if (of != null)
+					{
+						acct(of.hash, of).retry.values().stream().filter(w -> w[2] == 0).forEach(w -> w[0] = Math.min(w[0], now));
+					}
+				}
 				if (derived(g.getRecord()))
 				{
 					s.acked.add(p);
@@ -2930,9 +2940,9 @@ public final class LedgerSync implements SyncLedger
 		boolean ready = runtime.read(() ->
 		{
 			AccountRuntime a = writable(hash);
-			if (a == null || !whole(a.store.state().section(SECTION)))
+			if (a == null || !whole(a.store.state().section(SECTION)) || unreconciled.contains(hash))
 			{
-				return false;
+				return false; // (what its own upgrade made isn't compared with the site's yet)
 			}
 			compared.add(hash);
 			all[0] = !a.store.state().section(SECTION).has(SAME);
@@ -3629,6 +3639,50 @@ public final class LedgerSync implements SyncLedger
 			out.remove(key);
 		}
 		return out;
+	}
+
+	@Override
+	public Set<String> takeRepairs()
+	{
+		Set<String> out = new TreeSet<>(repairs);
+		repairs.removeAll(out);
+		return out;
+	}
+
+	@Override
+	public Set<String> foreignAccounts()
+	{
+		return new TreeSet<>(foreign);
+	}
+
+	@Override
+	public Set<String> unreconciled()
+	{
+		return runtime.read(() ->
+		{
+			Set<String> out = new TreeSet<>(unreconciled);
+			for (String hash : runtime.upgradedAccounts())
+			{
+				AccountRuntime a = runtime.accountRuntime(hash);
+				if (a != null && !whole(a.store.state().section(SECTION)))
+				{
+					out.add(hash);
+				}
+			}
+			return out;
+		}).join();
+	}
+
+	@Override
+	public Set<String> repairsStopped()
+	{
+		return new TreeSet<>(repairsStopped);
+	}
+
+	@Override
+	public long orphanVoids()
+	{
+		return orphanVoids;
 	}
 
 	// ------------------------------------------------------------------ reconcile (M2)
