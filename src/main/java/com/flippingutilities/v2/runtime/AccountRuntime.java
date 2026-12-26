@@ -2,6 +2,7 @@ package com.flippingutilities.v2.runtime;
 
 import com.flippingutilities.v2.storage.Dirs;
 import com.flippingutilities.v2.ledger.LedgerEngine;
+import com.flippingutilities.v2.live.GeOfferTracker;
 import com.flippingutilities.v2.live.SessionState;
 import com.flippingutilities.v2.migration.LiveSeed;
 import com.flippingutilities.v2.ledger.StoredRecord;
@@ -106,6 +107,8 @@ final class AccountRuntime
 	String fileAtLogin;
 	/** A 1.x file of this account couldn't be read yet, though a login brought it in. */
 	java.util.function.BooleanSupplier fileWaits = () -> false;
+	/** Other PCs get the account's lines: they are told of running orders with nothing filled too ({@link Player#stop}). */
+	java.util.function.BooleanSupplier syncs = () -> false;
 	/**
 	 * {@code session.json} key: orders that were over when a login showed them first, seen while {@link #fileWaits}. Nobody knows of them;
 	 * the file can, when 1.x had them open ({@link Player#overAgain}). The newest {@link #MAX_OVER}.
@@ -798,6 +801,11 @@ final class AccountRuntime
 			}
 		}
 
+		private List<TradeRecord> inSlots()
+		{
+			return FillCoalescer.withoutTakenForOver(slotTrades.get());
+		}
+
 		private void recordLeased(OfferSeen offer, boolean waited) throws IOException
 		{
 			java.util.function.Predicate<TradeRecord> fail = failObserveForTest;
@@ -830,9 +838,9 @@ final class AccountRuntime
 				offer = new OfferSeen(offer.getTrade().toBuilder().createdAt(other.getAnotherSince()).ticksToFirstFill(null).build(),
 					offer.getAtMin(), offer.getAtMax(), offer.getQuality(), OfferSeen.Start.RUNNING);
 			}
-			if (offer.getTrade().getSlot() != null && !coalescer.knows(offer, slotTrades, waited))
+			if (offer.getTrade().getSlot() != null && !coalescer.knows(offer, this::inSlots, waited))
 			{
-				offer = other(offer, seenAs, slotTrades.get(), waited);
+				offer = other(offer, seenAs, inSlots(), waited);
 			}
 			if (offer == null || (offer.getQuality() == Quality.OFFLINE && coalescer.unchanged(offer.getTrade())))
 			{
@@ -862,7 +870,7 @@ final class AccountRuntime
 			TradeRecord open = coalescer.openOrder(offer, elsewhere, waited);
 			if (open == null && !ended)
 			{
-				open = coalescer.endedByLogin(offer, elsewhere);
+				open = coalescer.endedByLogin(offer, slotTrades.get());
 			}
 			if (open != null)
 			{
@@ -939,7 +947,7 @@ final class AccountRuntime
 
 		private void reconcile(List<SlotSnapshot> slots, long loginAt) throws IOException
 		{
-			List<TradeRecord> elsewhere = slotTrades.get();
+			List<TradeRecord> elsewhere = inSlots();
 			if (slots.stream().allMatch(SlotSnapshot::isEmpty)
 				&& (!coalescer.activeTrades().isEmpty() || elsewhere.stream().anyMatch(t -> t.getState() == TradeState.ACTIVE)))
 			{
@@ -1196,6 +1204,10 @@ final class AccountRuntime
 						failed = e;
 					}
 				}
+				if (failed == null)
+				{
+					unfilled(now);
+				}
 			}
 			finally
 			{
@@ -1207,6 +1219,28 @@ final class AccountRuntime
 			if (failed != null)
 			{
 				throw failed;
+			}
+		}
+
+		/**
+		 * The orders that run with nothing filled are recorded too, once each: one can finish while the account is logged out, and be
+		 * collected on another PC, which would only see an order that is over and nobody knows of. One that ended with nothing ends here.
+		 */
+		void unfilled(long now) throws IOException
+		{
+			if (!leased || !geRead || foldOnly || !syncs.getAsBoolean())
+			{
+				return;
+			}
+			Map<Integer, TradeRecord> running = new HashMap<>();
+			unfilledSlots().forEach(t -> running.put(t.getSlot(), t));
+			List<TradeRecord> elsewhere = slotTrades.get();
+			for (int slot = 0; slot < 8; slot++)
+			{
+				TradeRecord t = running.get(slot);
+				// (as the live tracker records it with its first fill: from when it was placed, seen until now)
+				coalescer.unfilled(slot, t == null ? null : t.toBuilder().createdAt(Math.min(t.getUpdatedAt(), now)).updatedAt(now)
+					.source(GeOfferTracker.SOURCE).build(), elsewhere, now);
 			}
 		}
 

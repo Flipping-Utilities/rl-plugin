@@ -2739,6 +2739,34 @@ public final class V2Runtime implements AutoCloseable
 		}
 	}
 
+	/** How long the client's exit waits for {@link #beforeLastPush}. */
+	private static final long LAST_LINES_MS = 3_000;
+
+	/**
+	 * The client closes while an account plays: sync sends its last lines before that is saved ({@link #close}), these too. Not when the
+	 * ledger is busy for long: the next start sends them then. Any thread but the ledger's.
+	 */
+	public void beforeLastPush()
+	{
+		try
+		{
+			engine.submit(() ->
+			{
+				AccountRuntime a = loggedIn == null ? null : accounts.get(loggedIn);
+				if (a != null && a.player != null)
+				{
+					a.player.unfilled(options.now());
+					consumeUnlessSettling(a);
+				}
+				return null;
+			}).get(LAST_LINES_MS, TimeUnit.MILLISECONDS);
+		}
+		catch (Exception e)
+		{
+			log.debug("orders with nothing filled aren't told to the other PCs before the next start", e);
+		}
+	}
+
 	/** Logout or switch: buffered fills go to the inbox, the lease goes; the writer journals it at once. */
 	private void stopPlaying(AccountRuntime a, long now)
 	{
@@ -3319,6 +3347,7 @@ public final class V2Runtime implements AutoCloseable
 		a.partsOf = new com.flippingutilities.v2.unresolved.RecipeIndex(host::recipeCatalog)::inputsOf;
 		a.mayFold = () -> mayFold(hash);
 		a.fileWaits = () -> unread.contains(hash);
+		a.syncs = () -> engine.isSyncFollow() && !leftOut.contains(hash);
 		a.v1.setNames(new V1Sync.Names()
 		{
 			@Override
@@ -5293,7 +5322,8 @@ public final class V2Runtime implements AutoCloseable
 		for (TradeRecord t : engine.everInSlots(a.hash))
 		{
 			int i = t.getSlot();
-			if (i < 8 && (last[i] == null || t.getCreatedAt() > last[i].getCreatedAt()) && t.copyOf() == null)
+			// (one with nothing filled is recorded for the other PCs: the one before it is meant)
+			if (i < 8 && t.getFilledQty() > 0 && (last[i] == null || t.getCreatedAt() > last[i].getCreatedAt()) && t.copyOf() == null)
 			{
 				last[i] = t;
 			}
@@ -7066,7 +7096,7 @@ public final class V2Runtime implements AutoCloseable
 					// (of an account that takes a file over: all it has, none of it came from that file)
 					// (of one that gives it back: all but its trades, and none of it is in a file when the account has no other)
 					else if (rec instanceof TradeRecord && (all || e.getArrivedAt() >= r.cutover || !file.has(((TradeRecord) rec).getId()))
-						|| rec instanceof com.flippingutilities.v2.model.FillRecord && (all || e.getArrivedAt() >= r.cutover
+						|| rec instanceof com.flippingutilities.v2.model.FillRecord && (all || since(r, (FillRecord) rec, e.getArrivedAt())
 						|| !file.has(((com.flippingutilities.v2.model.FillRecord) rec).getTradeId()))
 						|| rec instanceof com.flippingutilities.v2.model.MovementRecord && (claims != null || e.getArrivedAt() > r.cutover))
 					{
@@ -7160,6 +7190,15 @@ public final class V2Runtime implements AutoCloseable
 	private interface Look
 	{
 		void at(LedgerRecord r, com.flippingutilities.v2.storage.JournalEntry e);
+	}
+
+	/**
+	 * The order got it after the upgrade: that made one fill of what the file had of each. More of it with an earlier time came since, from
+	 * another PC, out of its 1.x file or as it had seen it before this one was upgraded ({@link SameOrders}).
+	 */
+	private static boolean since(Rebuild r, FillRecord f, long arrivedAt)
+	{
+		return arrivedAt >= r.cutover || f.getSeq() > 0;
 	}
 
 	/** Reads the journal for what the new history gets of it: without what an account gives back. */
@@ -7560,7 +7599,7 @@ public final class V2Runtime implements AutoCloseable
 			{
 				last.put(((TradeRecord) s.getRecord()).getId(), s);
 			}
-			else if (s.getRecord() instanceof FillRecord && s.getArrivedAt() >= r.cutover)
+			else if (s.getRecord() instanceof FillRecord && since(r, (FillRecord) s.getRecord(), s.getArrivedAt()))
 			{
 				// (after a kill a journal can have the same line twice)
 				parts.computeIfAbsent(((FillRecord) s.getRecord()).getTradeId(), k -> new java.util.TreeMap<>())

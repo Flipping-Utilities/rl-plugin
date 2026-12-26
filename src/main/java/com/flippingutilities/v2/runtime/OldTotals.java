@@ -27,6 +27,8 @@ final class OldTotals
 	private static class Key
 	{
 		List<TimeSpan> spans;
+		/** The first so many spans have their items: a chart of one bar can ask for the very span of its period. */
+		int withItems;
 		Set<String> accounts;
 		/** {@link LedgerSnapshot#getOldVersions} of the accounts: another one when an old month changed. */
 		Map<String, Long> versions;
@@ -53,8 +55,12 @@ final class OldTotals
 		return out;
 	}
 
-	/** {@link #of}, every account from its own cut-off on, added up. */
-	List<PeriodTotals> since(LedgerEngine engine, List<TimeSpan> spans, Map<Long, Set<String>> byCutOff)
+	/**
+	 * {@link #of}, every account from its own cut-off on, added up.
+	 *
+	 * @param withItems how many spans, from the first, are asked for their items too; the others may come without
+	 */
+	List<PeriodTotals> since(LedgerEngine engine, List<TimeSpan> spans, int withItems, Map<Long, Set<String>> byCutOff)
 	{
 		List<PeriodTotals> out = null;
 		for (Map.Entry<Long, Set<String>> e : byCutOff.entrySet())
@@ -65,7 +71,7 @@ final class OldTotals
 				long from = Math.max(s.getFromMs(), e.getKey());
 				own.add(new TimeSpan(from, Math.max(from, s.getToMs())));
 			}
-			List<PeriodTotals> part = of(engine, own, e.getValue());
+			List<PeriodTotals> part = of(engine, own, withItems, e.getValue());
 			if (out == null)
 			{
 				out = part;
@@ -82,7 +88,7 @@ final class OldTotals
 	}
 
 	/** One result per span, in their order. Blocks: not for the EDT or the client thread. */
-	List<PeriodTotals> of(LedgerEngine engine, List<TimeSpan> spans, Set<String> accounts)
+	List<PeriodTotals> of(LedgerEngine engine, List<TimeSpan> spans, int withItems, Set<String> accounts)
 	{
 		LedgerSnapshot snap = engine.snapshot();
 		long hot = snap.getHotStart();
@@ -98,7 +104,7 @@ final class OldTotals
 			old.add(new TimeSpan(s.getFromMs(), cut));
 			recent.add(new TimeSpan(cut, s.getToMs()));
 		}
-		List<PeriodTotals> before = old(engine, snap, old, accounts);
+		List<PeriodTotals> before = old(engine, snap, old, withItems, accounts);
 		List<PeriodTotals> after = engine.totals(recent, accounts).join();
 		List<PeriodTotals> out = new ArrayList<>(spans.size());
 		for (int i = 0; i < spans.size(); i++)
@@ -108,11 +114,11 @@ final class OldTotals
 		return out;
 	}
 
-	private List<PeriodTotals> old(LedgerEngine engine, LedgerSnapshot snap, List<TimeSpan> spans, Set<String> accounts)
+	private List<PeriodTotals> old(LedgerEngine engine, LedgerSnapshot snap, List<TimeSpan> spans, int withItems, Set<String> accounts)
 	{
 		Map<String, Long> versions = new TreeMap<>(snap.getOldVersions());
 		versions.keySet().retainAll(accounts);
-		Key key = new Key(spans, accounts, versions);
+		Key key = new Key(spans, withItems, accounts, versions);
 		synchronized (kept)
 		{
 			List<PeriodTotals> known = kept.get(key);
@@ -123,7 +129,9 @@ final class OldTotals
 		}
 		// an account being settled is left out of the totals: that answer holds for no version
 		boolean whole = accounts.stream().noneMatch(engine::isSettling);
-		List<PeriodTotals> read = engine.totals(spans, accounts).join();
+		List<PeriodTotals> read = new ArrayList<>(engine.totals(spans, accounts).join());
+		// the bars of a chart are many, and need no items
+		read.subList(withItems, read.size()).replaceAll(PeriodTotals::withoutItems);
 		if (whole && accounts.stream().noneMatch(engine::isSettling))
 		{
 			synchronized (kept)
