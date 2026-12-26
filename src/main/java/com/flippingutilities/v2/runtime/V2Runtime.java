@@ -1271,7 +1271,7 @@ public final class V2Runtime implements AutoCloseable
 	}
 
 	/** {@link #consumeInbox}, or {@link #recordHeld} does it: journaling would have to finish the account's recalculation first. */
-	private void consumeUnlessSettling(AccountRuntime a)
+	void consumeUnlessSettling(AccountRuntime a)
 	{
 		if (!engine.isSettling(a.hash))
 		{
@@ -1338,7 +1338,7 @@ public final class V2Runtime implements AutoCloseable
 				{
 					if (!b.getRecords().isEmpty())
 					{
-						journalBatch(a, b.getRecords());
+						journalBatch(a, LateUnits.judged(a, ledgerStore().dead(a.hash), b.getRecords(), false));
 						if (a.player == null)
 						{
 							playedInAnother.add(a.hash);
@@ -1399,7 +1399,7 @@ public final class V2Runtime implements AutoCloseable
 			{
 				return false;
 			}
-			journalBatch(a, batch);
+			journalBatch(a, LateUnits.judged(a, ledgerStore().dead(a.hash), batch, true));
 			return true;
 		}
 		catch (IOException | RuntimeException e)
@@ -1425,6 +1425,10 @@ public final class V2Runtime implements AutoCloseable
 
 	private void journalBatch(AccountRuntime a, List<AccountStore.Append> batch) throws IOException
 	{
+		if (batch.isEmpty())
+		{
+			return;
+		}
 		List<LedgerRecord> recs = new ArrayList<>(batch.size());
 		List<Long> arrivals = new ArrayList<>(batch.size());
 		for (AccountStore.Append x : batch)
@@ -1568,6 +1572,11 @@ public final class V2Runtime implements AutoCloseable
 				catch (IOException e)
 				{
 					log.debug("couldn't advance the follow position of {}", a.hash, e);
+				}
+				if (a.player != null && a.player.leased)
+				{
+					// (so the player isn't told of them either, and they can have the numbers of its next fills)
+					a.player.coalescer.activeTrades().forEach(t -> a.player.coalescer.journalChanges(t.getId()));
 				}
 				settleGivenBack(a);
 				freeze(a);
@@ -2004,7 +2013,8 @@ public final class V2Runtime implements AutoCloseable
 			engine.followProfile(groups).join();
 		}
 		Map<String, List<com.flippingutilities.v2.ledger.StoredRecord>> round = new LinkedHashMap<>();
-		AccountRuntime wentOn = null;
+		Map<String, java.util.Set<Integer>> died = new LinkedHashMap<>();
+		Set<AccountRuntime> wentOn = new java.util.LinkedHashSet<>();
 		for (AccountRuntime a : new ArrayList<>(accounts.values()))
 		{
 			try
@@ -2014,6 +2024,11 @@ public final class V2Runtime implements AutoCloseable
 					a.relinkName();
 					publishUpgraded(a);
 					notice(a);
+					java.util.Set<Integer> items = itemsOf(a, store.takeDied(a.hash));
+					if (!items.isEmpty())
+					{
+						died.put(a.hash, items); // sync put the site's lines in their place
+					}
 				}
 				List<com.flippingutilities.v2.storage.JournalEntry> lines = journals ? a.store.poll()
 					: Collections.<com.flippingutilities.v2.storage.JournalEntry>emptyList();
@@ -2029,8 +2044,12 @@ public final class V2Runtime implements AutoCloseable
 					noteBuys(a.hash, stored);
 					if (a.player != null && a.player.leased && lines.stream().anyMatch(e -> a.player.coalescer.isNews(e.getRecord())))
 					{
-						wentOn = a;
+						wentOn.add(a);
 					}
+				}
+				if (a.looksAgain)
+				{
+					wentOn.add(a);
 				}
 			}
 			catch (IOException | RuntimeException e)
@@ -2043,10 +2062,37 @@ public final class V2Runtime implements AutoCloseable
 			// one engine call: a void and its transaction may be in two accounts' lines
 			engine.followAll(round).join();
 		}
-		if (wentOn != null)
+		for (Map.Entry<String, java.util.Set<Integer>> e : died.entrySet())
 		{
-			openOrdersChanged(wentOn); // the writer pulled fills of an order that is open here: the next one goes after them
+			if (accounts.containsKey(e.getKey()))
+			{
+				engine.reloadItems(e.getKey(), e.getValue(), false).join();
+			}
 		}
+		for (AccountRuntime a : wentOn)
+		{
+			openOrdersChanged(a); // the writer pulled fills of an order that is open here: the next one goes after them
+		}
+	}
+
+	/** The items of these lines of the journal. */
+	private static java.util.Set<Integer> itemsOf(AccountRuntime a, java.util.Set<Long> positions) throws IOException
+	{
+		Map<YearMonth, Long> from = new java.util.TreeMap<>();
+		positions.forEach(p -> from.merge(com.flippingutilities.v2.storage.JournalLines.monthOf(p),
+			com.flippingutilities.v2.storage.JournalLines.offsetOf(p), Math::min));
+		java.util.Set<Integer> out = new java.util.TreeSet<>();
+		for (Map.Entry<YearMonth, Long> e : from.entrySet())
+		{
+			a.store.scanMonthFrom(e.getKey(), e.getValue(), l ->
+			{
+				if (positions.contains(l.getPosition()))
+				{
+					java.util.Arrays.stream(l.getItems()).forEach(out::add);
+				}
+			});
+		}
+		return out;
 	}
 
 	/** An account the writer created (an upgrade) while this client follows. */
@@ -4957,6 +5003,7 @@ public final class V2Runtime implements AutoCloseable
 	{
 		boolean waited = a.fillsWait;
 		a.fillsWait = false;
+		a.looksAgain = false;
 		if (a.player == null ? !waited : !a.player.leased)
 		{
 			return;
