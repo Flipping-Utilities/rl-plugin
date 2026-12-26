@@ -86,16 +86,30 @@ results and its name go up by themselves.
   again. What the player switched off stays off.
 - **A trade that two accounts of this computer have goes up as one's only** (`SharedTrades`), as the site keeps it as the account's that
   sends it first, for good. It doesn't matter whether that other one is on the site, waits to go up, is still being upgraded or is switched
-  off. Whose it is: the one the site has it of; else the one whose id its file named (`migration.named`); else the one with more trades
-  from 1.x, as a copy is older. The other one's lines of these trades, and the results made of them, are put with the refused ones without
-  being sent, and its sync section says of whom they are (`sharedWith`). They still count here, and so does a sale of units that only the
-  copy has, whose result the site can't take.
-  - Equal in all of that: neither sends them (`doubt`), and the page says so under both names. The player deletes one of the two or
-    switches it off, and they go as the other one's by themselves. That stays so when it is switched on again.
+  off. Whose it is: the one the site has it of; else the one whose id its file named (`migration.named`); else the one that has trades from
+  1.x of its own besides, when the other one has none: that one is the copy. The other one's lines of these trades, and the results made
+  of them, are put with the refused ones without being sent, and its sync section says of whom they are (`sharedWith`). They still count
+  here, and so does a sale of units that only the copy has, whose result the site can't take.
+  - Both have trades of their own, or neither has: neither sends the shared ones (`doubt`), everything else of both goes up, and the page
+    says so under both names. The player deletes one of the two or switches it off, and they go as the other one's by themselves. That
+    stays so when it is switched on again. An account that went off by itself (above) is no answer.
+  - The answer counts on every PC with both files: one that asks too, and gets the trades from the site as one account's, takes that for
+    the answer (`told`, until its own lines went) and stops asking.
+  - 1.x writes the account's name to an item when it first sees it, and never again (`migration.recordedAs`). So a copy of `Main.json`
+    still says Main. That alone doesn't settle it, as a name can move to another account, but it can't be against the answer: the one
+    with trades of its own isn't taken for the original when its items say the other one's name. The player is asked then too.
+  - The released 1.x writes no account id, so at a first upgrade no file names its account.
   - Deleted on this computer and never on the site: the shared trades go as the one's that is left. If the site has the deleted one
     (`there`), they stay its own; switching the account that is left off and on tries once more.
-  - A file that waits for its character's login is nobody's: it doesn't hold back an account with the same trades. So a player who copied
-    the file to a new name after a rename has everything go up.
+  - A file that waits for its character's login: an account with the same trades sends them when it has trades of its own and the file has
+    none, as after a rename, when the player copied the file to the new name and went on; or when the file has
+    the account's own name. When RuneLite knows the name as another character's, the items' names count here too. Otherwise the account's
+    row asks: "Renamed?" adds the file to it, or a login to the other character makes that an account, and the two are compared as above.
+  - A file whose upgrade failed: the same, and the account's row says so. When the file names its account, the trades are that one's and
+    wait for its upgrade. Of a damaged file, what can be read before the damage is compared.
+  - An account that can't be opened now (`heldAside`, or its folder can't be read): what is known to be shared with it waits, and the row
+    says so. Known limit: when it couldn't be opened from the start, nothing tells that it has the same trades.
+  - The row of an account whose shared trades the site has as another one's says that they are synced as that one's.
   - An order from before 1.x had ids can have taken the id the site has it under (`OldOrders`, below). The copy in the other
     account still has the old one, so it counts under both. While an account gets those ids, the other one's copies wait. Limit: is the
     account they belong to switched off here, nobody looks for it on the site, and the copies can go as the other one's.

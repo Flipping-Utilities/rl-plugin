@@ -1,5 +1,6 @@
 package com.flippingutilities.v2.ui.model;
 
+import com.flippingutilities.v2.sync.SyncV2Status;
 import java.util.Collections;
 import java.util.List;
 import lombok.Builder;
@@ -58,9 +59,17 @@ public class CloudSnapshot
 		}
 	}
 
-	/** Accounts (ids) with the same 1.x trades as another one, by the name of that: nothing tells whose they are, so neither sends them. */
+	/** Accounts (ids) with the same 1.x trades as another one, that aren't synced as their own. */
 	@Builder.Default
-	java.util.Map<String, String> sharedWith = java.util.Collections.emptyMap();
+	java.util.Map<String, Shared> sharedWith = java.util.Collections.emptyMap();
+
+	/** The account, or 1.x file, with the same trades. */
+	@Value
+	public static class Shared
+	{
+		String name;
+		SyncV2Status.Shared.Why why;
+	}
 
 	/** An account of this computer. */
 	@Value

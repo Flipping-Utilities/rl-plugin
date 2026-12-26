@@ -3337,6 +3337,11 @@ public final class V2Runtime implements AutoCloseable
 		}
 	}
 
+	private static Set<String> keysOf(Set<String> names)
+	{
+		return names.stream().map(V2Runtime::nameKey).collect(java.util.stream.Collectors.toCollection(java.util.TreeSet::new));
+	}
+
 	/** A name as {@link Host#characters} has it. */
 	public static String nameKey(String name)
 	{
@@ -4156,11 +4161,23 @@ public final class V2Runtime implements AutoCloseable
 			}
 		});
 		AccountRuntime a = accounts.get(hash);
-		if (a == null || converting.contains(hash) || suspended.containsKey(hash) || !a.store.holdsLease() || !(name + ".json").equalsIgnoreCase(a.v1.fileName()))
+		if (converting.contains(hash) || suspended.containsKey(hash))
+		{
+			loggedInUnder.put(hash, name); // it is being made again, with what was known of its file before
+			return;
+		}
+		loggedInUnder.remove(hash);
+		if (a == null || !a.store.holdsLease())
 		{
 			return;
 		}
 		JsonObject m = a.store.state().section("migration");
+		// (the name it had then: a login under another one moves the file there)
+		JsonObject as = m.has(AccountState.RECORDED_AS) ? m.getAsJsonObject(AccountState.RECORDED_AS) : null;
+		if (as == null ? !(name + ".json").equalsIgnoreCase(a.v1.fileName()) : !as.get("file").getAsString().equals(nameKey(name)))
+		{
+			return;
+		}
 		String own = a.store.state().own();
 		if (!m.has(AccountState.BY_NAME) || AccountState.KEPT_ON.equals(own))
 		{
@@ -4175,11 +4192,24 @@ public final class V2Runtime implements AutoCloseable
 		}
 		try
 		{
+			leftOut.save(); // before the note is gone that it went off by itself
 			a.store.saveState();
 		}
 		catch (IOException | RuntimeException e)
 		{
 			log.warn("account {}: couldn't save that its 1.x file is its own", hash, e);
+		}
+	}
+
+	/** Accounts that logged in while they were made again, and the name. Ledger thread. */
+	private final Map<String, String> loggedInUnder = new HashMap<>();
+
+	private void loggedInMeanwhile(String hash)
+	{
+		String name = loggedInUnder.get(hash);
+		if (name != null)
+		{
+			isItsName(hash, name);
 		}
 	}
 
@@ -5374,6 +5404,7 @@ public final class V2Runtime implements AutoCloseable
 	 */
 	boolean isItsOwn(AccountRuntime a) throws IOException
 	{
+		loggedInMeanwhile(a.hash);
 		JsonObject m = a.store.state().section("migration");
 		String known = a.store.state().own();
 		if (!m.has(AccountState.BY_NAME) || known != null && !known.equals(AccountState.OTHERS_TOO))
@@ -5443,15 +5474,38 @@ public final class V2Runtime implements AutoCloseable
 	/** Accounts the player switched on since the start. */
 	private final Set<String> switchedOn = ConcurrentHashMap.newKeySet();
 
-	/** A few trades of a file that is the account's by name only ({@link #isItsOwn}), else null. Migration thread. */
-	private Map<String, Integer> ofItsName(String file, V1Source source) throws IOException
+	/** {@link AccountState#RECORDED_AS}. */
+	private static JsonObject recordedAs(String file, Set<String> names)
 	{
-		return byName.contains(file) ? source.someTrades(SAME_TRADES) : null;
+		JsonObject as = new JsonObject();
+		com.google.gson.JsonArray all = new com.google.gson.JsonArray();
+		keysOf(names).forEach(all::add);
+		as.addProperty("file", SharedTrades.nameOf(file));
+		as.add("names", all);
+		return as;
+	}
+
+	/** What tells later whether a file is the account's, read before its upgrade. */
+	@lombok.Value
+	private static class Whose
+	{
+		/** A few of its trades when it is the account's by name only ({@link #isItsOwn}), else null. */
+		Map<String, Integer> some;
+		/** {@link V1Source#names}. */
+		Set<String> names;
+	}
+
+	/** Migration thread. */
+	private Whose whose(String file, V1Source source) throws IOException
+	{
+		return new Whose(byName.contains(file) ? source.someTrades(SAME_TRADES) : null, source.names());
 	}
 
 	/** Ledger thread. */
-	private void noteByName(AccountRuntime a, String file, Map<String, Integer> some)
+	private void noteWhose(AccountRuntime a, String file, Whose whose)
 	{
+		Map<String, Integer> some = whose.getSome();
+		a.store.state().section("migration").add(AccountState.RECORDED_AS, recordedAs(file, whose.getNames()));
 		if (names(file, a.hash))
 		{
 			a.store.state().section("migration").addProperty(AccountState.NAMED, true);
@@ -5630,7 +5684,7 @@ public final class V2Runtime implements AutoCloseable
 		baselines.put(file, b);
 		long backupAt = backupAt(file);
 		V1Source source = readBackup(file, hash);
-		Map<String, Integer> ofItsName = ofItsName(file, source);
+		Whose whose = whose(file, source);
 		Filepath dir = profile.accountsDir().joinSegment(MERGE_DIR);
 		if (dir.exists())
 		{
@@ -5723,7 +5777,7 @@ public final class V2Runtime implements AutoCloseable
 			m.addProperty(Migrator.AUTO, auto);
 			m.addProperty(Migrator.CUTOVER, options.now());
 			m.addProperty("merged", options.now());
-			noteByName(a, file, ofItsName);
+			noteWhose(a, file, whose);
 			if (backupAt > 0)
 			{
 				m.addProperty(Migrator.FROM_BACKUP, backupAt);
@@ -5828,7 +5882,7 @@ public final class V2Runtime implements AutoCloseable
 			}
 			long backupAt = backupAt(file);
 			V1Source source = readBackup(file, hash);
-			Map<String, Integer> ofItsName = ofItsName(file, source);
+			Whose whose = whose(file, source);
 			Migrator.Baseline b = base;
 			long cutover = options.now();
 			// nothing of this client may hold a file in the account's folder when the conversion swaps it in
@@ -5869,7 +5923,7 @@ public final class V2Runtime implements AutoCloseable
 					a.store.state().section("migration").addProperty(Migrator.FROM_BACKUP, backupAt);
 				}
 				a.store.state().section("migration").remove(Migrator.PENDING); // the upgrade is complete
-				noteByName(a, file, ofItsName);
+				noteWhose(a, file, whose);
 				a.store.state().section("migration").addProperty(Migrator.LARGE, !MigrationPolicy.small((int) orders));
 				if (claim != null)
 				{
@@ -6440,6 +6494,7 @@ public final class V2Runtime implements AutoCloseable
 		com.google.gson.JsonElement byName;
 		com.google.gson.JsonElement byNameOwn;
 		com.google.gson.JsonElement named;
+		com.google.gson.JsonElement recordedAs;
 		/** It stands in as a compressed copy: the account has a file of its own. */
 		boolean claimsCopy;
 		/** The claimed file as it was, for a way back ({@link V1Archive#original}). */
@@ -6632,6 +6687,11 @@ public final class V2Runtime implements AutoCloseable
 		r.byName = m.get(AccountState.BY_NAME);
 		r.byNameOwn = m.get(AccountState.OWN);
 		r.named = m.get(AccountState.NAMED);
+		r.recordedAs = m.get(AccountState.RECORDED_AS);
+		if (m.has(UPGRADE_FAILED) && names(r.file, hash))
+		{
+			r.named = new com.google.gson.JsonPrimitive(true);
+		}
 		r.imports = state.has(AccountState.IMPORTS) ? state.getAsJsonObject(AccountState.IMPORTS) : null;
 		if (claims == null && r.claimed == null && !m.has("merged") && !(r.sync != null && r.sync.has(LedgerSync.RECONCILED) && r.sync.get(LedgerSync.RECONCILED).getAsBoolean()))
 		{
@@ -7352,6 +7412,7 @@ public final class V2Runtime implements AutoCloseable
 		{
 			// cleanups run on this thread too: whichever of the two is read here stays while it is
 			V1Source source = Claims.history(profile.gameRoot(), r.hash, r.file, r.orderIdsByFile, r.claimed).withArrivals(r.late);
+			r.recordedAs = r.recordedAs == null ? recordedAs(r.file, source.names()) : r.recordedAs;
 			Migrator.Baseline base = Migrator.baselineAt(profile, source, host.gson(), r.cutover, r.then, r.exact).withClosings(r.closings);
 			int orders = base.getResult().getOrders();
 			MigrationPreview p = r.preview;
@@ -7462,6 +7523,10 @@ public final class V2Runtime implements AutoCloseable
 		if (r.named != null)
 		{
 			m.add(AccountState.NAMED, r.named);
+		}
+		if (r.recordedAs != null)
+		{
+			m.add(AccountState.RECORDED_AS, r.recordedAs);
 		}
 		if (r.byName != null)
 		{
@@ -7583,6 +7648,7 @@ public final class V2Runtime implements AutoCloseable
 		onceItIsDone(r.hash, r.file, () ->
 		{
 			converting.remove(r.hash);
+			loggedInMeanwhile(r.hash);
 			failures.remove(r.file);
 			if (r.claims != null)
 			{
@@ -8887,13 +8953,23 @@ public final class V2Runtime implements AutoCloseable
 		}
 	}
 
-	/** A 1.x file that is still to be upgraded, or couldn't be, for an account that is known. */
+	/** A 1.x file that is still to be upgraded, or couldn't be, or waits for its account's login. */
 	@lombok.Value
 	static class Coming
 	{
 		String file;
+		/** Null: not known. */
 		String account;
-		boolean failed;
+		Is is;
+		/** The player keeps the account of its name on this computer. */
+		boolean off;
+		/** The one RuneLite knows by its name, while that doesn't say whose the file is. Or null. */
+		String character;
+
+		enum Is
+		{
+			QUEUED, FAILED, WAITING
+		}
 	}
 
 	/** Ledger thread. */
@@ -8903,10 +8979,13 @@ public final class V2Runtime implements AutoCloseable
 		statuses.forEach((file, s) ->
 		{
 			MigrationStatus.State st = s.getState();
-			if (s.getAccountHash() != null && (st == MigrationStatus.State.QUEUED || st == MigrationStatus.State.RUNNING
-				|| st == MigrationStatus.State.WIZARD || st == MigrationStatus.State.FAILED))
+			String account = st == MigrationStatus.State.WAITING ? null : s.getAccountHash();
+			Coming.Is is = st == MigrationStatus.State.QUEUED || st == MigrationStatus.State.RUNNING || st == MigrationStatus.State.WIZARD ? Coming.Is.QUEUED
+				: st == MigrationStatus.State.WAITING || st == MigrationStatus.State.FAILED && account == null ? Coming.Is.WAITING
+				: st == MigrationStatus.State.FAILED ? Coming.Is.FAILED : null;
+			if (is != null)
 			{
-				out.add(new Coming(file, s.getAccountHash(), st == MigrationStatus.State.FAILED));
+				out.add(new Coming(file, account, is, offByName.contains(file), account == null ? characterNamed(withoutJson(file)) : null));
 			}
 		});
 		return out;
@@ -8932,10 +9011,28 @@ public final class V2Runtime implements AutoCloseable
 		return hash.equals(V1Files.accountIdOf(profile.gameRoot().joinSegment(file)));
 	}
 
-	/** The ids that the trades of a 1.x file get. Any thread. */
-	Set<String> tradesOf(String file) throws IOException
+	/**
+	 * The ids that the trades of a 1.x file get. {@code trades} and {@code names}, those 1.x wrote to its items, have what was read of a
+	 * damaged file. Any thread.
+	 */
+	void tradesOf(String file, Set<String> trades, Set<String> names) throws IOException
 	{
-		return sourceOf(file).allTrades();
+		Set<String> all = new HashSet<>();
+		try
+		{
+			sourceOf(file).allTrades(trades, all);
+		}
+		finally
+		{
+			names.addAll(keysOf(all));
+		}
+	}
+
+	/** The account is on this computer and couldn't be opened, or its folder couldn't be put back after a recalculation. Ledger thread. */
+	boolean cantOpen(String hash)
+	{
+		return heldAside.containsKey(hash) || !accounts.containsKey(hash) && !converting.contains(hash) && !suspended.containsKey(hash)
+			&& profile.accountsDir().joinSegment(hash).exists();
 	}
 
 	/** Whether the account is on this computer, opened or not. Ledger thread. */

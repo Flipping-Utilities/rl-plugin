@@ -32,6 +32,7 @@ import com.flippingutilities.v2.storage.JournalLines;
 import com.flippingutilities.v2.storage.Months;
 import com.flippingutilities.v2.sync.SyncLedger;
 import com.flippingutilities.v2.sync.SyncResult;
+import com.flippingutilities.v2.sync.SyncV2Status;
 import com.flippingutilities.v2.sync.SyncWire;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -240,6 +241,8 @@ public final class LedgerSync implements SyncLedger
 	private final SharedTrades shared;
 	/** Files in it, as they were read. Sync thread. */
 	private final Map<String, String> comingRead = new HashMap<>();
+	/** Files that wait for a login and weren't there in the last round. */
+	private final Set<String> missing = new HashSet<>();
 	/** Accounts with a trade that waits until another one with it is upgraded. */
 	private final Set<String> waitsForAnother = ConcurrentHashMap.newKeySet();
 	/** Accounts nobody plays whose facts were all offered this round: their results may go. Sync thread. */
@@ -2377,9 +2380,9 @@ public final class LedgerSync implements SyncLedger
 			}
 
 			@Override
-			public boolean isSent(long p)
+			public boolean isSent(long p, TradeRecord t)
 			{
-				return s.answered.contains(p) || there && JournalLines.offsetOf(p) < cursorOf(cursors, JournalLines.monthOf(p))
+				return s.answered.contains(p) || s.onSite != null && s.onSite.contains(hash(t)) || there && JournalLines.offsetOf(p) < cursorOf(cursors, JournalLines.monthOf(p))
 					&& !s.retry.containsKey(p) && !s.refused.contains(p) && !s.later.contains(p);
 			}
 
@@ -2437,8 +2440,9 @@ public final class LedgerSync implements SyncLedger
 			TransactionRecord x = (TransactionRecord) r;
 			if (legacy(x) && x.getInputs().isEmpty() && x.getOutputs().isEmpty())
 			{
-				out = waitsForAnother.contains(hash) || shared.isComing(with) ? SharedTrades.Whose.WAITS
-					: shared.whose(account, SharedTrades.numbersOf(x), with, note);
+				SharedTrades.Whose files = shared.numbers(account);
+				out = waitsForAnother.contains(hash) ? SharedTrades.Whose.WAITS
+					: files != SharedTrades.Whose.ITS ? files : shared.whose(account, SharedTrades.numbersOf(x), with, note);
 			}
 			for (List<Leg> legs : java.util.Arrays.asList(x.getInputs(), x.getOutputs()))
 			{
@@ -2523,6 +2527,10 @@ public final class LedgerSync implements SyncLedger
 					int clear = shared.clear(hash, b);
 					now = clear > 0 ? SharedTrades.MINE : clear < 0 ? SharedTrades.THEIRS : is;
 				}
+				else if (is.equals(SharedTrades.TOLD))
+				{
+					now = SharedTrades.MINE;
+				}
 				else if (other != null)
 				{
 					JsonObject its = other.store.state().section(SECTION);
@@ -2552,60 +2560,83 @@ public final class LedgerSync implements SyncLedger
 	}
 
 	@Override
-	public Map<String, String> shares()
+	public Map<String, SyncV2Status.Shared> shares()
 	{
 		return runtime.read(() ->
 		{
-			Map<String, String> out = new TreeMap<>();
+			Map<String, SyncV2Status.Shared> out = new TreeMap<>();
 			for (String hash : runtime.upgradedAccounts())
 			{
 				AccountRuntime a = runtime.accountRuntime(hash);
 				JsonObject section = a == null ? new JsonObject() : a.store.state().section(SECTION);
-				for (String b : sharedWith(section))
+				SyncV2Status.Shared why = shared.why(hash, sharedWith(section));
+				if (why != null)
 				{
-					if (section.getAsJsonObject(SharedTrades.WITH).get(b).getAsString().equals(SharedTrades.DOUBT))
-					{
-						out.put(hash, b);
-					}
+					out.put(hash, why);
 				}
 			}
 			return out;
 		}).join();
 	}
 
-	/** Reads the 1.x files that are still to be upgraded: an account with a copy of one must not send its trades first. Sync thread. */
+	/** Reads the 1.x files that aren't upgraded: an account with a copy of one must not send its trades first. Sync thread. */
 	private void readComing()
 	{
 		List<V2Runtime.Coming> coming = runtime.read(runtime::coming).join();
-		Set<String> now = new HashSet<>();
+		Set<String> now = new HashSet<>(), unread = new HashSet<>();
 		for (V2Runtime.Coming c : coming)
 		{
-			String stamp = runtime.stampOf(c.getFile()), key = stamp == null ? null : stamp + " " + c.getAccount() + " " + c.isFailed();
+			String stamp = runtime.stampOf(c.getFile()), key = stamp == null ? null : stamp + " " + c;
+			// (looked for twice: 1.x can be saving it)
+			if (key == null && c.getAccount() == null && !missing.add(c.getFile()))
+			{
+				continue; // gone
+			}
 			now.add(c.getFile());
+			if (key != null)
+			{
+				missing.remove(c.getFile());
+			}
 			if (key == null || key.equals(comingRead.get(c.getFile())))
 			{
 				continue;
 			}
+			Set<String> names = new HashSet<>(), trades = new HashSet<>();
 			try
 			{
-				Set<String> trades = runtime.tradesOf(c.getFile());
-				boolean named = runtime.names(c.getFile(), c.getAccount());
+				boolean whole = true;
+				try
+				{
+					runtime.tradesOf(c.getFile(), trades, names);
+				}
+				catch (IOException | RuntimeException e)
+				{
+					if (trades.isEmpty())
+					{
+						throw e;
+					}
+					whole = false; // (damaged, most likely: what could be read tells of an account with the same trades)
+				}
+				boolean all = whole;
+				boolean named = c.getAccount() != null && runtime.names(c.getFile(), c.getAccount());
 				runtime.read(() ->
 				{
-					shared.file(c, named, trades);
+					shared.file(c, named, trades, names, all);
 					return null;
 				}).join();
 				comingRead.put(c.getFile(), key);
 			}
 			catch (IOException | RuntimeException e)
 			{
+				unread.add(c.getFile());
 				log.debug("{} can't be read now: looked at again in the next round", c.getFile(), e);
 			}
 		}
 		comingRead.keySet().retainAll(now);
+		missing.removeIf(f -> coming.stream().noneMatch(c -> c.getFile().equals(f)));
 		runtime.read(() ->
 		{
-			shared.onlyFiles(now);
+			shared.onlyFiles(now, unread);
 			return null;
 		}).join();
 	}
@@ -3295,6 +3326,17 @@ public final class LedgerSync implements SyncLedger
 			return false;
 		}
 		skipped++;
+		JsonObject section = a.store.state().section(SECTION);
+		if (r instanceof TradeRecord)
+		{
+			if (section.has(SharedTrades.WITH) && shared.told(a.hash, ((TradeRecord) r).getId(), section.getAsJsonObject(SharedTrades.WITH)))
+			{
+				log.info("sync v2: the site has the trades of {} that another account here has too: the player said on another PC that they are its",
+					a.hash);
+				s.dirty = true; // (on disk before the pull's cursor)
+			}
+			shared.sent(a.hash, ((TradeRecord) r).getId());
+		}
 		// (a fill the site has otherwise, one it made up for a 1.x trade: ours goes up and replaces it)
 		if (s.onSite != null)
 		{

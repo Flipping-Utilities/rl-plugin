@@ -5,6 +5,7 @@ import com.flippingutilities.v2.ui.components.Glyph;
 import com.flippingutilities.v2.ui.components.PressRow;
 import com.flippingutilities.v2.ui.components.WrapText;
 import com.flippingutilities.v2.ui.components.Txt;
+import com.flippingutilities.v2.sync.SyncV2Status;
 import com.flippingutilities.v2.ui.model.CloudSnapshot;
 import com.flippingutilities.v2.ui.model.DataSnapshot;
 import com.flippingutilities.v2.ui.model.RestoreCheck;
@@ -243,12 +244,16 @@ public class SettingsPagesTest
 		edt(() ->
 		{
 			SettingsRenders.Run r = opened();
-			r.cloud.sameTrades();
+			r.cloud.sameTrades(SyncV2Status.Shared.Why.ASK, SyncV2Status.Shared.Why.ASK);
 			CloudScreen s = r.cloud();
 			s.refresh();
 			assertTrue(text(s), text(s).contains("Novitas has the same 1.x trades, so neither sends them. Switch off or delete the account they aren't from. Then the other one sends them."));
 			assertTrue(text(s), text(s).contains("Old main has the same 1.x trades"));
 			assertNull(s.accounts().again("22"));
+			r.cloud.sameTrades(SyncV2Status.Shared.Why.SYNCED, SyncV2Status.Shared.Why.FILE);
+			s.refresh();
+			assertTrue(text(s), text(s).contains("Its 1.x trades that Old main has too are synced as Old main's."));
+			assertTrue(text(s), text(s).contains("The 1.x file Novitas has the same trades, so they aren't sent."));
 		});
 	}
 

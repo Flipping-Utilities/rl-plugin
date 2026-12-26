@@ -106,19 +106,45 @@ public class V1Source
 		return out;
 	}
 
-	/** 2.0's id of every trade of the file. */
-	public java.util.Set<String> allTrades() throws IOException
+	/**
+	 * 2.0's id of every trade of the file.
+	 *
+	 * @param out   gets them, of a damaged file those before the damage
+	 * @param names gets the names 1.x wrote to its items ({@link #names})
+	 */
+	public void allTrades(java.util.Set<String> out, java.util.Set<String> names) throws IOException
 	{
-		java.util.Set<String> out = new java.util.HashSet<>();
 		try (InputStream in = open())
 		{
-			V1Reader.read(in, (itemId, name, by, offers) -> offers.forEach(o ->
+			V1Reader.read(in, (itemId, name, by, offers) ->
 			{
-				rename(o, itemId);
-				out.add(V1Mapping.tradeId(o, itemId));
-			}));
+				add(names, by);
+				offers.forEach(o ->
+				{
+					rename(o, itemId);
+					out.add(V1Mapping.tradeId(o, itemId));
+				});
+			});
+		}
+	}
+
+	/** The account names under which 1.x first saw the items of the file: one, or a few after a rename. */
+	public java.util.Set<String> names() throws IOException
+	{
+		java.util.Set<String> out = new java.util.TreeSet<>();
+		try (InputStream in = open())
+		{
+			V1Reader.read(in, (itemId, name, by, offers) -> add(out, by));
 		}
 		return out;
+	}
+
+	private static void add(java.util.Set<String> names, String by)
+	{
+		if (by != null && !by.isEmpty() && names.size() < 50)
+		{
+			names.add(by);
+		}
 	}
 
 	void rename(V1Offer o, int itemId)

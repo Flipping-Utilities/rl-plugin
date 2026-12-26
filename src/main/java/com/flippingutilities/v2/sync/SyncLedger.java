@@ -43,8 +43,8 @@ public interface SyncLedger
 	 */
 	Set<String> sending();
 
-	/** Accounts with trades another one has too, where nothing tells whose they are, so neither sends them; with that one. */
-	java.util.Map<String, String> shares();
+	/** Accounts with trades another one has too, that don't go as their own; and why. */
+	java.util.Map<String, SyncV2Status.Shared> shares();
 
 	/** Results that stay on this PC because they use items bought on an account that is left out (status). */
 	int linkedWaiting();
