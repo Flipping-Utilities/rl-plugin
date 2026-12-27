@@ -1,0 +1,77 @@
+# Only on this branch: 2,500 random games (RandomPlayTest) over many runners. Never merged.
+name: Random games
+
+on:
+  push:
+    branches: [v2/random-games]
+
+permissions:
+  contents: read
+
+jobs:
+  play:
+    name: Games ${{ matrix.g.from }} (${{ matrix.g.count }} of ${{ matrix.g.steps }} steps)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix:
+        g:
+          - { from: 600001, count: 100, steps: 80 }
+          - { from: 600101, count: 100, steps: 80 }
+          - { from: 600201, count: 100, steps: 80 }
+          - { from: 600301, count: 100, steps: 80 }
+          - { from: 600401, count: 100, steps: 80 }
+          - { from: 600501, count: 100, steps: 80 }
+          - { from: 600601, count: 100, steps: 80 }
+          - { from: 600701, count: 100, steps: 80 }
+          - { from: 600801, count: 100, steps: 80 }
+          - { from: 600901, count: 100, steps: 80 }
+          - { from: 601001, count: 100, steps: 80 }
+          - { from: 601101, count: 100, steps: 80 }
+          - { from: 601201, count: 100, steps: 80 }
+          - { from: 601301, count: 100, steps: 80 }
+          - { from: 601401, count: 100, steps: 80 }
+          - { from: 601501, count: 100, steps: 80 }
+          - { from: 601601, count: 100, steps: 80 }
+          - { from: 601701, count: 100, steps: 80 }
+          - { from: 601801, count: 100, steps: 80 }
+          - { from: 601901, count: 100, steps: 80 }
+          - { from: 700001, count: 50, steps: 150 }
+          - { from: 700051, count: 50, steps: 150 }
+          - { from: 700101, count: 50, steps: 150 }
+          - { from: 700151, count: 50, steps: 150 }
+          - { from: 700201, count: 50, steps: 150 }
+          - { from: 700251, count: 50, steps: 150 }
+          - { from: 700301, count: 50, steps: 150 }
+          - { from: 700351, count: 50, steps: 150 }
+          - { from: 700401, count: 50, steps: 150 }
+          - { from: 700451, count: 50, steps: 150 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+        with:
+          distribution: temurin
+          java-version: '11'
+      - uses: gradle/actions/setup-gradle@9c971963bec38e04b3d30dcc455b5382be2fdbfb # v6.3.0
+        with:
+          cache-provider: basic
+          cache-read-only: true
+      - name: Play
+        shell: bash
+        run: |
+          set -o pipefail
+          ./gradlew slowTest --no-daemon --console=plain -i --tests '*RandomPlayTest.everyUnitSeenIsRecordedOnceInLongPlay' \
+            -Dv2.recording.from=${{ matrix.g.from }} -Dv2.recording.count=${{ matrix.g.count }} -Dv2.recording.steps=${{ matrix.g.steps }} \
+            > games.log 2>&1 || true
+          grep -E "RANDOM PLAY|BUILD|FAILED" games.log
+          grep -qE "RANDOM PLAY ${{ matrix.g.count }} seeds from .*failed \[\]" games.log
+      - if: ${{ failure() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: games-${{ matrix.g.from }}
+          path: games.log
+          retention-days: 7
