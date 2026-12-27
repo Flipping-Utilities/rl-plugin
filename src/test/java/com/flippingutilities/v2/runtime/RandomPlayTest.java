@@ -698,7 +698,9 @@ public class RandomPlayTest extends RecordingFixture
 		Map<String, Long> kept = new java.util.TreeMap<>(now);
 		kept.keySet().retainAll(had.keySet());
 		// up to an hour of a running order's units are kept back before they are journaled: a claim does that at once
-		kept.replaceAll((id, units) -> running.contains(id) && units > had.get(id) ? had.get(id) : units);
+		// (also of one that came after an ended one under its id: they are one here, seed 600070)
+		java.util.Set<String> after = running(rt);
+		kept.replaceAll((id, units) -> (running.contains(id) || after.stream().anyMatch(r -> r.startsWith(id + "."))) && units > had.get(id) ? had.get(id) : units);
 		assertEquals("claimed, had, " + log, new java.util.TreeMap<>(had), kept);
 		now.keySet().removeIf(id -> !inOldFile.has(id));
 		assertTrue("claimed, " + now.size() + " trades, " + log, now.size() > 15);
@@ -1189,9 +1191,11 @@ public class RandomPlayTest extends RecordingFixture
 			long seen = e.getValue().stream().mapToLong(o -> o.seen).sum();
 			long units = got.getOrDefault(e.getKey(), 0L);
 			int trades = trades(w, e.getKey()).size();
-			// exactly what such an order got, or nothing of it
-			long perhaps = e.getValue().stream().filter(o -> maybe.contains(o) && o.seen == 0).mapToLong(o -> o.filled).sum();
-			seen += units == seen + perhaps ? perhaps : 0;
+			// exactly what such an order got, or nothing of it: each of them by itself (seed 600292)
+			java.util.Set<Long> perhaps = new java.util.HashSet<>(java.util.Collections.singleton(seen));
+			e.getValue().stream().filter(o -> maybe.contains(o) && o.seen == 0)
+				.forEach(o -> new ArrayList<>(perhaps).forEach(sum -> perhaps.add(sum + o.filled)));
+			seen = perhaps.contains(units) ? units : seen;
 			// what was recorded here before the other PC's lines came, on top of those, and no more
 			long again = e.getValue().stream().filter(twice::contains).mapToLong(o -> o.filled).sum();
 			int more = (int) e.getValue().stream().filter(twice::contains).count();
