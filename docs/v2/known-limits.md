@@ -21,6 +21,8 @@ comes along. With a copied file the PCs can show different profits for good, or 
   the History tab.
 - **Two offers just alike, one after the other, on two PCs**, and the second one was placed while neither PC saw the slot: one record can
   cover both, so units count twice or are missing, and nothing asks.
+- **An offer, then another one in the same slot that gets nothing, then the first one again exactly the same**, with two PCs: the last one
+  can be taken for the first, and its units are wrong. Add or delete the order by hand.
 - **The computer's clock jumps** by minutes or hours while an offer is open: units can count twice or be missing. Keep the clock on
   automatic. If another PC's clock is more than a month behind, units of an order that both PCs recorded can be missing.
 - **A PC whose clock is behind**: a trade you delete or bring back there can change back when the other PC syncs. Correct the clock first.
@@ -28,6 +30,7 @@ comes along. With a copied file the PCs can show different profits for good, or 
   "To review" then asks whether it was one order or two. In some cases 2.0 doesn't ask, and the units stay double: it ended while neither PC
   saw it (on mobile), it was finished but not collected at the next login, one of the files is older than that offer or has its end already,
   or three PCs had it (only two are asked about). Delete the extra order.
+  With several such offers just alike, a few units can also be missing or count twice without a question.
   Rarely, when one of the 1.x files is old and the same offer was placed again since, "one order" takes away units of the older one too.
 - **An offer placed on one PC, nothing filled yet**, that finishes while no RuneLite is open and is collected on another PC: 2.0 doesn't
   record it, and nothing asks. Add it from the History tab.
@@ -35,6 +38,8 @@ comes along. With a copied file the PCs can show different profits for good, or 
   seconds; a new PC with a large history can need longer): the order can count twice, or some of its units go to the order before it or are
   missing. Let the first PC sync before you log in on the other, and on a new PC, wait until your history is in before you
   collect offers. Delete an extra order; add a missing one from the History tab.
+- **The Grand Exchange loads slowly at a login** (its slots look empty at first), while another PC is offline or hasn't sent its trades yet:
+  an order can count twice, also after recalculating. "To review" often asks about it; if it doesn't, delete the extra order.
 - **RuneLite closed within seconds of a login while an offer runs**, that offer finishes on your other PC, and you recalculate right at the
   next start: the order can count twice, and nothing asks. Seen only in simulated play. Delete the extra order.
 - **RuneLite closed twice in a row before osrs.cloud answered**, and 1.x used on the same order after that: units can count twice.
