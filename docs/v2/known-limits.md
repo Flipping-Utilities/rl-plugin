@@ -36,8 +36,8 @@ comes along. With a copied file the PCs can show different profits for good, or 
   seconds; a new PC with a large history can need longer): the order can count twice, or some of its units go to the order before it or are
   missing. Let the first PC sync before you log in on the other, and on a new PC, wait until your history is in before you
   collect offers. Delete an extra order; add a missing one from the History tab.
-- **RuneLite closed within about 15 seconds of a login while an offer runs**, and that offer finishes on your other PC: its first units can
-  count twice after your next login. Delete the extra order.
+- **RuneLite closed within seconds of a login while an offer runs**, that offer finishes on your other PC, and you recalculate right at the
+  next start: the order can count twice, and nothing asks. Seen only in simulated play. Delete the extra order.
 - **RuneLite closed twice in a row before osrs.cloud answered**, and 1.x used on the same order after that: units can count twice.
 - **An order both PCs recorded is deleted on one while it runs**: it can go on as an order of its own on the other. Delete it there too.
 - **RuneLite is killed in the very moment it saves an order**: that order can show twice. Delete one of the two.
