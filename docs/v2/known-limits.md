@@ -38,6 +38,9 @@ comes along. With a copied file the PCs can show different profits for good, or 
   seconds; a new PC with a large history can need longer): the order can count twice, or some of its units go to the order before it or are
   missing. Let the first PC sync before you log in on the other, and on a new PC, wait until your history is in before you
   collect offers. Delete an extra order; add a missing one from the History tab.
+- **Two RuneLites open on one PC, and a second PC** that played the same order: when the second PC's trades reach osrs.cloud only after you
+  logged in on the first, the order can very rarely count twice, or some of its units are missing on the second PC and on osrs.cloud.
+  Nothing asks. Let the second PC sync before you log in on the first. Delete an extra order.
 - **The Grand Exchange loads slowly at a login** (its slots look empty at first), while another PC is offline or hasn't sent its trades yet:
   an order can count twice, also after recalculating. "To review" often asks about it; if it doesn't, delete the extra order.
 - **RuneLite closed within seconds of a login while an offer runs**, that offer finishes on your other PC, and you recalculate right at the
@@ -97,7 +100,8 @@ comes along. With a copied file the PCs can show different profits for good, or 
 - **A trade brought back in 2.0 that isn't in the 1.x file any more**, and the account counted another way and back: its 1.x profit can be
   missing.
 - **Very large histories.** The list "Which of these do you still have?" opens in 25 to 33 seconds with 125,000 trades. The first
-  start after an update that recalculates took 22 seconds with 179,000 orders.
+  start after an update that recalculates took 22 seconds with 179,000 orders. Recalculating 125,000 orders took 44 to 50 seconds, and
+  the plugin's lists stood still for about 8 of them.
 
 ## Two accounts with the same 1.x trades (a copied file)
 
