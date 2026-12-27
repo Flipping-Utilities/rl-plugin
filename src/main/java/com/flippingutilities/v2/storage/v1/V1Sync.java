@@ -1308,7 +1308,7 @@ public final class V1Sync
 			FlippingItem item = items.get(t.getItemId());
 			if (item == null)
 			{
-				if (t.isDeleted() || t.getFilledQty() == 0)
+				if (t.isDeleted())
 				{
 					continue;
 				}
@@ -1335,10 +1335,6 @@ public final class V1Sync
 					offers.remove(at);
 				}
 				continue;
-			}
-			if (at < 0 && t.getFilledQty() == 0)
-			{
-				continue; // (a line for the other PCs: FillCoalescer.unfilled)
 			}
 			OfferEvent o;
 			Instant was = null;

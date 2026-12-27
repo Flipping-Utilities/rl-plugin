@@ -2739,34 +2739,6 @@ public final class V2Runtime implements AutoCloseable
 		}
 	}
 
-	/** How long the client's exit waits for {@link #beforeLastPush}. */
-	private static final long LAST_LINES_MS = 3_000;
-
-	/**
-	 * The client closes while an account plays: sync sends its last lines before that is saved ({@link #close}), these too. Not when the
-	 * ledger is busy for long: the next start sends them then. Any thread but the ledger's.
-	 */
-	public void beforeLastPush()
-	{
-		try
-		{
-			engine.submit(() ->
-			{
-				AccountRuntime a = loggedIn == null ? null : accounts.get(loggedIn);
-				if (a != null && a.player != null)
-				{
-					a.player.unfilled(options.now());
-					consumeUnlessSettling(a);
-				}
-				return null;
-			}).get(LAST_LINES_MS, TimeUnit.MILLISECONDS);
-		}
-		catch (Exception e)
-		{
-			log.debug("orders with nothing filled aren't told to the other PCs before the next start", e);
-		}
-	}
-
 	/** Logout or switch: buffered fills go to the inbox, the lease goes; the writer journals it at once. */
 	private void stopPlaying(AccountRuntime a, long now)
 	{
@@ -3347,7 +3319,6 @@ public final class V2Runtime implements AutoCloseable
 		a.partsOf = new com.flippingutilities.v2.unresolved.RecipeIndex(host::recipeCatalog)::inputsOf;
 		a.mayFold = () -> mayFold(hash);
 		a.fileWaits = () -> unread.contains(hash);
-		a.syncs = () -> engine.isSyncFollow() && !leftOut.contains(hash);
 		a.v1.setNames(new V1Sync.Names()
 		{
 			@Override
@@ -5322,8 +5293,7 @@ public final class V2Runtime implements AutoCloseable
 		for (TradeRecord t : engine.everInSlots(a.hash))
 		{
 			int i = t.getSlot();
-			// (one with nothing filled is recorded for the other PCs: the one before it is meant)
-			if (i < 8 && t.getFilledQty() > 0 && (last[i] == null || t.getCreatedAt() > last[i].getCreatedAt()) && t.copyOf() == null)
+			if (i < 8 && (last[i] == null || t.getCreatedAt() > last[i].getCreatedAt()) && t.copyOf() == null)
 			{
 				last[i] = t;
 			}

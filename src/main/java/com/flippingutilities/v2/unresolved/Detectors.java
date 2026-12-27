@@ -288,7 +288,7 @@ public final class Detectors
 				orders.get(first).isAlso(copy);
 			}
 		});
-		RecordedTwice.Others others = (t, from, to) -> slots.between(account, t.getSlot(), from, to).stream().anyMatch(o -> o.getFilledQty() > 0 && !SameOrder.alike(o, t)
+		RecordedTwice.Others others = (t, from, to) -> slots.between(account, t.getSlot(), from, to).stream().anyMatch(o -> !SameOrder.alike(o, t)
 			&& (o.getCreatedAt() > from && o.getCreatedAt() < to || o.getUpdatedAt() > from && o.getUpdatedAt() < to));
 		for (List<RecordedTwice.Order> alike : lists)
 		{

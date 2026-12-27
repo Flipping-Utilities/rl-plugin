@@ -171,7 +171,7 @@ public final class CsvExporter
 			case TRADES:
 				for (TradeRecord t : trades.values())
 				{
-					if (t.getFilledQty() == 0 || t.getUpdatedAt() < from || t.getUpdatedAt() >= to || (t.isDeleted() && !includeRemoved) || t.isGivenBack() || t.copyOf() != null)
+					if (t.getUpdatedAt() < from || t.getUpdatedAt() >= to || (t.isDeleted() && !includeRemoved) || t.isGivenBack() || t.copyOf() != null)
 					{
 						continue;
 					}

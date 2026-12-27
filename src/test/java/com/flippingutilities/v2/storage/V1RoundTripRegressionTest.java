@@ -235,28 +235,6 @@ public class V1RoundTripRegressionTest
 		}
 	}
 
-	/** An order with nothing filled is recorded for the other PCs only: the file doesn't get it, and nobody asks whether 1.x removed it. */
-	@Test
-	public void anOrderWithNothingFilledIsntWritten() throws Exception
-	{
-		try (Fx f = new Fx(account(3, null)))
-		{
-			long now = f.clock.get();
-			TradeRecord none = trade("v2none", 200, true, 0, 0, now).toBuilder().totalQty(10L).slot(1).build();
-			f.store.append(Arrays.asList(none.toBuilder().state(com.flippingutilities.v2.model.TradeState.ACTIVE).build(), none.toBuilder().id("v2over").build(),
-				trade("v2a", 201, true, 3, 300, now), fill("v2a", 0, 201, true, 3, 300, now)));
-			assertTrue(f.sync.writeNow(false));
-			AccountData written = f.read();
-			assertTrue(written.getTrades().stream().anyMatch(i -> i.getItemId() == 201));
-			assertTrue(written.getTrades().stream().noneMatch(i -> i.getItemId() == 200));
-			assertTrue(written.getLastOffers().values().stream().noneMatch(o -> o.getItemId() == 200));
-			f.writeAs1x(written, now + 1000);
-			f.sync.checkForExternalChanges();
-			assertTrue(f.sync.pendingDeletions().isEmpty());
-			assertFalse(f.latest().get("v2none").isDeleted());
-		}
-	}
-
 	/** A trade the copy held (2.0 wrote it before the copy was loaded) and 1.x then removed is held, not written back. */
 	@Test
 	public void aTradeRemovedFromACurrentCopyIsHeld() throws Exception

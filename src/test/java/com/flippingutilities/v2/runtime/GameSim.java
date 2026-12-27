@@ -34,6 +34,7 @@ final class GameSim implements GeRecorder.Game
 		/** The plugin has seen the order before. */
 		boolean known;
 		long placedAt;
+		int slot = -1;
 		/** A crash may have lost that the plugin saw it start: whether a fill nobody watched is recorded is open. */
 		boolean unsure;
 
@@ -147,13 +148,8 @@ final class GameSim implements GeRecorder.Game
 		this.now = now;
 	}
 
+	/** Turns the plugin on over {@code records}. */
 	GeRecorder plugIn(GeRecorder.Records records, String idPrefix)
-	{
-		return plugIn(records, idPrefix, () -> 0);
-	}
-
-	/** Turns the plugin on over {@code records}, on a PC whose clock is {@code ahead}. */
-	GeRecorder plugIn(GeRecorder.Records records, String idPrefix, java.util.function.LongSupplier ahead)
 	{
 		queue.clear();
 		plugin = new GeRecorder(this, records, new GeRecorder.Surfaces()
@@ -168,7 +164,7 @@ final class GameSim implements GeRecorder.Game
 			public void trackerChanged()
 			{
 			}
-		}, () -> now.get() + ahead.getAsLong(), () -> idPrefix + ids.incrementAndGet());
+		}, now::get, () -> idPrefix + ids.incrementAndGet());
 		return plugin;
 	}
 
@@ -308,6 +304,7 @@ final class GameSim implements GeRecorder.Game
 	{
 		Order o = new Order(item, buy, total, price);
 		o.placedAt = now.get();
+		o.slot = slot;
 		slots[slot] = o;
 		orders.add(o);
 		if (state == GameState.LOGGED_IN)

@@ -786,7 +786,7 @@ public final class FillCoalescer
 		TradeRecord known = null;
 		for (Journaled j : lookedUp.values())
 		{
-			if (j.trade != null && is(j, t, seen.getAtMax(), seen.getQuality(), waited) != SameOrder.Is.ANOTHER)
+			if (j.trade != null && is(j.trade, t, seen.getAtMax(), seen.getQuality(), waited) != SameOrder.Is.ANOTHER)
 			{
 				known = j.trade;
 			}
@@ -907,10 +907,9 @@ public final class FillCoalescer
 		{
 			return null;
 		}
-		Journaled j = journaled(t.getId(), t.getItemId());
-		TradeRecord now = j.trade;
+		TradeRecord now = journaled(t.getId(), t.getItemId()).trade;
 		return now != null && now.getState() != TradeState.ACTIVE
-			&& is(j, seen.getTrade(), seen.getAtMax(), seen.getQuality(), waited) == SameOrder.Is.KNOWN ? now : null;
+			&& is(now, seen.getTrade(), seen.getAtMax(), seen.getQuality(), waited) == SameOrder.Is.KNOWN ? now : null;
 	}
 
 	/**
@@ -966,7 +965,7 @@ public final class FillCoalescer
 	public boolean hasRecorded(TradeRecord t) throws IOException
 	{
 		Map<String, Journaled> family = t.getId().equals(lookedUpId) ? lookedUp : journaledFamily(t.getId(), t.getItemId(), true);
-		return pending.containsKey(t.getId()) || family.values().stream().anyMatch(j -> j.trade != null && !takenForOver(j.trade));
+		return pending.containsKey(t.getId()) || family.values().stream().anyMatch(j -> j.trade != null);
 	}
 
 	/**
@@ -992,9 +991,8 @@ public final class FillCoalescer
 		return fresh;
 	}
 
-	private SameOrder.Is is(Journaled j, TradeRecord s, long at, Quality q, boolean waited) throws IOException
+	private SameOrder.Is is(TradeRecord known, TradeRecord s, long at, Quality q, boolean waited) throws IOException
 	{
-		TradeRecord known = j.trade;
 		if (known.copyOf() != null)
 		{
 			// (deleted for the other PC's record of it: what the player thinks of the order is said there)
@@ -1005,8 +1003,7 @@ public final class FillCoalescer
 			}
 		}
 		boolean later = waited ? at > known.getUpdatedAt() : at != known.getUpdatedAt();
-		// (the site keeps the mark of an end that was guessed; one that came with units was seen)
-		return SameOrder.underItsId(known, unobserved(known) && j.filledTo < known.getUpdatedAt(), s, at, later, q != Quality.OFFLINE);
+		return SameOrder.underItsId(known, unobserved(known), s, at, later, q != Quality.OFFLINE);
 	}
 
 	/** An open order and a sight under its id: further along, or an older one that waited. */
@@ -1104,49 +1101,6 @@ public final class FillCoalescer
 			{
 				endUnseen(t, at, at);
 			}
-		}
-	}
-
-	/**
-	 * An order that a login ended with nothing filled: whether another one was in the slot, and which PC saw this one run, it doesn't say. It
-	 * is as if it hadn't been recorded, until the PC that has it sees more of it.
-	 */
-	private static boolean takenForOver(TradeRecord t)
-	{
-		return t.getFilledQty() == 0 && t.getState() != TradeState.ACTIVE && SameOrder.guessed(t);
-	}
-
-	/** The orders of the slots that tell which one an offer is. */
-	public static List<TradeRecord> withoutTakenForOver(List<TradeRecord> slots)
-	{
-		return slots.stream().filter(t -> !takenForOver(t)).collect(java.util.stream.Collectors.toList());
-	}
-
-	/**
-	 * The player leaves a slot with an order that has nothing filled ({@code running}), or without one (null): it is recorded, unless one
-	 * that can be it is, and the others with nothing filled that are open there ended.
-	 */
-	public void unfilled(int slot, TradeRecord running, List<TradeRecord> elsewhere, long at) throws IOException
-	{
-		boolean known = false;
-		for (TradeRecord t : openIn(slot, elsewhere))
-		{
-			if (running != null && SameOrder.fits(SameOrder.of(t), SameOrder.of(running)))
-			{
-				known = true;
-			}
-			else if (t.getFilledQty() == 0)
-			{
-				endUnseen(t, at, at);
-			}
-		}
-		// (a login takes one for over when its slot loads late. The site keeps an end, and whoever has it goes on with it once it shows more: one
-		// more line of it, under this id or another, would be one more order)
-		TradeRecord last = running == null ? null : newest(slot, null, 0, elsewhere, Long.MAX_VALUE);
-		if (running != null && !known && !(last != null && takenForOver(last) && SameOrder.alike(last, running)) && !hasRecorded(running))
-		{
-			observe(running, at, at, Quality.LIVE, false);
-			flush(running.getId());
 		}
 	}
 
@@ -1522,11 +1476,6 @@ public final class FillCoalescer
 				}
 			}
 		});
-		// (the order one of them was goes on under the other id)
-		if (out.values().stream().anyMatch(j -> j.trade != null && !takenForOver(j.trade)))
-		{
-			out.values().removeIf(j -> j.trade != null && takenForOver(j.trade));
-		}
 		return out;
 	}
 
@@ -1588,7 +1537,7 @@ public final class FillCoalescer
 				continue; // fills without a trade line: nothing to compare with
 			}
 			used = true;
-			SameOrder.Is is = is(j, s, at, quality, waited);
+			SameOrder.Is is = is(known, s, at, quality, waited);
 			if (is == SameOrder.Is.IT)
 			{
 				out.snapshot = createdNoLater(s.toBuilder().id(known.getId()).build(), known);
