@@ -10578,6 +10578,52 @@ public class MultiPcSyncTest
 		assertEquals(Collections.emptyList(), failed);
 	}
 
+	/** The check of the random play itself: it tells when two orders just alike count as one, whatever the units come to. */
+	@Test
+	public void theRandomPlayTellsWhenTwoOrdersWereJoined() throws Exception
+	{
+		if (!(site instanceof Fake))
+		{
+			return;
+		}
+		String x = twoWith("6790");
+		Pc a = pcs.get(0);
+		GameSim game = new GameSim(x, ((Fake) site).clock);
+		game.plugin = game.plugIn(RecordingFixture.over(() -> a.rt), "one-");
+		game.login("Mover", false, false);
+		for (int i = 0; i < 2; i++)
+		{
+			game.place(0, 560, true, 100, 100);
+			site.advanceQuietly(60_000);
+			game.fill(0, 100, 100);
+			site.advanceQuietly(60_000);
+			game.collect(0);
+			site.advanceQuietly(60_000);
+		}
+		game.logout();
+		settle();
+		Recorded two = new Recorded(a, x);
+		List<String> ids = new ArrayList<>();
+		two.trades.values().stream().filter(t -> t.getItemId() == 560 && two.counts(t)).forEach(t -> ids.add(t.getId()));
+		assertEquals(2, ids.size());
+		assertJoinedRight(a, two, game);
+		a.rt.engine().apply(x, DecisionRecord.builder().id("wrong").account(x).type(DecisionType.ANSWER).op(DecisionOp.DELETE_TRADE)
+			.key("broken:560:" + ids.get(0) + "+" + ids.get(1)).tradeId(ids.get(1)).itemId(560).pinned(true).madeAt(site.now()).origin(Origin.SUGGESTION)
+			.build(), 560).join();
+		Recorded one = new Recorded(a, x);
+		assertEquals(Collections.singletonMap(ids.get(1), ids.get(0)), one.copies);
+		String not = null;
+		try
+		{
+			assertJoinedRight(a, one, game);
+		}
+		catch (AssertionError e)
+		{
+			not = e.getMessage();
+		}
+		assertTrue(not, not != null && not.startsWith("JOINED TWO ORDERS PC A, by an answer: "));
+	}
+
 	/**
 	 * The same, with one purchase again and again, just alike, in two slots: no unit is lost, and one that counts twice is asked about.
 	 * {@code -Dv2.alike.from=1 -Dv2.alike.count=100} plays a range and lists what failed: sometimes nothing tells that two records are of one
@@ -10673,6 +10719,8 @@ public class MultiPcSyncTest
 							site.advanceQuietly(5_000);
 							last.put(p, offerOf(UUID.randomUUID().toString(), o.item, o.buy, o.filled, o.total, o.spent / o.filled, site.now(), slot));
 							known.get(p).put(o, o.filled);
+							lookedAt.add(site.now());
+							ranAt.put(o, site.now());
 						}
 					}
 				}
@@ -10681,6 +10729,8 @@ public class MultiPcSyncTest
 					files.get(p).computeIfAbsent(o.item, k -> new ArrayList<>()).add(line);
 					story.append(' ').append(p).append(' ').append(known.get(p).get(o)).append(" of ").append(o).append(';');
 				});
+				filesWith.put(o, last.size());
+				filesOf.put(o, new HashSet<>(last.keySet()));
 				if (last.size() > 2 || !not.isEmpty() || n > 1)
 				{
 					maybeTwice.add(o);
@@ -10730,6 +10780,64 @@ public class MultiPcSyncTest
 	 */
 	private final Set<GameSim.Order> maybeTwice = Collections.newSetFromMap(new java.util.IdentityHashMap<>());
 
+	/** How many 1.x files had an order: it can be recorded so many times, and an order that none had only once. */
+	private final Map<GameSim.Order, Integer> filesWith = new java.util.IdentityHashMap<>();
+	private final Map<GameSim.Order, Set<Pc>> filesOf = new java.util.IdentityHashMap<>();
+	/** When each PC played the account in 2.0 for the first time. */
+	private final Map<Pc, Long> firstLogin = new java.util.HashMap<>();
+	private long playing;
+	/** When somebody looked at the GE. */
+	private final java.util.TreeSet<Long> lookedAt = new java.util.TreeSet<>();
+	/** When an order was last seen running. */
+	private final Map<GameSim.Order, Long> ranAt = new java.util.IdentityHashMap<>();
+
+	private void looked(GameSim game)
+	{
+		lookedAt.add(site.now());
+		for (GameSim.Order o : game.slots)
+		{
+			if (o != null && o.active())
+			{
+				ranAt.put(o, site.now());
+			}
+		}
+	}
+
+	/** Whether an order was the next in the slot of another one. */
+	private static boolean isNext(GameSim.Order o, GameSim.Order next, GameSim game)
+	{
+		return next.slot == o.slot && next.placedAt > o.placedAt && game.orders.stream().noneMatch(z -> z.slot == o.slot && z.placedAt > o.placedAt
+			&& z.placedAt < next.placedAt);
+	}
+
+	/**
+	 * Known limit: an order of a 1.x file ended, and the same offer was placed again, while nobody was logged in. The first login takes that for
+	 * the one it knew, and the record goes on with it. Nothing the GE shows tells them apart. Only when no look at the slot came between the two.
+	 */
+	private boolean placedAgainUnseen(GameSim.Order o, GameSim.Order next, GameSim game)
+	{
+		return isNext(o, next, game) && filesWith.getOrDefault(o, 0) > 0 && ranAt.containsKey(o) && lookedAt.subSet(ranAt.get(o), false, next.placedAt, false).isEmpty();
+	}
+
+	/**
+	 * How many records of an order there can be when nothing is asked any more: one, or as many as 1.x files had it. Known limit: a PC whose 1.x
+	 * file still had an order that was in the slot before this one, and that logged in for the first time after this one was placed, can have
+	 * one more. What it makes of the older one then looks like another order in between, and nothing asks.
+	 */
+	private int mostRecords(GameSim.Order o, GameSim game, boolean byTheLimit)
+	{
+		int more = !byTheLimit ? 0 : (int) firstLogin.entrySet().stream().filter(l -> l.getValue() > o.placedAt && game.orders.stream().anyMatch(z ->
+			z.slot == o.slot && z.placedAt < o.placedAt && filesOf.getOrDefault(z, Collections.emptySet()).contains(l.getKey()))).count();
+		return filesWith.containsKey(o) ? Math.max(1, filesWith.get(o) + more) : 1 + more;
+	}
+
+	/** Something that isn't wrong by itself, to look at: with its seed. */
+	private void note(String what, String more)
+	{
+		apart.merge(what, 1, Integer::sum);
+		System.out.println("NOTE seed " + playing + ", " + what + ": " + more);
+	}
+
 	/** What the random play came to, over all seeds. */
 	private final Map<String, Integer> apart = new TreeMap<>();
 	private int apartRun = 6200;
@@ -10766,6 +10874,12 @@ public class MultiPcSyncTest
 		int[] items = alike ? new int[]{560} : new int[]{LOGS, 560, 561};
 		int price = 100;
 		maybeTwice.clear();
+		filesWith.clear();
+		filesOf.clear();
+		firstLogin.clear();
+		lookedAt.clear();
+		ranAt.clear();
+		playing = seed;
 		if (running)
 		{
 			upgradedWhileTheyRan(game, rnd, story, alike, price, known, cost);
@@ -10797,6 +10911,7 @@ public class MultiPcSyncTest
 			game.plugin = recorders.get(p);
 			Runnable look = () ->
 			{
+				looked(game);
 				for (GameSim.Order o : game.slots)
 				{
 					if (o != null)
@@ -10813,6 +10928,7 @@ public class MultiPcSyncTest
 					}
 				}
 			};
+			firstLogin.putIfAbsent(p, site.now());
 			game.login("Mover", rnd.nextBoolean(), rnd.nextBoolean());
 			look.run();
 			for (GameSim.Order o : game.slots)
@@ -10926,7 +11042,7 @@ public class MultiPcSyncTest
 		of1x.stream().filter(o -> !ended.contains(o)).forEach(maybeTwice::add);
 		if (alike)
 		{
-			everyUnit(x, known, true, running);
+			everyUnit(x, game, known, true, running);
 		}
 		else
 		{
@@ -10938,20 +11054,13 @@ public class MultiPcSyncTest
 			// (three PCs can have it: an answer can end another question, or bring one)
 			for (int i = 0; running && i < 20; i++)
 			{
-				Pc asks = null;
-				Set<List<String>> asked = new HashSet<>();
-				for (Pc p : pcs)
-				{
-					List<String> its = keys(oneOrTwo(p, null, null));
-					asked.add(its);
-					asks = asks == null && !its.isEmpty() ? p : asks;
-				}
-				apart.merge(asked.size() == 1 ? "looks, all PCs asking the same" : "looks, not all PCs asking the same", 1, Integer::sum);
+				Pc asks = whoAsks(0);
 				if (asks == null)
 				{
 					break;
 				}
-				answers(asks, oneOrTwo(asks, null, null).get(0), true);
+				com.flippingutilities.v2.unresolved.Suggestion s = oneOrTwo(asks, null, null).get(0);
+				answers(asks, s, isOneOrder(asks, x, game, s, Collections.emptyMap()));
 				apart.merge("questions", 1, Integer::sum);
 			}
 			assertEveryOrderOnce(x, game, known, cost, of1x);
@@ -10972,13 +11081,13 @@ public class MultiPcSyncTest
 		settle();
 		if (alike)
 		{
-			everyUnit(x, known, false, running);
+			everyUnit(x, game, known, false, running);
 			check("rebuilt");
 			if (running)
 			{
 				brandNew();
 				check("a new PC");
-				everyUnit(x, known, false, running);
+				everyUnit(x, game, known, false, running);
 			}
 			return;
 		}
@@ -10990,52 +11099,19 @@ public class MultiPcSyncTest
 		assertTrue(c.name, pcs.contains(c));
 	}
 
-	/** Orders just alike: what every PC counts, together, is what the PCs were shown. */
-	private void everyUnit(String x, Map<Pc, Map<GameSim.Order, Integer>> known, boolean ask, boolean running) throws Exception
+	/** What a PC's journal has of the account. */
+	private static final class Recorded
 	{
-		Map<GameSim.Order, Integer> shown = new java.util.IdentityHashMap<>();
-		known.values().forEach(m -> m.forEach((o, q) -> shown.merge(o, o.item == 560 ? q : 0, Math::max)));
-		long units = shown.values().stream().mapToLong(Integer::longValue).sum();
-		for (int i = 0; ask && i < 20; i++)
-		{
-			long counts = bought(pcs.get(0), x);
-			assertTrue("lost " + (units - counts) + " of " + units + pcs.get(0).dumpItem(x, 560), counts >= units);
-			List<com.flippingutilities.v2.unresolved.Suggestion> asked = askedEverywhere("just alike");
-			if (asked.isEmpty())
-			{
-				break;
-			}
-			// (the player knows)
-			answers(pcs.get(i % pcs.size()), asked.get(0), counts - asked.get(0).getQty() >= units);
-			apart.merge("questions", 1, Integer::sum);
-		}
-		for (Pc p : pcs)
-		{
-			long counts = bought(p, x);
-			if (counts > units && !maybeTwice.isEmpty())
-			{
-				apart.merge("alike, with more units", 1, Integer::sum);
-				continue;
-			}
-			// (a PC that had another one's lines can have found the rest of it)
-			assertTrue(p + " counts " + counts + " of " + units + p.dumpItem(x, 560), counts == units || running && counts > units
-				&& counts <= shown.keySet().stream().filter(o -> o.item == 560).mapToLong(o -> o.filled).sum());
-		}
-	}
+		final Map<String, TradeRecord> trades = new java.util.LinkedHashMap<>();
+		/** By trade, then by number. */
+		final Map<String, TreeMap<Integer, FillRecord>> fills = new java.util.HashMap<>();
+		/** The record that has a copy's units now, by the copy's id: joined, or by the player's answer. */
+		final Map<String, String> copies = new TreeMap<>();
+		/** The two records of each question that the player answered with "one order", also when they were joined for good after it. */
+		final Set<List<String>> answered = new HashSet<>();
 
-	/** Each has a price of its own; one of a 1.x file has none until it goes on, but a size that no other has. */
-	private static boolean isOf(TradeRecord t, GameSim.Order o)
-	{
-		return t.getOfferPrice() != null ? t.getOfferPrice() == o.price : t.getItemId() == o.item && t.isBuy() == o.buy && t.getTotalQty() == o.total;
-	}
-
-	private void assertEveryOrderOnce(String x, GameSim game, Map<Pc, Map<GameSim.Order, Integer>> known, Map<GameSim.Order, Map<Integer, Long>> cost,
-		Set<GameSim.Order> of1x)
-	{
-		for (Pc p : pcs)
+		Recorded(Pc p, String x)
 		{
-			Map<String, TradeRecord> trades = new java.util.LinkedHashMap<>();
-			Map<String, FillRecord> fills = new java.util.LinkedHashMap<>();
 			Map<String, DecisionRecord> answers = new java.util.HashMap<>();
 			p.rt.read(() ->
 			{
@@ -11047,7 +11123,8 @@ public class MultiPcSyncTest
 					}
 					else if (r.getRecord() instanceof FillRecord)
 					{
-						fills.putIfAbsent(((FillRecord) r.getRecord()).ref(), (FillRecord) r.getRecord());
+						FillRecord f = (FillRecord) r.getRecord();
+						fills.computeIfAbsent(f.getTradeId(), k -> new TreeMap<>()).putIfAbsent(f.getSeq(), f);
 					}
 					else if (r.getRecord() instanceof DecisionRecord && ((DecisionRecord) r.getRecord()).getOp() == DecisionOp.DELETE_TRADE)
 					{
@@ -11057,57 +11134,495 @@ public class MultiPcSyncTest
 				});
 				return null;
 			}).join();
-			// (every order has a price of its own: they are one. An answer is taken back when they were joined for good)
-			Set<String> answered = new HashSet<>();
-			answers.values().stream().filter(DecisionRecord::isActive).forEach(d -> answered.add(d.getTradeId()));
-			for (GameSim.Order o : game.orders)
+			answers.values().forEach(d -> answered.add(MovedChoices.twoOrders(d.getKey())));
+			// (an answer is taken back when they were joined for good)
+			answers.values().stream().filter(DecisionRecord::isActive).forEach(d ->
 			{
-				List<TradeRecord> of = new ArrayList<>();
-				trades.values().stream().filter(t -> isOf(t, o) && !t.isDeleted() && !answered.contains(t.getId())).forEach(of::add);
-				int least = known.values().stream().mapToInt(k -> k.getOrDefault(o, 0)).max().getAsInt();
-				String what = p + ": " + o + ", known " + least + ", recorded " + of;
-				long qty = 0, spent = 0;
-				for (FillRecord f : fills.values())
+				List<String> two = MovedChoices.twoOrders(d.getKey());
+				assertTrue("not an answer about two orders: " + d, two.size() == 2 && two.contains(d.getTradeId()));
+				copies.put(d.getTradeId(), two.get(two.get(0).equals(d.getTradeId()) ? 1 : 0));
+			});
+			trades.values().stream().filter(t -> t.copyOf() != null).forEach(t -> copies.put(t.getId(), t.copyOf()));
+		}
+
+		boolean counts(TradeRecord t)
+		{
+			return !t.isDeleted() && !copies.containsKey(t.getId());
+		}
+
+		Collection<FillRecord> fills(String id)
+		{
+			return fills.getOrDefault(id, new TreeMap<>()).values();
+		}
+
+		/**
+		 * The order in the game that each fill of a record is of: the one in its slot when the PC saw it. What a record begins with because its
+		 * PC took the order for the one before it (its id is made from that one's) is of its own order as well (RecordedTwice.withoutTheOneBefore).
+		 */
+		Map<FillRecord, GameSim.Order> ordersOf(TradeRecord t, GameSim game)
+		{
+			List<FillRecord> its = new ArrayList<>(fills(t.getId()));
+			int before = 0;
+			for (TradeRecord z : trades.values())
+			{
+				if (t.getId().startsWith(z.getId() + "."))
 				{
-					if (!of.isEmpty() && f.getTradeId().equals(of.get(0).getId()))
+					List<FillRecord> first = new ArrayList<>(fills(z.getId()));
+					int n = 0;
+					while (n < its.size() - 1 && n < first.size() && its.get(n).getAtMax() == first.get(n).getAtMax()
+						&& its.get(n).getQty() == first.get(n).getQty() && its.get(n).getSpent() == first.get(n).getSpent())
 					{
-						qty += f.getQty();
-						spent += f.getSpent();
+						n++;
 					}
-				}
-				if (of.size() > 1 && of1x.contains(o) && (maybeTwice.contains(o) || of.stream().noneMatch(com.flippingutilities.v2.model.SameOrder::ended)))
-				{
-					long most = of.stream().mapToLong(TradeRecord::getFilledQty).max().getAsLong();
-					assertTrue(what, most >= least && most <= o.filled);
-					apart.merge("twice", 1, Integer::sum);
-					continue;
-				}
-				if (of.size() > 1)
-				{
-					StringBuilder b = new StringBuilder();
-					for (Pc q : pcs)
-					{
-						b.append(q).append(q.engine.isWriter(x) ? " writes " : " doesn't write ").append(q.engine.status()).append(' ')
-							.append(q.rt.read(() -> q.rt.profile().account(x).state().section("sync")).join()).append(NL);
-					}
-					fail(what + NL + b + p.dumpItem(x, o.item));
-				}
-				assertTrue(what + " with " + qty + (qty >= least && qty <= o.filled ? "" : p.dumpItem(x, o.item)), qty >= least && qty <= o.filled);
-				long exact = qty == 0 ? 0 : cost.get(o).get((int) qty);
-				// (1.x keeps an average, rounded down)
-				assertTrue(what + " with " + qty + " for " + spent + ", not " + exact, spent == exact || of1x.contains(o) && spent < exact && spent > exact - qty);
-				if (qty > 0)
-				{
-					assertEquals(what, qty, of.get(0).getFilledQty());
-					assertEquals(what, spent, of.get(0).getSpent());
-					assertFalse(what, of.get(0).getState() == TradeState.ACTIVE && !Arrays.asList(game.slots).contains(o));
-				}
-				if (p == pcs.get(0))
-				{
-					apart.merge("orders", 1, Integer::sum);
-					apart.merge("copies", (int) trades.values().stream().filter(t -> isOf(t, o) && t.copyOf() != null).count(), Integer::sum);
+					before = Math.max(before, n);
 				}
 			}
+			Map<FillRecord, GameSim.Order> out = new java.util.IdentityHashMap<>();
+			for (int i = 0; i < its.size(); i++)
+			{
+				long at = its.get(Math.max(i, before)).getAtMax();
+				GameSim.Order in = null;
+				for (GameSim.Order o : game.orders)
+				{
+					in = o.slot == t.getSlot() && o.placedAt <= at ? o : in;
+				}
+				assertTrue("nothing was in the slot: " + t + its.get(i), in != null);
+				assertTrue("another order was in the slot at " + at + ": " + in + ", " + t, in.item == t.getItemId() && in.buy == t.isBuy()
+					&& in.total == t.getTotalQty());
+				out.put(its.get(i), in);
+			}
+			return out;
+		}
+
+		/** The orders that a record's own PC saw under its id: without the units that came from its copies. */
+		Set<GameSim.Order> own(String id, GameSim game)
+		{
+			Set<Long> got = new HashSet<>();
+			for (String copy : copies.keySet())
+			{
+				String of = copy;
+				for (int i = 0; i < 10 && of != null && !of.equals(id); i++)
+				{
+					of = copies.get(of);
+				}
+				if (id.equals(of) && !copy.equals(id))
+				{
+					fills(copy).forEach(f -> got.add(f.getAtMax()));
+				}
+			}
+			Map<FillRecord, GameSim.Order> all = ordersOf(trades.get(id), game);
+			Set<GameSim.Order> out = Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+			all.forEach((f, o) ->
+			{
+				if (!got.contains(f.getAtMax()))
+				{
+					out.add(o);
+				}
+			});
+			if (out.isEmpty())
+			{
+				out.addAll(all.values());
+			}
+			return out;
+		}
+
+		/** The record that has the units of this one: itself when it counts. */
+		String first(String id)
+		{
+			String of = id;
+			for (int i = 0; i < 10 && copies.containsKey(of); i++)
+			{
+				of = copies.get(of);
+			}
+			return of;
+		}
+
+		/**
+		 * The most units that a record of an order can have: the order's. Known limit: when one of the two records of a question had gone on with
+		 * the next order, and the player said that they are one (they are, up to there), it has that one's units.
+		 */
+		long most(String id, GameSim.Order o, GameSim game)
+		{
+			long most = o.filled;
+			for (List<String> two : answered)
+			{
+				if (two.stream().allMatch(z -> trades.containsKey(z) && id.equals(first(z)) && own(z, game).contains(o)))
+				{
+					for (String z : two)
+					{
+						most = Math.max(most, own(z, game).stream().filter(n -> isNext(o, n, game)).mapToLong(n -> n.filled).max().orElse(0));
+					}
+				}
+			}
+			return most;
+		}
+
+		/** The orders that all records which count as this one saw: none when they are of different ones. */
+		Set<GameSim.Order> together(String first, GameSim game)
+		{
+			Set<GameSim.Order> out = own(first, game);
+			copies.keySet().stream().filter(c -> first.equals(first(c))).forEach(c -> out.retainAll(own(c, game)));
+			return out;
+		}
+
+		/**
+		 * The orders that a record, with its copies, can be of. A login can take the next order just like it for the one it knew, and then a
+		 * record saw both. Most likely it is of the later one, unless that has a record of its own: then it only got its last units from it.
+		 */
+		List<GameSim.Order> canBe(String id, GameSim game)
+		{
+			String first = first(id);
+			List<GameSim.Order> can = new ArrayList<>(together(first, game));
+			assertFalse("JOINED TWO ORDERS " + first + lines(first), can.isEmpty());
+			can.sort(java.util.Comparator.comparingLong((GameSim.Order o) -> o.placedAt).reversed());
+			for (int i = 0; i < can.size() - 1; i++)
+			{
+				GameSim.Order o = can.get(i);
+				if (trades.values().stream().noneMatch(t -> t.getItemId() == o.item && o.slot == (t.getSlot() == null ? -1 : t.getSlot())
+					&& !first(t.getId()).equals(first) && isOnly(together(first(t.getId()), game), o)))
+				{
+					Collections.rotate(can.subList(0, i + 1), 1);
+					return can;
+				}
+			}
+			Collections.reverse(can);
+			return can;
+		}
+
+		private static boolean isOnly(Set<GameSim.Order> its, GameSim.Order o)
+		{
+			return its.size() == 1 && its.contains(o);
+		}
+
+		String lines(String id)
+		{
+			return NL + trades.get(id) + NL + "  " + fills(id).stream().map(FillRecord::toString).collect(java.util.stream.Collectors.joining(NL + "  "));
+		}
+	}
+
+	private static String times(Collection<GameSim.Order> l)
+	{
+		return l.stream().map(o -> o + " placed " + o.placedAt + " in " + o.slot).collect(java.util.stream.Collectors.toList()).toString();
+	}
+
+	/** A PC that asks, or null: any when all ask the same. Else that is noted, and it is the first that does. */
+	private Pc whoAsks(int any)
+	{
+		Map<Pc, List<String>> asked = new java.util.LinkedHashMap<>();
+		pcs.forEach(p -> asked.put(p, keys(oneOrTwo(p, null, null))));
+		if (new HashSet<>(asked.values()).size() > 1)
+		{
+			note("not all PCs ask the same", asked.toString());
+			return pcs.stream().filter(p -> !asked.get(p).isEmpty()).findFirst().get();
+		}
+		Pc p = pcs.get(any % pcs.size());
+		return asked.get(p).isEmpty() ? null : p;
+	}
+
+	/** What the player knows: whether both records of a question are of one order. */
+	private boolean isOneOrder(Pc p, String x, GameSim game, com.flippingutilities.v2.unresolved.Suggestion s, Map<String, GameSim.Order> is)
+	{
+		Recorded r = new Recorded(p, x);
+		List<String> two = MovedChoices.twoOrders(s.getKey());
+		assertEquals(s.getKey(), 2, two.size());
+		Set<GameSim.Order> a = r.own(two.get(0), game), b = r.own(two.get(1), game);
+		String first = r.first(two.get(0)), second = r.first(two.get(1));
+		boolean one = is.getOrDefault(first, r.canBe(first, game).get(0)) == is.getOrDefault(second, r.canBe(second, game).get(0));
+		apart.merge(one ? "questions about one order" : "questions about two orders", 1, Integer::sum);
+		if (a.size() > 1 || b.size() > 1)
+		{
+			note("a question about a record that went on with the next order", (one ? "one: " : "two: ") + times(a) + " and " + times(b));
+		}
+		return one;
+	}
+
+	/** Records that count as one are of one order in the game, whatever the totals say. */
+	private void assertJoinedRight(Pc p, Recorded r, GameSim game)
+	{
+		r.copies.forEach((copy, first) ->
+		{
+			assertTrue(p + ": the record that has the units of " + copy + " isn't there: " + first, r.trades.containsKey(first));
+			Set<GameSim.Order> a = r.own(first, game), b = r.own(copy, game);
+			String what = p + (r.trades.get(copy).copyOf() == null ? ", by an answer: " : ": ") + times(a) + " and " + times(b) + r.lines(first) + r.lines(copy);
+			assertTrue("JOINED TWO ORDERS " + what, a.stream().anyMatch(b::contains) && !r.together(r.first(copy), game).isEmpty());
+			if (a.size() > 1 || b.size() > 1)
+			{
+				note("a joined record that went on with the next order", what);
+			}
+			apart.merge("joins looked at", 1, Integer::sum);
+		});
+	}
+
+	/** Orders just alike: what every PC counts, together, is what the PCs were shown. */
+	private void everyUnit(String x, GameSim game, Map<Pc, Map<GameSim.Order, Integer>> known, boolean ask, boolean running) throws Exception
+	{
+		Map<GameSim.Order, Integer> shown = new java.util.IdentityHashMap<>();
+		known.values().forEach(m -> m.forEach((o, q) -> shown.merge(o, o.item == 560 ? q : 0, Math::max)));
+		long units = shown.values().stream().mapToLong(Integer::longValue).sum();
+		for (Pc p : pcs)
+		{
+			assertJoinedRight(p, new Recorded(p, x), game);
+		}
+		for (int i = 0; ask && i < 20; i++)
+		{
+			Map<String, GameSim.Order> is = new java.util.HashMap<>();
+			everyOrder(pcs.get(0), x, new Recorded(pcs.get(0), x), game, shown, false, is);
+			Pc asks = running ? whoAsks(i) : askedEverywhere("just alike").isEmpty() ? null : pcs.get(i % pcs.size());
+			if (asks == null)
+			{
+				break;
+			}
+			com.flippingutilities.v2.unresolved.Suggestion s = oneOrTwo(asks, null, null).get(0);
+			// (the player knows)
+			answers(asks, s, isOneOrder(asks, x, game, s, is));
+			apart.merge("questions", 1, Integer::sum);
+		}
+		for (Pc p : pcs)
+		{
+			Recorded r = new Recorded(p, x);
+			assertJoinedRight(p, r, game);
+			long gone = everyOrder(p, x, r, game, shown, true, new java.util.HashMap<>());
+			long counts = bought(p, x);
+			assertTrue(p + " lost " + (units - counts) + " of " + units + p.dumpItem(x, 560), counts >= units - gone);
+			if (counts > units && !maybeTwice.isEmpty())
+			{
+				if (p == pcs.get(0))
+				{
+					note("alike, with more units", counts + " of " + units);
+				}
+				continue;
+			}
+			// (a PC that had another one's lines can have found the rest of it)
+			assertTrue(p + " counts " + counts + " of " + units + p.dumpItem(x, 560), counts <= units || running
+				&& counts <= shown.keySet().stream().filter(o -> o.item == 560).mapToLong(o -> o.filled).sum());
+		}
+	}
+
+	/**
+	 * Of each order of those just alike: not more records than 1.x files had it, with no more than its units each, and all that was shown. A
+	 * record that can be of several orders is of one that makes this true for all of them; when there is none, something is wrong.
+	 *
+	 * @param answered nothing is asked any more: until then an order can count twice
+	 * @param is       gets the order that each record is of
+	 * @return units that are missing by the known limit ({@link #placedAgainUnseen})
+	 */
+	private long everyOrder(Pc p, String x, Recorded r, GameSim game, Map<GameSim.Order, Integer> shown, boolean answered,
+		Map<String, GameSim.Order> is) throws Exception
+	{
+		List<TradeRecord> counting = new ArrayList<>();
+		List<List<GameSim.Order>> can = new ArrayList<>();
+		long ways = 1;
+		for (TradeRecord t : r.trades.values())
+		{
+			if (t.getItemId() == 560 && r.counts(t))
+			{
+				long qty = r.fills(t.getId()).stream().mapToLong(FillRecord::getQty).sum(), spent = r.fills(t.getId()).stream().mapToLong(FillRecord::getSpent).sum();
+				assertEquals(p + ": THE FILLS" + r.lines(t.getId()), t.getFilledQty(), qty);
+				assertEquals(p + ": THE COST" + r.lines(t.getId()), t.getSpent(), spent);
+				assertEquals(p + ": THE COST" + r.lines(t.getId()), 100 * qty, spent);
+				counting.add(t);
+				List<GameSim.Order> its = r.canBe(t.getId(), game);
+				// (one that no PC was shown a unit of, as one it knew, is the last to think of)
+				its.sort(java.util.Comparator.comparing(o -> shown.getOrDefault(o, 0) == 0));
+				can.add(its);
+				ways *= can.get(can.size() - 1).size();
+			}
+		}
+		assertTrue("too many ways: " + ways, ways <= 100_000);
+		String wrong = null;
+		// (first without the known limits)
+		for (boolean limits : new boolean[]{false, true})
+		{
+			for (long way = 0; way < ways; way++)
+			{
+				GameSim.Order[] of = new GameSim.Order[can.size()];
+				long left = way;
+				for (int i = 0; i < of.length; i++)
+				{
+					of[i] = can.get(i).get((int) (left % can.get(i).size()));
+					left /= can.get(i).size();
+				}
+				Map<String, String> notes = new TreeMap<>();
+				long[] gone = {0};
+				String not = wrongWith(p, r, game, shown, answered, counting, of, limits, notes, gone);
+				wrong = way == 0 ? not : wrong;
+				if (not == null)
+				{
+					for (int i = 0; i < of.length; i++)
+					{
+						is.put(counting.get(i).getId(), of[i]);
+						if (answered && can.get(i).size() > 1)
+						{
+							note("a record that went on with the next order", p + ": " + times(can.get(i)) + ", it is of that placed " + of[i].placedAt
+								+ r.lines(counting.get(i).getId()));
+						}
+					}
+					if (answered)
+					{
+						notes.forEach((what, kind) -> note(kind, what));
+					}
+					return gone[0];
+				}
+			}
+		}
+		throw new AssertionError(wrong + p.dumpItem(x, 560));
+	}
+
+	/** @return what is wrong when the records are of these orders, or null */
+	private String wrongWith(Pc p, Recorded r, GameSim game, Map<GameSim.Order, Integer> shown, boolean answered, List<TradeRecord> counting,
+		GameSim.Order[] of, boolean limits, Map<String, String> notes, long[] gone)
+	{
+		for (GameSim.Order o : game.orders)
+		{
+			if (o.item != 560)
+			{
+				continue;
+			}
+			long has = 0, wentOn = 0, most = 0;
+			List<String> its = new ArrayList<>();
+			for (int i = 0; i < of.length; i++)
+			{
+				GameSim.Order is = of[i];
+				if (is == o)
+				{
+					has += counting.get(i).getFilledQty();
+					most += limits ? r.most(counting.get(i).getId(), o, game) : o.filled;
+					its.add(counting.get(i).getId());
+				}
+				else if (limits && placedAgainUnseen(o, is, game))
+				{
+					// (so many units of it are in a record that went on with the next one)
+					wentOn += r.ordersOf(counting.get(i), game).entrySet().stream().filter(e -> e.getValue() == o).mapToLong(e -> e.getKey().getQty()).sum();
+				}
+			}
+			long lacks = shown.getOrDefault(o, 0) - has;
+			String what = p + ": " + times(Collections.singleton(o)) + ", in " + filesWith.get(o) + " files, shown " + shown.get(o) + ", counts " + has + " in " + its;
+			if (answered && its.size() > mostRecords(o, game, limits))
+			{
+				return "TOO MANY RECORDS " + what;
+			}
+			if (answered && has > most)
+			{
+				return "TOO MANY UNITS " + what;
+			}
+			if (lacks > wentOn)
+			{
+				return "MISSING UNITS " + what;
+			}
+			if (answered && its.size() > mostRecords(o, game, false))
+			{
+				notes.put(what, "KNOWN LIMIT, counts twice, a file has the order before it");
+			}
+			if (answered && has > (long) its.size() * o.filled)
+			{
+				notes.put(what, "KNOWN LIMIT, by an answer it has the units of the next order");
+			}
+			if (lacks > 0)
+			{
+				gone[0] += lacks;
+				notes.put(what, "KNOWN LIMIT, placed again while nobody was logged in");
+			}
+		}
+		return null;
+	}
+
+	/** Each has a price of its own; one of a 1.x file has none until it goes on, but a size that no other has. */
+	private static boolean isOf(TradeRecord t, GameSim.Order o)
+	{
+		return t.getOfferPrice() != null ? t.getOfferPrice() == o.price : t.getItemId() == o.item && t.isBuy() == o.buy && t.getTotalQty() == o.total;
+	}
+
+	private void assertEveryOrderOnce(String x, GameSim game, Map<Pc, Map<GameSim.Order, Integer>> known, Map<GameSim.Order, Map<Integer, Long>> cost,
+		Set<GameSim.Order> of1x)
+	{
+		List<String> wrong = new ArrayList<>();
+		for (Pc p : pcs)
+		{
+			// (every order has a price of its own: they are one)
+			Recorded r = new Recorded(p, x);
+			assertJoinedRight(p, r, game);
+			for (GameSim.Order o : game.orders)
+			{
+				try
+				{
+					assertOnce(p, x, r, o, game, known, cost, of1x);
+				}
+				catch (AssertionError e)
+				{
+					wrong.add(e.getMessage());
+				}
+			}
+		}
+		assertEquals(String.join(NL, wrong), 0, wrong.size());
+	}
+
+	private void assertOnce(Pc p, String x, Recorded r, GameSim.Order o, GameSim game, Map<Pc, Map<GameSim.Order, Integer>> known,
+		Map<GameSim.Order, Map<Integer, Long>> cost, Set<GameSim.Order> of1x)
+	{
+		List<TradeRecord> of = new ArrayList<>();
+		r.trades.values().stream().filter(t -> isOf(t, o) && r.counts(t)).forEach(of::add);
+		int least = known.values().stream().mapToInt(k -> k.getOrDefault(o, 0)).max().getAsInt();
+		String what = p + ": " + o + ", known " + least + ", recorded " + of;
+		long qty = of.isEmpty() ? 0 : r.fills(of.get(0).getId()).stream().mapToLong(FillRecord::getQty).sum();
+		long spent = of.isEmpty() ? 0 : r.fills(of.get(0).getId()).stream().mapToLong(FillRecord::getSpent).sum();
+		if (of.size() > 1 && (of1x.contains(o) && (maybeTwice.contains(o) || of.stream().noneMatch(com.flippingutilities.v2.model.SameOrder::ended))
+			|| mostRecords(o, game, true) > mostRecords(o, game, false)))
+		{
+			long most = of.stream().mapToLong(TradeRecord::getFilledQty).max().getAsLong();
+			assertTrue(what, most >= least && most <= o.filled);
+			assertTrue("TOO MANY RECORDS " + what + ", in " + filesWith.get(o) + " files", of.size() <= mostRecords(o, game, true));
+			if (p == pcs.get(0) && of.size() > mostRecords(o, game, false))
+			{
+				note("KNOWN LIMIT, counts twice, a file has the order before it", what);
+			}
+			for (TradeRecord t : of)
+			{
+				long its = r.fills(t.getId()).stream().mapToLong(FillRecord::getQty).sum(), paid = r.fills(t.getId()).stream().mapToLong(FillRecord::getSpent).sum();
+				assertEquals("THE FILLS " + what + r.lines(t.getId()), t.getFilledQty(), its);
+				// (1.x keeps an average, rounded down. A login that saw it since with no more units knows better, and writes that in the trade)
+				Long exact = cost.get(o).get((int) its);
+				assertTrue("THE COST " + what + " with " + its + " for " + paid + ", not " + exact + r.lines(t.getId()),
+					exact != null && paid <= exact && (paid == exact || paid > exact - its) && (t.getSpent() == paid || t.getSpent() == exact));
+				if (t.getSpent() != paid)
+				{
+					note("the trade's gp is exact, its fills have 1.x's average", p + ": " + o);
+				}
+			}
+			if (p == pcs.get(0))
+			{
+				note("twice", what);
+			}
+			return;
+		}
+		if (of.size() > 1)
+		{
+			StringBuilder b = new StringBuilder();
+			for (Pc q : pcs)
+			{
+				b.append(q).append(q.engine.isWriter(x) ? " writes " : " doesn't write ").append(q.engine.status()).append(' ')
+					.append(q.rt.read(() -> q.rt.profile().account(x).state().section("sync")).join()).append(NL);
+			}
+			fail(what + NL + b + p.dumpItem(x, o.item));
+		}
+		assertTrue(what + " with " + qty + (qty >= least && qty <= o.filled ? "" : p.dumpItem(x, o.item)), qty >= least && qty <= o.filled);
+		long exact = qty == 0 ? 0 : cost.get(o).get((int) qty);
+		// (1.x keeps an average, rounded down)
+		assertTrue(what + " with " + qty + " for " + spent + ", not " + exact, spent == exact || of1x.contains(o) && spent < exact && spent > exact - qty);
+		if (qty > 0)
+		{
+			assertEquals(what, qty, of.get(0).getFilledQty());
+			// (1.x's average again: a login that saw it since with no more units knows better, and writes that in the trade)
+			assertTrue(what + " with " + spent, of.get(0).getSpent() == spent || of1x.contains(o) && of.get(0).getSpent() == exact);
+			if (of.get(0).getSpent() != spent && p == pcs.get(0))
+			{
+				note("the trade's gp is exact, its fills have 1.x's average", p + ": " + o);
+			}
+			assertFalse(what, of.get(0).getState() == TradeState.ACTIVE && !Arrays.asList(game.slots).contains(o));
+		}
+		if (p == pcs.get(0))
+		{
+			apart.merge("orders", 1, Integer::sum);
+			apart.merge("copies", (int) r.trades.values().stream().filter(t -> isOf(t, o) && t.copyOf() != null).count(), Integer::sum);
 		}
 	}
 
