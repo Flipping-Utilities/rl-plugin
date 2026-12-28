@@ -298,7 +298,7 @@ public interface FlippingConfig extends Config
 	@ConfigItem(
 		keyName = "floatingProfitEnabled",
 		name = "Floating profit",
-		description = "The profit of a flip above your head when it completes",
+		description = "The profit of a flip above your head when it completes, coloured like a stack of coins (red for a loss)",
 		section = inGameSection,
 		position = 3
 	)

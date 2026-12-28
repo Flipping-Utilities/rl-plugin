@@ -40,6 +40,19 @@ public class InGameOverlaysTest
 		InGameRenders.shots(art).forEach((name, shot) -> assertNotNull(name, shot.get()));
 	}
 
+	@Test
+	public void floatingProfitHasTheColourOfAStackOfThatManyCoins()
+	{
+		assertEquals(FloatingProfitOverlay.STACK_YELLOW, FloatingProfitOverlay.color(0));
+		assertEquals(FloatingProfitOverlay.STACK_YELLOW, FloatingProfitOverlay.color(99_999));
+		assertEquals(FloatingProfitOverlay.STACK_WHITE, FloatingProfitOverlay.color(100_000));
+		assertEquals(FloatingProfitOverlay.STACK_WHITE, FloatingProfitOverlay.color(9_999_999));
+		assertEquals(FloatingProfitOverlay.STACK_GREEN, FloatingProfitOverlay.color(10_000_000));
+		assertEquals(FloatingProfitOverlay.STACK_GREEN, FloatingProfitOverlay.color(Long.MAX_VALUE));
+		assertEquals("a loss is red whatever its size", Palette.DARK.loss, FloatingProfitOverlay.color(-1));
+		assertEquals(Palette.DARK.loss, FloatingProfitOverlay.color(-20_000_000));
+	}
+
 	private GameScreen slots(FlippingConfig config)
 	{
 		return new GameScreen(art, null, false, InGameScenes.working(System.currentTimeMillis()), config).slots(InGameRenders::border, InGameScenes.IDLE);
