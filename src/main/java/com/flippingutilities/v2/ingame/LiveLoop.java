@@ -1084,7 +1084,7 @@ public class LiveLoop
 				FloatingProfitOverlay f = floatingOverlay;
 				if (config.floatingProfitEnabled() && f != null && sale.getMatchedQty() > 0)
 				{
-					f.add(UiFormat.signedGp(sale.getProfit()), Palette.DARK.signed(sale.getProfit()));
+					f.add(sale.getProfit());
 				}
 			}
 		}

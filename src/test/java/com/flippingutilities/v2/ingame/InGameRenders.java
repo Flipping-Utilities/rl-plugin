@@ -248,7 +248,10 @@ public final class InGameRenders
 		s.chat(chat(snap, Palette.LIGHT));
 		s.draw(new SessionHudOverlay(s.loop, s.client));
 		FloatingProfitOverlay f = new FloatingProfitOverlay(s.client);
-		f.add("+1.01M", Palette.DARK.profit);
+		for (long profit : new long[]{42_000, 1_010_000, 24_600_000, -184_000})
+		{
+			f.add(profit);
+		}
 		return s.draw(f);
 	}
 

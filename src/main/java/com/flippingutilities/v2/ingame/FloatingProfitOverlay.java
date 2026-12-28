@@ -1,5 +1,6 @@
 package com.flippingutilities.v2.ingame;
 
+import com.flippingutilities.v2.ui.UiFormat;
 import net.runelite.api.Client;
 import net.runelite.api.Player;
 import net.runelite.client.ui.FontManager;
@@ -15,11 +16,21 @@ import java.awt.Graphics2D;
 import java.util.Iterator;
 import java.util.concurrent.ConcurrentLinkedQueue;
 
-/** The profit of a completed flip rising above the player for a few seconds (off by default). */
+/**
+ * The profit of a completed flip rising above the player for a few seconds (off by default). A profit has the colour the
+ * game gives a stack of that many coins: yellow, white from 100K, green from 10M. A loss is red.
+ */
 class FloatingProfitOverlay extends Overlay
 {
 	static final long DURATION_MS = 3000;
 	static final int RISE_PX = 30;
+
+	static final long WHITE_FROM = 100_000;
+	static final long GREEN_FROM = 10_000_000;
+	/** The game's own colours for the count on a stack of coins. */
+	static final Color STACK_YELLOW = new Color(0xFF, 0xFF, 0x00);
+	static final Color STACK_WHITE = Color.WHITE;
+	static final Color STACK_GREEN = new Color(0x00, 0xFF, 0x80);
 
 	private static final class Floater
 	{
@@ -46,9 +57,18 @@ class FloatingProfitOverlay extends Overlay
 	}
 
 	/** Any thread. */
-	void add(String text, Color color)
+	void add(long profit)
 	{
-		floaters.add(new Floater(text, color, System.currentTimeMillis()));
+		floaters.add(new Floater(UiFormat.signedGp(profit), color(profit), System.currentTimeMillis()));
+	}
+
+	static Color color(long profit)
+	{
+		if (profit < 0)
+		{
+			return Palette.DARK.loss;
+		}
+		return profit >= GREEN_FROM ? STACK_GREEN : profit >= WHITE_FROM ? STACK_WHITE : STACK_YELLOW;
 	}
 
 	@Override
